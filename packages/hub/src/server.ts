@@ -303,8 +303,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   const apiAuth = requireAuth(resolver);
   app.use('/xenon/api', apiAuth);
   app.use('/xenon/api', bindAuditPrincipal);
-  // Legacy instance-wide routes need `legacy:access` (platform admins); the organisation-scoped
-  // ones are exempted by path inside the guard. Unknown paths are restricted by default.
+  // Paths outside the organisation-scoped surfaces need `legacy:access` (platform admins, who
+  // then get the 404 of a removed legacy route); unknown paths are restricted by default.
   app.use('/xenon/api', restrictLegacyRoutes);
   // Cookie-authenticated POST/PUT/PATCH/DELETE need X-Xenon-CSRF; API-key requests are exempt.
   app.use('/xenon/api', csrf);

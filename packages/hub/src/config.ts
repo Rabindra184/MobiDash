@@ -8,7 +8,7 @@ export interface HubConfig {
   port: number;
   dbProvider: 'postgresql' | 'sqlite';
   databaseUrl: string;
-  /** XENON_NODE_TOKEN: the legacy, reusable Node bootstrap token into the default organisation. */
+  /** XENON_NODE_TOKEN: an optional, reusable Node enrollment token into the default organisation. */
   nodeToken: string | null;
   /**
    * XENON_NODE_TLS_PORT / _CERT / _KEY (/ _HOST): the mutual-TLS listener for Node channels

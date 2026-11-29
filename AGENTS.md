@@ -363,7 +363,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 
 - **Route changes:** a `/xenon/api/v1` route added, renamed or removed changes
   `packages/cli/openapi/xenon-v1.yaml` in the same change, written from the router and the types
-  it answers with (`pnpm --filter @xenon/hub exec mocha test/openapi/openapi-routes.spec.ts`).
+  it answers with (`pnpm --filter @xenon/hub exec mocha --no-config -r ts-node/register test/openapi/openapi-routes.spec.ts`).
 - **Protocol changes:** edit `proto/node-v1/protocol.schema.json`, run
   `pnpm --filter @xenon/core proto:gen`, update the Rust types in `crates/xenon-proto`, add a
   fixture to `proto/node-v1/fixtures/`. Never edit `v1.generated.ts` by hand (a core test fails if
@@ -399,7 +399,7 @@ pnpm build                      # turbo build, all packages
 pnpm test                       # turbo test (never cached)
 pnpm lint                       # ESLint 9 flat config (src only; test files are not linted)
 pnpm --filter @xenon/hub test   # one package
-pnpm --filter @xenon/hub exec mocha test/config.spec.ts   # one file
+pnpm --filter @xenon/hub exec mocha --no-config -r ts-node/register --exit test/config.spec.ts   # one file (--no-config: the mocharc globs every spec)
 
 pnpm --filter @xenon/core exec prisma migrate dev
 pnpm --filter @xenon/core exec prisma generate

@@ -1,8 +1,8 @@
 /**
  * Upgrading a running lab to identity and tenancy: a database at the migration before it, holding
  * rows in every table the upgrade touches, is migrated and then served by the real Hub with no
- * identity configuration at all, only the bootstrap XENON_API_KEY (plus XENON_NODE_TOKEN, which
- * enrols Nodes and is what turns on the v1 device path; it authenticates no user). Everything that
+ * identity configuration at all, only the bootstrap XENON_API_KEY (plus XENON_NODE_TOKEN, the
+ * shared Node enrollment; it authenticates no user). Everything that
  * was there before is in the default organisation and usable through the bootstrap key: devices
  * listed, an old reservation still held, a new reservation made, a v1 session created and ended
  * on a device row that predates the upgrade.

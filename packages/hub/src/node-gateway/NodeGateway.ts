@@ -26,8 +26,8 @@ export interface NodeGatewayOptions {
   /** Prisma client. */
   db: any;
   /**
-   * XENON_NODE_TOKEN: the legacy, reusable bootstrap secret; Nodes enrolled with it join the
-   * default organisation. Organisation tokens (ADR-0016) work with or without it.
+   * XENON_NODE_TOKEN: the optional, reusable shared enrollment secret; Nodes enrolled with it
+   * join the default organisation. Organisation tokens (ADR-0016) work with or without it.
    */
   enrollmentToken: string | null;
   audit?: AuditSink;
