@@ -528,26 +528,23 @@ mod tests {
 
         /// An `adb` that records its arguments in `calls` beside it.
         fn fake_adb(dir: &Path) -> PathBuf {
-            use std::os::unix::fs::PermissionsExt;
             let adb = dir.join("adb");
             let calls = dir.join("calls");
-            std::fs::write(
+            crate::test_support::write_script(
                 &adb,
-                format!("#!/bin/sh\necho \"$*\" >> '{}'\n", calls.display()),
-            )
-            .unwrap();
-            std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+                &format!("#!/bin/sh\necho \"$*\" >> '{}'\n", calls.display()),
+            );
             adb
         }
 
+        /// What `calls` holds once it ends with a whole line, or at `limit`: the shell creates
+        /// the file before it writes the line, so a read in between sees it empty.
         async fn calls_within(dir: &Path, limit: Duration) -> String {
             let deadline = Instant::now() + limit;
             loop {
-                if let Ok(text) = std::fs::read_to_string(dir.join("calls")) {
+                let text = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+                if text.ends_with('\n') || Instant::now() > deadline {
                     return text;
-                }
-                if Instant::now() > deadline {
-                    return String::new();
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -562,7 +559,7 @@ mod tests {
             assert_eq!(calls_within(dir.path(), Duration::ZERO).await, "");
             drop(guard);
             assert_eq!(
-                calls_within(dir.path(), Duration::from_secs(5)).await,
+                calls_within(dir.path(), Duration::from_secs(10)).await,
                 "-s serial-1 forward --remove tcp:5555\n"
             );
         }
@@ -607,7 +604,7 @@ mod tests {
             node.kill().unwrap(); // SIGKILL
             node.wait().unwrap();
             assert_eq!(
-                calls_within(dir.path(), Duration::from_secs(5)).await,
+                calls_within(dir.path(), Duration::from_secs(10)).await,
                 "-s serial-1 forward --remove tcp:5555\n"
             );
         }

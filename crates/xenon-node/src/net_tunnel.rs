@@ -1381,6 +1381,9 @@ mod tests {
                             .await
                             .unwrap();
                     }
+                    // An empty DATA is the phone's end (`pump_up`), sent once the test has read
+                    // the answer and dropped its connection; it carries no request.
+                    FRAME_DATA if payload.is_empty() => {}
                     FRAME_DATA => {
                         let text = String::from_utf8_lossy(payload).into_owned();
                         assert!(text.starts_with("GET /hello HTTP/1.1\r\n"), "{text}");
