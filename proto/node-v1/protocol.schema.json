@@ -1214,7 +1214,7 @@
             },
             "reason": {
               "type": "string",
-              "maxLength": 64
+              "enum": ["real_device", "android_14_or_later", "no_root", "install_failed"]
             }
           }
         }

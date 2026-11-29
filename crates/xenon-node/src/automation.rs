@@ -649,6 +649,11 @@ impl Automation {
             }
             _ => None,
         };
+        // Every app that trusts the store is now decrypted: keep the phone's own Google and
+        // Android services out unless the session named its hosts.
+        if let (Some(answer), Some((capture, _, _))) = (&ca, &capture) {
+            capture.set_system_trust(answer.ca == xenon_proto::CaptureCaStatus::Installed);
+        }
         let port = free_port().await?;
         let simulator = ios && crate::simulator::is_simulator(udid);
         let mut sim_ports = None;

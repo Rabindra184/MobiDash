@@ -225,6 +225,13 @@ function runVision(
 
 /** Listed by a Node that samples sessions' CPU and memory (docs/adr/0035). */
 const SESSION_METRICS_CAPABILITY = 'session.metrics';
+/** Why a Node did not put its capture CA in a device's trust store (XEN-136). */
+const CA_REASONS: ReadonlySet<string> = new Set([
+  'real_device',
+  'android_14_or_later',
+  'no_root',
+  'install_failed',
+]);
 import type { AuditSink } from '../audit/AuditService';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
 
@@ -1708,6 +1715,9 @@ export class AutomationService {
     answer: nodeProtocol.CaptureStartAnswer | undefined,
   ): void {
     const caInstalled = answer?.ca === 'installed';
+    // The schema already limits the reason; the audit trail takes nothing else either way.
+    const caReason =
+      !caInstalled && answer?.reason && CA_REASONS.has(answer.reason) ? answer.reason : undefined;
     void this.audit
       ?.record({
         orgId: principal.orgId,
@@ -1719,7 +1729,7 @@ export class AutomationService {
           excludeHosts: capture.exclude_hosts.length,
           captureBodies: capture.capture_bodies,
           caInstalled,
-          ...(!caInstalled && answer?.reason ? { caReason: answer.reason } : {}),
+          ...(caReason ? { caReason } : {}),
         },
       })
       .catch(() => undefined);

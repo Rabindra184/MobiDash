@@ -108,6 +108,7 @@ async fn to_inventory(
     snapshot: &[(String, String)],
     known: &mut HashMap<String, Facts>,
     probes: &Mutex<AudioProbes>,
+    inventory: &Arc<watch::Sender<Vec<ReportedDevice>>>,
 ) -> Vec<ReportedDevice> {
     let mut devices = Vec::new();
     for (serial, state) in snapshot {
@@ -117,8 +118,8 @@ async fn to_inventory(
                 Some(facts) => {
                     info!(serial, model = ?facts.model, os = facts.os_version, "device attached");
                     known.insert(serial.clone(), facts);
-                    // Before the device is first reported, so its capabilities are complete.
-                    crate::emulator_ca::probe_on_attach(adb_path, serial).await;
+                    // In the background: the device is re-stamped when the probe ends.
+                    crate::emulator_ca::spawn_attach_probe(adb_path, serial, inventory.clone());
                 }
                 None => warn!(serial, "device attached but could not be described yet"),
             }
@@ -226,8 +227,10 @@ pub async fn discover(
                                     .unwrap()
                                     .done
                                     .retain(|serial, _| seen.contains(&serial));
-                                let devices =
-                                    to_inventory(&adb_path, &snapshot, &mut known, &probes).await;
+                                let devices = to_inventory(
+                                    &adb_path, &snapshot, &mut known, &probes, &inventory,
+                                )
+                                .await;
                                 debug!(count = devices.len(), "adb snapshot");
                                 if probe_audio {
                                     for d in devices.iter().filter(|d| d.ready) {

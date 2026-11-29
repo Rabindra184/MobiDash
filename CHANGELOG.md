@@ -33,7 +33,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
   proxy. Never on a real phone, never with `adb root`. `automation.start` answers
   `capture {ca, reason?}` (`AutomationStartResult`; an older Node's answer reads as not installed),
   `session.network_capture` audits `caInstalled` (and `caReason`), and such emulators list the
-  device capability `network.capture.ca`.
+  device capability `network.capture.ca`. With the CA installed and no `includeHosts`, Google
+  and Android system endpoints are passed through undecrypted.
 - **Request timings** (DBG-011): HAR `timings` now carry `dns`, `connect`, `ssl`, `send`, `wait`
   and `receive` as measured on the Node (-1 for a phase that did not happen), and HAR entries
   carry `_id` and `_open`; the network panel shows the breakdown per request.

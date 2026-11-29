@@ -143,7 +143,10 @@ everything. The timeline keeps neither their arguments nor their answers.
 ### Reading captures
 
 A capture shows what the app under test sent and received, and the hostnames other apps on the
-phone reached during the session. A `network_capture` artifact is listed and downloaded only with
+phone reached during the session. On an emulator with the CA in its system trust store (the
+amendment below) it holds more: the decrypted traffic, bodies included, of every app that trusts
+the system store (Chrome, apps without a `network_security_config`), except the Google and
+Android system endpoints the amendment passes through. A `network_capture` artifact is listed and downloaded only with
 `devices:control` (engineers and up): never by a viewer, nor through a share link.
 The dashboard shows a session's capture in its evidence ("Network traffic"), read through
 `GET /xenon/api/v1/artifacts/:id/har`, which streams the HAR through the Hub under the same rule
@@ -250,7 +253,34 @@ reason?}` (`real_device`, `android_14_or_later`, `no_root`, `install_failed`), t
   runs either way, and the Hub audits `caInstalled` (and `caReason`) on
   `session.network_capture`.
 - An emulator the attach probe found able is listed with the device capability
-  `network.capture.ca`. Nothing selects on it yet.
+  `network.capture.ca`. Nothing selects on it yet. The probe runs in the background; the device
+  is reported at once and stamped again when it ends.
+
+**Amendment 2026-11-30 (security review).**
+
+- **What is decrypted.** With the CA system-wide, every app that trusts the system store is
+  decrypted, bodies included, not only the app under test. To narrow that: a session with
+  `includeHosts` decrypts those hosts only (as for every capture); a session without them has
+  Google and Android system endpoints (`**.googleapis.com`, `**.google.com`, `**.gstatic.com`,
+  `**.android.com`, `**.googleusercontent.com`, `**.gvt1.com`, `**.gvt2.com`, `**.ggpht.com`,
+  `**.youtube.com`; `SYSTEM_HOSTS` in `capture.rs`) passed through untouched, recorded as
+  pass-through entries by name and size only, so the phone's own services and signed-in accounts
+  are never read. A host named in `includeHosts` is decrypted even if it is on that list. Without
+  the CA installed nothing changes.
+- **Whose mount.** The tmpfs is mounted with the source `xenon-ca`. The take-down unmounts only
+  while the topmost mount on the store has that source, re-reads `/proc/mounts` afterwards and
+  fails while a `xenon-ca` mount remains (beneath someone else's mount, or not unmounted), so
+  the record is kept. The install refuses any mount already on the store.
+- **No record.** The restore every Android `automation.start`, session end and Node start runs
+  also takes down a `xenon-ca` mount that no record names (a lost state file); only on an
+  emulator.
+- **Emulator.** A serial named `emulator-NNNN` must also answer on the emulator console
+  (`adb emu avd name`) before its properties are read or anything runs as root.
+- **Bounds.** An install has 45 s in all (then 25 s to take down what it left), so
+  `automation.start` stays within the Hub's 120 s. The Node-wide records lock is never held
+  across an adb call. The certificate is written to a private temporary file for the push; a
+  root script containing a single quote is refused.
+- **Protocol.** `capture.reason` is an enum of the four codes; the Hub audits only those.
 
 ## Consequences
 

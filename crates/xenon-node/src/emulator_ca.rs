@@ -4,8 +4,9 @@
 //! or a `su` binary (the `google_apis` images). Never `adb root` (it restarts adbd, which ends
 //! UiAutomator2 and scrcpy) and never `adb remount`. The Node mounts a tmpfs over
 //! `/system/etc/security/cacerts` holding a copy of the store plus its CA as
-//! `<subject_hash_old>.0`, labelled like the directory it covers; unmounting it is the whole
-//! undo. Android 14 reads the store from the Conscrypt APEX instead, per mount namespace, which no
+//! `<subject_hash_old>.0`, labelled like the directory it covers, with the mount source
+//! `xenon-ca`; unmounting it is the whole undo, and only a topmost `xenon-ca` mount is ever
+//! unmounted. Android 14 reads the store from the Conscrypt APEX instead, per mount namespace, which no
 //! image on the lab could be measured on: refused there. A real phone is never touched.
 //!
 //! What was mounted is recorded in the tunnel's `<state>.net.json` before it is mounted, and taken
@@ -34,6 +35,8 @@ const ADB_TIMEOUT: Duration = Duration::from_secs(20);
 const MIN_STORE: usize = 10;
 /// Stacked mounts taken down at most, so a remount loop cannot spin.
 const MAX_UNMOUNTS: usize = 5;
+/// The mount source of the Node's tmpfs, as `/proc/mounts` shows it: what marks a mount as ours.
+pub const MOUNT_SOURCE: &str = "xenon-ca";
 
 /// Why the CA was not installed: a code for the Hub, the audit trail and the session's answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +58,17 @@ impl NotInstalled {
             NotInstalled::Android14 => "android_14_or_later",
             NotInstalled::NoRoot => "no_root",
             NotInstalled::Failed => "install_failed",
+        }
+    }
+
+    /// The code as the protocol carries it.
+    pub fn reason(self) -> xenon_proto::CaptureCaReason {
+        use xenon_proto::CaptureCaReason as R;
+        match self {
+            NotInstalled::RealDevice => R::RealDevice,
+            NotInstalled::Android14 => R::Android14OrLater,
+            NotInstalled::NoRoot => R::NoRoot,
+            NotInstalled::Failed => R::InstallFailed,
         }
     }
 }
@@ -101,8 +115,8 @@ pub fn supported(serial: &str) -> bool {
     SUPPORTED.lock().unwrap().iter().any(|s| s == serial)
 }
 
-/// Whether `serial` names an adb emulator: real phones are never probed further, so a rooted
-/// phone never sees a `su` prompt.
+/// Whether `serial` is named like an adb emulator. The probe also asks the emulator console and
+/// the device's own properties before anything runs as root.
 pub fn emulator_serial(serial: &str) -> bool {
     serial
         .strip_prefix("emulator-")
@@ -110,12 +124,14 @@ pub fn emulator_serial(serial: &str) -> bool {
 }
 
 /// The `adb shell` command line that runs `script` as root.
-fn as_root(root: Root, script: &str) -> String {
-    debug_assert!(!script.contains('\''), "the script is single-quoted");
-    match root {
+fn as_root(root: Root, script: &str) -> Result<String> {
+    if script.contains('\'') {
+        bail!("a root script must not contain a single quote");
+    }
+    Ok(match root {
         Root::Adbd => format!("sh -c '{script}'"),
         Root::Su => format!("su 0 sh -c '{script}'"),
-    }
+    })
 }
 
 async fn adb(adb: &str, serial: &str, args: &[&str]) -> Result<String> {
@@ -151,6 +167,11 @@ async fn adb(adb: &str, serial: &str, args: &[&str]) -> Result<String> {
 /// emulator that reports itself as one.
 pub async fn probe(adb_path: &str, serial: &str) -> std::result::Result<Root, NotInstalled> {
     if !emulator_serial(serial) {
+        return Err(NotInstalled::RealDevice);
+    }
+    // Only an emulator has a console: a phone that merely carries such a serial does not answer.
+    let console = adb(adb_path, serial, &["emu", "avd", "name"]).await;
+    if !console.is_ok_and(|out| out.lines().next().is_some_and(|l| !l.trim().is_empty())) {
         return Err(NotInstalled::RealDevice);
     }
     let prop = |name: &'static str| async move {
@@ -205,6 +226,26 @@ pub async fn probe_on_attach(adb_path: &str, serial: &str) {
     note(serial, result.is_ok());
 }
 
+/// Probe a newly attached emulator in the background, then wake `inventory` so the device is
+/// stamped again with the capability: discovery never waits on adb or `su`. None for a serial
+/// that is not an emulator's (nothing runs).
+pub fn spawn_attach_probe<T: Send + Sync + 'static>(
+    adb_path: &str,
+    serial: &str,
+    inventory: std::sync::Arc<tokio::sync::watch::Sender<T>>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !emulator_serial(serial) {
+        return None;
+    }
+    let (adb_path, serial) = (adb_path.to_string(), serial.to_string());
+    Some(tokio::spawn(async move {
+        probe_on_attach(&adb_path, &serial).await;
+        if supported(&serial) {
+            inventory.send_modify(|_| {});
+        }
+    }))
+}
+
 // ── Install and take down ───────────────────────────────────────────────────────────────────────
 
 /// The root script that mounts the store: copy it aside, mount, put our CA in first, copy the
@@ -218,42 +259,54 @@ fn install_script(file: &str) -> String {
     format!(
         "fail() {{ echo \"xenon-ca: $1\"; rm -rf {s}/store; exit 1; }}; \
          undo() {{ umount {d}; fail \"$1\"; }}; \
-         grep -q \" {d} tmpfs \" /proc/mounts && fail already_mounted; \
+         grep -q \" {d} \" /proc/mounts && fail already_mounted; \
          [ -f {s}/{file} ] || fail no_certificate; \
          ctx=$(ls -Zd {d} | cut -d\" \" -f1); [ -n \"$ctx\" ] || fail no_label; \
          rm -rf {s}/store; mkdir {s}/store || fail stage; \
          cp {d}/* {s}/store/ || fail stage; rm -f {s}/store/{file}; \
          n=$(( $(ls {s}/store | wc -l) + 1 )); [ \"$n\" -ge {min} ] || fail small_store; \
-         mount -t tmpfs -o mode=755 tmpfs {d} || fail mount; \
+         mount -t tmpfs -o mode=755 {src} {d} || fail mount; \
          cp {s}/{file} {d}/{file} || undo copy; \
          cp {s}/store/* {d}/ || undo copy; \
          [ \"$(ls {d} | wc -l)\" = \"$n\" ] || undo count; \
          chown root:root {d}/* && chmod 644 {d}/* && chcon \"$ctx\" {d} {d}/* || undo label; \
          rm -rf {s}; echo \"xenon-ca: installed $n\"",
         min = MIN_STORE + 1,
+        src = MOUNT_SOURCE,
     )
 }
 
-/// The root script that takes down our mount: every tmpfs on the store that holds our file, at
-/// most [`MAX_UNMOUNTS`], then the staging directory.
-fn uninstall_script(file: &str) -> String {
+/// The root script that takes down our mounts: while the topmost mount on the store is ours, at
+/// most [`MAX_UNMOUNTS`], then the staging directory. A mount someone else put on top is left,
+/// and so is ours beneath it.
+fn uninstall_script() -> String {
     let d = SYSTEM_STORE;
     format!(
-        "i=0; while grep -q \" {d} tmpfs \" /proc/mounts && [ -f {d}/{file} ]; do \
+        "top() {{ grep \" {d} \" /proc/mounts | tail -n 1 | cut -d\" \" -f1; }}; \
+         i=0; while [ \"$(top)\" = {src} ]; do \
          [ $i -lt {max} ] || exit 3; umount {d} || exit 2; i=$((i+1)); done; \
          rm -rf {STAGE}; echo \"xenon-ca: removed $i\"",
         max = MAX_UNMOUNTS,
+        src = MOUNT_SOURCE,
     )
 }
 
-/// Whether a tmpfs covers the store, read as the shell user (no root needed).
-async fn mounted(adb_path: &str, serial: &str) -> Result<bool> {
+/// The sources of the mounts on the store, bottom first, from `/proc/mounts`.
+fn store_sources(mounts: &str) -> Vec<String> {
+    mounts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let source = fields.next()?;
+            (fields.next() == Some(SYSTEM_STORE)).then(|| source.to_string())
+        })
+        .collect()
+}
+
+/// Whether a mount of ours is on the store, read as the shell user (no root needed).
+async fn ours_mounted(adb_path: &str, serial: &str) -> Result<bool> {
     let mounts = adb(adb_path, serial, &["shell", "cat /proc/mounts"]).await?;
-    Ok(mounts.lines().any(|line| {
-        let mut fields = line.split_whitespace();
-        let _source = fields.next();
-        fields.next() == Some(SYSTEM_STORE) && fields.next() == Some("tmpfs")
-    }))
+    Ok(store_sources(&mounts).iter().any(|s| s == MOUNT_SOURCE))
 }
 
 /// Mount the store with `cert_pem` added. `record` is called with the mount before anything is
@@ -276,26 +329,29 @@ where
         path: SYSTEM_STORE.into(),
         file: file.clone(),
     };
-    let local = tempfile_for(serial, &file)?;
-    std::fs::write(&local, cert_pem)?;
+    let mut local = tempfile::Builder::new()
+        .prefix("xenon-ca-")
+        .suffix(".pem")
+        .tempfile()?;
+    std::io::Write::write_all(&mut local, cert_pem.as_bytes())?;
+    let script = as_root(root, &install_script(&file))?;
     record(mount.clone()).await?;
     let pushed = async {
         adb(adb_path, serial, &["shell", &format!("mkdir -p {STAGE}")]).await?;
         adb(
             adb_path,
             serial,
-            &["push", &local.to_string_lossy(), &format!("{STAGE}/{file}")],
+            &[
+                "push",
+                &local.path().to_string_lossy(),
+                &format!("{STAGE}/{file}"),
+            ],
         )
         .await?;
-        adb(
-            adb_path,
-            serial,
-            &["shell", &as_root(root, &install_script(&file))],
-        )
-        .await
+        adb(adb_path, serial, &["shell", &script]).await
     }
     .await;
-    let _ = std::fs::remove_file(&local);
+    drop(local);
     let installed = match pushed {
         Ok(out) if out.lines().any(|l| l.starts_with("xenon-ca: installed")) => Ok(()),
         Ok(out) => Err(anyhow!(
@@ -318,8 +374,8 @@ where
     Ok(mount)
 }
 
-/// Take our mount down. Done when no tmpfs covers the store (a rebooted emulator has none);
-/// otherwise needs root again, found the same way as for the install.
+/// Take our mount down. Done when no `xenon-ca` mount is on the store (a rebooted emulator has
+/// none); otherwise needs root again, found the same way as for the install.
 pub async fn uninstall(adb_path: &str, serial: &str, mount: &CaMount) -> Result<()> {
     if mount.path != SYSTEM_STORE || !valid_file(&mount.file) {
         // Not something this Node writes: drop the record rather than run it in a root shell.
@@ -330,7 +386,13 @@ pub async fn uninstall(adb_path: &str, serial: &str, mount: &CaMount) -> Result<
         );
         return Ok(());
     }
-    if !mounted(adb_path, serial).await? {
+    take_down(adb_path, serial).await
+}
+
+/// Take down every `xenon-ca` mount on the store, recorded or not (a lost state file). Fails
+/// while one remains: under someone else's mount, or not unmounted.
+pub async fn take_down(adb_path: &str, serial: &str) -> Result<()> {
+    if !emulator_serial(serial) || !ours_mounted(adb_path, serial).await? {
         return Ok(());
     }
     let root = probe(adb_path, serial)
@@ -339,24 +401,19 @@ pub async fn uninstall(adb_path: &str, serial: &str, mount: &CaMount) -> Result<
     adb(
         adb_path,
         serial,
-        &["shell", &as_root(root, &uninstall_script(&mount.file))],
+        &["shell", &as_root(root, &uninstall_script())?],
     )
     .await
     .context("taking the CA mount down")?;
+    if ours_mounted(adb_path, serial).await? {
+        bail!("a {MOUNT_SOURCE} mount is still on the trust store");
+    }
     info!(serial, "capture CA taken off the emulator's trust store");
     Ok(())
 }
 
 fn valid_file(file: &str) -> bool {
     file.len() == 10 && file.ends_with(".0") && file[..8].bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn tempfile_for(serial: &str, file: &str) -> Result<std::path::PathBuf> {
-    let safe: String = serial
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    Ok(std::env::temp_dir().join(format!("xenon-ca-{safe}-{file}")))
 }
 
 // ── subject_hash_old ────────────────────────────────────────────────────────────────────────────
@@ -424,7 +481,7 @@ pub fn subject_hash_old(cert_der: &[u8]) -> Result<String> {
 pub(crate) mod tests {
     use super::*;
     use base64::Engine as _;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     /// An OpenSSL-made CA (`/CN=Xenon capture CA/O=Xenon`, the spike's), and what
     /// `openssl x509 -subject_hash_old` says for it.
@@ -479,25 +536,33 @@ IQDVSMKI3tUuLsBnCsH/ovQtRuSrZJqYXNo7lxhLhDFv8w==
     #[test]
     fn scripts_quote_safely_and_refuse_partial_stores() {
         let install = install_script("409489f0.0");
-        let uninstall = uninstall_script("409489f0.0");
+        let uninstall = uninstall_script();
         for s in [&install, &uninstall] {
             assert!(!s.contains('\''), "{s}");
         }
         // Every step after the mount undoes it.
-        let after_mount = install.split("mount -t tmpfs").nth(1).unwrap();
+        let after_mount = install
+            .split("mount -t tmpfs -o mode=755 xenon-ca ")
+            .nth(1)
+            .unwrap();
         assert_eq!(after_mount.matches("|| undo").count(), 4);
         // Our file is the first thing in the tmpfs, so a half-built mount is recognisably ours.
         let first_copy = after_mount.find("cp ").unwrap();
         assert!(after_mount[first_copy..].starts_with("cp /data/local/tmp/xenon-ca/409489f0.0"));
         assert!(install.contains("already_mounted"));
-        assert_eq!(as_root(Root::Su, "id"), "su 0 sh -c 'id'");
-        assert_eq!(as_root(Root::Adbd, "id"), "sh -c 'id'");
+        assert_eq!(as_root(Root::Su, "id").unwrap(), "su 0 sh -c 'id'");
+        assert_eq!(as_root(Root::Adbd, "id").unwrap(), "sh -c 'id'");
+        assert!(as_root(Root::Su, "echo 'x'").is_err());
+        // Only while the topmost mount on the store is ours.
+        assert!(uninstall.contains("tail -n 1"));
+        assert!(uninstall.contains("= xenon-ca ]"));
         assert!(valid_file("409489f0.0"));
         assert!(!valid_file("../x.0"));
     }
 
-    /// A fake adb: answers getprop from `props`, `id -u` as the shell user (or root with
-    /// `adbd_root`), `su 0 id -u` only with `su`, and keeps the store's mount state in a file.
+    /// A fake adb: answers getprop, the emulator console (unless `no_console`), `id -u` as the
+    /// shell user (or root with `adbd_root`), `su 0 id -u` only with `su`, and keeps the store's
+    /// mounts in a file, one source per line, topmost last.
     pub(crate) struct FakeAdb {
         pub dir: tempfile::TempDir,
         pub path: PathBuf,
@@ -515,12 +580,14 @@ IQDVSMKI3tUuLsBnCsH/ovQtRuSrZJqYXNo7lxhLhDFv8w==
         pub fn new(sdk: u32, su: bool, adbd_root: bool, install: Install) -> FakeAdb {
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("calls.log");
-            let state = dir.path().join("mounted");
+            let mounts = dir.path().join("mounts");
+            let flags = dir.path();
             let script = format!(
                 r#"#!/bin/sh
 echo "$@" >> "{log}"
 shift 2
 case "$*" in
+  "emu avd name") if [ -f "{flags}/no_console" ]; then exit 1; fi; echo Pixel_5_API; echo OK ;;
   "shell getprop ro.kernel.qemu") echo 1 ;;
   "shell getprop ro.boot.qemu") echo 1 ;;
   "shell getprop ro.build.version.sdk") echo {sdk} ;;
@@ -528,18 +595,29 @@ case "$*" in
   "shell su 0 id -u") {su} ;;
   "shell cat /proc/mounts")
      echo "/dev/block/dm-0 / ext4 ro 0 0"
-     if [ -f "{state}" ]; then echo "tmpfs /system/etc/security/cacerts tmpfs rw,seclabel 0 0"; fi ;;
+     if [ -f "{mounts}" ]; then
+       while read src; do echo "$src /system/etc/security/cacerts tmpfs rw,seclabel 0 0"; done < "{mounts}"
+     fi ;;
   shell\ mkdir*|shell\ rm\ -rf*) ;;
   push*|reverse*) ;;
   "shell settings get global http_proxy") echo null ;;
   shell\ settings\ put*) ;;
   *"mount -t tmpfs"*) {install} ;;
-  *umount*) rm -f "{state}"; echo "xenon-ca: removed 1" ;;
+  *umount*)
+     i=0
+     if [ ! -f "{flags}/stuck" ]; then
+       while [ -s "{mounts}" ] && [ "$(tail -n 1 "{mounts}")" = xenon-ca ]; do
+         n=$(wc -l < "{mounts}"); head -n $((n - 1)) "{mounts}" > "{mounts}.tmp"; mv "{mounts}.tmp" "{mounts}"
+         i=$((i+1))
+       done
+     fi
+     echo "xenon-ca: removed $i" ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 "#,
                 log = log.display(),
-                state = state.display(),
+                mounts = mounts.display(),
+                flags = flags.display(),
                 adbd = if adbd_root { "echo 0" } else { "echo 2000" },
                 su = if su {
                     "echo 0"
@@ -548,14 +626,14 @@ esac
                 },
                 install = match install {
                     Install::Ok => format!(
-                        "touch \"{}\"; echo \"xenon-ca: installed 140\"",
-                        state.display()
+                        "echo xenon-ca >> \"{}\"; echo \"xenon-ca: installed 140\"",
+                        mounts.display()
                     ),
                     Install::Fails => "echo \"xenon-ca: count\"; exit 1".to_string(),
                     // The script's own undo failed (or it was killed): a mount is left.
                     Install::LeavesAMount => format!(
-                        "touch \"{}\"; echo \"xenon-ca: count\"; exit 1",
-                        state.display()
+                        "echo xenon-ca >> \"{}\"; echo \"xenon-ca: count\"; exit 1",
+                        mounts.display()
                     ),
                 },
             );
@@ -572,8 +650,17 @@ esac
             std::fs::read_to_string(self.dir.path().join("calls.log")).unwrap_or_default()
         }
 
+        /// The store's mount sources, bottom first.
+        pub fn mounts(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.path().join("mounts"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        }
+
         pub fn is_mounted(&self) -> bool {
-            Path::new(&self.dir.path().join("mounted")).exists()
+            self.mounts().iter().any(|m| m == MOUNT_SOURCE)
         }
 
         /// Whether anything asked adb to restart adbd as root or remount `/system`.
@@ -587,9 +674,26 @@ esac
             })
         }
 
+        /// Put mounts on the store, bottom first (`xenon-ca` is ours: a crashed session's).
+        pub fn stack(&self, sources: &[&str]) {
+            let mut text = sources.join("\n");
+            text.push('\n');
+            std::fs::write(self.dir.path().join("mounts"), text).unwrap();
+        }
+
         /// As if our tmpfs were already there (a crashed session's).
         pub fn mount(&self) {
-            std::fs::write(self.dir.path().join("mounted"), b"").unwrap();
+            self.stack(&[MOUNT_SOURCE]);
+        }
+
+        /// `umount` succeeds without unmounting anything.
+        pub fn stuck(&self) {
+            std::fs::write(self.dir.path().join("stuck"), b"").unwrap();
+        }
+
+        /// The device does not answer as an emulator console.
+        pub fn no_console(&self) {
+            std::fs::write(self.dir.path().join("no_console"), b"").unwrap();
         }
     }
 
@@ -614,6 +718,69 @@ esac
         }
         // API 34 is refused before anything runs as root.
         assert!(!api34.calls().contains("id -u"));
+    }
+
+    #[tokio::test]
+    async fn an_emulator_serial_without_a_console_is_not_an_emulator() {
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        fake.no_console();
+        assert_eq!(
+            probe(&fake.adb(), "emulator-5554").await,
+            Err(NotInstalled::RealDevice)
+        );
+        assert!(!fake.calls().contains("getprop"));
+        assert!(!fake.calls().contains("su 0"));
+    }
+
+    #[tokio::test]
+    async fn takes_down_only_its_own_topmost_mounts() {
+        // Someone else's mount on top of ours: neither is touched, and the Node says so.
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        fake.stack(&[MOUNT_SOURCE, "tmpfs"]);
+        let err = take_down(&fake.adb(), "emulator-5554").await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("still on the trust store"),
+            "{err:#}"
+        );
+        assert_eq!(fake.mounts(), vec![MOUNT_SOURCE, "tmpfs"]);
+        // Ours on top of someone else's: only ours goes.
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        fake.stack(&["tmpfs", MOUNT_SOURCE, MOUNT_SOURCE]);
+        take_down(&fake.adb(), "emulator-5554").await.unwrap();
+        assert_eq!(fake.mounts(), vec!["tmpfs"]);
+        // Someone else's alone: nothing runs as root at all.
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        fake.stack(&["tmpfs"]);
+        take_down(&fake.adb(), "emulator-5554").await.unwrap();
+        assert!(!fake.calls().contains("su 0 sh"));
+    }
+
+    #[tokio::test]
+    async fn the_attach_probe_runs_in_the_background_and_wakes_the_inventory() {
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        let (tx, mut rx) = tokio::sync::watch::channel(0u8);
+        let tx = std::sync::Arc::new(tx);
+        rx.borrow_and_update();
+        let handle = spawn_attach_probe(&fake.adb(), "emulator-5920", tx.clone()).unwrap();
+        handle.await.unwrap();
+        assert!(supported("emulator-5920"));
+        assert!(rx.has_changed().unwrap(), "the device is stamped again");
+        forget("emulator-5920");
+        // A phone's serial starts nothing.
+        assert!(spawn_attach_probe(&fake.adb(), "381103b720057ece", tx).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_mount_that_did_not_come_down_is_an_error() {
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        fake.mount();
+        fake.stuck();
+        let err = take_down(&fake.adb(), "emulator-5554").await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("still on the trust store"),
+            "{err:#}"
+        );
+        assert!(fake.is_mounted());
     }
 
     #[tokio::test]
@@ -804,7 +971,7 @@ esac
         .await;
         assert_eq!(trusted, "OK 200");
         assert!(after.starts_with("FAIL"), "{after}");
-        assert!(!mounted(&adb_path, &serial).await.unwrap());
+        assert!(!ours_mounted(&adb_path, &serial).await.unwrap());
         assert_eq!(
             adb(&adb_path, &serial, &["shell", "pidof adbd"])
                 .await

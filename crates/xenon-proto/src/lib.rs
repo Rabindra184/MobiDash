@@ -297,9 +297,26 @@ pub struct AutomationStartResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureStartAnswer {
     pub ca: CaptureCaStatus,
-    /// Why not: real_device, android_14_or_later, no_root or install_failed.
+    /// Why not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    pub reason: Option<CaptureCaReason>,
+}
+
+/// Why the capture CA was not installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptureCaReason {
+    /// A real phone: nothing is installed on one.
+    #[serde(rename = "real_device")]
+    RealDevice,
+    /// Android 14 or later: the store is in the Conscrypt APEX.
+    #[serde(rename = "android_14_or_later")]
+    Android14OrLater,
+    /// Neither adbd as root nor `su`.
+    #[serde(rename = "no_root")]
+    NoRoot,
+    /// Root was there and the install did not complete.
+    #[serde(rename = "install_failed")]
+    InstallFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

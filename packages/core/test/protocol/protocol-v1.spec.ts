@@ -71,6 +71,14 @@ describe('Node protocol v1', () => {
     expect(
       parseAutomationStartResult({ tunnel_id: 't', appium_port: 4799, capture: { ca: 'yes' } }),
     ).to.equal(null);
+    // Only the four known reasons.
+    expect(
+      parseAutomationStartResult({
+        tunnel_id: 't',
+        appium_port: 4799,
+        capture: { ca: 'not_installed', reason: 'because' },
+      }),
+    ).to.equal(null);
     expect(parseAutomationStartResult({ appium_port: 4799 })).to.equal(null);
     expect(parseAutomationStartResult(undefined)).to.equal(null);
   });

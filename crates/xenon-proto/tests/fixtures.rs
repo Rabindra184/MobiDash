@@ -36,7 +36,7 @@ fn reads_the_capture_ca_answer_of_automation_start() {
         serde_json::from_value(fixture["payload"]["result"].clone()).unwrap();
     let capture = result.capture.clone().unwrap();
     assert_eq!(capture.ca, CaptureCaStatus::NotInstalled);
-    assert_eq!(capture.reason.as_deref(), Some("no_root"));
+    assert_eq!(capture.reason, Some(xenon_proto::CaptureCaReason::NoRoot));
     assert_eq!(
         serde_json::to_value(&result).unwrap(),
         fixture["payload"]["result"]

@@ -682,7 +682,7 @@ export interface AutomationStartResult {
 }
 export interface CaptureStartAnswer {
   ca: 'installed' | 'not_installed';
-  reason?: string;
+  reason?: 'real_device' | 'android_14_or_later' | 'no_root' | 'install_failed';
   [k: string]: unknown;
 }
 
@@ -2216,7 +2216,12 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
             },
             "reason": {
               "type": "string",
-              "maxLength": 64
+              "enum": [
+                "real_device",
+                "android_14_or_later",
+                "no_root",
+                "install_failed"
+              ]
             }
           }
         }
