@@ -201,8 +201,8 @@ pub fn parse_ios_app_info(output: &str) -> Result<BTreeMap<String, IosApp>, Stri
 /// Android settings put back at cleanup to what they were at the grant (CFG-020): ones a test or
 /// a person at the dashboard changes, and that `settings put` applies at once. The locale, time
 /// zone, clock, density and dark mode are recorded too, but `settings put` does not apply them:
-/// see `ANDROID_STATE`. Wi-Fi and mobile data are recorded there too (docs/adr/0032). Not covered:
-/// airplane mode, accounts.
+/// see `ANDROID_STATE`. Wi-Fi, mobile data and airplane mode are recorded there too (docs/adr/0032).
+/// Not covered: accounts.
 pub const ANDROID_SETTINGS: &[(&str, &str)] = &[
     // Automatic time and zone: `device.configure` turns them off to set either (ADR-0024).
     ("global", "auto_time"),
@@ -252,7 +252,17 @@ pub const ANDROID_STATE: &[(&str, &str)] = &[
         RADIO_DATA,
         "case $(getprop gsm.sim.state) in (*READY*|*LOADED*) case $(settings get global mobile_data) in (1) echo on;; (0) echo off;; (*) echo;; esac;; (*) echo;; esac",
     ),
+    // `device.network` switches it for `xenon:airplaneMode` (docs/adr/0032), through
+    // `cmd connectivity airplane-mode`, which Android 11 (API 30) added. Below that it is not
+    // recorded (empty, never compared), so cleanup never tries a command the device lacks.
+    (
+        RADIO_AIRPLANE,
+        "s=$(getprop ro.build.version.sdk); if [ \"$s\" -ge 30 ] 2>/dev/null; then case $(settings get global airplane_mode_on) in (1) echo on;; (0) echo off;; (*) echo;; esac; else echo; fi",
+    ),
 ];
+/// Airplane mode, put back before Wi-Fi and data: turning it off brings the radios back by
+/// itself, and `svc` inside airplane mode would turn Wi-Fi on under it.
+pub const RADIO_AIRPLANE: &str = "radio/airplane";
 pub const RADIO_WIFI: &str = "radio/wifi";
 pub const RADIO_DATA: &str = "radio/data";
 /// How long a radio may take to report the state `svc` put it in.
@@ -824,8 +834,11 @@ impl Cleaner {
             }
             let mut left = differing(&self.read_settings(platform, udid).await?);
             // A radio reports its new state a few seconds after `svc` asks for it.
-            let radios =
-                |names: &[String]| names.iter().all(|n| n == RADIO_WIFI || n == RADIO_DATA);
+            let radios = |names: &[String]| {
+                names
+                    .iter()
+                    .all(|n| n == RADIO_WIFI || n == RADIO_DATA || n == RADIO_AIRPLANE)
+            };
             let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
             while !left.is_empty() && radios(&left) && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -867,8 +880,31 @@ impl Cleaner {
         let shell = |script: String| async move {
             tool(adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await
         };
-        for name in changed {
+        // Airplane mode first: leaving it brings Wi-Fi back by itself (docs/adr/0032).
+        let mut ordered: Vec<&String> = changed.iter().collect();
+        ordered.sort_by_key(|n| n.as_str() != RADIO_AIRPLANE);
+        for name in ordered {
             match name.as_str() {
+                RADIO_AIRPLANE => {
+                    let want = value(RADIO_AIRPLANE);
+                    let verb = match want.as_str() {
+                        "on" => "enable",
+                        "off" => "disable",
+                        other => {
+                            return Err(failed(format!(
+                                "recorded {RADIO_AIRPLANE} is unusable: {other:?}"
+                            )))
+                        }
+                    };
+                    shell(format!("cmd connectivity airplane-mode {verb}")).await?;
+                    let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
+                    while self.android_state(udid, RADIO_AIRPLANE).await?.as_deref()
+                        != Some(want.as_str())
+                        && tokio::time::Instant::now() < deadline
+                    {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                }
                 TIME_ZONE => {
                     let zone = value(TIME_ZONE);
                     if !device_config::valid_time_zone(&zone) {
@@ -905,6 +941,12 @@ impl Cleaner {
                         .map_err(fail)?;
                 }
                 RADIO_WIFI | RADIO_DATA => {
+                    // Leaving airplane mode may already have put it back.
+                    if changed.iter().any(|n| n == RADIO_AIRPLANE)
+                        && self.android_state(udid, name).await? == Some(value(name))
+                    {
+                        continue;
+                    }
                     let radio = if name == RADIO_WIFI { "wifi" } else { "data" };
                     let verb = match value(name).as_str() {
                         "on" => "enable",
@@ -932,6 +974,23 @@ impl Cleaner {
             shell(script).await?;
         }
         Ok(())
+    }
+
+    /// One `ANDROID_STATE` value now; `None` when the device does not say.
+    async fn android_state(&self, udid: &str, name: &str) -> Result<Option<String>, Failure> {
+        let Some((_, read)) = ANDROID_STATE.iter().find(|(n, _)| *n == name) else {
+            return Ok(None);
+        };
+        let out = tool(
+            &self.adb,
+            &["-s", udid, "shell", &format!("echo \"@@{name}=$({read})\"")],
+            STEP_TIMEOUT,
+        )
+        .await?;
+        Ok(parse_settings(&out)
+            .remove(name)
+            .flatten()
+            .filter(|v| !v.is_empty()))
     }
 
     /// The configuration part of a cleanup alone, in cleanup's order: the simulated location,
@@ -976,7 +1035,9 @@ impl Cleaner {
                 let shell = |script: String| async move {
                     tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await
                 };
-                let installed = shell(format!("pm path {SETTINGS_APP}")).await?;
+                // `pm path` exits 1 for a package that is not there (measured on an API 33
+                // emulator), which is an answer here, not a failed cleanup.
+                let installed = shell(format!("pm path {SETTINGS_APP}; true")).await?;
                 if !installed.contains("package:") {
                     return Ok(skipped("stop_location", "Appium Settings is not installed"));
                 }
