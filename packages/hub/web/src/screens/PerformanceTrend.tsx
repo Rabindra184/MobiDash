@@ -186,8 +186,31 @@ export function PerformanceTrend({
   const [error, setError] = useState<Error | null>(null);
   const filterKey = JSON.stringify(filter);
   const [appId, platform] = app ? (JSON.parse(app) as [string, string | null]) : [null, null];
+  // On a build's page, the app that build ran: the chart shows it unless another is chosen.
+  // Undefined while it is being looked up, '' when there is none.
+  const [preferred, setPreferred] = useState<string | undefined>(highlight ? undefined : '');
 
   useEffect(() => {
+    if (!highlight) {
+      setPreferred('');
+      return;
+    }
+    let live = true;
+    setPreferred(undefined);
+    fetchPerformanceTrends({ build: highlight }, { by: 'build' })
+      .then((d) => {
+        if (!live) return;
+        const top = d.apps[0];
+        setPreferred(top ? JSON.stringify([top.appId, top.platform]) : '');
+      })
+      .catch(() => live && setPreferred(''));
+    return () => {
+      live = false;
+    };
+  }, [highlight]);
+
+  useEffect(() => {
+    if (preferred === undefined) return;
     let live = true;
     setError(null);
     fetchPerformanceTrends(JSON.parse(filterKey), {
@@ -198,18 +221,17 @@ export function PerformanceTrend({
       .then((d) => {
         if (!live) return;
         setData(d);
-        // A trend is read for one app on one kind of phone: the commonest, unless chosen and
-        // still among what this filter has figures for.
-        const chosen = d.apps.some((a) => a.appId === appId && a.platform === platform);
-        if (!chosen) {
-          setApp(d.apps.length > 0 ? JSON.stringify([d.apps[0]!.appId, d.apps[0]!.platform]) : '');
-        }
+        // A trend is read for one app on one kind of phone: the build's own, else the
+        // commonest, unless one is chosen and still among what this filter has figures for.
+        const keys = d.apps.map((a) => JSON.stringify([a.appId, a.platform]));
+        if (!keys.includes(app)) setApp(keys.includes(preferred) ? preferred : (keys[0] ?? ''));
       })
       .catch((e) => live && setError(e));
     return () => {
       live = false;
     };
-  }, [filterKey, by, appId, platform]);
+    // `app` is read through `appId` and `platform`; `preferred` only once, before a choice.
+  }, [filterKey, by, appId, platform, preferred]);
 
   const metric = METRICS.find((m) => m.key === metricKey)!;
   const options = useMemo(

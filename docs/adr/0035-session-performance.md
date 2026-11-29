@@ -85,17 +85,25 @@ names are Xenon's own, and the figures are the read's sample fields: `appCpu`, `
 **Asking for it.** `xenon:performanceThresholds` is an object of figure to a number (its `max`) or
 to `{ max?, avg?, p95? }` over the session, e.g. `{ "appCpu": { "max": 80, "avg": 40 },
 "appMemMb": 400 }`. It is checked before any device is leased: anything else is refused 400, as is
-asking for it with `xenon:metrics: false`. A session whose Node does not list `session.metrics` is
+asking for it with `xenon:metrics: false`. `appCpu` and `appMemMb` limits need the session to
+name its app (`appium:appPackage` on Android, `appium:bundleId` on iOS): without one, an Android
+Node follows whatever app is in front and an iPhone records no app, so an app limit would judge
+other apps' figures or none. A session whose Node does not list `session.metrics` is
 not started (500 `session not created`): limits with nothing to judge them by would read as a
-pass. The limits are stored when the session starts (below), so a Hub restart keeps them.
+pass. The limits are stored once Appium has the session (below), so a Hub restart keeps them; a
+row the sweep already made from early batches gets them too, and is judged again at its roll-up.
 
 **Rolled up once per session.** `session_performance` has one row per session: for each series
 its count, sum, peak and 95th percentile (`percentile_cont` over `jsonb_array_elements` of its
-batches), its app and platform, and its verdict. It is written when the session's `final` batch
+batches), its app and platform, and its verdict. The app is the one sampled most: a session
+following the app in front may sample others now and then (a camera, a system dialog), and only
+the chosen app's samples count as the app's figures; the device's figures count every sample. It is written when the session's `final` batch
 is stored, off the gateway's queue as the batch itself is. A session whose last batch never comes
 (its Node died, its connection was lost) is rolled up by a sweep every minute once its batches
 have been quiet for 2 minutes, and again if more arrive later (`summarized_at` is the newest batch
-it read, on the database's clock); the sweep reads only the batches received since its last complete
+it read, on the database's clock, as are the sweep's "quiet" and its window: `received_at` is
+stamped by Postgres, and a Hub whose clock ran ahead would otherwise skip batches not yet
+stored); the sweep reads only the batches received since its last complete
 run (the last day after a Hub start), looks at each of those sessions through its own index, and
 takes 50 sessions a run. A session with limits that ended with no batch at all is judged `no_data`.
 
@@ -129,7 +137,7 @@ kept as long as the organisation. Per day (UTC; 30 days unless asked, 92 at most
 sample-weighted mean, the mean of the sessions' own 95th percentiles, and the peak. App CPU is a
 share of the device and memory varies by phone, so a trend means something for one app on one
 platform; the answer lists the apps and platforms the filter has figures for, and the dashboard
-draws the commonest unless one is chosen. Sessions on devices hidden from the caller (ADR-0038)
+draws the commonest unless one is chosen; on a build's page, the app that build ran. Sessions on devices hidden from the caller (ADR-0038)
 are left out of every figure, except the caller's own, through the listing's own scope. App names
 are readable to the organisation's members as the session read already makes them.
 

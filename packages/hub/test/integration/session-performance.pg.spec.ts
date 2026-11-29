@@ -30,6 +30,7 @@ const API_KEY = 'performance-key';
 const BASIC = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
 const COMMANDS = ['lease.grant', 'lease.end', 'automation.start', 'automation.stop'];
 const ORG = 'org_default';
+const APP = { 'appium:appPackage': 'com.example.app' };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 (TEST_DATABASE_URL ? describe : describe.skip)('Session performance (real Postgres)', function () {
@@ -188,9 +189,71 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     expect(node.commands.filter((c) => c.command_type === 'lease.grant')).to.have.length(0);
   });
 
+  it('refuses app limits on a session that names no app, and keeps device limits', async () => {
+    await start();
+    const res = await open({ 'xenon:performanceThresholds': { appMemMb: 300 } }).expect(400);
+    expect(res.body.value.message).to.match(/appium:appPackage \(Android\) or appium:bundleId/);
+    // An iPhone names its app by bundle id; a package name is not one.
+    await open({
+      platformName: 'iOS',
+      'appium:appPackage': 'com.example.app',
+      'xenon:performanceThresholds': { appCpu: 50 },
+    }).expect(400);
+    const id = (await open({ 'xenon:performanceThresholds': { deviceCpu: 50 } }).expect(200)).body
+      .value.sessionId;
+    await quit(id).expect(200);
+  });
+
+  it('counts only the most-sampled app as the app, when the session followed the app in front', async () => {
+    await start();
+    const appiumId = (await open().expect(200)).body.value.sessionId;
+    const sessionId = startParams().session_id as string;
+    const shot = (at: number, cpu: number, app: string) => ({
+      at,
+      device_cpu_pct: 40,
+      app_cpu_pct: cpu,
+      app_mem_mb: 100,
+      app_id: app,
+    });
+    await metrics.ingest(node.nodeId!, {
+      session_id: sessionId,
+      device_udid: 'pixel',
+      sent_at: now,
+      samples: [
+        shot(now - 8_000, 10, 'com.example.app'),
+        shot(now - 6_000, 80, 'com.android.camera2'),
+        shot(now - 4_000, 20, 'com.example.app'),
+        shot(now - 2_000, 30, 'com.example.app'),
+      ],
+    });
+    await quit(appiumId).expect(200);
+    expect(await performance.summarize(ORG, sessionId)).to.equal('none');
+    expect(await row(sessionId)).to.deep.include({
+      appId: 'com.example.app',
+      appCpuN: 3,
+      appCpuPeak: 30,
+      deviceCpuN: 4,
+    });
+    const judged = await performance.assert(ORG, sessionId, { appCpu: { max: 50 } });
+    expect(judged!.verdict).to.equal('passed');
+  });
+
+  it('writes limits onto a row the sweep made before the session had them', async () => {
+    await start();
+    const appiumId = (await open(APP).expect(200)).body.value.sessionId;
+    const sessionId = startParams().session_id as string;
+    await send(sessionId, [10, 90]);
+    await performance.summarize(ORG, sessionId);
+    expect((await row(sessionId)).verdict).to.equal('none');
+    await performance.expect(ORG, sessionId, { appCpu: { max: 50 } });
+    await quit(appiumId).expect(200);
+    expect(await send(sessionId, [20], true)).to.equal('stored');
+    expect(await row(sessionId)).to.deep.include({ verdict: 'breached' });
+  });
+
   it('starts no session with limits on a Node that does not sample', async () => {
     await start(COMMANDS);
-    const res = await open({ 'xenon:performanceThresholds': { appCpu: 80 } }).expect(500);
+    const res = await open({ 'xenon:performanceThresholds': { appCpu: 80 }, ...APP }).expect(500);
     expect(res.body.value.message).to.match(/does not sample/);
     expect(lastStart()).to.equal(undefined);
     expect(await db.sessionPerformance.count()).to.equal(0);
@@ -250,7 +313,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   it('answers xenon: assertPerformance with an error over a limit, and never without one', async () => {
     await start();
     const appiumId = (
-      await open({ 'xenon:performanceThresholds': { appCpu: { max: 50 } } }).expect(200)
+      await open({ 'xenon:performanceThresholds': { appCpu: { max: 50 } }, ...APP }).expect(200)
     ).body.value.sessionId;
     const sessionId = startParams().session_id as string;
 
@@ -287,14 +350,16 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   it('rolls up a session whose last batch never came, and judges a silent one no_data', async () => {
     await start();
-    const sampled = (await open({ 'xenon:performanceThresholds': { appCpu: 50 } }).expect(200)).body
-      .value.sessionId;
+    const sampled = (
+      await open({ 'xenon:performanceThresholds': { appCpu: 50 }, ...APP }).expect(200)
+    ).body.value.sessionId;
     const sampledId = startParams().session_id as string;
     await send(sampledId, [10, 20]);
     await quit(sampled).expect(200);
 
-    const silent = (await open({ 'xenon:performanceThresholds': { appCpu: 50 } }).expect(200)).body
-      .value.sessionId;
+    const silent = (
+      await open({ 'xenon:performanceThresholds': { appCpu: 50 }, ...APP }).expect(200)
+    ).body.value.sessionId;
     const silentId = startParams().session_id as string;
     await quit(silent).expect(200);
 
@@ -316,7 +381,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   it('rolls a session up again when a batch stored beside its last one was missed', async () => {
     await start();
-    const sessionId = await run({ 'xenon:performanceThresholds': { appCpu: 50 } }, [10, 20]);
+    const sessionId = await run(
+      { 'xenon:performanceThresholds': { appCpu: 50 }, ...APP },
+      [10, 20],
+    );
     expect(await row(sessionId)).to.deep.include({ verdict: 'passed', samples: 2 });
     // A batch committed after the roll-up read, stamped before the last batch.
     const judged = await row(sessionId);

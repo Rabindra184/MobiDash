@@ -42,6 +42,30 @@ describe('Performance thresholds (docs/adr/0035)', () => {
       expect(requestedThresholds({ platformName: 'Android' })).to.equal(null);
     });
 
+    it('takes app limits only from a session that names its app on its platform', () => {
+      const limits = { 'xenon:performanceThresholds': { appCpu: 50 } };
+      expect(requestedThresholds({ ...limits, platformName: 'Android' })).to.match(
+        /need the session's app/,
+      );
+      expect(
+        requestedThresholds({
+          ...limits,
+          platformName: 'Android',
+          'appium:appPackage': 'com.example.app',
+        }),
+      ).to.deep.equal({ appCpu: { max: 50 } });
+      expect(
+        requestedThresholds({ ...limits, platformName: 'iOS', 'appium:bundleId': 'com.a.B-1' }),
+      ).to.deep.equal({ appCpu: { max: 50 } });
+      expect(
+        requestedThresholds({ ...limits, platformName: 'iOS', 'appium:bundleId': 'x;y' }),
+      ).to.match(/need the session's app/);
+      // Device limits need no app.
+      expect(
+        requestedThresholds({ 'xenon:performanceThresholds': { deviceCpu: 50 } }),
+      ).to.deep.equal({ deviceCpu: { max: 50 } });
+    });
+
     it('refuses limits on a session that turned sampling off', () => {
       expect(
         requestedThresholds({

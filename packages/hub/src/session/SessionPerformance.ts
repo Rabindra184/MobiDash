@@ -13,6 +13,8 @@
  */
 import { createLogger } from '@xenon/core';
 import { Where, type RunFilter } from './RunHistory';
+import { validPackageId } from '../apps/appIdentity';
+import { JAVA_PACKAGE } from './SessionMetricsService';
 
 const log = createLogger('session-performance');
 
@@ -115,7 +117,26 @@ export function requestedThresholds(
   if (requested['xenon:metrics'] === false) {
     return `${THRESHOLDS_CAPABILITY} needs the session's CPU and memory, which xenon:metrics false turns off`;
   }
-  return parseThresholds(value);
+  const parsed = parseThresholds(value);
+  if (typeof parsed === 'string') return parsed;
+  // Without a named app the Node follows whatever is in front (Android) or no app at all (iOS):
+  // an app limit would judge other apps' figures, or none.
+  if ((parsed.appCpu || parsed.appMemMb) && !namesItsApp(requested)) {
+    return `${THRESHOLDS_CAPABILITY}: appCpu and appMemMb need the session's app, named by appium:appPackage (Android) or appium:bundleId (iOS)`;
+  }
+  return parsed;
+}
+
+/** The session names the app its figures are for, as the Node is told it (`metricsFor`). */
+function namesItsApp(requested: Record<string, unknown>): boolean {
+  const platform = String(
+    requested.platformName ?? requested['appium:platformName'] ?? '',
+  ).toLowerCase();
+  const pkg = requested['appium:appPackage'];
+  const bundle = requested['appium:bundleId'];
+  const android = typeof pkg === 'string' && pkg.length <= 255 && JAVA_PACKAGE.test(pkg);
+  const ios = typeof bundle === 'string' && validPackageId('ios', bundle);
+  return platform === 'ios' ? ios : platform === 'android' ? android : android || ios;
 }
 
 const statValue = (s: SeriesStats, stat: PerfStat): number | null => {
@@ -222,7 +243,8 @@ export class SessionPerformance {
     await this.db.sessionPerformance.upsert({
       where: { sessionId },
       create: { sessionId, organizationId: orgId, thresholds, verdict: 'pending' },
-      update: {},
+      // A row the sweep made from early batches still gets its limits, judged at its roll-up.
+      update: { thresholds, verdict: 'pending' },
     });
   }
 
@@ -257,6 +279,16 @@ export class SessionPerformance {
           FROM session_metric_batches b,
                jsonb_array_elements(CASE WHEN jsonb_typeof(b.samples) = 'array' THEN b.samples ELSE '[]'::jsonb END) x
          WHERE b.organization_id = ${orgId} AND b.session_id = ${sessionId}
+      ),
+      -- The app the app figures are for: the one sampled most (a session following the app in
+      -- front may have sampled others now and then). Only its samples count as the app's.
+      pick AS (
+        SELECT app FROM e WHERE app IS NOT NULL
+         GROUP BY app ORDER BY count(*) DESC, max(t) DESC LIMIT 1
+      ),
+      a AS (
+        SELECT t, app_cpu, app_mem, app FROM e
+         WHERE e.app IS NOT DISTINCT FROM (SELECT app FROM pick)
       )
       SELECT count(*)::int AS samples,
              count(device_cpu)::int AS device_cpu_n, sum(device_cpu) AS device_cpu_sum,
@@ -265,13 +297,15 @@ export class SessionPerformance {
              count(device_mem)::int AS device_mem_n, sum(device_mem) AS device_mem_sum,
              max(device_mem) AS device_mem_peak,
              percentile_cont(0.95) WITHIN GROUP (ORDER BY device_mem) AS device_mem_p95,
-             count(app_cpu)::int AS app_cpu_n, sum(app_cpu) AS app_cpu_sum,
-             max(app_cpu) AS app_cpu_peak,
-             percentile_cont(0.95) WITHIN GROUP (ORDER BY app_cpu) AS app_cpu_p95,
-             count(app_mem)::int AS app_mem_n, sum(app_mem) AS app_mem_sum,
-             max(app_mem) AS app_mem_peak,
-             percentile_cont(0.95) WITHIN GROUP (ORDER BY app_mem) AS app_mem_p95,
-             (array_agg(app ORDER BY t DESC) FILTER (WHERE app IS NOT NULL))[1] AS app_id,
+             (SELECT count(app_cpu)::int FROM a) AS app_cpu_n,
+             (SELECT sum(app_cpu) FROM a) AS app_cpu_sum,
+             (SELECT max(app_cpu) FROM a) AS app_cpu_peak,
+             (SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY app_cpu) FROM a) AS app_cpu_p95,
+             (SELECT count(app_mem)::int FROM a) AS app_mem_n,
+             (SELECT sum(app_mem) FROM a) AS app_mem_sum,
+             (SELECT max(app_mem) FROM a) AS app_mem_peak,
+             (SELECT percentile_cont(0.95) WITHIN GROUP (ORDER BY app_mem) FROM a) AS app_mem_p95,
+             (SELECT app FROM pick) AS app_id,
              (SELECT device_id FROM session_metric_batches
                WHERE organization_id = ${orgId} AND session_id = ${sessionId}
                ORDER BY first_at DESC LIMIT 1) AS device_id,
@@ -372,8 +406,15 @@ export class SessionPerformance {
    * limits that ended with no batch at all are judged `no_data`. Bounded per run.
    */
   async sweep(): Promise<number> {
-    const quiet = new Date(this.now() - QUIET_MS);
-    const window = new Date(Math.max(this.coveredUpTo.getTime(), this.now() - SWEEP_WINDOW_MS));
+    // `received_at` is stamped by Postgres, so batches are judged quiet on its clock: a Hub whose
+    // clock runs ahead would otherwise cover batches not yet stored. `endTime` is the Hub's.
+    const [{ db_now: dbNow }]: { db_now: Date }[] = await this.db.$queryRaw`SELECT now() AS db_now`;
+    const skew = dbNow.getTime() - Date.now();
+    const quiet = new Date(this.now() + skew - QUIET_MS);
+    const ended = new Date(this.now() - QUIET_MS);
+    const window = new Date(
+      Math.max(this.coveredUpTo.getTime(), this.now() + skew - SWEEP_WINDOW_MS),
+    );
     // Only sessions with a batch since the last complete run, each read through its own index.
     const stale: { org: string; sid: string }[] = await this.db.$queryRaw`
       WITH recent AS (
@@ -414,7 +455,7 @@ export class SessionPerformance {
       SELECT p.organization_id AS org, p.session_id AS sid, p.thresholds
         FROM session_performance p
         JOIN "Session" s ON s.id = p.session_id AND s.organization_id = p.organization_id
-       WHERE p.verdict = 'pending' AND s."endTime" IS NOT NULL AND s."endTime" < ${quiet}
+       WHERE p.verdict = 'pending' AND s."endTime" IS NOT NULL AND s."endTime" < ${ended}
          AND NOT EXISTS (SELECT 1 FROM session_metric_batches b
                           WHERE b.organization_id = p.organization_id AND b.session_id = p.session_id)
        LIMIT ${SWEEP_BATCH}`;
