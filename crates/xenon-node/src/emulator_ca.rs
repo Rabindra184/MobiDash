@@ -207,9 +207,11 @@ pub async fn probe_on_attach(adb_path: &str, serial: &str) {
 
 // ── Install and take down ───────────────────────────────────────────────────────────────────────
 
-/// The root script that mounts the store: copy it aside, mount, copy back with our CA, check the
-/// count, label. Any failure after the mount unmounts again, so a partial store is never left:
-/// a store missing certificates is worse than one missing ours.
+/// The root script that mounts the store: copy it aside, mount, put our CA in first, copy the
+/// rest back, check the count, label. Any failure after the mount unmounts again, so a partial
+/// store is never left (a store missing certificates is worse than one missing ours); and since
+/// our file goes in first, a mount the script could not undo (killed, or `umount` failing) is
+/// still recognisably ours to [`uninstall`].
 fn install_script(file: &str) -> String {
     let d = SYSTEM_STORE;
     let s = STAGE;
@@ -220,9 +222,10 @@ fn install_script(file: &str) -> String {
          [ -f {s}/{file} ] || fail no_certificate; \
          ctx=$(ls -Zd {d} | cut -d\" \" -f1); [ -n \"$ctx\" ] || fail no_label; \
          rm -rf {s}/store; mkdir {s}/store || fail stage; \
-         cp {d}/* {s}/store/ || fail stage; cp {s}/{file} {s}/store/{file} || fail stage; \
-         n=$(ls {s}/store | wc -l); [ \"$n\" -ge {min} ] || fail small_store; \
+         cp {d}/* {s}/store/ || fail stage; rm -f {s}/store/{file}; \
+         n=$(( $(ls {s}/store | wc -l) + 1 )); [ \"$n\" -ge {min} ] || fail small_store; \
          mount -t tmpfs -o mode=755 tmpfs {d} || fail mount; \
+         cp {s}/{file} {d}/{file} || undo copy; \
          cp {s}/store/* {d}/ || undo copy; \
          [ \"$(ls {d} | wc -l)\" = \"$n\" ] || undo count; \
          chown root:root {d}/* && chmod 644 {d}/* && chcon \"$ctx\" {d} {d}/* || undo label; \
@@ -482,7 +485,10 @@ IQDVSMKI3tUuLsBnCsH/ovQtRuSrZJqYXNo7lxhLhDFv8w==
         }
         // Every step after the mount undoes it.
         let after_mount = install.split("mount -t tmpfs").nth(1).unwrap();
-        assert_eq!(after_mount.matches("|| undo").count(), 3);
+        assert_eq!(after_mount.matches("|| undo").count(), 4);
+        // Our file is the first thing in the tmpfs, so a half-built mount is recognisably ours.
+        let first_copy = after_mount.find("cp ").unwrap();
+        assert!(after_mount[first_copy..].starts_with("cp /data/local/tmp/xenon-ca/409489f0.0"));
         assert!(install.contains("already_mounted"));
         assert_eq!(as_root(Root::Su, "id"), "su 0 sh -c 'id'");
         assert_eq!(as_root(Root::Adbd, "id"), "sh -c 'id'");
@@ -497,8 +503,16 @@ IQDVSMKI3tUuLsBnCsH/ovQtRuSrZJqYXNo7lxhLhDFv8w==
         pub path: PathBuf,
     }
 
+    /// What the fake's install script does.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Install {
+        Ok,
+        Fails,
+        LeavesAMount,
+    }
+
     impl FakeAdb {
-        pub fn new(sdk: u32, su: bool, adbd_root: bool, install_ok: bool) -> FakeAdb {
+        pub fn new(sdk: u32, su: bool, adbd_root: bool, install: Install) -> FakeAdb {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("calls.log");
@@ -533,13 +547,17 @@ esac
                 } else {
                     "echo 'su: inaccessible or not found' >&2; exit 127"
                 },
-                install = if install_ok {
-                    format!(
+                install = match install {
+                    Install::Ok => format!(
                         "touch \"{}\"; echo \"xenon-ca: installed 140\"",
                         state.display()
-                    )
-                } else {
-                    "echo \"xenon-ca: count\"; exit 1".to_string()
+                    ),
+                    Install::Fails => "echo \"xenon-ca: count\"; exit 1".to_string(),
+                    // The script's own undo failed (or it was killed): a mount is left.
+                    Install::LeavesAMount => format!(
+                        "touch \"{}\"; echo \"xenon-ca: count\"; exit 1",
+                        state.display()
+                    ),
                 },
             );
             let path = dir.path().join("adb");
@@ -579,16 +597,16 @@ esac
 
     #[tokio::test]
     async fn probes_root_without_restarting_adbd() {
-        let su = FakeAdb::new(33, true, false, true);
+        let su = FakeAdb::new(33, true, false, Install::Ok);
         assert_eq!(probe(&su.adb(), "emulator-5554").await, Ok(Root::Su));
-        let adbd = FakeAdb::new(30, false, true, true);
+        let adbd = FakeAdb::new(30, false, true, Install::Ok);
         assert_eq!(probe(&adbd.adb(), "emulator-5554").await, Ok(Root::Adbd));
-        let none = FakeAdb::new(33, false, false, true);
+        let none = FakeAdb::new(33, false, false, Install::Ok);
         assert_eq!(
             probe(&none.adb(), "emulator-5554").await,
             Err(NotInstalled::NoRoot)
         );
-        let api34 = FakeAdb::new(34, true, false, true);
+        let api34 = FakeAdb::new(34, true, false, Install::Ok);
         assert_eq!(
             probe(&api34.adb(), "emulator-5554").await,
             Err(NotInstalled::Android14)
@@ -602,7 +620,7 @@ esac
 
     #[tokio::test]
     async fn a_real_phone_is_never_probed() {
-        let fake = FakeAdb::new(33, true, false, true);
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
         assert_eq!(
             probe(&fake.adb(), "381103b720057ece").await,
             Err(NotInstalled::RealDevice)
@@ -614,7 +632,7 @@ esac
 
     #[tokio::test]
     async fn installs_records_first_and_takes_it_down() {
-        let fake = FakeAdb::new(33, true, false, true);
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
         let der = der_of(OPENSSL_CA);
         let recorded = std::sync::Arc::new(Mutex::new(None));
         let r = recorded.clone();
@@ -652,7 +670,7 @@ esac
 
     #[tokio::test]
     async fn a_failed_install_leaves_nothing_mounted() {
-        let fake = FakeAdb::new(33, true, false, false);
+        let fake = FakeAdb::new(33, true, false, Install::Fails);
         let der = der_of(OPENSSL_CA);
         let err = install(
             &fake.adb(),
@@ -732,28 +750,53 @@ esac
         let adbd = adb(&adb_path, &serial, &["shell", "pidof adbd"])
             .await
             .unwrap();
-        let root = probe(&adb_path, &serial).await.expect("a rooted emulator");
-        let mount = install(
-            &adb_path,
-            &serial,
-            root,
-            &ca.cert_pem,
-            ca.cert_der(),
-            |_| async { Ok(()) },
-        )
-        .await
-        .unwrap();
+        // Through the Node's own path: recorded in the tunnel's records, put back by its restore.
+        let records = dir.path().join("node.net.json");
+        let network = crate::net_tunnel::Network::new(
+            adb_path.clone(),
+            records.clone(),
+            crate::net_tunnel::DEFAULT_DEVICE_PROXY_PORT,
+        );
+        let answer = network.install_ca(&serial, &ca).await;
+        assert_eq!(
+            answer.ca,
+            xenon_proto::CaptureCaStatus::Installed,
+            "{answer:?}"
+        );
+        let file = format!("{}.0", subject_hash_old(ca.cert_der()).unwrap());
+        assert!(std::fs::read_to_string(&records).unwrap().contains(&file));
         let listed = adb(
             &adb_path,
             &serial,
-            &["shell", &format!("ls {SYSTEM_STORE}/{}", mount.file)],
+            &["shell", &format!("ls {SYSTEM_STORE}/{file}")],
         )
         .await
         .unwrap();
-        assert!(listed.ends_with(&mount.file));
+        assert!(listed.ends_with(&file));
+        let count = |path: &'static str| {
+            let (adb_path, serial) = (adb_path.clone(), serial.clone());
+            async move {
+                adb(
+                    &adb_path,
+                    &serial,
+                    &["shell", &format!("ls {path} | wc -l")],
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let with_ours = count(SYSTEM_STORE).await;
         let trusted = probe_tls().await;
-        uninstall(&adb_path, &serial, &mount).await.unwrap();
+        network.restore_device(&serial).await.unwrap();
         let after = probe_tls().await;
+        let without = count(SYSTEM_STORE).await;
+        assert_eq!(
+            with_ours.parse::<usize>().unwrap(),
+            without.parse::<usize>().unwrap() + 1
+        );
+        assert!(!std::fs::read_to_string(&records)
+            .unwrap()
+            .contains("ca_mount"));
         let _ = adb(&adb_path, &serial, &["reverse", "--remove", &spec]).await;
         let _ = adb(
             &adb_path,

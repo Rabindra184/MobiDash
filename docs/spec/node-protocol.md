@@ -108,7 +108,8 @@ reason? }` says whether the Node put its capture CA in the device's system trust
 Appium started (ADR-0034 amendment: an Android emulator below API 34 with root reachable without
 restarting adbd; `reason` is `real_device`, `android_14_or_later`, `no_root` or
 `install_failed`). The capture runs either way; a Hub reads an answer without it (an older Node)
-as not installed.
+as not installed. An emulator the Node probed able at attach lists the device capability
+`network.capture.ca` in its inventory.
 
 `recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means
 "record this lease and upload the result as a `video` artifact of session `owner_id`". The Hub

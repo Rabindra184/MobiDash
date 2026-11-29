@@ -234,7 +234,12 @@ session, so apps that trust only the system store (Chrome, and any app without a
   the CA as `<subject_hash_old>.0` (MD5 of the subject DER, first four bytes little-endian, as
   OpenSSL's `-subject_hash_old` and the plugin's `CertManager`), `root:root`, 0644, the
   directory's SELinux label. It counts the store before and after the copy and unmounts on any
-  failure, so a partial store is never left. A tmpfs already there is refused.
+  failure, so a partial store is never left. The CA is the first file put in the tmpfs, so a
+  mount the script could not undo (killed by the adb timeout, or `umount` failing) is still
+  recognisably the Node's: the take-down unmounts only a tmpfs on the store that holds that
+  file, at most five stacked. A tmpfs already there is refused. After a failed install the
+  Node takes any mount down at once and keeps the record until the session's own restore,
+  since a timed-out script can still be running on the device.
 - It runs before Appium starts, after the restore every Android start does. The mount is
   recorded in the tunnel's `<state>.net.json` (`ca_mount`) before it is made and taken down with
   the phone's proxy: at the session's end, at the next Android `automation.start`, at Node start,

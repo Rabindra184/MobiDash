@@ -932,9 +932,20 @@ impl Network {
             },
             Err(e) => {
                 warn!(device = serial, error = %e, "capture CA not installed; capturing without it");
-                // A timed-out install may still have mounted: take it down, drop the record.
-                if let Err(e) = self.restore_device(serial).await {
-                    warn!(device = serial, error = %e, "could not take the CA mount down yet");
+                // A failed install may have left a mount: take it down now. The record stays
+                // until the session's own restore, because a timed-out script can still be
+                // running on the device and mount after this check.
+                let recorded = self
+                    .records
+                    .lock()
+                    .await
+                    .devices
+                    .get(serial)
+                    .and_then(|r| r.ca_mount.clone());
+                if let Some(mount) = recorded {
+                    if let Err(e) = emulator_ca::uninstall(&self.adb, serial, &mount).await {
+                        warn!(device = serial, error = %e, "could not take the CA mount down yet");
+                    }
                 }
                 not_installed(NotInstalled::Failed)
             }
@@ -1234,9 +1245,9 @@ mod tests {
 
     #[tokio::test]
     async fn puts_the_ca_on_a_rooted_emulator_records_it_and_takes_it_down() {
-        use crate::emulator_ca::tests::FakeAdb;
+        use crate::emulator_ca::tests::{FakeAdb, Install};
         use xenon_proto::CaptureCaStatus;
-        let fake = FakeAdb::new(33, true, false, true);
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.net.json");
         let network = Arc::new(Network::new(
@@ -1265,29 +1276,24 @@ mod tests {
 
     #[tokio::test]
     async fn answers_why_the_ca_was_not_installed_and_leaves_nothing() {
-        use crate::emulator_ca::tests::FakeAdb;
+        use crate::emulator_ca::tests::{FakeAdb, Install};
         let dir = tempfile::tempdir().unwrap();
         let ca = capture_ca(dir.path());
         for (fake, serial, reason) in [
             (
-                FakeAdb::new(33, true, false, true),
+                FakeAdb::new(33, true, false, Install::Ok),
                 "381103b720057ece",
                 "real_device",
             ),
             (
-                FakeAdb::new(34, true, false, true),
+                FakeAdb::new(34, true, false, Install::Ok),
                 "emulator-5554",
                 "android_14_or_later",
             ),
             (
-                FakeAdb::new(33, false, false, true),
+                FakeAdb::new(33, false, false, Install::Ok),
                 "emulator-5554",
                 "no_root",
-            ),
-            (
-                FakeAdb::new(33, true, false, false),
-                "emulator-5554",
-                "install_failed",
             ),
         ] {
             let path = fake.dir.path().join("node.net.json");
@@ -1305,10 +1311,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_install_leaves_nothing_mounted_and_the_session_drops_its_record() {
+        use crate::emulator_ca::tests::{FakeAdb, Install};
+        let dir = tempfile::tempdir().unwrap();
+        let ca = capture_ca(dir.path());
+        for install in [Install::Fails, Install::LeavesAMount] {
+            let fake = FakeAdb::new(33, true, false, install);
+            let path = fake.dir.path().join("node.net.json");
+            let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
+            let answer = network.install_ca("emulator-5554", &ca).await;
+            assert_eq!(answer.reason.as_deref(), Some("install_failed"));
+            // Taken down at once, whatever the script left.
+            assert!(!fake.is_mounted());
+            // Kept for the session's restore: a timed-out script may still mount after this.
+            assert!(std::fs::read_to_string(&path).unwrap().contains("ca_mount"));
+            network.restore_device("emulator-5554").await.unwrap();
+            assert!(!std::fs::read_to_string(&path).unwrap().contains("ca_mount"));
+            assert!(!fake.is_mounted());
+        }
+    }
+
+    #[tokio::test]
     async fn a_ca_that_cannot_come_down_yet_keeps_its_record_but_not_the_proxys() {
-        use crate::emulator_ca::tests::FakeAdb;
+        use crate::emulator_ca::tests::{FakeAdb, Install};
         // Mounted, but root is gone (no su): the proxy goes back, the mount waits.
-        let fake = FakeAdb::new(33, false, false, true);
+        let fake = FakeAdb::new(33, false, false, Install::Ok);
         fake.mount();
         let path = fake.dir.path().join("node.net.json");
         let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
