@@ -16,8 +16,7 @@ import { LeaseService } from '../../src/lease/LeaseService';
 import { DeviceRegistry } from '../../src/node-gateway/DeviceRegistry';
 import { CommandError } from '../../src/node-gateway/NodeGateway';
 import type { CommandErrorCode } from '../../src/node-gateway/NodeGateway';
-import { DeviceBlockManager } from '../../src/reservation/DeviceBlockManager';
-import { createDeviceMgmtRouter } from '../../src/routers/device-mgmt.router';
+import { makeV1DeviceRouter } from '../../src/routers/v1-device.router';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
@@ -294,7 +293,7 @@ const reported = (udid: string) => ({
       });
     });
 
-    it('REST: /xenon/api/devices block, quarantine and tags', async () => {
+    it('REST: /xenon/api/v1/devices block, quarantine and tags', async () => {
       const app = express();
       app.use(express.json());
       // The Hub's auth middleware sets the caller; here it is always the default organisation.
@@ -309,10 +308,22 @@ const reported = (udid: string) => ({
         };
         next();
       });
-      app.use('/xenon/api/devices', createDeviceMgmtRouter(new DeviceBlockManager(db)));
+      app.use(
+        '/xenon/api/v1/devices',
+        makeV1DeviceRouter(db, { isConnected: () => true }, undefined, {
+          admin: new DeviceAdminService(db),
+        }),
+      );
       const server = await listenLocal(app);
+      // The v1 routes name a device by its id.
+      const ids: Record<string, string> = { zzz: 'no-such-device' };
+      for (const udid of ['a', 'b']) ids[udid] = (await device(udid)).id;
+      const url = (path: string) => {
+        const [udid, action] = path.split('/');
+        return `/xenon/api/v1/devices/${ids[udid]}/${action}`;
+      };
       const post = (path: string, body: object = {}) =>
-        request(server).post(`/xenon/api/devices/${path}`).send(body);
+        request(server).post(url(path)).send(body);
 
       await post('a/block', { reason: 'battery swap' }).expect(200);
       expect(await device('a')).to.include({
@@ -326,8 +337,8 @@ const reported = (udid: string) => ({
       await lease('b');
       const conflict = await post('b/block').expect(409);
       expect(conflict.body).to.deep.equal({
-        success: false,
-        error: 'Device b is leased; cannot enter maintenance',
+        error: 'conflict',
+        message: 'Device b is leased; cannot enter maintenance',
       });
       await post('b/quarantine', { reason: 'flaky' }).expect(409);
 
@@ -338,10 +349,13 @@ const reported = (udid: string) => ({
       await post('a/unquarantine').expect(200);
       expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
 
-      await post('a/tags', { tags: ['smoke'] }).expect(200);
-      expect(
-        (await request(server).get('/xenon/api/devices/a/tags').expect(200)).body.tags,
-      ).to.deep.equal(['smoke']);
+      await request(server)
+        .put(url('a/tags'))
+        .send({ tags: ['smoke'] })
+        .expect(200);
+      expect((await request(server).get(url('a/tags')).expect(200)).body.tags).to.deep.equal([
+        'smoke',
+      ]);
     });
   },
 );

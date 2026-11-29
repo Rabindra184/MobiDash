@@ -1,7 +1,9 @@
 /**
- * The legacy, instance-wide /xenon/api routes need `legacy:access`, which only a platform admin
- * (the bootstrap principal included) holds. Routes that are already organisation-scoped stay
- * open to organisation roles. Skipped unless XENON_TEST_DATABASE_URL is set.
+ * Every /xenon/api path outside the organisation-scoped routes needs `legacy:access`, which only
+ * a platform admin (the bootstrap principal included) holds. The legacy routes are gone, so these
+ * paths answer 404 to a platform admin; the guard still denies by default, so a router mounted
+ * later outside the scoped prefixes is restricted until it is exempted. Organisation-scoped
+ * routes stay open to organisation roles. Skipped unless XENON_TEST_DATABASE_URL is set.
  */
 import http from 'http';
 import type { AddressInfo } from 'net';
@@ -41,6 +43,10 @@ const LEGACY: Array<[string, string]> = [
   ['get', '/xenon/api/webhooks'],
   ['post', '/xenon/api/webhooks'],
   ['get', '/xenon/api/no-such-route'],
+  // The legacy device-management paths; the v1 ones below replace them.
+  ['post', '/xenon/api/devices/some-udid/block'],
+  ['post', '/xenon/api/devices/some-udid/quarantine'],
+  ['get', '/xenon/api/devices/some-udid/tags'],
 ];
 
 const EXEMPT: Array<[string, string]> = [
@@ -48,12 +54,11 @@ const EXEMPT: Array<[string, string]> = [
   ['post', '/xenon/api/v1/sessions'],
   ['get', '/xenon/api/reservation'],
   ['post', '/xenon/api/reservation'],
-  ['post', '/xenon/api/devices/some-udid/block'],
-  ['post', '/xenon/api/devices/some-udid/unblock'],
-  ['post', '/xenon/api/devices/some-udid/quarantine'],
-  ['post', '/xenon/api/devices/some-udid/unquarantine'],
-  ['post', '/xenon/api/devices/some-udid/tags'],
-  ['get', '/xenon/api/devices/some-udid/tags'],
+  ['post', '/xenon/api/v1/devices/some-id/block'],
+  ['post', '/xenon/api/v1/devices/some-id/quarantine'],
+  ['get', '/xenon/api/v1/devices/some-id/tags'],
+  ['get', '/xenon/api/sdk/version'],
+  ['get', '/xenon/api/healing/selectors'],
 ];
 
 (TEST_DATABASE_URL ? describe : describe.skip)('Legacy route restriction', function () {
@@ -89,7 +94,7 @@ const EXEMPT: Array<[string, string]> = [
   const call = (method: string, p: string, key: string) =>
     (request(base) as any)[method](p).set('X-Xenon-API-Key', key);
 
-  it('answers 403 legacy:access to an organisation admin on every legacy route', async () => {
+  it('answers 403 legacy:access to an organisation admin on every path outside the scoped routes', async () => {
     const wrong: string[] = [];
     for (const [method, p] of LEGACY) {
       const res = await call(method, p, adminKey);
@@ -111,7 +116,7 @@ const EXEMPT: Array<[string, string]> = [
     expect(wrong).to.deep.equal([]);
   });
 
-  it('lets the bootstrap key through on every legacy route', async () => {
+  it('lets the bootstrap key past the guard on every such path', async () => {
     const wrong: string[] = [];
     for (const [method, p] of LEGACY) {
       const res = await call(method, p, BOOTSTRAP);

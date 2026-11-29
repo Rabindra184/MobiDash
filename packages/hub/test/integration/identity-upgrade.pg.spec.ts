@@ -161,7 +161,7 @@ function copyUpToPrevious(): string {
       ]);
     });
 
-    it('keeps the old reservation and shows old history, builds and webhooks', async () => {
+    it('keeps the old reservation and shows old history; old builds and webhooks keep their organisation', async () => {
       const reservations = await request(server)
         .get('/xenon/api/reservation')
         .set(asKey)
@@ -169,13 +169,8 @@ function copyUpToPrevious(): string {
       expect(reservations.body.reservations.map((r: any) => [r.udid, r.reservedBy])).to.deep.equal([
         ['pixel-reserved', 'alice'],
       ]);
-      const sessions = await request(server)
-        .get('/xenon/api/dashboard/session')
-        .set(asKey)
-        .expect(200);
-      expect(sessions.body.map((s: any) => s.id)).to.include('sr-old');
-      const hooks = await request(server).get('/xenon/api/webhooks').set(asKey).expect(200);
-      expect(JSON.stringify(hooks.body)).to.contain('hook-old');
+      const sessions = await request(server).get('/xenon/api/v1/sessions').set(asKey).expect(200);
+      expect(JSON.stringify(sessions.body)).to.contain('sr-old');
       for (const [table, id] of [
         ['Build', 'build-old'],
         ['App', 'app-old'],

@@ -19,7 +19,6 @@ import {
   createLogger,
   EventBus,
   WebhookEventTypes,
-  CONTROL_BASE_PATH,
   getDbClient,
 } from '@xenon/core';
 import type {
@@ -32,8 +31,7 @@ import type { HubConfig } from './config';
 import { NodeRegistry } from './node-registry/NodeRegistry';
 import { DeviceAllocator } from './allocation/DeviceAllocator';
 import { SessionRouter } from './session/SessionRouter';
-import { BuildService } from './build/BuildService';
-import { mountRouters } from './routers';
+import { healthRouter } from './routers/health.router';
 import { ApiKeyService } from './auth/ApiKeyService';
 import { PrincipalResolver } from './auth/PrincipalResolver';
 import { csrfGuard, requireAuth } from './auth/middleware';
@@ -411,19 +409,6 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     sessionTtlMs: 30 * 60 * 1000,
   });
 
-  // ── BuildService (Prisma-backed, with in-memory stub fallback) ───
-  let buildService: BuildService;
-  try {
-    const { getDbClient } = await import('@xenon/core');
-    const { createPrismaBuildServiceDeps } = await import('./build/PrismaBuildServiceDeps');
-    const prisma = getDbClient();
-    buildService = new BuildService(createPrismaBuildServiceDeps(prisma));
-    log.info('BuildService wired to Prisma');
-  } catch (err: any) {
-    log.warn('BuildService fell back to in-memory stub: ' + err.message);
-    buildService = new BuildService();
-  }
-
   // The organisation owning a session row; undefined (the default organisation) when unknown.
   const sessionOrgId = async (sessionId: string): Promise<string | undefined> => {
     try {
@@ -564,8 +549,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   nodeRegistry.start();
   closers.push(() => nodeRegistry.stop());
 
-  // ── REST API ───
-  mountRouters(app, { nodeRegistry, sessionRouter, buildService });
+  // ── Health (open, outside /xenon/api) ───
+  app.use('/xenon/health', healthRouter);
 
   // ── Artifacts: rows in Postgres, bytes in S3/MinIO (docs/adr/0012) ───
   // Mounted whether or not storage is configured: reads answer from the database, downloads 503.
@@ -1088,7 +1073,6 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   // ── Dashboard services + router ───
   try {
     const { getDbClient } = await import('@xenon/core');
-    const { createDashboardRouter } = await import('./routers/dashboard.router');
     const { joinOrgRoom } = await import('./dashboard/DashboardBroadcaster');
     const { DashboardEventHandler } = await import('./dashboard/DashboardEventHandler');
     const { FailureAnalysisService } = await import('./dashboard/FailureAnalysisService');
@@ -1108,7 +1092,6 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     });
     const failureAnalysis = new FailureAnalysisService(prisma, aiService);
 
-    app.use('/xenon/api/dashboard', createDashboardRouter(prisma));
     // Services retained for event handler + future wiring
     void configService;
 
@@ -1127,7 +1110,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       log.info(`Dashboard client connected: ${socket.id}`);
     });
 
-    log.info('Dashboard services mounted at /xenon/api/dashboard');
+    log.info('Dashboard event handler started');
   } catch (err: any) {
     log.warn('Failed to mount dashboard services: ' + err.message);
   }
@@ -1270,115 +1253,15 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     log.warn('Reservation routes not mounted: ' + err.message);
   }
 
-  // ── Legacy routers (Apps, Device Management, webhooks) ───
+  // ── Legacy webhook delivery (EventBus → WebhookConfig rows) ───
   try {
-    const path = await import('path');
-    const { getDbClient, EventBus, WebhookEventTypes } = await import('@xenon/core');
-    const { AppRepository } = await import('./apps/AppRepository');
-    const { AppInstaller } = await import('./apps/AppInstaller');
-    const { createAppRouter } = await import('./routers/app.router');
-    const fileUpload = (await import('express-fileupload')).default;
-    const { createAppInstallRouter } = await import('./routers/app-install.router');
-    const { DeviceBlockManager } = await import('./reservation/DeviceBlockManager');
-    const { DeviceAdminService: BlockAdmin } = await import('./device/DeviceAdminService');
-    const { createDeviceMgmtRouter } = await import('./routers/device-mgmt.router');
+    const { EventBus, WebhookEventTypes } = await import('@xenon/core');
     const { WebhookRegistry } = await import('./webhooks/WebhookRegistry');
     const { WebhookDispatcher } = await import('./webhooks/WebhookDispatcher');
     const { WebhookDeliveryLog } = await import('./webhooks/WebhookDeliveryLog');
     const axios = await import('axios');
 
     const prisma: any = getDbClient();
-    const appsPath = process.env.XENON_APPS_PATH ?? path.join(process.cwd(), 'xenon-apps');
-
-    // AppRepository + router
-    const appRepo = new AppRepository(prisma, appsPath);
-    app.use(
-      '/xenon/api/apps',
-      fileUpload({
-        useTempFiles: true,
-        tempFileDir: path.join(appsPath, '.tmp'),
-        limits: { fileSize: 2 * 1024 * 1024 * 1024 }, // 2 GB cap
-        abortOnLimit: true,
-      }),
-      createAppRouter(appRepo),
-    );
-
-    // AppInstaller + router
-    const nodeLookup = {
-      findNodeForDevice: async (udid: string) => {
-        for (const node of nodeRegistry.getAll()) {
-          if (node.devices.some((d: any) => d.udid === udid)) {
-            return { nodeId: node.nodeId, socketId: (node as any).socketId };
-          }
-        }
-        return null;
-      },
-    };
-    const { randomUUID } = await import('crypto');
-    const INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
-    const controlProxyAdapter = {
-      sendInstallCommand: async (
-        socketId: string,
-        udid: string,
-        src: string,
-        plat: string,
-      ): Promise<{ success: boolean; message?: string }> => {
-        const normalized = String(plat).toLowerCase();
-        if (normalized !== 'ios' && normalized !== 'android') {
-          return { success: false, message: `Unsupported platform: ${plat}` };
-        }
-        const platform = normalized as 'android' | 'ios';
-        const installId = randomUUID();
-        const payload = { installId, udid, appSource: src, platform };
-
-        return new Promise((resolve) => {
-          const targetSocket = io.of('/nodes').sockets.get(socketId);
-          if (!targetSocket) {
-            resolve({ success: false, message: `Node socket ${socketId} not connected` });
-            return;
-          }
-
-          const cleanup = () => {
-            clearTimeout(timer);
-            targetSocket.off(NodeEvents.INSTALL_RESULT, listener);
-            targetSocket.off('disconnect', onDisconnect);
-          };
-
-          const timer = setTimeout(() => {
-            cleanup();
-            resolve({ success: false, message: `Install timed out after ${INSTALL_TIMEOUT_MS}ms` });
-          }, INSTALL_TIMEOUT_MS);
-
-          const listener = (result: any) => {
-            if (result?.installId !== installId) return;
-            cleanup();
-            resolve({ success: !!result.success, message: result.message });
-          };
-
-          const onDisconnect = () => {
-            cleanup();
-            resolve({
-              success: false,
-              message: `Node socket ${socketId} disconnected during install`,
-            });
-          };
-
-          targetSocket.on(NodeEvents.INSTALL_RESULT, listener);
-          targetSocket.once('disconnect', onDisconnect);
-          targetSocket.emit(HubEvents.INSTALL_APP, payload);
-          log.info(`Sent install-app ${installId} to socket ${socketId} for device ${udid}`);
-        });
-      },
-    };
-    const installer = new AppInstaller(appRepo, nodeLookup, controlProxyAdapter);
-    const hubBaseUrl = `http://localhost:${config.port}`;
-    app.use(CONTROL_BASE_PATH, createAppInstallRouter(installer, hubBaseUrl));
-
-    // DeviceBlockManager + router
-    const deviceBlockManager = new DeviceBlockManager(prisma, new BlockAdmin(prisma, { audit }));
-    app.use('/xenon/api/devices', createDeviceMgmtRouter(deviceBlockManager, visibility));
-
-    // Webhook dispatcher subscription to EventBus
     const webhookRegistry = new WebhookRegistry(prisma);
     const deliveryLog = new WebhookDeliveryLog(prisma);
     const httpPost = async (url: string, body: any, headers?: Record<string, string>) => {
@@ -1386,10 +1269,6 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       return { status: res.status };
     };
     const dispatcher = new WebhookDispatcher(webhookRegistry, httpPost, deliveryLog);
-
-    // Webhook REST router
-    const { createWebhookRouter } = await import('./routers/webhook.router');
-    app.use('/xenon/api/webhooks', createWebhookRouter(webhookRegistry, dispatcher));
 
     const allEvents = Object.values(WebhookEventTypes);
     for (const eventType of allEvents) {
@@ -1401,41 +1280,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       EventBus.on(eventType as string, onEvent);
       closers.push(() => EventBus.off(eventType as string, onEvent));
     }
-
-    log.info(
-      `Plan 7 routers mounted; WebhookDispatcher subscribed to ${allEvents.length} event types`,
-    );
   } catch (err: any) {
-    log.warn('Legacy router wiring failed: ' + err.message);
-  }
-
-  // Control proxy: forwards device control requests to the Node that owns the target device.
-  // Uses axios as the default HTTP client. NodeRegistry lookup shim maps UDID → Node address.
-  try {
-    const axios = await import('axios');
-    const { createControlProxyRouter } = await import('./routers/control-proxy');
-
-    const controlProxyRouter = createControlProxyRouter({
-      nodeRegistry: {
-        findNodeByDeviceUdid: (udid: string) => {
-          for (const node of nodeRegistry.getAll()) {
-            if (node.devices.some((d: any) => d.udid === udid)) {
-              return { id: node.nodeId, address: `http://${node.host}:${node.port}` };
-            }
-          }
-          return null;
-        },
-      },
-      httpClient: {
-        get: (url: string, config?: any) => axios.default.get(url, config),
-        post: (url: string, data?: any, config?: any) => axios.default.post(url, data, config),
-      },
-    });
-    // Already behind the /xenon/api guard; named again so the proxy never depends on mount order.
-    app.use(CONTROL_BASE_PATH, apiAuth, controlProxyRouter);
-    log.info('Control proxy mounted at ' + CONTROL_BASE_PATH);
-  } catch (err: any) {
-    log.warn('Failed to mount control proxy: ' + err.message);
+    log.warn('Legacy webhook wiring failed: ' + err.message);
   }
 
   return Object.assign(server, {

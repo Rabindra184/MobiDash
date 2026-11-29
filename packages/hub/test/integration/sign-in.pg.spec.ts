@@ -239,8 +239,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(res.body.organizations).to.deep.equal([
         { id: DEFAULT_ORG_ID, name: 'Default', role: 'org_admin' },
       ]);
-      // Platform admins may use the legacy routes.
-      await request(server).get('/xenon/api/nodes').set('Cookie', cookie).expect(200);
+      // Platform admins pass the legacy guard (to a 404: no legacy route is left).
+      await request(server).get('/xenon/api/nodes').set('Cookie', cookie).expect(404);
     });
   });
 

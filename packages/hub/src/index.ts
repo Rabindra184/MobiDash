@@ -76,26 +76,3 @@ if (process.argv[2] === 'admin') {
     process.exit(1);
   });
 }
-
-// ── Exported helpers ──
-export { createControlProxyRouter } from './routers/control-proxy';
-export type {
-  NodeRegistry as ControlProxyNodeRegistry,
-  HttpClient as ControlProxyHttpClient,
-  ControlProxyDeps,
-} from './routers/control-proxy';
-
-import type { Application, RequestHandler } from 'express';
-import { createControlProxyRouter as _createControlProxyRouter } from './routers/control-proxy';
-import { CONTROL_BASE_PATH } from '@xenon/core';
-
-/** Mounts the control proxy behind `auth` (for example `requireAuth(resolver)`); never open. */
-export function mountControlProxy(
-  app: Application,
-  nodeRegistry: any,
-  httpClient: any,
-  auth: RequestHandler,
-): void {
-  const controlProxy = _createControlProxyRouter({ nodeRegistry, httpClient });
-  app.use(CONTROL_BASE_PATH, auth, controlProxy);
-}
