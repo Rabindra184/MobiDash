@@ -8,6 +8,7 @@ import { DeviceState } from '@xenon/core';
 import type { Principal } from '../../src/auth/principal';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { HEAL_LAG_MS, LiveEvents, type LiveEvent } from '../../src/events/LiveEvents';
+import { TeamVisibility } from '../../src/teams/TeamVisibility';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -600,6 +601,64 @@ const who = (orgId: string, id = 'u1'): Principal => ({
     } finally {
       live.close();
       await db.healingEvent.deleteMany({ where: { sessionId: 's-heal-edge' } });
+    }
+  });
+
+  it('lets a heal stamped in the future move the window no later than now', async () => {
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      // Another Hub's clock 30 s ahead.
+      await heal(
+        '11111111-0000-4000-8000-00000000000b',
+        's-heal-ahead',
+        'ahead-phone',
+        ORG,
+        new Date(Date.now() + 30_000),
+      );
+      await live.poll(ORG);
+      await heal('11111111-0000-4000-8000-00000000000c', 's-heal-now', 'now-phone');
+      await live.poll(ORG);
+      await live.poll(ORG);
+      expect(heals(mine.got)).to.deep.equal(['s-heal-ahead ahead-phone', 's-heal-now now-phone']);
+    } finally {
+      live.close();
+      await db.healingEvent.deleteMany({ where: { sessionId: 's-heal-ahead' } });
+    }
+  });
+
+  it("hides a heal on a team pool's device through the real TeamVisibility, except from its creator", async () => {
+    const team = await db.team.create({ data: { organizationId: ORG, name: 'heal-team' } });
+    await db.teamMember.create({
+      data: { teamId: team.id, actorType: 'user', actorId: 'heal-member' },
+    });
+    const pool = await db.devicePool.create({ data: { organizationId: ORG, name: 'heal-pool' } });
+    await db.devicePoolMember.create({
+      data: { poolId: pool.id, actorType: 'team', actorId: team.id },
+    });
+    await db.devicePoolDevice.create({
+      data: { organizationId: ORG, udid: 'team-phone', poolId: pool.id },
+    });
+    const live = new LiveEvents(db, new TeamVisibility(db));
+    const member = viewer(who(ORG, 'heal-member'));
+    const outsider = viewer(who(ORG, 'heal-outsider'));
+    const creator = viewer(who(ORG, 'heal-left-team'));
+    await live.subscribe(member.viewer);
+    await live.subscribe(outsider.viewer);
+    await live.subscribe(creator.viewer);
+    try {
+      // Started by someone no longer in the team: theirs still shows.
+      await request('s-heal-team', 'heal-left-team');
+      await heal('11111111-0000-4000-8000-00000000000d', 's-heal-team', 'team-phone');
+      await live.poll(ORG);
+      expect(heals(member.got)).to.deep.equal(['s-heal-team team-phone']);
+      expect(heals(creator.got)).to.deep.equal(['s-heal-team team-phone']);
+      expect(heals(outsider.got)).to.deep.equal([]);
+    } finally {
+      live.close();
+      await db.devicePool.delete({ where: { id: pool.id } });
+      await db.team.delete({ where: { id: team.id } });
     }
   });
 

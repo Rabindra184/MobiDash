@@ -152,16 +152,16 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   bug reports). Nothing is burned into video.
 - **Tracing and live events** (ADR-0040, `packages/hub/src/telemetry/tracing.ts`,
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
-  to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable
-  refuses a request); the session's trace id goes to `Session.trace_id`. Span and metric names are
-  in `ATTR`/`METRIC` only; metrics never carry an id. `GET /xenon/api/v1/events` streams NDJSON
+  to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable refuses
+  a request); the session's trace id goes to `Session.trace_id`. Span and metric names are in
+  `ATTR`/`METRIC` only; metrics never carry an id. `GET /xenon/api/v1/events` streams NDJSON
   device-state, session, Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
-  remembered state) and heal (`healing.healed`, from `healing_events`, read a few seconds behind
-  the newest so a late commit is not lost) events per organisation from Postgres (one 1 s poll per organisation
-  with viewers), re-checking the credential every 10 s (not as use, and ending the stream when what
-  it grants changed); `auth/Revocation.ts` ends a stream at once for every revocation made through
-  this Hub (in-process only: the CLI and other Hubs wait for the re-check). The dashboard's live
-  activity reads it.
+  remembered state) and heal (`healing.healed`, from `healing_events`, read 5 s behind the newest
+  heal, never later than now, so a commit up to 5 s late is not lost) events per organisation from
+  Postgres (one 1 s poll per organisation with viewers), re-checking the credential every 10 s (not
+  as use, and ending the stream when what it grants changed); `auth/Revocation.ts` ends a stream at
+  once for every revocation made through this Hub (in-process only: the CLI and other Hubs wait for
+  the re-check). The dashboard's live activity reads it.
 - **Lab operations** (ADR-0033, `packages/hub/src/lab/`): `/xenon/api/v1/lab/health`,
   `/utilisation`, `/alerts`, `/alert-settings` and Prometheus text at `/xenon/api/v1/metrics`,
   per organisation, from what Postgres already holds (`device_events`, `nodes`,

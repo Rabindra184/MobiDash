@@ -1,5 +1,5 @@
 // Following `GET /v1/events` (docs/adr/0040), the NDJSON stream of the organisation's device,
-// session, Node and heal events. No React, no browser globals beyond TextDecoder and no `./api`, so the
+// session, Node and heal events, and mapping them onto the names the dashboard's views read. No React, no browser globals beyond TextDecoder and no `./api`, so the
 // connection rules can be tested on their own (test/dashboard/web-live-events.spec.ts).
 
 import { reconnectDelayMs } from './reconnect';
@@ -193,4 +193,66 @@ export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
       setStatus('offline');
     },
   };
+}
+
+// The names the views read; `dashboardEventOf` maps the stream's own event types onto them. Here,
+// not in realtime.ts, so the mapping can be tested without React (web-live-events.spec.ts).
+export const DashboardEvents = {
+  SESSION_STARTED: 'session_started',
+  SESSION_STOPPED: 'session_stopped',
+  DEVICE_ADDED: 'device_added',
+  DEVICE_REMOVED: 'device_removed',
+  DEVICE_STATUS_CHANGED: 'device_status_changed',
+  NODE_CONNECTED: 'node_connected',
+  NODE_DISCONNECTED: 'node_disconnected',
+  SESSION_HEALED: 'session_healed',
+} as const;
+
+export type DashboardEventName = (typeof DashboardEvents)[keyof typeof DashboardEvents];
+
+const mapped = (event: DashboardEventName, payload: unknown) => ({ event, payload });
+
+/** The stream's event as the dashboard's name and payload, or null for one the views ignore. */
+export function dashboardEventOf(e: any): { event: DashboardEventName; payload: unknown } | null {
+  if (e?.type === 'device.state') {
+    if (e.kind === 'connection' && e.to === 'CONNECTED') {
+      return mapped(DashboardEvents.DEVICE_ADDED, {
+        udid: e.udid,
+        platform: e.platform,
+        host: e.host,
+      });
+    } else if (e.kind === 'connection' && e.to === 'DISCONNECTED') {
+      return mapped(DashboardEvents.DEVICE_REMOVED, { udid: e.udid, host: e.host });
+    } else if (e.kind === 'lifecycle') {
+      return mapped(DashboardEvents.DEVICE_STATUS_CHANGED, { udid: e.udid, status: e.to });
+    }
+  } else if (e?.type === 'session.started') {
+    return mapped(DashboardEvents.SESSION_STARTED, {
+      id: e.sessionId,
+      device_name: e.deviceName,
+      deviceUdid: e.udid,
+      build_name: e.build ?? '',
+    });
+  } else if (e?.type === 'node.online') {
+    return mapped(DashboardEvents.NODE_CONNECTED, { nodeId: e.node?.id, name: e.node?.name });
+  } else if (e?.type === 'node.offline') {
+    return mapped(DashboardEvents.NODE_DISCONNECTED, { nodeId: e.node?.id, name: e.node?.name });
+  } else if (e?.type === 'healing.healed') {
+    return mapped(DashboardEvents.SESSION_HEALED, {
+      id: e.sessionId,
+      deviceUdid: e.udid,
+      strategy: e.strategy,
+      selector: e.selector,
+      healedStrategy: e.healedStrategy,
+      healedSelector: e.healedSelector,
+      confidence: e.confidence,
+    });
+  } else if (e?.type === 'session.ended') {
+    return mapped(DashboardEvents.SESSION_STOPPED, {
+      id: e.sessionId,
+      status: e.status,
+      failure_reason: e.failureReason ?? '',
+    });
+  }
+  return null;
 }

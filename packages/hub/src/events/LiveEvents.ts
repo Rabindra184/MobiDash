@@ -104,7 +104,10 @@ interface OrgPoll {
   nodes: Map<string, { name: string; up: boolean }>;
   /** When the poll began: no heal stamped before it is announced. */
   healFloor: Date;
-  /** The newest `created_at` read so far (the floor until a heal is read). */
+  /**
+   * The newest `created_at` read so far, never later than the read that saw it (the floor until a
+   * heal is read).
+   */
   healNewest: Date;
   /** Heals already said, by id, kept while their `created_at` is inside the read window. */
   healSeen: Map<string, Date>;
@@ -115,8 +118,8 @@ const BATCH = 500;
 /**
  * How far behind the newest heal read each round reads again. A heal's `created_at` is stamped
  * inside its transaction (`recordHeal`) but becomes visible only at its commit, so another heal
- * (or another Hub's, a little ahead in clock) committing in between must not move the window past
- * it. Ids already said are skipped, so nothing is said twice.
+ * committing in between must not move the window past it. Ids already said are skipped, so
+ * nothing is said twice; a heal stamped in the future moves the window no later than now.
  */
 export const HEAL_LAG_MS = 5_000;
 
@@ -266,6 +269,9 @@ export class LiveEvents {
     poll: OrgPoll,
   ): Promise<{ event: LiveEvent; creator?: { type: string; id: string } }[]> {
     const out: { event: LiveEvent; creator?: { type: string; id: string } }[] = [];
+    // A heal stamped ahead of this Hub's clock (another Hub's clock ahead, an NTP step back)
+    // never moves the heal window past now, or the heals stamped in between would be skipped.
+    const readAt = Date.now();
     // Every read first, then every cursor and remembered state moves: a read that fails leaves
     // the poll as it was, so the next round says what this one could not.
     const nodes = await this.readNodes(orgId);
@@ -369,7 +375,8 @@ export class LiveEvents {
     for (const h of heals) {
       const at = new Date(h.created_at);
       poll.healSeen.set(h.id, at);
-      if (at > poll.healNewest) poll.healNewest = at;
+      const newest = at.getTime() > readAt ? new Date(readAt) : at;
+      if (newest > poll.healNewest) poll.healNewest = newest;
       out.push({
         event: {
           type: 'healing.healed',

@@ -2066,7 +2066,8 @@ paths:
           typed value.
 
         Device, session and heal events on a device team pools hide from the caller are left
-        out, except for sessions the caller created.
+        out, except for sessions the caller created. Events are ordered within a type, not
+        across types: a heal can arrive before the `session.started` of its session.
 
         Only the caller's organisation's events. No state is replayed; only changes after you
         subscribe are sent (a Node already up or down is not announced). Read from the
