@@ -337,6 +337,33 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     expect(await row(sessionId)).to.deep.include({ verdict: 'breached', samples: 3 });
   });
 
+  it('reads only batches newer than its last complete run, and a day back after a restart', async () => {
+    await start();
+    const appiumId = (await open().expect(200)).body.value.sessionId;
+    const sessionId = startParams().session_id as string;
+    await quit(appiumId).expect(200);
+    // A complete run with nothing to do: everything quiet before now - QUIET_MS is covered.
+    expect(await performance.sweep()).to.equal(0);
+    const device = await db.device.findFirst({ where: { udid: 'pixel' } });
+    await db.sessionMetricBatch.create({
+      data: {
+        organizationId: ORG,
+        sessionId,
+        deviceId: device.id,
+        firstAt: new Date(now),
+        lastAt: new Date(now),
+        receivedAt: new Date(now - QUIET_MS - 60_000),
+        samples: [{ t: now, deviceCpu: 40 }],
+      },
+    });
+    expect(await performance.sweep()).to.equal(0);
+    expect(await row(sessionId)).to.equal(null);
+    // A Hub that starts looks a day back.
+    const restarted = new SessionPerformance({ db, now: () => now });
+    expect(await restarted.sweep()).to.equal(1);
+    expect(await row(sessionId)).to.deep.include({ verdict: 'none', samples: 1 });
+  });
+
   it('keeps a session without limits for trends, by day and by build, within the team scope', async () => {
     await start();
     const a = await run({ 'xenon:build': 'b1', 'appium:appPackage': 'com.example.app' }, [10, 30]);

@@ -95,8 +95,9 @@ batches), its app and platform, and its verdict. It is written when the session'
 is stored, off the gateway's queue as the batch itself is. A session whose last batch never comes
 (its Node died, its connection was lost) is rolled up by a sweep every minute once its batches
 have been quiet for 2 minutes, and again if more arrive later (`summarized_at` is the newest batch
-it read, on the database's clock); the sweep looks only at batches of the last day and takes 50
-sessions a run. A session with limits that ended with no batch at all is judged `no_data`.
+it read, on the database's clock); the sweep reads only the batches received since its last complete
+run (the last day after a Hub start), looks at each of those sessions through its own index, and
+takes 50 sessions a run. A session with limits that ended with no batch at all is judged `no_data`.
 
 **The verdict.** `breached` if any limit is over (a value equal to its limit passes); else
 `no_data` if a limit had no samples (an iPhone has no device memory figures; a session without its app
@@ -158,9 +159,17 @@ runs the Node's sampler and prints what it would send.
   `cpuUsage / EnabledCPUs`, a share of the device as on Android. `physFootprint` is bytes (what
   Xcode's memory gauge shows). A process's first `cpuUsage` is an archived null: no figure.
 - **A suspended app.** A row lists only the processes that ran in its interval: Settings in the
-  background was in the first row and none after, SpringBoard in every one. A running app missing
-  from a row is recorded as 0 % CPU with its last footprint for the same pid, never one of an
-  earlier pid.
+  background was in the first row and none after, SpringBoard in every one. A missing pid may also
+  be an app that died, so its sample has no app figures and process control is asked again at
+  once. Once it answers the same pid, the app is suspended: 0 % CPU with its last footprint for
+  that pid, never one of an earlier pid.
+- **Pairing rows.** Each load row's end falls inside its processes row's interval
+  (`StartMachAbsTime`, `EndMachAbsTime`; the processes row ends some tens of milliseconds later),
+  so the two are paired by that, whichever comes first; without stamps, in the order they come. A
+  load row with no processes row is sent without app figures, also when the session stops or the
+  connection drops. The channel number is read from idevice's `Channel` debug form; a test pins
+  that against idevice's own type, so an upgrade that changes it fails the build's tests rather
+  than turning app figures off.
 - **Found on the way.** Asking for the system attribute `vmPageSize` stops the tap, so it is never
   asked. The first load row of a connection is not a load over an interval (it read 100 %, or 0
   over one core), so it is skipped, as Android's first sample has no CPU.

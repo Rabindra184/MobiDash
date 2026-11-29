@@ -29,7 +29,7 @@
     "payload": {
       "devices": [
         {
-          "udid": "00008150-000E78612168C01C",
+          "udid": "00008101-000A1B2C3D4E5F60",
           "platform": "ios",
           "os_version": "27.2",
           "model": "iPhone18,2",
@@ -236,6 +236,25 @@
   },
   {
     "protocol_version": 1,
+    "seq": 4,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-a3",
+      "command_type": "automation.start",
+      "device_udid": "00008101-000A1B2C3D4E5F60",
+      "fencing_token": "9",
+      "deadline": "2026-11-29T12:00:00.000Z",
+      "params": {
+        "tunnel_id": "tn-3",
+        "platform": "ios",
+        "session_id": "9b2e6f1a-3c4d-4e8f-a1b2-c3d4e5f60718",
+        "app_package": "com.example.App-1",
+        "metrics": { "app_bundle_id": "com.example.App-1" }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 7,
     "type": "artifact.upload_request",
     "payload": {
@@ -425,7 +444,7 @@
     "payload": {
       "command_id": "0b8e7d6c-5a4f-4e3d-9c2b-1a0f9e8d7c6b",
       "command_type": "app.launch",
-      "device_udid": "00008150-000E78612168C01C",
+      "device_udid": "00008101-000A1B2C3D4E5F60",
       "fencing_token": "12",
       "deadline": "2026-11-22T12:10:00.000Z",
       "params": {
@@ -551,7 +570,7 @@
           ]
         },
         {
-          "udid": "00008150-000E78612168C01C",
+          "udid": "00008101-000A1B2C3D4E5F60",
           "platform": "ios",
           "os_version": "27.2.1",
           "ready": true,
@@ -596,7 +615,7 @@
             "thermal": "none"
           },
           {
-            "udid": "00008150-000E78612168C01C",
+            "udid": "00008101-000A1B2C3D4E5F60",
             "battery": {
               "level_percent": 65,
               "charging": true,

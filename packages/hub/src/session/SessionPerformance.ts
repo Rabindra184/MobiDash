@@ -205,10 +205,16 @@ export class SessionPerformance {
   private readonly db: any;
   private readonly now: () => number;
   private timer: NodeJS.Timeout | null = null;
+  /**
+   * Every session with a batch received up to here has been looked at once it went quiet: a run
+   * reads only the batches after it. A day back at start (Hub restarts lose nothing newer).
+   */
+  private coveredUpTo: Date;
 
   constructor(opts: { db: any; now?: () => number }) {
     this.db = opts.db;
     this.now = opts.now ?? Date.now;
+    this.coveredUpTo = new Date(this.now() - SWEEP_WINDOW_MS);
   }
 
   /** At the session's start: its limits, judged when its samples are rolled up. */
@@ -367,30 +373,43 @@ export class SessionPerformance {
    */
   async sweep(): Promise<number> {
     const quiet = new Date(this.now() - QUIET_MS);
-    const window = new Date(this.now() - SWEEP_WINDOW_MS);
+    const window = new Date(Math.max(this.coveredUpTo.getTime(), this.now() - SWEEP_WINDOW_MS));
+    // Only sessions with a batch since the last complete run, each read through its own index.
     const stale: { org: string; sid: string }[] = await this.db.$queryRaw`
-      SELECT b.organization_id AS org, b.session_id AS sid
-        FROM session_metric_batches b
-        LEFT JOIN session_performance p ON p.session_id = b.session_id
-       WHERE b.received_at > ${window}
-       GROUP BY b.organization_id, b.session_id, p.summarized_at
-      HAVING max(b.received_at) < ${quiet}
-         AND (p.summarized_at IS NULL OR max(b.received_at) > p.summarized_at
+      WITH recent AS (
+        SELECT DISTINCT organization_id, session_id FROM session_metric_batches
+         WHERE received_at > ${window}
+      )
+      SELECT r.organization_id AS org, r.session_id AS sid
+        FROM recent r
+        LEFT JOIN session_performance p ON p.session_id = r.session_id
+       CROSS JOIN LATERAL (
+         SELECT max(b.received_at) AS last,
+                sum(CASE WHEN jsonb_typeof(b.samples) = 'array'
+                         THEN jsonb_array_length(b.samples) ELSE 0 END) AS n
+           FROM session_metric_batches b
+          WHERE b.organization_id = r.organization_id AND b.session_id = r.session_id
+       ) s
+       WHERE s.last < ${quiet}
+         AND (p.summarized_at IS NULL OR s.last > p.summarized_at
               -- A batch stored alongside the last one, after its roll-up read: more samples now.
-              OR sum(CASE WHEN jsonb_typeof(b.samples) = 'array'
-                          THEN jsonb_array_length(b.samples) ELSE 0 END) > max(p.samples))
-       ORDER BY max(b.received_at)
+              OR s.n > p.samples)
+       ORDER BY s.last
        LIMIT ${SWEEP_BATCH}`;
     let done = 0;
+    let failed = false;
     for (const s of stale) {
       // One session that fails is logged and left for the next run, never blocking the rest.
       try {
         await this.summarize(s.org, s.sid);
         done += 1;
       } catch (err: any) {
+        failed = true;
         log.warn(`performance of ${s.sid} not rolled up: ${err?.message ?? err}`);
       }
     }
+    // A complete run has seen every session quiet by `quiet`; newer ones stay in the window.
+    if (!failed && stale.length < SWEEP_BATCH) this.coveredUpTo = quiet;
     const silent: { org: string; sid: string; thresholds: Thresholds }[] = await this.db.$queryRaw`
       SELECT p.organization_id AS org, p.session_id AS sid, p.thresholds
         FROM session_performance p
