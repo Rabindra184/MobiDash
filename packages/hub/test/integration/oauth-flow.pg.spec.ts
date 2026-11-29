@@ -191,6 +191,16 @@ interface SignedIn {
       }
       return { isError: res.body.result.isError === true, body };
     };
+    /** Leases the phone as the agent; under load it may still be in cleanup from the last test. */
+    const acquirePixel = async (access: string) => {
+      let acquired = await callTool(access, 'xenon_acquire_device', { udid: 'pixel' });
+      for (let i = 0; i < 80 && acquired.body?.error === 'all_matching_busy'; i++) {
+        await sleep(250);
+        acquired = await callTool(access, 'xenon_acquire_device', { udid: 'pixel' });
+      }
+      expect(acquired.isError, JSON.stringify(acquired.body)).to.equal(false);
+      return acquired;
+    };
 
     const auditActions = async (action: string) =>
       db.auditEvent.findMany({ where: { action }, orderBy: { id: 'asc' } });
@@ -353,8 +363,7 @@ interface SignedIn {
     it('revoking a grant stops its tokens and ends the leases its agent took', async () => {
       const browser = await browserOf(await person('engineer'));
       const agent = await signIn(browser);
-      const acquired = await callTool(agent.access, 'xenon_acquire_device', { udid: 'pixel' });
-      expect(acquired.isError, JSON.stringify(acquired.body)).to.equal(false);
+      const acquired = await acquirePixel(agent.access);
       const lease = await db.sdkLease.findUnique({ where: { id: acquired.body.lockId } });
       expect(lease.grantId).to.equal(agent.grantId);
       expect(lease.state).to.equal('GRANTED');
@@ -427,8 +436,7 @@ interface SignedIn {
     it('cuts off a user who leaves: grants revoked, agent leases ended', async () => {
       const owner = await person('engineer');
       const agent = await signIn(await browserOf(owner));
-      const acquired = await callTool(agent.access, 'xenon_acquire_device', { udid: 'pixel' });
-      expect(acquired.isError, JSON.stringify(acquired.body)).to.equal(false);
+      const acquired = await acquirePixel(agent.access);
       await users.removeMembership(ORG, owner.id);
       await mcp(agent.access, 'tools/list').expect(401);
       const grant = await db.oAuthGrant.findUnique({ where: { id: agent.grantId } });
@@ -818,8 +826,7 @@ interface SignedIn {
 
     it('ends a lease whose grant was revoked without ending it (the sweep)', async () => {
       const agent = await signIn(await browserOf(await person('engineer')));
-      const acquired = await callTool(agent.access, 'xenon_acquire_device', { udid: 'pixel' });
-      expect(acquired.isError, JSON.stringify(acquired.body)).to.equal(false);
+      const acquired = await acquirePixel(agent.access);
       // As if the acquire raced the revoke: the grant is revoked, its lease still granted.
       await db.oAuthGrant.update({
         where: { id: agent.grantId },
