@@ -19,7 +19,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-11-29)
 
 The legacy TypeScript path is retired (XEN-070). The Hub, the dashboard and the APIs now use the
 v1 path only: the Rust Node, `/xenon/api/v1`, and the NDJSON live event stream.
