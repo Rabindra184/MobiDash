@@ -674,6 +674,20 @@ pub struct TunnelRequest {
     /// for them. Absent means true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<bool>,
+    /// The W3C trace context of the Hub's span for this command (docs/adr/0040), so the Node's
+    /// span joins the same trace. Absent when the Hub has none; an older Node ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<TraceContext>,
+}
+
+/// A W3C trace context (`traceparent`, `tracestate`) the Hub hands a Node with
+/// `automation.start` and each tunnel request (docs/adr/0040). Only ids and sampling flags: a
+/// Node that cannot read it starts its spans in a trace of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceContext {
+    pub traceparent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracestate: Option<String>,
 }
 
 /// Appium's answer to the TunnelRequest with the same id.

@@ -117,6 +117,20 @@ fn tunnel_messages_match_the_schema_shape() {
     )
     .unwrap();
     assert_eq!(own.evidence, Some(false));
+    assert_eq!(own.trace, None);
+    // The Hub's command span (docs/adr/0040), round-tripped as sent.
+    let text = r#"{"type":"http.request","id":5,"method":"GET","path":"/session/a/source","trace":{"traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01","tracestate":"vendor=opaque"}}"#;
+    let traced: TunnelRequest = serde_json::from_str(text).unwrap();
+    let trace = traced.trace.clone().unwrap();
+    assert_eq!(
+        trace.traceparent,
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    );
+    assert_eq!(trace.tracestate.as_deref(), Some("vendor=opaque"));
+    assert_eq!(
+        serde_json::to_value(&traced).unwrap(),
+        serde_json::from_str::<Value>(text).unwrap()
+    );
     let response = serde_json::to_value(TunnelResponse {
         id: 3,
         status: 200,
