@@ -361,6 +361,11 @@ export class SelfHealing {
     request: HubRequest,
     key: SelectorKey,
     signal?: AbortSignal,
+    /**
+     * Told once when the tiers ran (not for a find they never reached: nothing learnt, a
+     * cooldown, nothing allowed), with what they found and how long it took.
+     */
+    onTried?: (healed: Healed | null, ms: number) => void,
   ): Promise<Healed | null> {
     if (!this.applies(s, key)) return null;
     const started = Date.now();
@@ -368,6 +373,8 @@ export class SelfHealing {
     const cooldownKey = `${key.strategy}\u0000${key.selector}`;
     const cooling = s.cooldown.get(cooldownKey);
     if (cooling && cooling.until > started) return null;
+    let tried = false;
+    let found: Healed | null = null;
     try {
       const fp = await this.fingerprintFor(s, key);
       const hints = hintsFor(fp, key.strategy, key.selector, s.platform);
@@ -394,6 +401,7 @@ export class SelfHealing {
         }
         return null;
       }
+      tried = true;
 
       // Every request of the heal, the Hub's own, is held to its budget: the tunnel's own limit
       // is minutes. An abandoned request still runs on the device, but nobody waits for it.
@@ -431,7 +439,8 @@ export class SelfHealing {
       const more = () => !signal?.aborted && left() > 0;
       const done = (h: Found): Healed => {
         s.cooldown.delete(cooldownKey);
-        return { ...h, durationMs: Date.now() - started };
+        found = { ...h, durationMs: Date.now() - started };
+        return found;
       };
 
       if (fuzzy && !samePage && nodes && go()) {
@@ -476,6 +485,8 @@ export class SelfHealing {
     } catch (err) {
       log.warn(`Session ${s.sessionId}: healing failed: ${(err as Error).message}`);
       return null;
+    } finally {
+      if (tried) onTried?.(found, Date.now() - started);
     }
   }
 

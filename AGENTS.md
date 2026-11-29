@@ -165,7 +165,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
   to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable
   refuses a request); the session's trace id goes to `Session.trace_id`. Span and metric names are
-  in `ATTR`/`METRIC` only; metrics never carry an id. `GET /xenon/api/v1/events` streams NDJSON
+  in `ATTR`/`METRIC` only; metrics never carry an id. Heals the tiers ran
+  (`xenon.healing.attempts`, `.duration_ms`, by outcome and tier) and recording parts a Node
+  completed (`xenon.recordings.parts`, `xenon.recording.bytes`, by outcome and exact or
+  approximate timing) are OTLP metrics only, not on Prometheus. `GET /xenon/api/v1/events`
+  streams NDJSON
   device-state, session and Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
   remembered state) events per organisation from Postgres (one 1 s poll per organisation
   with viewers), re-checking the credential every 10 s (not as use, and ending the stream when what

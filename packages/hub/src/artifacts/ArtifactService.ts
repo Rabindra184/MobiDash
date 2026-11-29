@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { createLogger, type nodeProtocol } from '@xenon/core';
 import type { ArtifactStore, UploadTarget } from './ArtifactStore';
 import { hexToBase64 } from './checksum';
+import { recordRecordingPart } from '../telemetry/tracing';
 import { can, type Principal } from '../auth/principal';
 import type { ArtifactStorageConfig } from './config';
 
@@ -183,6 +184,14 @@ export class ArtifactService {
     const verified = await this.verify(row);
     if (verified.status === 'not_uploaded') {
       return refuse('not_uploaded', 'the object is not in storage yet');
+    }
+    // Only a PENDING row gets here, so a repeated upload_complete is not counted twice.
+    if (row.kind === 'video') {
+      recordRecordingPart(
+        verified.status === 'available' ? 'stored' : 'rejected',
+        row.mediaStartedAt ? 'exact' : 'approximate',
+        Number(row.sizeBytes),
+      );
     }
     if (verified.status === 'failed') return refuse('verification_failed', verified.problem);
     return this.answer(done.request_id, verified.row);

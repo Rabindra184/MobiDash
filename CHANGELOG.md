@@ -40,6 +40,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
   permission `healing:manage`, audited `healing.settings_update`). A session's
   `xenon:selfHealing` still wins, and with nothing saved `XENON_SELF_HEALING` applies. Migration
   `20261130030000_healing_settings`.
+- **Heal and recording metrics** (ADR-0040): OpenTelemetry `xenon.healing.attempts` and
+  `xenon.healing.duration_ms` (by outcome and tier, for heals whose tiers ran), and
+  `xenon.recordings.parts` and `xenon.recording.bytes` (by outcome and exact or approximate start
+  timing, for recording parts a Node completed). Prometheus `/xenon/api/v1/metrics` is unchanged.
 - **"Send page source"** AI setting (`sendPageSource`, dashboard AI settings, or
   `XENON_AI_PAGE_SOURCE=send`): off by default. LLM healing runs only with it on and only for a
   session that lists tier 5. The page source sent never holds `value` or typed text.

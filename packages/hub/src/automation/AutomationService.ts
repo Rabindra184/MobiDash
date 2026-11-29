@@ -7,6 +7,7 @@ import {
   countSessionStart,
   endWithReply,
   inboundContext,
+  recordHealAttempt,
   routeOf,
   startCommandSpan,
   startSessionCreate,
@@ -1308,6 +1309,9 @@ export class AutomationService {
         this.hubRequest(session),
         locator,
         context.signal,
+        // Counted only when the tiers ran: a wait polling a locator never learnt is not a heal.
+        (found, ms) =>
+          recordHealAttempt(found ? 'healed' : 'none', found ? found.tier : 'none', ms),
       );
       if (healed)
         ({ reply, requestId } = {
