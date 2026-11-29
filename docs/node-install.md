@@ -88,7 +88,7 @@ nothing, never prompts, and needs neither root nor sudo. `--dry-run --uninstall`
 be removed.
 
 Other settings go in with `--env KEY=VALUE`, which takes `XENON_*` or `RUST_LOG` and can be
-repeated, for example `--env XENON_APPIUM_ARGS="--use-plugins xenon-orchestrator"`. Do not use it
+repeated, for example `--env XENON_HEALTH_INTERVAL_S=120`. Do not use it
 for secrets. The settings are the variables listed in `crates/xenon-node/src/main.rs` and the
 Node README.
 
