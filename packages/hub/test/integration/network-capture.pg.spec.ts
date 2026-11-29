@@ -361,10 +361,12 @@ const PEM =
     await as(creator).get(`/sessions/${hubId}/network/requests?since=-1`).expect(400);
     await as(creator).get(`/sessions/${hubId}/network/requests?limit=5000`).expect(400);
 
-    // Four reads, one audit row with no traffic in it; nothing on the timeline.
+    // Every read so far, one audit row with no traffic in it; no capture note on the timeline.
     expect(audited.map((e) => e.action)).to.deep.equal(['session.network_live_view']);
     expect(JSON.stringify(audited)).to.not.contain('api.example.com');
-    const notes = await db.sessionCommand.findMany({ where: { name: { contains: 'network' } } });
+    const notes = await db.sessionCommand.findMany({
+      where: { name: { startsWith: 'network capture' } },
+    });
     expect(notes).to.have.length(0);
 
     // Who may: a viewer lacks devices:control, another engineer is not the creator, another
@@ -374,6 +376,7 @@ const PEM =
       role: 'viewer',
       platformAdmin: false,
       actor: { type: 'user', id: 'v' },
+      via: 'key',
     };
     const engineer: Principal = { ...viewer, role: 'engineer', actor: { type: 'user', id: 'e' } };
     const stranger: Principal = { ...engineer, orgId: 'org_other' };

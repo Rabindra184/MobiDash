@@ -44,6 +44,11 @@ const statusTone = (r: HarRow): StateTone =>
 const POLL_MS = 5_000;
 /** How often the live view asks the Node for what changed. */
 const LIVE_POLL_MS = 2_000;
+/** A session the page calls running before its capture answers: retried for a minute. */
+const EARLY_RETRY_MS = 5_000;
+const EARLY_RETRIES = 12;
+/** Looks for the uploaded capture after a followed session ended: two minutes. */
+const AFTER_END_LOOKS = 24;
 
 /**
  * The live view's state: `waiting` until the first answer; `live` while it follows the capture;
@@ -70,6 +75,11 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
   // An opened live row read again with its bodies, by id; null while it is being read.
   const [details, setDetails] = useState<Record<string, HarRow | 'gone' | null>>({});
   const cursor = useRef(0);
+  // Read by the artifact poll without re-running it.
+  const followedRef = useRef(false);
+  const capturedRef = useRef(false);
+  followedRef.current = liveRows.length > 0;
+  capturedRef.current = (captures?.length ?? 0) > 0;
 
   useEffect(() => {
     if (!allowed) return;
@@ -79,8 +89,17 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
         .then((items) => live && setCaptures(items))
         .catch(() => live && setCaptures((c) => c ?? []));
     void load();
-    // A running session's capture arrives as it ends; one more look after it ended catches it.
-    const timer = running ? setInterval(load, POLL_MS) : null;
+    // A running session's capture arrives as it ends. After it ended, a session that was followed
+    // live keeps looking a while: the Node uploads and the Hub verifies the HAR after the end.
+    let after = 0;
+    const timer = running
+      ? setInterval(load, POLL_MS)
+      : followedRef.current
+        ? setInterval(() => {
+            if (++after > AFTER_END_LOOKS || capturedRef.current) return;
+            void load();
+          }, POLL_MS)
+        : null;
     return () => {
       live = false;
       if (timer) clearInterval(timer);
@@ -107,6 +126,9 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
     }
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    // The page may call the session running before its capture (or lease) is in place: those
+    // refusals are retried a while before the view gives up.
+    let early = 0;
     const poll = async () => {
       try {
         const page = await fetchLiveNetwork(sessionId, cursor.current);
@@ -130,10 +152,13 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
         if (stopped) return;
         const code = err?.message;
         if (code === 'live_unsupported') return setLive('unsupported');
-        // Not capturing, ended, or not ours to read: nothing more to follow.
-        if (err?.status === 409 || err?.status === 403 || err?.status === 404) {
-          return setLive('off');
+        const notYet = code === 'not_capturing' || code === 'lease_not_held';
+        if (notYet && cursor.current === 0 && early++ < EARLY_RETRIES) {
+          timer = setTimeout(() => void poll(), EARLY_RETRY_MS);
+          return;
         }
+        // Not capturing, ended, signed out, or not ours to read: nothing more to follow.
+        if ([401, 403, 404, 409].includes(err?.status)) return setLive('off');
         // The Node or the network hiccuped: try again on the next beat.
         timer = setTimeout(() => void poll(), LIVE_POLL_MS);
       }
@@ -428,58 +453,58 @@ function TimingBreakdown({ t }: { t: HarTimings }) {
   return (
     <div>
       <div style={{ fontWeight: 500, margin: '8px 0 4px' }}>Timing</div>
-      <table
+      {/* A grid, not a table: it sits inside a .ds-table cell, whose row rules would apply. */}
+      <dl
         aria-label="Timing"
-        style={{ borderCollapse: 'collapse', fontSize: 12, width: '100%' }}
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'max-content max-content minmax(60px, 1fr)',
+          columnGap: 8,
+          rowGap: 2,
+          alignItems: 'center',
+          fontSize: 12,
+          margin: 0,
+        }}
       >
-        <tbody>
-          {TIMING_PHASES.map(({ key, label }) => {
-            const v = t[key];
-            return (
-              <tr key={key}>
-                <th
-                  scope="row"
-                  style={{
-                    textAlign: 'left',
-                    fontWeight: 400,
-                    padding: '2px 8px 2px 0',
-                    paddingLeft: key === 'ssl' ? 12 : 0,
-                    whiteSpace: 'nowrap',
-                    color: 'var(--text-secondary)',
-                    width: 1,
-                  }}
-                >
-                  {key === 'ssl' ? `of which ${label}` : label}
-                </th>
-                <td
-                  style={{
-                    padding: '2px 8px',
-                    textAlign: 'right',
-                    whiteSpace: 'nowrap',
-                    fontVariantNumeric: 'tabular-nums',
-                    width: 1,
-                  }}
-                >
-                  {v === null ? <span style={{ color: 'var(--text-muted)' }}>n/a</span> : fmtMs(v)}
-                </td>
-                <td style={{ padding: '2px 0', minWidth: 80 }}>
-                  {v !== null && v > 0 && (
-                    <div
-                      aria-hidden="true"
-                      style={{
-                        height: 6,
-                        borderRadius: 2,
-                        width: `${Math.max(1, Math.min(100, (v / total) * 100))}%`,
-                        background: key === 'ssl' ? 'var(--text-faint)' : 'var(--text-muted)',
-                      }}
-                    />
-                  )}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+        {TIMING_PHASES.map(({ key, label }) => {
+          const v = t[key];
+          return (
+            <Fragment key={key}>
+              <dt
+                style={{
+                  paddingLeft: key === 'ssl' ? 12 : 0,
+                  whiteSpace: 'nowrap',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {key === 'ssl' ? `of which ${label}` : label}
+              </dt>
+              <dd
+                style={{
+                  margin: 0,
+                  textAlign: 'right',
+                  whiteSpace: 'nowrap',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {v === null ? <span style={{ color: 'var(--text-muted)' }}>n/a</span> : fmtMs(v)}
+              </dd>
+              <div aria-hidden="true">
+                {v !== null && v > 0 && (
+                  <div
+                    style={{
+                      height: 6,
+                      borderRadius: 2,
+                      width: `${Math.max(1, Math.min(100, (v / total) * 100))}%`,
+                      background: key === 'ssl' ? 'var(--text-faint)' : 'var(--text-muted)',
+                    }}
+                  />
+                )}
+              </div>
+            </Fragment>
+          );
+        })}
+      </dl>
     </div>
   );
 }

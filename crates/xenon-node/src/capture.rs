@@ -872,23 +872,18 @@ impl Capture {
     /// oldest change first: at most `limit`, within `budget` bytes. A pass-through tunnel is
     /// recorded open and changed at its close, so a reader sees both.
     pub fn list_since(&self, since: u64, limit: usize, budget: usize) -> LivePage {
-        let (changed, head, mut dropped) = {
-            let log = self.log.lock().unwrap();
-            let mut changed: Vec<Entry> = log
-                .entries
-                .iter()
-                .filter(|e| e.changed > since)
-                .cloned()
-                .collect();
-            changed.sort_by_key(|e| e.changed);
-            let dropped = log.evicted.iter().filter(|&&c| c > since).count() as u64;
-            (changed, log.seq, dropped)
-        };
+        // Rendered under the lock, the page's entries only and without their bodies: nothing is
+        // cloned whole, and the page and the sequence are one moment of the capture.
+        let log = self.log.lock().unwrap();
+        let mut changed: Vec<&Entry> = log.entries.iter().filter(|e| e.changed > since).collect();
+        changed.sort_by_key(|e| e.changed);
+        let head = log.seq;
+        let mut too_large = 0;
         let mut entries = Vec::new();
         let mut used = 0;
         let mut last = since;
         let mut more = false;
-        for e in &changed {
+        for e in changed {
             if entries.len() >= limit {
                 more = true;
                 break;
@@ -898,7 +893,7 @@ impl Capture {
             if used + size > budget {
                 if entries.is_empty() {
                     // Alone too large to send (headers of megabytes): skipped, said so.
-                    dropped += 1;
+                    too_large += 1;
                     last = e.changed;
                     continue;
                 }
@@ -909,9 +904,16 @@ impl Capture {
             last = e.changed;
             entries.push(value);
         }
+        let seq = if more { last } else { head.max(last) };
+        // Only evictions this page's cursor passes, so pages summed never count one twice.
+        let evicted = log
+            .evicted
+            .iter()
+            .filter(|&&c| c > since && c <= seq)
+            .count() as u64;
         LivePage {
-            seq: if more { last } else { head.max(last) },
-            dropped,
+            seq,
+            dropped: evicted + too_large,
             more,
             entries,
         }
@@ -1946,6 +1948,11 @@ mod tests {
         assert_eq!(capture.list_since(0, 100, 1 << 20).dropped, 3);
         assert_eq!(capture.list_since(2, 100, 1 << 20).dropped, 1);
         assert_eq!(capture.list_since(3, 100, 1 << 20).dropped, 0);
+        // Paged, each eviction is counted once: by the page whose cursor passes it.
+        let first = capture.list_since(0, 1, 1 << 20);
+        let second = capture.list_since(first.seq, 1, 1 << 20);
+        assert!(first.more && !second.more);
+        assert_eq!(first.dropped + second.dropped, 3);
     }
 
     #[test]
