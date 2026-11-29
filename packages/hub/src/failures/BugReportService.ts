@@ -31,6 +31,8 @@ export const MAX_REPORT_BYTES = 512 * 1024 * 1024;
 const SCREENSHOTS_MAX = 50;
 /** Recording parts a slice reads the index of; a window of 10 minutes spans one or two. */
 const CUT_PARTS_MAX = 16;
+/** Bytes of rebuilt indexes one report holds in memory; over it, a part is named uncut. */
+export const MAX_CUT_HEADER_BYTES = 64 * 1024 * 1024;
 
 export type BugReportMode = 'slice' | 'full';
 
@@ -284,20 +286,33 @@ export class BugReportService {
         listed.push(entry);
       });
     } else {
-      // The parts the window may touch: each runs until the next one starts, or to the end.
+      // The parts the window may touch: each runs until the next one starts, or to the end. A
+      // part whose start is a guess (approximate) may run anywhere, so it is always looked at.
       const touched = parts
         .map((p, i) => ({ p, n: i + 1, next: parts[i + 1] }))
         .filter(
           ({ p, next }) =>
             Date.parse(p.startedAt) < window.endedAt.getTime() &&
-            (!next || Date.parse(next.startedAt) > window.startedAt.getTime()),
+            (p.approximate || !next || Date.parse(next.startedAt) > window.startedAt.getTime()),
         );
-      if (touched.length > CUT_PARTS_MAX) {
-        warnings.push(`only the first ${CUT_PARTS_MAX} recording parts in the window were cut`);
-      }
-      for (const { p, n } of touched.slice(0, CUT_PARTS_MAX)) {
+      const uncut = (path: string, p: RecordingPart, entry: PartEntry, why: string) => {
+        listed.push(entry);
+        const offset = Math.max(0, window.startedAt.getTime() - Date.parse(p.startedAt));
+        warnings.push(
+          `${path} is not cut to the window (${why}): download artifact ${p.artifactId} ` +
+            `whole and seek to ${Math.round(offset / 100) / 10} s`,
+        );
+      };
+      // The last parts are nearest the failure: those are cut, any before them named.
+      const skipped = Math.max(0, touched.length - CUT_PARTS_MAX);
+      let headerBytes = 0;
+      for (const [k, { p, n }] of touched.entries()) {
         const path = `recording/part${n}.mp4`;
         const entry = entryOf(p);
+        if (k < skipped) {
+          uncut(path, p, entry, `only the last ${CUT_PARTS_MAX} parts in the window are cut`);
+          continue;
+        }
         // A file that cannot be read or cut never fails the report. A store's error may name
         // its address, so the report says only that the read failed; the log has the detail.
         const cut = await this.planPartCut(req, p, window).catch(
@@ -309,16 +324,21 @@ export class BugReportService {
         // Wholly before the window: not in the slice. Unless its start is a guess (approximate),
         // when the window may well be in it after all.
         if (cut === null && !p.approximate) continue;
-        listed.push(entry);
         if (cut === null || 'refused' in cut) {
-          const why = cut === null ? 'its start time is not known' : cut.refused;
-          const offset = Math.max(0, window.startedAt.getTime() - Date.parse(p.startedAt));
-          warnings.push(
-            `${path} is not cut to the window (${why}): download artifact ${p.artifactId} ` +
-              `whole and seek to ${Math.round(offset / 100) / 10} s`,
+          uncut(path, p, entry, cut === null ? 'its start time is not known' : cut.refused);
+          continue;
+        }
+        if (headerBytes + cut.plan.header.length > MAX_CUT_HEADER_BYTES) {
+          uncut(
+            path,
+            p,
+            entry,
+            `the report's cut indexes are limited to ${MAX_CUT_HEADER_BYTES} bytes`,
           );
           continue;
         }
+        headerBytes += cut.plan.header.length;
+        listed.push(entry);
         const { plan, timescale } = cut;
         const cutStart = Date.parse(p.startedAt) + (plan.startTicks * 1000) / timescale;
         entry.cut = true;
@@ -530,7 +550,8 @@ export class BugReportService {
     const ticks = (at: Date) =>
       ((at.getTime() - Date.parse(part.startedAt)) * index.timescale) / 1000;
     const plan = planCut(index, ticks(window.startedAt), ticks(window.endedAt));
-    return plan ? { plan, timescale: index.timescale } : null;
+    if (!plan || 'refused' in plan) return plan;
+    return { plan, timescale: index.timescale };
   }
 }
 

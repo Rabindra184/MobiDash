@@ -6,7 +6,12 @@
  * new index for a run of them, starting at a keyframe, so nothing is decoded or re-encoded.
  *
  * The file comes from a Node and is not trusted: anything outside that layout is refused with a
- * reason, never guessed at, and only the index and the cut's own samples are ever read.
+ * reason, never guessed at, and only the index and the cut's own samples are ever read. Only the
+ * one path moov → trak → mdia → minf → stbl is read or rebuilt; a container or table box anywhere
+ * else is refused, so no file can make the Hub descend further.
+ *
+ * Simulator recordings (`simctl io recordVideo`, ADR-0039) put the mdat before the moov and are
+ * never cut: the report names them uncut, with where the window is.
  */
 
 /** Reads `length` bytes at `offset` of the stored object. */
@@ -56,7 +61,35 @@ const refuse = (reason: string): never => {
   throw new Refused(reason);
 };
 
-const CONTAINERS = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl']);
+/** The one path of containers read, and the boxes each holds that the cut reads or rewrites. */
+const PATH = ['moov', 'trak', 'mdia', 'minf', 'stbl'] as const;
+const OWN: Record<(typeof PATH)[number], readonly string[]> = {
+  moov: ['mvhd', 'trak'],
+  trak: ['tkhd', 'mdia'],
+  mdia: ['mdhd', 'minf'],
+  minf: ['stbl'],
+  stbl: ['stsd', 'stts', 'stss', 'stsc', 'stsz', 'stco'],
+};
+/** Every box type with a meaning to the cut: one of these outside its place is refused. */
+const TRACKED = new Set([...PATH, ...Object.values(OWN).flat(), 'co64', 'ctts', 'edts']);
+const TABLES = new Set(['stts', 'stss', 'stsc', 'stsz', 'stco']);
+const HEADER_AT: Record<string, { level: number; at: number }> = {
+  // Version-0 layouts: the duration follows timescale (mvhd, mdhd) or track id (tkhd).
+  mvhd: { level: 0, at: 16 },
+  tkhd: { level: 1, at: 20 },
+  mdhd: { level: 2, at: 16 },
+};
+
+/** Refuse a box that means something to the cut but is not where the Node's writer puts it. */
+function inPlace(list: Box[], level: number): Box[] {
+  const parent = PATH[level]!;
+  for (const b of list) {
+    if (TRACKED.has(b.type) && !OWN[parent].includes(b.type)) {
+      refuse(`box ${JSON.stringify(b.type)} is out of place in ${parent}`);
+    }
+  }
+  return list;
+}
 
 interface Box {
   type: string;
@@ -118,9 +151,13 @@ function indexLength(head: Buffer, objectSize: number): number {
   const ftypSize = head.readUInt32BE(0);
   if (ftypSize < 8 || ftypSize > MAX_FTYP_BYTES) refuse(`ftyp has size ${ftypSize}`);
   if (head.length < ftypSize + 8) refuse('the file ends after ftyp');
-  if (head.toString('latin1', ftypSize + 4, ftypSize + 8) !== 'moov') {
-    refuse('moov does not follow ftyp');
+  const second = head.toString('latin1', ftypSize + 4, ftypSize + 8);
+  if (second === 'mdat' || second === 'wide' || second === 'free') {
+    refuse(
+      'the index comes after the media, as in a simulator recording: simulator recordings are not cut',
+    );
   }
+  if (second !== 'moov') refuse('moov does not follow ftyp');
   const moovSize = head.readUInt32BE(ftypSize);
   if (moovSize > MAX_MOOV_BYTES) refuse(`moov is ${moovSize} bytes, over ${MAX_MOOV_BYTES}`);
   if (moovSize < 8) refuse(`moov has size ${moovSize}`);
@@ -178,21 +215,30 @@ function parse(head: Buffer, objectSize: number): Mp4Index {
   if (mediaEnd > objectSize) refuse('mdat runs past the end of the file');
 
   const moov = boxes(moovBox.body, moovBox.at + 8);
+  if (moov.filter((b) => b.type === 'trak').length > 1) {
+    refuse(`moov has ${moov.filter((b) => b.type === 'trak').length} trak boxes, not one`);
+  }
+  inPlace(moov, 0);
   const mvhd = v0(one(moov, 'mvhd', 'moov'));
   if (mvhd.length < 16) refuse('mvhd is cut short');
   const movieTimescale = mvhd.readUInt32BE(8);
   const trak = boxes(one(moov, 'trak', 'moov').body);
   if (trak.some((b) => b.type === 'edts')) refuse('the track has an edit list');
+  inPlace(trak, 1);
   if (v0(one(trak, 'tkhd', 'trak')).length < 20) refuse('tkhd is cut short');
-  const mdia = boxes(one(trak, 'mdia', 'trak').body);
+  const mdia = inPlace(boxes(one(trak, 'mdia', 'trak').body), 2);
   const mdhd = v0(one(mdia, 'mdhd', 'mdia'));
   if (mdhd.length < 16) refuse('mdhd is cut short');
   const timescale = mdhd.readUInt32BE(8);
   if (timescale === 0 || movieTimescale === 0) refuse('a timescale is zero');
-  const minf = boxes(one(mdia, 'minf', 'mdia').body);
+  const minf = inPlace(boxes(one(mdia, 'minf', 'mdia').body), 3);
   const stbl = boxes(one(minf, 'stbl', 'minf').body);
   if (stbl.some((b) => b.type === 'co64')) refuse('64-bit chunk offsets (co64)');
   if (stbl.some((b) => b.type === 'ctts')) refuse('composition offsets (ctts): B-frames');
+  inPlace(stbl, 4);
+  for (const type of OWN.stbl) {
+    if (stbl.filter((b) => b.type === type).length > 1) refuse(`stbl has more than one ${type}`);
+  }
 
   const stsd = table(one(stbl, 'stsd', 'stbl'), 8);
   if (stsd.count !== 1) refuse(`stsd has ${stsd.count} sample descriptions, not one`);
@@ -301,9 +347,14 @@ function parse(head: Buffer, objectSize: number): Mp4Index {
 /**
  * A cut of `index` covering `fromTicks` to `toTicks` (ticks from the part's first frame): from the
  * last keyframe at or before `fromTicks`, so the first frame decodes, to the first frame at or
- * after `toTicks`. Null when the window holds none of the part.
+ * after `toTicks`. Null when the window holds none of the part; a refusal when the cut cannot be
+ * written in this layout.
  */
-export function planCut(index: Mp4Index, fromTicks: number, toTicks: number): CutPlan | null {
+export function planCut(
+  index: Mp4Index,
+  fromTicks: number,
+  toTicks: number,
+): CutPlan | { refused: string } | null {
   const count = index.sizes.length;
   if (toTicks <= 0 || fromTicks >= index.totalTicks || toTicks <= fromTicks) return null;
   let start = 0;
@@ -341,7 +392,9 @@ export function planCut(index: Mp4Index, fromTicks: number, toTicks: number): Cu
   // The moov's size does not depend on the offset in it: build once to measure.
   const probe = rewrite(index.moov, tables(0), durationsOut);
   const mediaAt = index.ftyp.length + probe.length + 8;
-  if (mediaAt + mediaLength > 0xffffffff) return null;
+  if (mediaAt + mediaLength > 0xffffffff) {
+    return { refused: 'the cut is over 4 GiB, past 32-bit chunk offsets' };
+  }
   const moov = rewrite(index.moov, tables(mediaAt), durationsOut);
   const mdat = Buffer.alloc(8);
   mdat.writeUInt32BE(8 + mediaLength, 0);
@@ -358,24 +411,27 @@ export function planCut(index: Mp4Index, fromTicks: number, toTicks: number): Cu
   };
 }
 
-/** A copy of `moov` with the sample tables replaced and the three durations set. */
+/**
+ * A copy of `moov` (or, at `level`, of that container on the path) with the sample tables replaced
+ * and the three durations set. Only the path `parse` checked is descended: five levels at most.
+ */
 function rewrite(
   raw: Buffer,
   tables: Record<string, Buffer>,
   durations: { media: number; movie: number },
+  level = 0,
 ): Buffer {
   const parts: Buffer[] = [];
   for (const box of boxes(raw.subarray(8))) {
-    if (CONTAINERS.has(box.type)) {
-      parts.push(rewrite(box.raw, tables, durations));
-    } else if (box.type in tables) {
+    const header = HEADER_AT[box.type];
+    if (box.type === PATH[level + 1]) {
+      parts.push(rewrite(box.raw, tables, durations, level + 1));
+    } else if (level === 4 && TABLES.has(box.type)) {
       parts.push(tables[box.type]!);
-    } else if (box.type === 'mvhd' || box.type === 'tkhd' || box.type === 'mdhd') {
+    } else if (header && header.level === level) {
       const copy = Buffer.from(box.raw);
-      // Version-0 layouts: the duration follows timescale (mvhd, mdhd) or track id (tkhd).
-      const at = 8 + (box.type === 'tkhd' ? 20 : 16);
       const value = box.type === 'mdhd' ? durations.media : durations.movie;
-      copy.writeUInt32BE(Math.min(value, 0xffffffff), at);
+      copy.writeUInt32BE(Math.min(value, 0xffffffff), 8 + header.at);
       parts.push(copy);
     } else {
       // stsd, hdlr, vmhd, dinf and anything else: as the Node wrote them.

@@ -123,7 +123,15 @@ the same simple file, so a cut is an index rewrite.
   error's text goes to the Hub's log, not the report. A part whose Node did not say when it
   started (`approximate`) is still cut, with a warning that the cut may be off; when its guessed
   start puts it before the window, it is named uncut rather than dropped. When the recording
-  ended before the window, the manifest says so. At most 16 parts are cut per report.
+  ended before the window, the manifest says so. At most 16 parts are cut per report, the last
+  16 (nearest the failure; earlier ones are named uncut), and at most 64 MiB of rebuilt indexes
+  (a part past that is named uncut). A report takes one of the two slots before it reads any
+  index, so preparing one is bounded like streaming it.
+- **Only the one path.** Only moov → trak → mdia → minf → stbl is descended, read or rebuilt; a
+  container or sample table anywhere else is refused, so a file cannot make the Hub recurse.
+- **Simulator recordings are not cut.** `simctl io recordVideo` (ADR-0039) writes the mdat before
+  the moov; such a part is refused with that reason and named uncut. A cut over 4 GiB (past
+  32-bit offsets) is refused the same way.
 
 ## Consequences
 

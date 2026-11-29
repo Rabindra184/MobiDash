@@ -20,6 +20,13 @@ import {
 const FIXTURE = readFileSync(path.join(__dirname, '../fixtures/recording/xenon-gops.mp4'));
 const TS = 90_000;
 
+/** A cut that must exist. */
+function planOf(index: Mp4Index, from: number, to: number): CutPlan {
+  const plan = planCut(index, from, to);
+  if (!plan || 'refused' in plan) throw new Error(`no cut: ${JSON.stringify(plan)}`);
+  return plan;
+}
+
 function indexOf(file: Buffer): Mp4Index {
   const parsed = parseIndex(file, file.length);
   if ('refused' in parsed) throw new Error(parsed.refused);
@@ -77,6 +84,50 @@ function edited(edit: (top: Node[]) => void): Buffer {
   return write(top);
 }
 
+/**
+ * Boxes the cut reads put where the Node never puts them: nested deep, or off the one path. A
+ * moov nested thousands deep must be refused, not walked.
+ */
+function outOfPlace(): Array<[string, Buffer, RegExp]> {
+  const stbl = ['moov', 'trak', 'mdia', 'minf', 'stbl'];
+  // Built as bytes, inside out: 10 000 moov boxes, each holding the next.
+  let nested = Buffer.alloc(0);
+  for (let i = 0; i < 10_000; i++) {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(8 + nested.length, 0);
+    head.write('moov', 4, 'latin1');
+    nested = Buffer.concat([head, nested]);
+  }
+  const deep: Node = { type: 'moov', body: nested.subarray(8) };
+  return [
+    [
+      'moov nested thousands deep',
+      edited((top) => find(top, ['moov']).children!.push(deep)),
+      /"moov" is out of place in moov/,
+    ],
+    [
+      'an stbl outside the path',
+      edited((top) =>
+        find(top, ['moov', 'trak', 'mdia']).children!.push({
+          type: 'stbl',
+          children: find(top, stbl).children,
+        }),
+      ),
+      /"stbl" is out of place in mdia/,
+    ],
+    [
+      'a sample table outside stbl',
+      edited((top) => find(top, ['moov', 'trak']).children!.push(find(top, [...stbl, 'stts']))),
+      /"stts" is out of place in trak/,
+    ],
+    [
+      'a second size table in stbl',
+      edited((top) => find(top, stbl).children!.push(find(top, [...stbl, 'stsz']))),
+      /more than one stsz/,
+    ],
+  ];
+}
+
 const refusal = (file: Buffer) => {
   const parsed = parseIndex(file, file.length);
   return 'refused' in parsed ? parsed.refused : null;
@@ -101,7 +152,7 @@ describe('cutting a recording in the Hub', () => {
     // From halfway between keyframes 2 and 3, for one second.
     const from = (keyframeAt(1) + keyframeAt(2)) / 2;
     const to = from + TS;
-    const plan = planCut(index, from, to)!;
+    const plan = planOf(index, from, to);
     expect(plan.startTicks).to.equal(keyframeAt(1));
     const out = cutFile(FIXTURE, plan);
     expect(out.length).to.equal(plan.size);
@@ -115,7 +166,7 @@ describe('cutting a recording in the Hub', () => {
   });
 
   it('rebuilds consistent tables whose samples are the source bytes and sum to the file size', () => {
-    const plan = planCut(index, keyframeAt(1) + 10, keyframeAt(3) + 9_000)!;
+    const plan = planOf(index, keyframeAt(1) + 10, keyframeAt(3) + 9_000);
     const out = cutFile(FIXTURE, plan);
     const cut = indexOf(out);
     const n = cut.sizes.length;
@@ -152,12 +203,12 @@ describe('cutting a recording in the Hub', () => {
   });
 
   it('keeps a whole-file window whole, and cuts the lead-in only up to the window', () => {
-    const whole = planCut(index, 0, index.totalTicks)!;
+    const whole = planOf(index, 0, index.totalTicks);
     expect(whole.samples).to.equal(150);
     expect(whole.mediaLength).to.equal(index.sizes.reduce((a, s) => a + s, 0));
     expect(whole.durationTicks).to.equal(index.totalTicks);
     // A window inside one GOP still starts at that GOP's keyframe.
-    const inside = planCut(index, keyframeAt(2) + 30_000, keyframeAt(2) + 31_000)!;
+    const inside = planOf(index, keyframeAt(2) + 30_000, keyframeAt(2) + 31_000);
     expect(inside.startTicks).to.equal(keyframeAt(2));
     expect(inside.samples).to.be.greaterThan(1);
   });
@@ -167,7 +218,7 @@ describe('cutting a recording in the Hub', () => {
     expect(planCut(index, -TS, 0)).to.equal(null);
     expect(planCut(index, index.totalTicks, index.totalTicks + TS)).to.equal(null);
     // Starting before the part: from its first frame.
-    expect(planCut(index, -TS, TS)!.startTicks).to.equal(0);
+    expect(planOf(index, -TS, TS).startTicks).to.equal(0);
   });
 
   it('refuses files outside the layout the Node writes, saying why', () => {
@@ -267,7 +318,7 @@ describe('cutting a recording in the Hub', () => {
         /first sample is not a keyframe/,
       ],
     ];
-    for (const [what, file, reason] of cases) {
+    for (const [what, file, reason] of [...cases, ...outOfPlace()]) {
       expect(refusal(file), what).to.match(reason);
     }
     // Cut short, or a moov over the cap: refused from its header alone.
@@ -276,6 +327,23 @@ describe('cutting a recording in the Hub', () => {
     huge.writeUInt32BE(MAX_MOOV_BYTES + 1, huge.readUInt32BE(0));
     expect(refusal(huge)).to.match(/over 16777216/);
     expect(refusal(Buffer.from('not a video at all, just text'))).to.match(/ftyp/);
+  });
+
+  it('refuses a simulator recording, whose index comes after its media', () => {
+    const ftypSize = FIXTURE.readUInt32BE(0);
+    const top = read(FIXTURE);
+    // ftyp, mdat, moov: the order `simctl io recordVideo` writes.
+    const reordered = write([top[0]!, top[2]!, top[1]!]);
+    expect(reordered.toString('latin1', ftypSize + 4, ftypSize + 8)).to.equal('mdat');
+    expect(refusal(reordered)).to.match(/simulator recordings are not cut/);
+  });
+
+  it('refuses a cut past 32-bit chunk offsets, rather than calling it outside the window', () => {
+    // The same index with every frame 1 GiB: a whole-file cut would be 150 GiB.
+    const huge = { ...index, sizes: Uint32Array.from(index.sizes, () => 0x40000000) };
+    expect(planCut(huge, 0, index.totalTicks)).to.deep.equal({
+      refused: 'the cut is over 4 GiB, past 32-bit chunk offsets',
+    });
   });
 
   it('reads only the index and the cut, never the whole object', async () => {
@@ -292,7 +360,7 @@ describe('cutting a recording in the Hub', () => {
     const parsed = await readIndex(reader, size);
     expect('index' in parsed).to.equal(true);
     expect(reads).to.deep.equal([[0, 64 * 1024]]);
-    const plan = planCut((parsed as any).index, keyframeAt(2), keyframeAt(2) + TS)!;
+    const plan = planOf((parsed as any).index, keyframeAt(2), keyframeAt(2) + TS);
     expect(plan.mediaOffset).to.be.greaterThan(0);
     expect(plan.mediaOffset + plan.mediaLength).to.be.at.most(FIXTURE.length);
     expect(plan.size).to.be.below(size / 1000);
@@ -324,7 +392,7 @@ describe('cutting a recording in the Hub', () => {
     () => {
       const dir = mkdtempSync(path.join(tmpdir(), 'xenon-cut-'));
       try {
-        const plan = planCut(index, keyframeAt(1) + 100, keyframeAt(2) + 100)!;
+        const plan = planOf(index, keyframeAt(1) + 100, keyframeAt(2) + 100);
         const file = path.join(dir, 'cut.mp4');
         writeFileSync(file, cutFile(FIXTURE, plan));
         // The NAL units are fake, so only the container is checked, never a decoded picture.
