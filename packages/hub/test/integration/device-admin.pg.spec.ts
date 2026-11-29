@@ -322,8 +322,7 @@ const reported = (udid: string) => ({
         const [udid, action] = path.split('/');
         return `/xenon/api/v1/devices/${ids[udid]}/${action}`;
       };
-      const post = (path: string, body: object = {}) =>
-        request(server).post(url(path)).send(body);
+      const post = (path: string, body: object = {}) => request(server).post(url(path)).send(body);
 
       await post('a/block', { reason: 'battery swap' }).expect(200);
       expect(await device('a')).to.include({
