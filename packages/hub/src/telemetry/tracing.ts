@@ -8,9 +8,9 @@ import {
   type Context,
   type Span,
   type TextMapGetter,
-  type TextMapSetter,
 } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
+import { platformOf } from '../healing/locatorMatch';
 
 /**
  * OpenTelemetry on the v1 path (docs/adr/0040). Spans go wherever the SDK started by
@@ -116,11 +116,6 @@ const getter: TextMapGetter<Carrier> = {
   keys: (c) => Object.keys(c),
   get: (c, key) => (key === 'traceparent' || key === 'tracestate' ? c[key] : undefined),
 };
-const setter: TextMapSetter<Record<string, string>> = {
-  set: (c, key, value) => {
-    c[key] = value;
-  },
-};
 
 /**
  * The context a request's W3C `traceparent` (and `tracestate`) names, read by OpenTelemetry's
@@ -142,17 +137,18 @@ export function inboundContext(traceparent: unknown, tracestate?: unknown): Cont
 }
 
 /**
- * The `traceparent` of a context, written by OpenTelemetry's own propagator (so it is always the
- * normalised W3C form), or null when the context carries no valid span. This is what a queued
+ * The `traceparent` of a context in the normalised W3C form (version 00, lower-case hex, two
+ * flag digits), or null when the context carries no valid span. This is what a queued
  * request stores, so its spans join the right trace whichever Hub process serves or ends it.
  * `tracestate` is not kept.
  */
 export function traceparentOf(ctx: Context): string | null {
   const sc = trace.getSpanContext(ctx);
   if (!sc || !isSpanContextValid(sc)) return null;
-  const carrier: Record<string, string> = {};
-  propagator.inject(ctx, carrier, setter);
-  return carrier.traceparent ?? null;
+  // Written here, not by the propagator's inject: it writes flags of 0x10 and above as three
+  // digits (`0ff`), which no reader accepts back.
+  const flags = (sc.traceFlags & 0xff).toString(16).padStart(2, '0');
+  return `00-${sc.traceId}-${sc.spanId}-${flags}`;
 }
 
 /** The trace id a stored `traceparent` names, or null. */
@@ -309,6 +305,14 @@ export function routeOf(rest: string): string {
   );
 }
 
+/**
+ * A metric's platform label: `android`, `ios` or `other`. A client's `platformName` is free text,
+ * and a label taken from it unchecked would make series without bound.
+ */
+export function platformLabel(platform: string | null | undefined): 'android' | 'ios' | 'other' {
+  return platformOf(platform) ?? 'other';
+}
+
 /** `path` was added with lease-only sessions (XEN-188); `webdriver` is every earlier series. */
 export function countSessionStart(
   platform: string,
@@ -316,12 +320,13 @@ export function countSessionStart(
   ms: number,
   path: SessionPath = 'webdriver',
 ) {
-  meters().started.add(1, { platform, outcome, path });
-  if (outcome === 'started') meters().startMs.record(ms, { platform, path });
+  const label = platformLabel(platform);
+  meters().started.add(1, { platform: label, outcome, path });
+  if (outcome === 'started') meters().startMs.record(ms, { platform: label, path });
 }
 
 export function countSessionEnd(platform: string, result: string, path: SessionPath = 'webdriver') {
-  meters().ended.add(1, { platform, result, path });
+  meters().ended.add(1, { platform: platformLabel(platform), result, path });
 }
 
 export function countCommand(status: number, ms: number) {

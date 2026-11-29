@@ -1252,7 +1252,7 @@ paths:
         - name: tracestate
           in: header
           required: false
-          description: W3C `tracestate`, read with `traceparent`; not kept while the request waits.
+          description: W3C `tracestate`; ignored on this path (ADR-0040), only `traceparent` is kept.
           schema: { type: string }
       requestBody:
         required: true
@@ -2229,7 +2229,7 @@ paths:
         - name: tracestate
           in: header
           required: false
-          description: W3C `tracestate`, read with `traceparent`; not kept while the request waits.
+          description: W3C `tracestate`; ignored on this path (ADR-0040), only `traceparent` is kept.
           schema: { type: string }
       requestBody:
         required: true

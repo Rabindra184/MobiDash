@@ -231,11 +231,11 @@ an allocated session then carries `recording`: `{ "state": "on" }`, or
 starts either way. The recording arrives after the session ends as one or more artifacts of kind
 `video` (`GET /xenon/api/v1/artifacts?sessionId=…&kind=video`).
 
-Tracing (ADR-0040): a W3C `traceparent` (and `tracestate`) header, read with OpenTelemetry's
+Tracing (ADR-0040): a W3C `traceparent` header, read with OpenTelemetry's
 propagator, puts the request's `xenon.session.create` span (intake to grant, or to its failure or
 timeout) and the session's `xenon.session` span (written when it ends) in the caller's trace; the
 trace id is kept as `Session.trace_id`. The normalised `traceparent` is stored with the request, so
-it holds through the queue and a Hub restart; `tracestate` is not kept. An unreadable header is no
+it holds through the queue and a Hub restart; `tracestate` is ignored. An unreadable header is no
 context, never a refusal: the spans then start a trace of their own.
 
 | Status | Body                                                                                                                             |

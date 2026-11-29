@@ -5,7 +5,7 @@
  * unless XENON_TEST_DATABASE_URL is set.
  */
 import { expect } from 'chai';
-import { SpanStatusCode, trace } from '@opentelemetry/api';
+import { SpanStatusCode, metrics, trace } from '@opentelemetry/api';
 import { hrTimeToMilliseconds } from '@opentelemetry/core';
 import {
   BasicTracerProvider,
@@ -24,6 +24,7 @@ import { LeaseService } from '../../src/lease/LeaseService';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
+import { resetInstrumentsForTest } from '../../src/telemetry/tracing';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -51,13 +52,35 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
     let history: SessionHistory;
 
     /** A Hub process's session service; two of them share one database like two Hubs. */
-    const hub = () =>
+    const hub = (
+      options: {
+        maxGrantAttempts?: number;
+        sendCommand?: (nodeId: string, command: any) => Promise<Record<string, unknown>>;
+      } = {},
+    ) =>
       new LeasedSessionService({
         leases: new LeaseService(db),
         queue: new SessionQueue(db),
         history,
-        maxGrantAttempts: 1,
-        gateway: { sendCommand: async () => ({}) },
+        maxGrantAttempts: options.maxGrantAttempts ?? 1,
+        gateway: { sendCommand: options.sendCommand ?? (async () => ({})) },
+      });
+
+    /** Session counters seen, through a meter provider that records what it is given. */
+    let counted: { name: string; attributes: Record<string, unknown> }[] = [];
+    const meter = {
+      createCounter: (name: string) => ({
+        add: (_: number, attributes: Record<string, unknown>) => counted.push({ name, attributes }),
+      }),
+      createHistogram: () => ({ record: () => undefined }),
+    };
+    const startsCounted = () => counted.filter((c) => c.name === 'xenon.sessions.started');
+
+    /** What another Hub does with a claim it thinks abandoned: back in line. */
+    const requeue = (id: string) =>
+      db.sessionRequest.updateMany({
+        where: { id, state: 'DISPATCHING' },
+        data: { state: 'QUEUED', claimedAt: null },
       });
 
     const addDevice = (udid: string, platform: string) =>
@@ -81,15 +104,20 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       db = testDb.db;
       history = new SessionHistory(db);
       trace.setGlobalTracerProvider(provider);
+      metrics.setGlobalMeterProvider({ getMeter: () => meter } as any);
+      resetInstrumentsForTest();
     });
 
     after(async () => {
       trace.disable();
+      metrics.disable();
+      resetInstrumentsForTest();
       if (testDb) await testDb.drop();
     });
 
     beforeEach(async () => {
       exporter.reset();
+      counted = [];
       await db.session.deleteMany();
       await db.sessionRequest.deleteMany();
       await db.deviceLease.deleteMany();
@@ -328,6 +356,107 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       ]);
       await hub().endGroup(group.groupId, ORG);
       expect(spans('xenon.session')).to.have.length(2);
+    });
+
+    it('traces nothing from a grant whose claim another Hub returned to the queue', async () => {
+      // The grant is slow; meanwhile another Hub decides the claim was abandoned.
+      const slow = hub({
+        sendCommand: async (_node, command) => {
+          if (command.commandType === 'lease.grant') await requeue(command.params.owner_id);
+          return {};
+        },
+      });
+      const created = await slow.create(
+        ME,
+        { platformName: 'Android' },
+        { trace: { traceparent: TP } },
+      );
+      expect(created.status).to.equal('QUEUED');
+      expect(spans('xenon.session.create')).to.have.length(0);
+      expect(startsCounted()).to.have.length(0);
+
+      // The same, for a grant the Node refused: the loser neither fails nor traces it.
+      let refusedGrants = 0;
+      const refused = hub({
+        sendCommand: async (_node, command) => {
+          if (command.commandType !== 'lease.grant') return {};
+          refusedGrants++;
+          await requeue(command.params.owner_id);
+          throw new Error('refused');
+        },
+      });
+      // The first device is still held by the lost grant's lease.
+      await addDevice('pixel-8', 'android');
+      await refused.dispatch();
+      expect(refusedGrants).to.equal(1);
+      expect(
+        (await db.sessionRequest.findUnique({ where: { id: created.sessionId } })).state,
+      ).to.equal('QUEUED');
+      expect(spans('xenon.session.create')).to.have.length(0);
+      expect(startsCounted()).to.have.length(0);
+    });
+
+    it('writes one failed create per member once the grants are used up', async () => {
+      await addDevice('pixel-8', 'android');
+      const refusing = hub({
+        maxGrantAttempts: 2,
+        sendCommand: async (_node, command) => {
+          if (command.commandType === 'lease.grant') throw new Error('refused');
+          return {};
+        },
+      });
+      const group = await refusing.createGroup(
+        ME,
+        [
+          { role: 'caller', capabilities: { platformName: 'Android' } },
+          { role: 'callee', capabilities: { platformName: 'Android' } },
+        ],
+        { trace: { traceparent: TP } },
+      );
+      expect(group.status).to.equal('QUEUED');
+      expect(spans('xenon.session.create')).to.have.length(0);
+      await refusing.dispatch();
+      expect((await refusing.getGroup(group.groupId, ORG))!.status).to.equal('FAILED');
+      const creates = spans('xenon.session.create');
+      expect(creates.map((c) => c.attributes['xenon.session.request_outcome'])).to.deep.equal([
+        'FAILED',
+        'FAILED',
+      ]);
+      expect(new Set(creates.map((c) => c.attributes['xenon.session_id']))).to.have.length(2);
+      expect(startsCounted().map((c) => c.attributes)).to.deep.equal([
+        { platform: 'android', outcome: 'failed', path: 'lease' },
+        { platform: 'android', outcome: 'failed', path: 'lease' },
+      ]);
+    });
+
+    it('writes one session span when DELETE races the lease-expiry sweep', async () => {
+      const created = await hub().create(
+        ME,
+        { platformName: 'Android' },
+        { ttlMs: 200, trace: { traceparent: TP } },
+      );
+      // Both ends at once, from three Hubs, while the lease is live and again once it lapsed.
+      await Promise.all([
+        hub().end(created.sessionId, ORG),
+        hub().end(created.sessionId, ORG),
+        hub().dispatch(),
+      ]);
+      const other = await hub().create(
+        ME,
+        { platformName: 'Android' },
+        { ttlMs: 150, trace: { traceparent: TP } },
+      );
+      await sleep(350);
+      await Promise.all([
+        hub().end(other.sessionId, ORG, 'late', 'failed'),
+        hub().get(other.sessionId, ORG),
+        hub().dispatch(),
+        hub().dispatch(),
+      ]);
+      const ended = spans('xenon.session').map((s) => s.attributes['xenon.session_id']);
+      expect(ended.filter((id) => id === created.sessionId)).to.have.length(1);
+      expect(ended.filter((id) => id === other.sessionId)).to.have.length(1);
+      expect(counted.filter((c) => c.name === 'xenon.sessions.ended')).to.have.length(2);
     });
   },
 );

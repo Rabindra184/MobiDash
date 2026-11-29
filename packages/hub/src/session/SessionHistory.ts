@@ -170,11 +170,6 @@ export class SessionHistory {
           where: { id: sessionId },
           include: { build: { select: { name: true } } },
         });
-        // A lease-only session's request says the queue traces it; /wd/hub traces its own.
-        const request = await tx.sessionRequest.findUnique({
-          where: { id: sessionId },
-          select: { traced: true },
-        });
 
         const payload = sessionEventPayload(
           { ...row, buildName: row.build?.name ?? null, tags: parseTags(row.tags) },
@@ -184,7 +179,17 @@ export class SessionHistory {
           await enqueueWebhook(tx, row.organizationId, 'session_failed', payload);
         }
         await enqueueWebhook(tx, row.organizationId, 'session_stopped', payload);
-        return { ...row, traced: request?.traced === true };
+        // A lease-only session's request says the queue traces it; /wd/hub traces its own. Read
+        // only for a lease-only session's row, which alone carries a trace parent.
+        const traced = row.traceParent
+          ? true
+          : (
+              await tx.sessionRequest.findUnique({
+                where: { id: sessionId },
+                select: { traced: true },
+              })
+            )?.traced === true;
+        return { ...row, traced };
       });
     });
     // After commit, and only by the call that closed the row: the span is written once.

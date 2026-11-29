@@ -345,25 +345,37 @@ export class SessionQueue {
     return { ...members[0], members };
   }
 
-  /** The claimed request got its device. */
-  async markAllocated(id: string, leaseId: string, recording: string | null = null): Promise<void> {
-    await this.markAllAllocated([{ id, leaseId, recording }]);
+  /**
+   * The claimed request got its device. False when it was no longer this caller's to move (a
+   * slow pass whose claim another Hub returned to the queue).
+   */
+  async markAllocated(
+    id: string,
+    leaseId: string,
+    recording: string | null = null,
+  ): Promise<boolean> {
+    return (await this.markAllAllocated([{ id, leaseId, recording }])).length > 0;
   }
 
-  /** Every member of a claimed group got its device: all move to ALLOCATED in one statement. */
+  /**
+   * Every member of a claimed group got its device: all move to ALLOCATED in one statement.
+   * Returns the ids this call moved.
+   */
   async markAllAllocated(
     members: { id: string; leaseId: string; recording: string | null }[],
-  ): Promise<void> {
-    await this.db.$queryRawUnsafe(
+  ): Promise<string[]> {
+    const rows = await this.db.$queryRawUnsafe<{ id: string }[]>(
       `UPDATE session_requests s
           SET state = 'ALLOCATED', lease_id = m.lease_id, recording = m.recording,
               claimed_at = NULL, held_device_id = NULL, held_team_id = NULL, settled_at = ${NOW}
          FROM jsonb_to_recordset($1::jsonb) AS m(id text, lease_id text, recording text)
-        WHERE s.id = m.id AND s.state = 'DISPATCHING'`,
+        WHERE s.id = m.id AND s.state = 'DISPATCHING'
+       RETURNING s.id`,
       JSON.stringify(
         members.map((m) => ({ id: m.id, lease_id: m.leaseId, recording: m.recording })),
       ),
     );
+    return rows.map((r) => r.id);
   }
 
   /** The claimed request found no free device: back in line, position unchanged. */
@@ -377,13 +389,14 @@ export class SessionQueue {
 
   /**
    * A Node refused or did not answer the grant. The request goes back in line until it has
-   * used `maxAttempts`, then fails. Returns the resulting state.
+   * used `maxAttempts`, then fails. Returns the resulting state, or null when the request was no
+   * longer this caller's to move (another Hub returned its claim to the queue).
    */
   async recordFailedGrant(
     id: string,
     reason: string,
     maxAttempts: number,
-  ): Promise<SessionRequestState> {
+  ): Promise<SessionRequestState | null> {
     const rows = await this.db.$queryRawUnsafe<{ state: SessionRequestState }[]>(
       `UPDATE session_requests
           SET attempts = attempts + 1,
@@ -397,7 +410,7 @@ export class SessionQueue {
       reason,
       maxAttempts,
     );
-    return rows[0]?.state ?? 'FAILED';
+    return rows[0]?.state ?? null;
   }
 
   /**

@@ -55,9 +55,10 @@ A lease-only request may wait in the queue and be served, or ended, by another H
 sweep or a Hub after a restart. So no span is held in memory; each is written once, afterwards,
 with explicit times:
 
-- **Intake:** the routes read `traceparent` and `tracestate` with the same helper as `/wd/hub`
-  (`inboundContext`). The request row stores `traced = true` and the `traceparent` re-serialised
-  by the propagator (`trace_parent`, null when unreadable or absent); `tracestate` is not kept.
+- **Intake:** the routes read `traceparent` with the same helper as `/wd/hub` (`inboundContext`).
+  The request row stores `traced = true` and the `traceparent` in its normalised form
+  (`trace_parent`, null when unreadable or absent). `tracestate` is ignored on this path: it is
+  not stored, so no span of a lease-only session carries it.
   `/wd/hub` passes no trace option, so its requests are `traced = false` and the queue writes no
   span for them: its own spans stay as above, with no duplicates.
 - **`xenon.session.create`** (SERVER, `xenon.session.path = lease`): written by whoever settles
@@ -75,7 +76,10 @@ with explicit times:
 **Metrics.** The counters and histograms carry no id as an attribute:
 
 - `xenon.sessions.started` and `xenon.sessions.ended` (platform, outcome or result, and `path`:
-  `lease` or `webdriver`, added with lease-only sessions; a cancelled request is not counted);
+  `lease` or `webdriver`, added with lease-only sessions). The platform label is `android`,
+  `ios` or `other`, never the client's free text. On the lease path a request refused before it
+  is queued (400 or 403) is not counted, unlike a refused `/wd/hub` create, and neither is a
+  cancelled one;
 - `xenon.session.start_ms` (platform, `path`; on the lease path the queue wait included);
 - `xenon.commands` and `xenon.command.duration_ms` (status class);
 - `xenon.healing.heals`.
@@ -85,6 +89,7 @@ Prometheus at `/xenon/api/v1/metrics` (ADR-0033) is unchanged.
 **Not traced:**
 
 - the Rust Node, which has no OpenTelemetry;
+- a lease-only session's commands (screenshots, device config, app installs);
 - recordings;
 - OTLP log export.
 
@@ -120,8 +125,8 @@ than a WebSocket, so it goes through the normal authentication.
 - Lease-only spans were checked against a real Postgres with an in-memory exporter
   (`test/session/lease-session-tracing.pg.spec.ts`): ends by DELETE, the lease-expiry sweep and
   startup recovery from another service instance, a queued request served after a "restart",
-  timeouts, cancels, groups and an unreadable header.
-- A lease-only session's commands (screenshots, device config, app installs) are not spans.
+  timeouts, cancels, groups, an unreadable header, grants refused by the Node, a claim requeued by
+  another Hub (no span from the loser) and a DELETE racing the sweep (one session span).
 - Not built:
   - spans for the Rust Node;
   - heal and recording metrics beyond the heal counter;

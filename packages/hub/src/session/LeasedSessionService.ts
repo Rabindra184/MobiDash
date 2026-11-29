@@ -910,7 +910,7 @@ export class LeasedSessionService {
       }
       const state = await this.queue.recordFailedGrant(request.id, reason, this.maxGrantAttempts);
       log.warn(
-        `Session ${request.id}: Node did not accept the lease (${(err as Error).message}); ${state}`,
+        `Session ${request.id}: Node did not accept the lease (${(err as Error).message}); ${state ?? 'claimed elsewhere'}`,
       );
       if (state === 'FAILED') {
         this.traceSettled(request, 'FAILED', `grant_failed:${reason}`);
@@ -919,8 +919,9 @@ export class LeasedSessionService {
       return;
     }
 
-    await this.queue.markAllocated(request.id, lease.id, recording);
-    const traceParent = this.traceSettled(request, 'ALLOCATED', null, device);
+    const moved = await this.queue.markAllocated(request.id, lease.id, recording);
+    // Only the call that moved the request traces it: a requeued claim is someone else's now.
+    const traceParent = moved ? this.traceSettled(request, 'ALLOCATED', null, device) : null;
     await this.deviceAdmin?.recordGrantSuccess(device.id);
     await this.history?.started(request.id, capabilities, acquired, request.organizationId, {
       recording: recording === 'on',
@@ -1029,7 +1030,7 @@ export class LeasedSessionService {
       );
       const state = await this.queue.recordFailedGrant(request.id, reason, this.maxGrantAttempts);
       log.warn(
-        `Group ${request.groupId}: a Node did not accept its lease (${(failure.err as Error).message}); ${state}`,
+        `Group ${request.groupId}: a Node did not accept its lease (${(failure.err as Error).message}); ${state ?? 'claimed elsewhere'}`,
       );
       if (state === 'FAILED') {
         for (const m of members) this.traceSettled(m, 'FAILED', `grant_failed:${reason}`);
@@ -1038,15 +1039,19 @@ export class LeasedSessionService {
       return;
     }
 
-    await this.queue.markAllAllocated(
-      members.map((m, i) => ({
-        id: m.id,
-        leaseId: granted[i].lease.id,
-        recording: recordings[i],
-      })),
+    const moved = new Set(
+      await this.queue.markAllAllocated(
+        members.map((m, i) => ({
+          id: m.id,
+          leaseId: granted[i].lease.id,
+          recording: recordings[i],
+        })),
+      ),
     );
     for (const [i, m] of members.entries()) {
-      const traceParent = this.traceSettled(m, 'ALLOCATED', null, granted[i].device);
+      const traceParent = moved.has(m.id)
+        ? this.traceSettled(m, 'ALLOCATED', null, granted[i].device)
+        : null;
       await this.deviceAdmin?.recordGrantSuccess(granted[i].device.id);
       await this.history?.started(m.id, m.capabilities, granted[i], request.organizationId, {
         recording: recordings[i] === 'on',

@@ -82,6 +82,12 @@ describe('tracing on the v1 path', () => {
     expect(traceparentOf(inboundContext(`  ${TP} `))).to.equal(TP);
     expect(traceparentOf(inboundContext('nonsense'))).to.equal(null);
     expect(traceparentOf(ROOT_CONTEXT)).to.equal(null);
+    // Every flag set: two digits, and read back as it was written.
+    const all = `00-${TRACE}-${PARENT}-ff`;
+    expect(traceparentOf(inboundContext(all))).to.equal(all);
+    expect(
+      trace.getSpanContext(inboundContext(traceparentOf(inboundContext(all))))?.traceFlags,
+    ).to.equal(0xff);
   });
 
   it('counts sessions by path, lease or webdriver, and never by id', () => {
@@ -98,6 +104,7 @@ describe('tracing on the v1 path', () => {
       countSessionEnd('android', 'failed', 'lease');
       countSessionStart('ios', 'failed', 3);
       countSessionEnd('ios', 'success');
+      countSessionEnd('Commodore 64', 'success');
     } finally {
       metrics.disable();
       resetInstrumentsForTest();
@@ -119,6 +126,11 @@ describe('tracing on the v1 path', () => {
       {
         name: 'xenon.sessions.ended',
         attributes: { platform: 'ios', result: 'success', path: 'webdriver' },
+      },
+      // A client's free text never becomes a series of its own.
+      {
+        name: 'xenon.sessions.ended',
+        attributes: { platform: 'other', result: 'success', path: 'webdriver' },
       },
     ]);
   });
