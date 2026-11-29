@@ -30,6 +30,7 @@ interface Form {
   apiKey: string;
   diagnosis: boolean;
   sendScreenshots: boolean;
+  sendPageSource: boolean;
 }
 
 const formOf = (v: AiSettingsView): Form => ({
@@ -39,6 +40,7 @@ const formOf = (v: AiSettingsView): Form => ({
   apiKey: '',
   diagnosis: v.diagnosis,
   sendScreenshots: v.sendScreenshots,
+  sendPageSource: v.sendPageSource,
 });
 
 export function AiSettingsScreen() {
@@ -122,6 +124,7 @@ export function AiSettingsScreen() {
         ...payload(true),
         diagnosis: form.diagnosis,
         sendScreenshots: form.sendScreenshots,
+        sendPageSource: form.sendPageSource,
       });
       setView(next);
       setForm(formOf(next));
@@ -168,7 +171,9 @@ export function AiSettingsScreen() {
     providerChanged && 'Provider',
     (form.model !== base.model || form.baseUrl !== base.baseUrl) && 'Model',
     form.apiKey !== '' && 'API key',
-    (form.diagnosis !== base.diagnosis || form.sendScreenshots !== base.sendScreenshots) &&
+    (form.diagnosis !== base.diagnosis ||
+      form.sendScreenshots !== base.sendScreenshots ||
+      form.sendPageSource !== base.sendPageSource) &&
       'Data sharing',
   ].filter(Boolean) as string[];
   const dirty = dirtyParts.length > 0;
@@ -535,8 +540,23 @@ export function AiSettingsScreen() {
                     ? ' Use a vision model such as llama3.2-vision or llava.'
                     : ''
                 }`}
-                sent={['A phone screenshot for each visual check']}
+                sent={['A phone screenshot for each visual check or Visual AI heal']}
                 never={['Sessions that set xenon:aiVision to false']}
+              />
+              <Permission
+                on={form.sendPageSource}
+                onChange={(v) => set({ sendPageSource: v })}
+                label="Send page source for LLM healing"
+                note="Lets a session that asks for healing tier 5 have the provider repair a broken locator from the app's page source."
+                sent={[
+                  "The app's page source: element types, ids, labels and positions",
+                  'The broken locator',
+                ]}
+                never={[
+                  'Typed text and values',
+                  'Sessions that do not list tier 5',
+                  'Sessions that set xenon:aiVision to false',
+                ]}
               />
             </div>
           </Block>

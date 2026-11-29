@@ -150,6 +150,7 @@ describe('failure diagnosis redaction and opt-in', () => {
           source: 'environment',
           diagnosis: true,
           sendScreenshots: false,
+          sendPageSource: false,
         }),
         audit: { record: async (e: any) => void audited.push(e) },
       });

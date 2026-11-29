@@ -7317,14 +7317,32 @@ components:
     AiSettings:
       type: object
       required:
-        [provider, diagnosis, sendScreenshots, source, key, canStoreKey, allowPrivate, providers]
+        [
+          provider,
+          diagnosis,
+          sendScreenshots,
+          sendPageSource,
+          source,
+          key,
+          canStoreKey,
+          allowPrivate,
+          providers,
+        ]
       properties:
         provider: { oneOf: [{ $ref: '#/components/schemas/AiProviderName' }, { type: 'null' }] }
         model: { type: [string, 'null'] }
         baseUrl: { type: [string, 'null'] }
         diagnosis: { type: boolean, description: Whether a failed session gets a likely cause }
         sendScreenshots:
-          { type: boolean, description: Whether the vision commands may send screenshots }
+          {
+            type: boolean,
+            description: Whether the vision commands and Visual AI healing may send screenshots,
+          }
+        sendPageSource:
+          {
+            type: boolean,
+            description: Whether LLM healing (tier 5) may send a redacted page source; off by default,
+          }
         source:
           type: [string, 'null']
           enum: [organisation, environment, null]
@@ -7367,6 +7385,7 @@ components:
         clearApiKey: { type: boolean }
         diagnosis: { type: boolean }
         sendScreenshots: { type: boolean }
+        sendPageSource: { type: boolean }
     AiTestResult:
       type: object
       required: [ok, provider, model, latencyMs, message]

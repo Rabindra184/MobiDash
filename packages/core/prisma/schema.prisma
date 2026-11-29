@@ -1229,6 +1229,8 @@ model AiSettings {
   diagnosis       Boolean  @default(true)
   /// Whether the vision commands may send screenshots to the provider.
   sendScreenshots Boolean  @default(false) @map("send_screenshots")
+  /// Whether the LLM healing tier may send a redacted page source (ADR-0047).
+  sendPageSource  Boolean  @default(false) @map("send_page_source")
   updatedBy       String?  @map("updated_by")
   updatedAt       DateTime @default(now()) @updatedAt @map("updated_at")
 
