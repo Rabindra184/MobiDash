@@ -34,7 +34,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{interval, sleep, timeout, MissedTickBehavior};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-use tracing::{error, info, warn};
+use tracing::{error, info, warn, Instrument};
 use xenon_proto::{
     encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandStatus,
     CommandType, HostPlatform, HubErrorCode, NodeHealth, NodeHeartbeat, NodeHello, NodeInventory,
@@ -550,165 +550,192 @@ impl Agent {
                     }
                     _ => {}
                 }
-                tokio::spawn(async move {
-                    // What the device cannot do is refused here, from the same table the Hub was
-                    // given (docs/adr/0019), before any handler touches the device.
-                    let name = command.command_type.wire_name();
-                    let refused = platform.filter(|p| {
-                        capabilities::is_capability(name)
-                            && !capabilities::supports_on(*p, &udid, features, name)
-                    });
-                    if refused.is_some() {
-                        let result = CommandResult::error(
-                            &command.command_id,
-                            "unsupported",
-                            format!("this Node does not support {name} on this device"),
-                        );
-                        book.lock().unwrap().remember(result.clone());
-                        let _ = results.send(result).await;
-                        return;
-                    }
-                    let result = match command.command_type {
-                        CommandType::StreamOpen => streams.open(&command).await,
-                        CommandType::StreamClose => streams.close(&command),
-                        CommandType::AutomationStart => automation.start(&command).await,
-                        CommandType::AutomationStop => automation.stop(&command).await,
-                        CommandType::AppInstall
-                        | CommandType::AppUninstall
-                        | CommandType::AppLaunch
-                        | CommandType::AppTerminate => apps.run(&command, platform).await,
-                        CommandType::DeviceConfigure => {
-                            let udid = &command.device_udid;
-                            let busy =
-                                automation.runs_on(udid) || streams.ios_runner(udid).is_some();
-                            configure.run(&command, platform, busy).await
+                // A cleanup is traced (docs/adr/0040); no context comes with it.
+                let span = if command.command_type == CommandType::DeviceCleanup {
+                    crate::telemetry::cleanup(&command.device_udid)
+                } else {
+                    tracing::Span::none()
+                };
+                tokio::spawn(
+                    async move {
+                        // What the device cannot do is refused here, from the same table the Hub was
+                        // given (docs/adr/0019), before any handler touches the device.
+                        let name = command.command_type.wire_name();
+                        let refused = platform.filter(|p| {
+                            capabilities::is_capability(name)
+                                && !capabilities::supports_on(*p, &udid, features, name)
+                        });
+                        if refused.is_some() {
+                            let result = CommandResult::error(
+                                &command.command_id,
+                                "unsupported",
+                                format!("this Node does not support {name} on this device"),
+                            );
+                            book.lock().unwrap().remember(result.clone());
+                            let _ = results.send(result).await;
+                            return;
                         }
-                        // No device lock: a screenshot changes nothing on the device.
-                        CommandType::DeviceScreenshot => {
-                            let runner = streams.ios_runner(&command.device_udid);
-                            let wda = automation.wda_port(&command.device_udid);
-                            screenshots.run(&command, platform, runner, wda).await
-                        }
-                        CommandType::DeviceLogsOpen => live_logs.open(&command, platform).await,
-                        CommandType::DeviceLogsClose => live_logs.close(&command),
-                        CommandType::DeviceClipboard => {
-                            let busy = automation.runs_on(&command.device_udid);
-                            clipboard.run(&command, platform, busy).await
-                        }
-                        CommandType::DeviceNetwork => profiles.run(&command, platform).await,
-                        CommandType::NetworkCapture => {
-                            let id = &command.command_id;
-                            let udid = &command.device_udid;
-                            if !book
-                                .lock()
-                                .unwrap()
-                                .allows_input(udid, command.fencing_token())
-                            {
-                                CommandResult::error(id, "lease_not_current", "the lease has ended")
-                            } else {
-                                match automation.capture_of(udid) {
-                                    None => CommandResult::error(
+                        let result = match command.command_type {
+                            CommandType::StreamOpen => streams.open(&command).await,
+                            CommandType::StreamClose => streams.close(&command),
+                            CommandType::AutomationStart => automation.start(&command).await,
+                            CommandType::AutomationStop => automation.stop(&command).await,
+                            CommandType::AppInstall
+                            | CommandType::AppUninstall
+                            | CommandType::AppLaunch
+                            | CommandType::AppTerminate => apps.run(&command, platform).await,
+                            CommandType::DeviceConfigure => {
+                                let udid = &command.device_udid;
+                                let busy =
+                                    automation.runs_on(udid) || streams.ios_runner(udid).is_some();
+                                configure.run(&command, platform, busy).await
+                            }
+                            // No device lock: a screenshot changes nothing on the device.
+                            CommandType::DeviceScreenshot => {
+                                let runner = streams.ios_runner(&command.device_udid);
+                                let wda = automation.wda_port(&command.device_udid);
+                                screenshots.run(&command, platform, runner, wda).await
+                            }
+                            CommandType::DeviceLogsOpen => live_logs.open(&command, platform).await,
+                            CommandType::DeviceLogsClose => live_logs.close(&command),
+                            CommandType::DeviceClipboard => {
+                                let busy = automation.runs_on(&command.device_udid);
+                                clipboard.run(&command, platform, busy).await
+                            }
+                            CommandType::DeviceNetwork => profiles.run(&command, platform).await,
+                            CommandType::NetworkCapture => {
+                                let id = &command.command_id;
+                                let udid = &command.device_udid;
+                                if !book
+                                    .lock()
+                                    .unwrap()
+                                    .allows_input(udid, command.fencing_token())
+                                {
+                                    CommandResult::error(
                                         id,
-                                        "not_capturing",
-                                        "no network capture runs on this device",
-                                    ),
-                                    // Answers fit well inside a protocol message (ADR-0034).
-                                    Some(capture) => match crate::capture::run_action(
-                                        &capture,
-                                        &command.params,
-                                        4 * 1024 * 1024,
-                                    ) {
-                                        Ok(value) => {
-                                            let mut result = serde_json::Map::new();
-                                            result.insert("value".into(), value);
-                                            CommandResult::ok(id, result)
-                                        }
-                                        Err(e) => CommandResult::error(
-                                            id,
-                                            "invalid_params",
-                                            format!("{e:#}"),
-                                        ),
-                                    },
-                                }
-                            }
-                        }
-                        CommandType::DeviceCleanup => {
-                            // After any app command of the ended lease, so what it installed is
-                            // listed and removed (see apps.rs).
-                            // The recording ends first: it must not show the device being wiped.
-                            recorder.stop(&command.device_udid, None, "cleanup").await;
-                            let _device = locks.lock(&command.device_udid).await;
-                            let stopped = automation.stop_device(&command.device_udid).await;
-                            let runners = streams.cleanup_runners(&command.device_udid);
-                            // An emulator's throttling first (docs/adr/0032); the radios come
-                            // back with the settings. A shape not put back fails the cleanup.
-                            match profiles.restore(&command.device_udid).await {
-                                Ok(Some(shape)) => {
-                                    info!(
-                                        device = command.device_udid,
-                                        shape, "network shape restored"
+                                        "lease_not_current",
+                                        "the lease has ended",
                                     )
-                                }
-                                Ok(None) => {}
-                                Err(e) => {
-                                    return {
-                                        let result = CommandResult::error(
-                                            &command.command_id,
-                                            "cleanup_failed",
-                                            format!("putting back the emulator's network: {e:#}"),
-                                        );
-                                        book.lock().unwrap().remember(result.clone());
-                                        let _ = results.send(result).await;
-                                    };
+                                } else {
+                                    match automation.capture_of(udid) {
+                                        None => CommandResult::error(
+                                            id,
+                                            "not_capturing",
+                                            "no network capture runs on this device",
+                                        ),
+                                        // Answers fit well inside a protocol message (ADR-0034).
+                                        Some(capture) => match crate::capture::run_action(
+                                            &capture,
+                                            &command.params,
+                                            4 * 1024 * 1024,
+                                        ) {
+                                            Ok(value) => {
+                                                let mut result = serde_json::Map::new();
+                                                result.insert("value".into(), value);
+                                                CommandResult::ok(id, result)
+                                            }
+                                            Err(e) => CommandResult::error(
+                                                id,
+                                                "invalid_params",
+                                                format!("{e:#}"),
+                                            ),
+                                        },
+                                    }
                                 }
                             }
-                            cleaner.run(&command, platform, stopped, runners).await
-                        }
-                        CommandType::LeaseGrant => {
-                            // Held from before the grant is answered until the baseline is
-                            // listed, so no app command of this lease can install first and have
-                            // its app counted as the farm's.
-                            let device = locks.lock(&command.device_udid).await;
-                            // A recording of an earlier lease must not run into this one.
-                            recorder
-                                .stop(&command.device_udid, None, "a newer lease")
-                                .await;
-                            let result = execute(&adb_path, platform, &command).await;
-                            if result.status == CommandStatus::Ok {
-                                recorder.start(&command).await;
-                                // Off the reply path: listing apps can be slow (an iPhone with a
-                                // live capture), and the Hub is waiting for this grant.
-                                let udid = command.device_udid.clone();
-                                let token = command.fencing_token();
-                                let live_logs = live_logs.clone();
-                                // Marked before the grant is answered: the lease's session
-                                // device log waits for this clear before it starts reading.
-                                let clearing = live_logs.begin_clear(&udid);
-                                tokio::spawn(async move {
-                                    // First: a live view opened meanwhile starts from now.
-                                    live_logs
-                                        .clear_for_grant(platform, &udid, token, clearing)
-                                        .await;
-                                    cleaner.remember_baseline(platform, &udid).await;
-                                    cleaner.remember_settings(platform, &udid).await;
-                                    drop(device);
-                                });
+                            CommandType::DeviceCleanup => {
+                                // After any app command of the ended lease, so what it installed is
+                                // listed and removed (see apps.rs).
+                                // The recording ends first: it must not show the device being wiped.
+                                recorder.stop(&command.device_udid, None, "cleanup").await;
+                                let _device = locks.lock(&command.device_udid).await;
+                                let stopped = automation.stop_device(&command.device_udid).await;
+                                let runners = streams.cleanup_runners(&command.device_udid);
+                                // An emulator's throttling first (docs/adr/0032); the radios come
+                                // back with the settings. A shape not put back fails the cleanup.
+                                match profiles.restore(&command.device_udid).await {
+                                    Ok(Some(shape)) => {
+                                        info!(
+                                            device = command.device_udid,
+                                            shape, "network shape restored"
+                                        )
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        return {
+                                            crate::telemetry::set_error(
+                                                &tracing::Span::current(),
+                                                "cleanup_failed",
+                                            );
+                                            let result = CommandResult::error(
+                                                &command.command_id,
+                                                "cleanup_failed",
+                                                format!(
+                                                    "putting back the emulator's network: {e:#}"
+                                                ),
+                                            );
+                                            book.lock().unwrap().remember(result.clone());
+                                            let _ = results.send(result).await;
+                                        };
+                                    }
+                                }
+                                cleaner.run(&command, platform, stopped, runners).await
                             }
-                            result
+                            CommandType::LeaseGrant => {
+                                // Held from before the grant is answered until the baseline is
+                                // listed, so no app command of this lease can install first and have
+                                // its app counted as the farm's.
+                                let device = locks.lock(&command.device_udid).await;
+                                // A recording of an earlier lease must not run into this one.
+                                recorder
+                                    .stop(&command.device_udid, None, "a newer lease")
+                                    .await;
+                                let result = execute(&adb_path, platform, &command).await;
+                                if result.status == CommandStatus::Ok {
+                                    recorder.start(&command).await;
+                                    // Off the reply path: listing apps can be slow (an iPhone with a
+                                    // live capture), and the Hub is waiting for this grant.
+                                    let udid = command.device_udid.clone();
+                                    let token = command.fencing_token();
+                                    let live_logs = live_logs.clone();
+                                    // Marked before the grant is answered: the lease's session
+                                    // device log waits for this clear before it starts reading.
+                                    let clearing = live_logs.begin_clear(&udid);
+                                    tokio::spawn(async move {
+                                        // First: a live view opened meanwhile starts from now.
+                                        live_logs
+                                            .clear_for_grant(platform, &udid, token, clearing)
+                                            .await;
+                                        cleaner.remember_baseline(platform, &udid).await;
+                                        cleaner.remember_settings(platform, &udid).await;
+                                        drop(device);
+                                    });
+                                }
+                                result
+                            }
+                            CommandType::LeaseEnd => {
+                                let lease_id =
+                                    command.params.get("lease_id").and_then(|v| v.as_str());
+                                recorder
+                                    .stop(&command.device_udid, lease_id, "the lease ended")
+                                    .await;
+                                execute(&adb_path, platform, &command).await
+                            }
+                        };
+                        // Only the error's code: its message may name what the device holds.
+                        if let Some(error) = &result.error {
+                            crate::telemetry::set_error(
+                                &tracing::Span::current(),
+                                error.code.clone(),
+                            );
                         }
-                        CommandType::LeaseEnd => {
-                            let lease_id = command.params.get("lease_id").and_then(|v| v.as_str());
-                            recorder
-                                .stop(&command.device_udid, lease_id, "the lease ended")
-                                .await;
-                            execute(&adb_path, platform, &command).await
-                        }
-                    };
-                    book.lock()
-                        .unwrap()
-                        .remember(kept_for_replay(command.command_type, &result));
-                    let _ = results.send(result).await;
-                });
+                        book.lock()
+                            .unwrap()
+                            .remember(kept_for_replay(command.command_type, &result));
+                        let _ = results.send(result).await;
+                    }
+                    .instrument(span),
+                );
             }
         }
         Ok(())

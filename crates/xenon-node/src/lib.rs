@@ -36,5 +36,6 @@ pub mod screenshot;
 pub mod simulator;
 pub mod state;
 pub mod stream;
+pub mod telemetry;
 pub mod tls;
 pub mod wda;

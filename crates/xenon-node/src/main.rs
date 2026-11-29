@@ -26,30 +26,73 @@
 //!   XENON_NET_PROXY_DEVICE_PORT  phone port of a private-network tunnel's proxy (ADR-0025),
 //!                            default 18765
 //!   RUST_LOG                 log filter, default "info"
+//!   OTEL_EXPORTER_OTLP_ENDPOINT  export OpenTelemetry spans of Appium sessions, commands,
+//!                            cleanups and uploads over OTLP HTTP/protobuf to this collector (e.g.
+//!                            http://collector:4318), joined to the Hub's traces (docs/adr/0040).
+//!                            Unset, nothing is exported. The other standard OTEL_* variables
+//!                            apply (OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, _HEADERS,
+//!                            OTEL_SERVICE_NAME, OTEL_RESOURCE_ATTRIBUTES, OTEL_TRACES_SAMPLER,
+//!                            OTEL_SDK_DISABLED); the protocol is always http/protobuf
 //!
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the
 //! native agents instead (src/native, ADR-0009).
 
 use anyhow::Result;
 use tokio::sync::watch;
-use tracing::info;
-use xenon_node::{adb, config, hub, ios, native, renewal, simulator, state};
+use tracing::{info, warn};
+use tracing_subscriber::filter::FilterExt;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::Layer;
+use xenon_node::{adb, config, hub, ios, native, renewal, simulator, state, telemetry};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("run-test") {
+    let run_test = args.first().map(String::as_str) == Some("run-test");
+    // The log filter is the log's alone, so RUST_LOG never decides what spans are exported; the
+    // Node's own spans (telemetry::TARGET) never show in the log.
+    let log_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
+        .and(tracing_subscriber::filter::filter_fn(
+            telemetry::not_exported,
+        ));
+    let log = tracing_subscriber::fmt::layer().with_filter(log_filter);
+    // Spans only for the agent, and only when an OTLP endpoint is configured (docs/adr/0040).
+    let mut spans_failed = None;
+    let telemetry = if !run_test && telemetry::enabled(telemetry::process_env) {
+        match telemetry::Telemetry::start(None, telemetry::resource()) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                spans_failed = Some(e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let spans = telemetry.as_ref().map(|t| t.layer());
+    tracing_subscriber::registry().with(log).with(spans).init();
+    if let Some(e) = spans_failed {
+        warn!(error = %e, "OpenTelemetry export not started");
+    } else if telemetry.is_some() {
+        info!("exporting OpenTelemetry spans (OTEL_EXPORTER_OTLP_ENDPOINT)");
+    }
+
+    if run_test {
         let code = native::cli(&args[1..]).await?;
         std::process::exit(code);
     }
 
+    let result = run_agent().await;
+    // The last spans leave, or are given up on, within a few seconds.
+    if let Some(telemetry) = telemetry {
+        telemetry.shutdown().await;
+    }
+    result
+}
+
+async fn run_agent() -> Result<()> {
     let config = config::Config::from_env()?;
     let state = state::State::load(&config.state_path)?;
     info!(
