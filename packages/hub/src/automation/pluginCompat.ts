@@ -226,6 +226,33 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
 }
 
 /**
+ * Whether the session's capabilities make Appium install an app at its start: `appium:app` or
+ * `appium:otherApps` (docs/adr/0039: refused on a simulator whose Node did not opt in).
+ */
+export function asksAppInstall(caps: Record<string, unknown>): boolean {
+  return ['appium:app', 'appium:otherApps'].some((key) => {
+    const value = caps[key];
+    return value !== undefined && value !== null && value !== '' && value !== false;
+  });
+}
+
+/**
+ * Whether a WebDriver command installs an app: the `mobile: installApp` script (sync or async)
+ * or Appium's own install route.
+ */
+export function installsApp(method: string, rest: string, body: string | undefined): boolean {
+  if (method !== 'POST') return false;
+  if (rest === '/appium/device/install_app') return true;
+  if (rest !== '/execute/sync' && rest !== '/execute/async') return false;
+  try {
+    const script = JSON.parse(body ?? '{}')?.script;
+    return typeof script === 'string' && /^\s*mobile\s*:\s*installapp\s*$/i.test(script);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Every execute command the Hub answers itself, under `xenon:` or `xe:`. One list: `/wd/hub`
  * and the MCP tool (`mcp/tools.ts`) both read it, so neither answers a name the other does not.
  */

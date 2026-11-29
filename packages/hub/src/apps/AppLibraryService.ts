@@ -111,6 +111,7 @@ const NODE_CODE_STATUS: Record<string, number> = {
   invalid_app: 422,
   device_busy: 409,
   baseline_app: 409,
+  baseline_unknown: 409,
 };
 
 export interface AppLibraryOptions {

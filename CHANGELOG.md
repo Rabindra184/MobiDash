@@ -38,7 +38,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
   `app.install` only on a Node with `XENON_SIMULATOR_APP_INSTALL=1` (a simulator app runs as the
   Node's macOS user). The Node checks the archive and unpacks it itself, then runs `simctl install`.
   Farm app ids are refused `protected_app` (403), and on a simulator an app it had before the lease
-  `baseline_app` (409).
+  `baseline_app` (409); with no baseline recorded, `baseline_unknown` (409). On a simulator
+  without the opt-in the Hub refuses `appium:app`, `appium:otherApps` and `mobile: installApp`.
   Installing a simulator build on an iPhone, or an IPA on a simulator, is refused with 409
   `wrong_target`. The Apps page labels simulator builds and offers each build only on matching
   devices. Migration `20261130010000_library_app_build_target` adds `library_apps.build_target`.

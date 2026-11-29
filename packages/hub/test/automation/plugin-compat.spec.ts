@@ -1,6 +1,8 @@
 import { expect } from 'chai';
 import { visionCommandOf } from '../../src/automation/AutomationService';
 import {
+  asksAppInstall,
+  installsApp,
   pluginText,
   pluginVerdict,
   translatePluginCapabilities,
@@ -307,5 +309,25 @@ describe('Execute commands written for the Xenon plugin', () => {
     expect(pluginText([{ tag: ' smoke ' }], 'tag')).to.equal('smoke');
     expect(pluginText([{ name: 'x' }], 'tag')).to.equal(null);
     expect(pluginText([''], 'tag')).to.equal(null);
+  });
+});
+
+describe('App installs Appium would make (ADR-0039)', () => {
+  it('sees appium:app and appium:otherApps, set to anything', () => {
+    expect(asksAppInstall({ 'appium:app': '/b/Shop.app' })).to.equal(true);
+    expect(asksAppInstall({ 'appium:otherApps': ['/b/A.app'] })).to.equal(true);
+    expect(asksAppInstall({ 'appium:bundleId': 'com.example.Shop' })).to.equal(false);
+    expect(asksAppInstall({ 'appium:app': '' })).to.equal(false);
+  });
+
+  it('sees mobile: installApp, sync or async, in any spacing, and the install route', () => {
+    const run = (script: string) => JSON.stringify({ script, args: [] });
+    expect(installsApp('POST', '/execute/sync', run('mobile: installApp'))).to.equal(true);
+    expect(installsApp('POST', '/execute/async', run('mobile:installapp'))).to.equal(true);
+    expect(installsApp('POST', '/execute/sync', run(' mobile :  installApp '))).to.equal(true);
+    expect(installsApp('POST', '/appium/device/install_app', '{}')).to.equal(true);
+    expect(installsApp('POST', '/execute/sync', run('mobile: launchApp'))).to.equal(false);
+    expect(installsApp('POST', '/execute/sync', 'not json')).to.equal(false);
+    expect(installsApp('GET', '/execute/sync', run('mobile: installApp'))).to.equal(false);
   });
 });

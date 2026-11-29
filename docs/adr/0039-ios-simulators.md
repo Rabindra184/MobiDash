@@ -261,13 +261,23 @@ keychain and network. Installing library builds on simulators is therefore opt-i
 refuses it as `unsupported`. Run a Node that opts in under a dedicated macOS user with no other
 devices, credentials or secrets (`docs/spec/security.md`).
 
+Appium installs apps too, and the Node cannot tell. So on a simulator whose device does not list
+`app.install` (its Node did not opt in), the Hub itself:
+
+- refuses a session that sets `appium:app` or `appium:otherApps` (`session not created`), before
+  Appium starts;
+- refuses `mobile: installApp` (sync or async execute) and Appium's install route with
+  `unsupported operation`, without forwarding them.
+
 Refused before anything is downloaded:
 
-- A farm app (`dev.xenon.*`, `io.appium.*`, `com.facebook.WebDriverAgent*`, `*.xctrunner`, and on
-  the Node `XENON_CLEANUP_KEEP`) is refused `protected_app`, by the Hub and by the Node, on every
-  device. Cleanup keeps those ids, so a library build under one would outlive the lease.
+- A farm app (`dev.xenon.*`, `io.appium.*`, `com.facebook.WebDriverAgent*`, `*.xctrunner`) is
+  refused `protected_app`, by the Hub and by the Node, on every device. Cleanup keeps those ids, so
+  a library build under one would outlive the lease. `XENON_CLEANUP_KEEP` is not consulted: it says
+  what cleanup spares (`*` on a personal phone), not what may be installed.
 - On a simulator, a bundle id that was there at the grant (cleanup's baseline) is refused 409
-  `baseline_app`. Cleanup keeps it, so the session's build would stay.
+  `baseline_app`. Cleanup keeps it, so the session's build would stay. With no baseline recorded
+  the install is refused 409 `baseline_unknown`, never treated as an empty list.
 - The `app.*` commands wait for the grant's settling lock, as session starts do (below).
 
 The Node, for `app.install` on a simulator (`sim_install.rs`), security review XEN-188:
@@ -290,7 +300,10 @@ The Node, for `app.install` on a simulator (`sim_install.rs`), security review X
    - more than 8 GiB declared.
 4. The local entries must cover the file exactly from offset 0 to the central directory, in
    order. Each local header must agree with its central entry (name, method, CRC, sizes, data
-   descriptor). Nothing can hide between listed entries.
+   descriptor). The central directory must end exactly at the end record (or its zip64 record),
+   and the end record and its comment must end the file. Nothing can hide between listed entries.
+   A deflated entry may not have more compressed bytes than its size plus a 16 000th plus 1 KiB:
+   more is padding, such as empty blocks that cost decoding time and produce nothing.
 5. It refuses to start when the disk lacks what is declared plus 256 MiB. Then it unpacks into a
    0700 directory beside the Node's downloads:
    - every entry must inflate to exactly its declared size and CRC; a running count stops it at
@@ -301,8 +314,16 @@ The Node, for `app.install` on a simulator (`sim_install.rs`), security review X
    - a symlink whose target is absolute or contains `..` is refused, and every link must resolve
      inside the canonical root;
    - the tree is then walked again without following links.
+
+   The unpack has 120 s, checked inside the inflate loops, and stops when the command is
+   abandoned. That is well under cleanup's 180 s, since the unpack holds the device lock cleanup
+   waits for.
+
 6. The bundle's Info.plist must be a regular file of at most 4 MiB naming the bundle id the Hub
-   sent and `iPhoneSimulator`. It is parsed off the async runtime.
+   sent and `iPhoneSimulator`. Only those two top-level keys are read, from the plist crate's event
+   stream, at most 32 deep and 200 000 events, never as a whole value. Its whole-value parser
+   recursed without limit (40 000 nested arrays aborted the process) and expanded shared
+   references (a 338-byte binary plist took 2 GB). This runs off the async runtime.
 7. `xcrun simctl install <udid> <X.app>`. The zip and the directory are deleted however the
    command ended; a read-only directory is made writable first and a failed removal is logged.
    At start the Node sweeps unpacked trees (`*.d`) and downloads its last run left behind.
