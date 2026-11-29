@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import {
   followLiveEvents,
   type LiveEventsDeps,
+  type LiveState,
   type StreamResponse,
 } from '../../web/src/liveEvents';
 
@@ -41,6 +42,7 @@ function stream(status = 200) {
   return {
     response,
     line: (o: object) => push(encoder.encode(JSON.stringify(o) + '\n')),
+    bytes: (b: Uint8Array) => push(b),
     end: () => push(null),
     get cancelled() {
       return cancelled;
@@ -55,6 +57,7 @@ const flush = async () => {
 function harness(responses: (StreamResponse | Error)[]) {
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const statuses: boolean[] = [];
+  const states: LiveState[] = [];
   const events: any[] = [];
   let opens = 0;
   let unauthorized = 0;
@@ -68,7 +71,10 @@ function harness(responses: (StreamResponse | Error)[]) {
       return r;
     },
     onEvent: (e) => events.push(e),
-    onStatus: (c) => statuses.push(c),
+    onStatus: (state) => {
+      states.push(state);
+      statuses.push(state === 'connected');
+    },
     onUnauthorized: () => unauthorized++,
     onEndedByHub: () => endedByHub++,
     setTimer: (fn, ms) => {
@@ -84,6 +90,7 @@ function harness(responses: (StreamResponse | Error)[]) {
   return {
     deps,
     statuses,
+    states,
     events,
     get opens() {
       return opens;
@@ -206,5 +213,79 @@ describe('Live events connection state (liveEvents.ts)', () => {
     await flush();
     expect(s.cancelled).to.equal(true);
     expect(h.retries()).to.have.length(0);
+  });
+
+  it('backs off when the Hub accepts the stream and ends it at once, again and again', async () => {
+    const ended = () => {
+      const s = stream();
+      s.end();
+      return s.response;
+    };
+    const h = harness([ended(), ended(), ended(), ended()]);
+    followLiveEvents(h.deps);
+    await flush();
+    const delays: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const [retry] = h.retries();
+      delays.push(retry.ms);
+      await h.fire(retry);
+    }
+    expect(delays).to.deep.equal([1_000, 2_000, 4_000]);
+  });
+
+  it('starts the back-off over once a stream has carried a ping', async () => {
+    const ended = () => {
+      const s = stream();
+      s.end();
+      return s.response;
+    };
+    const live = stream();
+    const h = harness([ended(), ended(), live.response]);
+    followLiveEvents(h.deps);
+    await flush();
+    await h.fire(h.retries()[0]);
+    await h.fire(h.retries()[0]);
+    live.line({ type: 'ping' });
+    live.end();
+    await flush();
+    expect(h.retries()[0].ms).to.equal(1_000);
+  });
+
+  for (const status of [403, 404]) {
+    it(`turns live updates off on a ${status} and stops trying`, async () => {
+      const h = harness([stream(status).response]);
+      const live = followLiveEvents(h.deps);
+      await flush();
+      expect(h.states).to.deep.equal(['forbidden']);
+      expect(live.state()).to.equal('forbidden');
+      expect(live.connected()).to.equal(false);
+      expect(h.retries()).to.have.length(0);
+      expect(h.unauthorized).to.equal(0);
+    });
+  }
+
+  it('keeps retrying on a 503', async () => {
+    const h = harness([stream(503).response]);
+    const live = followLiveEvents(h.deps);
+    await flush();
+    expect(live.state()).to.equal('offline');
+    expect(h.retries()).to.have.length(1);
+  });
+
+  it('joins a line split across two reads, inside a multi-byte character', async () => {
+    const s = stream();
+    const h = harness([s.response]);
+    followLiveEvents(h.deps);
+    await flush();
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ type: 'node.online', node: { name: 'café' } }) + '\n',
+    );
+    const cut = bytes.indexOf(0xc3) + 1; // between the two bytes of "é"
+    s.bytes(bytes.slice(0, cut));
+    await flush();
+    expect(h.events).to.deep.equal([]);
+    s.bytes(bytes.slice(cut));
+    await flush();
+    expect(h.events).to.deep.equal([{ type: 'node.online', node: { name: 'café' } }]);
   });
 });

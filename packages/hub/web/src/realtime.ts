@@ -1,10 +1,12 @@
 // The dashboard's live events: one `GET /v1/events` stream (docs/adr/0040) for the whole page,
 // followed by liveEvents.ts; components subscribe through `useRealtime`. `connected` is that
-// stream's state.
+// stream's state; `state` also tells a stream this caller may not watch (`forbidden`).
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { clearApiKeyAndSignalUnauth, hubFetch } from './api';
-import { followLiveEvents, type LiveEventsHandle } from './liveEvents';
+import { followLiveEvents, type LiveEventsHandle, type LiveState } from './liveEvents';
+
+export type { LiveState } from './liveEvents';
 
 // The names the views read; the stream's own event types are mapped onto them below.
 export const DashboardEvents = {
@@ -26,7 +28,7 @@ export interface DashboardEnvelope<T = unknown> {
 }
 
 const eventListeners = new Set<(env: DashboardEnvelope) => void>();
-const statusListeners = new Set<(connected: boolean) => void>();
+const statusListeners = new Set<(state: LiveState) => void>();
 let live: LiveEventsHandle | null = null;
 
 function emit(event: DashboardEvent, payload: unknown) {
@@ -69,7 +71,7 @@ function ensureLive(): LiveEventsHandle {
   live = followLiveEvents({
     open: () => hubFetch('/v1/events', { headers: { Accept: 'application/x-ndjson' } }),
     onEvent: toDashboard,
-    onStatus: (c) => statusListeners.forEach((l) => l(c)),
+    onStatus: (state) => statusListeners.forEach((l) => l(state)),
     // Clears the stored key only under key sign-in; a cookie session just returns to the form.
     onUnauthorized: clearApiKeyAndSignalUnauth,
     // Signed out, key revoked or the organisation changed in another tab: reloading re-checks
@@ -85,28 +87,30 @@ function ensureLive(): LiveEventsHandle {
 // ────────── Hook: connection status + subscribe ──────────
 export interface UseRealtimeResult {
   connected: boolean;
+  state: LiveState;
   subscribe: (listener: (env: DashboardEnvelope) => void) => () => void;
 }
 
 export function useRealtime(): UseRealtimeResult {
-  const [connected, setConnected] = useState(() => live?.connected() ?? false);
+  const [state, setState] = useState<LiveState>(() => live?.state() ?? 'offline');
 
   useEffect(() => {
-    const onStatus = (c: boolean) => setConnected(c);
-    statusListeners.add(onStatus);
-    setConnected(ensureLive().connected());
+    statusListeners.add(setState);
+    setState(ensureLive().state());
     return () => {
-      statusListeners.delete(onStatus);
+      statusListeners.delete(setState);
     };
   }, []);
 
-  return {
-    connected,
-    subscribe: (listener) => {
-      eventListeners.add(listener);
-      return () => eventListeners.delete(listener);
-    },
-  };
+  // Stable, so a component's effect that subscribes does not subscribe again on every render.
+  const subscribe = useCallback((listener: (env: DashboardEnvelope) => void) => {
+    eventListeners.add(listener);
+    return () => {
+      eventListeners.delete(listener);
+    };
+  }, []);
+
+  return { connected: state === 'connected', state, subscribe };
 }
 
 // ────────── Ring buffer of recent events (for Activity feed) ──────────

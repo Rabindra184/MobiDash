@@ -16,13 +16,19 @@ export interface StreamReader {
   cancel(): Promise<void>;
 }
 
+/**
+ * `connected` while a stream the Hub accepted is open; `offline` while it is being retried;
+ * `forbidden` when the Hub refuses this caller the stream (403, 404) and nothing is retried.
+ */
+export type LiveState = 'connected' | 'offline' | 'forbidden';
+
 export interface LiveEventsDeps {
   /** Opens the stream (`GET /v1/events` with the current credential). */
   open: () => Promise<StreamResponse>;
   /** Each event line, without the stream's own `hello`, `ping` and `ended` lines. */
   onEvent: (event: any) => void;
-  /** Connected while a stream the Hub accepted is open. */
-  onStatus: (connected: boolean) => void;
+  /** Each change of state. */
+  onStatus: (state: LiveState) => void;
   /** The Hub no longer accepts the credential (401): nothing is retried. */
   onUnauthorized: () => void;
   /**
@@ -43,21 +49,22 @@ const ENDED_FOR_CREDENTIAL = 'no longer allowed to watch';
 
 export interface LiveEventsHandle {
   connected(): boolean;
+  state(): LiveState;
   stop(): void;
 }
 
 export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
-  let connected = false;
+  let state: LiveState = 'offline';
   let stopped = false;
   let failures = 0;
   let reader: StreamReader | null = null;
   let retry: unknown = null;
   let watchdog: unknown = null;
 
-  const setStatus = (c: boolean) => {
-    if (c === connected) return;
-    connected = c;
-    deps.onStatus(c);
+  const setStatus = (next: LiveState) => {
+    if (next === state) return;
+    state = next;
+    deps.onStatus(next);
   };
 
   const clearWatchdog = () => {
@@ -74,7 +81,7 @@ export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
   };
 
   const later = () => {
-    setStatus(false);
+    setStatus('offline');
     if (stopped) return;
     retry = deps.setTimer(() => {
       retry = null;
@@ -93,8 +100,14 @@ export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
     }
     if (stopped) return;
     if (res.status === 401) {
-      setStatus(false);
+      setStatus('offline');
       deps.onUnauthorized();
+      return;
+    }
+    // Not this caller's to watch (no `devices:read`), or no stream on this Hub: asking again
+    // would get the same answer.
+    if (res.status === 403 || res.status === 404) {
+      setStatus('forbidden');
       return;
     }
     if (!res.ok || !res.body) {
@@ -104,8 +117,7 @@ export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
     const r = res.body.getReader();
     reader = r;
     const openedAt = deps.now();
-    failures = 0;
-    setStatus(true);
+    setStatus('connected');
     armWatchdog(r);
     const decoder = new TextDecoder();
     let buffered = '';
@@ -126,6 +138,9 @@ export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
           } catch {
             continue; // not a JSON line
           }
+          // The hello comes at once; a ping or an event shows the stream really carries data,
+          // so the back-off starts over. A Hub that accepts and drops at once keeps backing off.
+          if (event?.type !== 'hello') failures = 0;
           if (event?.type === 'hello' || event?.type === 'ping') continue;
           if (event?.type === 'ended') {
             endedForCredential = event.reason === ENDED_FOR_CREDENTIAL;
@@ -140,8 +155,9 @@ export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
     clearWatchdog();
     reader = null;
     if (stopped) return;
+    if (deps.now() - openedAt > SETTLED_MS) failures = 0;
     if (endedForCredential && deps.now() - openedAt > SETTLED_MS) {
-      setStatus(false);
+      setStatus('offline');
       deps.onEndedByHub();
       return;
     }
@@ -151,14 +167,15 @@ export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
   void run();
 
   return {
-    connected: () => connected,
+    connected: () => state === 'connected',
+    state: () => state,
     stop: () => {
       stopped = true;
       if (retry !== null) deps.clearTimer(retry);
       retry = null;
       clearWatchdog();
       void reader?.cancel().catch(() => undefined);
-      setStatus(false);
+      setStatus('offline');
     },
   };
 }
