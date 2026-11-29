@@ -36,8 +36,8 @@ interface DeviceRow {
 }
 
 /**
- * The device an operator change names: a udid (the legacy routes; the organisation's newest row
- * with it) or one `Device.id` (v1; a udid is unique only per host).
+ * The device an operator change names: one `Device.id` (the v1 routes; a udid is unique only per
+ * host) or, for tests and scripts on a single-host lab, a udid (the organisation's newest row).
  */
 export type DeviceTarget = string | { deviceId: string; udid: string };
 

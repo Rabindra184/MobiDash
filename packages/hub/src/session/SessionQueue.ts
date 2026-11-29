@@ -341,8 +341,9 @@ export class SessionQueue {
   /**
    * Allocated session requests (never an SDK lease's) that no longer hold a live ownership
    * lease, read as LeaseService reads one: their lease ran out or was ended and nobody has
-   * closed them yet. A lease released in the last END_GRACE_S seconds holds its request back. At most `limit`, oldest first; one row per request, so a group shows each
-   * member whose lease is gone.
+   * closed them yet. A lease released in the last END_GRACE_S seconds holds its request back.
+   * At most `limit`, oldest first; one row per request, so a group shows each member whose lease
+   * is gone.
    */
   async allocatedWithoutLease(
     limit: number,

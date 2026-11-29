@@ -632,7 +632,7 @@ export class LeasedSessionService {
         udid: held.map((h) => h.device.udid).join(','),
       });
     } else {
-      await audit('failure', {});
+      await audit('failure', { reason: 'already ended' });
     }
     this.cleanup?.kick();
     // A device just came free (or will once cleaned): someone may be waiting for it.
