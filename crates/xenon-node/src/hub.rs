@@ -178,14 +178,21 @@ impl Agent {
             health::interval_from_env(),
         );
         let locks: Arc<DeviceLocks> = Arc::default();
-        let apps = Arc::new(Apps::new(
-            config.adb.clone(),
-            config.ideviceinstaller.clone(),
-            config.cleanup_keep.clone(),
-            config.state_path.with_extension("apps"),
-            book.clone(),
-            locks.clone(),
-        )?);
+        let apps = Arc::new(
+            Apps::new(
+                config.adb.clone(),
+                config.ideviceinstaller.clone(),
+                config.cleanup_keep.clone(),
+                config.state_path.with_extension("apps"),
+                book.clone(),
+                locks.clone(),
+            )?
+            .with_simulator_installs(crate::sim_install::installs_enabled())
+            .with_baseline({
+                let cleaner = cleaner.clone();
+                Arc::new(move |udid: &str| cleaner.baseline(udid))
+            }),
+        );
         let configure = Arc::new(
             DeviceConfig::new(
                 config.adb.clone(),

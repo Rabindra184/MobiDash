@@ -113,17 +113,16 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
 
 /// Every capability of an iOS simulator (docs/adr/0039), all through `xcrun simctl` or the
 /// session's own WebDriverAgent; the Node's iPhone runners and capture helper play no part.
-/// app.install takes the library's simulator builds, zipped `.app`s that are checked, unpacked
-/// and installed with `simctl install` (sim_install.rs, XEN-188); the Hub never sends an IPA
-/// here and the Node refuses one. Not offered: the clipboard, and network shaping or capture. The locale restarts the simulator's home screen, so it is refused while
+/// app.install, only with `XENON_SIMULATOR_APP_INSTALL=1` (a simulator app runs as the Node's
+/// macOS user), takes the library's simulator builds: zipped `.app`s the Node unpacks itself,
+/// checked, and installs with `simctl install` (sim_install.rs, XEN-188); never an IPA. Not offered: the clipboard, and network shaping or capture. The locale restarts the simulator's home screen, so it is refused while
 /// an Appium session runs (`device_config.rs`).
 pub fn of_simulator() -> Vec<&'static str> {
-    vec![
+    let mut all = vec![
         STREAM,
         INPUT,
         RECORDING,
         SCREENSHOT,
-        APP_INSTALL,
         APP_UNINSTALL,
         APP_LAUNCH,
         APP_TERMINATE,
@@ -133,7 +132,11 @@ pub fn of_simulator() -> Vec<&'static str> {
         APPEARANCE,
         LOCALE,
         LOCATION,
-    ]
+    ];
+    if crate::sim_install::installs_enabled() {
+        all.push(APP_INSTALL);
+    }
+    all
 }
 
 /// Every capability of the device `udid`: a simulator's own list, else its platform's.
@@ -247,7 +250,11 @@ mod tests {
         assert!(sim.contains(&AUTOMATION) && sim.contains(&STREAM) && sim.contains(&APPEARANCE));
         // Library builds made for the simulator install through simctl (XEN-188); nothing a
         // simulator cannot do is offered.
-        assert!(sim.contains(&APP_INSTALL) && sim.contains(&APP_UNINSTALL));
+        // Only on a Node that opted in (XENON_SIMULATOR_APP_INSTALL=1, docs/adr/0039).
+        assert!(!sim.contains(&APP_INSTALL) && sim.contains(&APP_UNINSTALL));
+        crate::sim_install::enable_installs(true);
+        assert!(of_device(Platform::Ios, "SIM-1", none).contains(&APP_INSTALL));
+        crate::sim_install::enable_installs(false);
         assert!(!sim.contains(&CLIPBOARD));
         assert!(supports_on(Platform::Ios, "SIM-1", none, LOCATION));
         // Locale through simctl's preferences, whatever the Node's lockdown access.

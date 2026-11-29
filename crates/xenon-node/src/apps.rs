@@ -299,7 +299,14 @@ pub struct Apps {
     book: Arc<Mutex<LeaseBook>>,
     locks: Arc<DeviceLocks>,
     instruments: Arc<dyn Instruments>,
+    /// The apps a device had at its grant (cleanup's baseline), when known.
+    baseline: Option<Baseline>,
+    /// `XENON_SIMULATOR_APP_INSTALL=1`: library builds may be installed on simulators.
+    simulator_installs: bool,
 }
+
+/// Looks up a device's baseline: the apps cleanup keeps.
+pub type Baseline = Arc<dyn Fn(&str) -> Option<std::collections::BTreeSet<String>> + Send + Sync>;
 
 /// An instruments failure as an app command's answer.
 fn instruments_failure(e: InstrumentsError, failed: &'static str) -> Failure {
@@ -335,12 +342,28 @@ impl Apps {
             book,
             locks,
             instruments: Arc::new(IosInstruments),
+            baseline: None,
+            simulator_installs: false,
         })
     }
 
     /// Stand in for the iPhone's instruments services (tests).
     pub fn with_instruments(mut self, instruments: Arc<dyn Instruments>) -> Self {
         self.instruments = instruments;
+        self
+    }
+
+    /// Where a simulator's baseline is read, so an install never replaces an app that was there
+    /// before the lease.
+    pub fn with_baseline(mut self, baseline: Baseline) -> Self {
+        self.baseline = Some(baseline);
+        self
+    }
+
+    /// Whether library builds may be installed on simulators (`XENON_SIMULATOR_APP_INSTALL=1`,
+    /// docs/adr/0039): an installed simulator app runs as the Node's macOS user.
+    pub fn with_simulator_installs(mut self, on: bool) -> Self {
+        self.simulator_installs = on;
         self
     }
 
@@ -417,6 +440,34 @@ impl Apps {
         let spec = install_spec(&command.params)?;
         if spec.platform != platform {
             return Err(fail("platform_mismatch", "the app is for another platform"));
+        }
+        // An app the farm keeps (its runners, XENON_CLEANUP_KEEP) is never replaced from the
+        // library: cleanup would leave it on the device for every later lease.
+        if is_kept(&spec.package_id, &self.keep) {
+            return Err(fail(
+                "protected_app",
+                format!("{} belongs to the farm", spec.package_id),
+            ));
+        }
+        if crate::simulator::is_simulator(&command.device_udid) {
+            if !self.simulator_installs {
+                return Err(fail(
+                    "unsupported",
+                    "this Node does not install apps on simulators (XENON_SIMULATOR_APP_INSTALL)",
+                ));
+            }
+            // Replacing an app that was there before the lease would leave the session's build
+            // behind: cleanup keeps what the baseline lists.
+            let baseline = self.baseline.as_ref().and_then(|b| b(&command.device_udid));
+            if baseline.is_some_and(|apps| apps.contains(&spec.package_id)) {
+                return Err(fail(
+                    "baseline_app",
+                    format!(
+                        "{} was on the simulator before this lease; remove it there first",
+                        spec.package_id
+                    ),
+                ));
+            }
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| {
             fail(
@@ -692,12 +743,12 @@ async fn install_on_simulator(
     dest: &Path,
     package_id: &str,
 ) -> Result<(), Failure> {
-    use crate::sim_install::{check_bundle, unpack, Refusal, MAX_UNPACKED_BYTES};
+    use crate::sim_install::{unpack, Refusal, MAX_UNPACKED_BYTES};
     let refused = |r: Refusal| fail(r.code, r.message);
-    let app = unpack(zip, dest, MAX_UNPACKED_BYTES)
+    // Unpacked in-process and the bundle checked, off the runtime (sim_install.rs).
+    let app = unpack(zip, dest, MAX_UNPACKED_BYTES, package_id)
         .await
         .map_err(refused)?;
-    check_bundle(&app, package_id).map_err(refused)?;
     let app = app.to_string_lossy().to_string();
     crate::simulator::simctl(&["install", udid, &app], INSTALL_TIMEOUT)
         .await
@@ -1039,6 +1090,83 @@ esac
         assert_eq!(error.code, "not_installed");
     }
 
+    /// An install of a farm app, of an app the simulator had before the lease, or on a Node
+    /// that did not opt in, is refused before anything is downloaded.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_installing_farm_apps_baseline_apps_and_unless_opted_in() {
+        let udid = "SIM-APPS-REFUSE";
+        crate::simulator::mark_for_test(udid);
+        let mut book = LeaseBook::default();
+        for device in ["SER", udid] {
+            let mut grant = command(CommandType::LeaseGrant, 7, json!({"lease_id": "l7"}));
+            grant.device_udid = device.into();
+            book.apply(&grant);
+        }
+        let s = setup(Arc::new(Mutex::new(book)), Arc::default());
+        let install = |device: &str, platform: &str, package: &str| {
+            let mut params = install_params("http://127.0.0.1:9/never", b"x", &sha(b"x"));
+            params["platform"] = json!(platform);
+            params["package_id"] = json!(package);
+            let mut c = command(CommandType::AppInstall, 7, params);
+            c.device_udid = device.into();
+            c
+        };
+        let code = |r: CommandResult| r.error.map(|e| e.code).unwrap_or_default();
+        // The farm's own apps, on a phone as on a simulator.
+        for package in ["dev.xenon.InputAgent", "io.appium.settings"] {
+            let r = s
+                .apps
+                .run(&install("SER", "android", package), Some(Platform::Android))
+                .await;
+            assert_eq!(code(r), "protected_app", "{package}");
+        }
+        for package in [
+            "com.facebook.WebDriverAgentRunner.xctrunner",
+            "dev.xenon.Tiny",
+        ] {
+            let r = s
+                .apps
+                .run(&install(udid, "ios", package), Some(Platform::Ios))
+                .await;
+            assert_eq!(code(r), "protected_app", "{package}");
+        }
+        // Not opted in: no simulator install at all.
+        let r = s
+            .apps
+            .run(
+                &install(udid, "ios", "com.example.Shop"),
+                Some(Platform::Ios),
+            )
+            .await;
+        assert_eq!(code(r), "unsupported");
+        // Opted in: an app the simulator had at its grant is not replaced.
+        let apps = setup(
+            {
+                let mut book = LeaseBook::default();
+                let mut grant = command(CommandType::LeaseGrant, 7, json!({"lease_id": "l7"}));
+                grant.device_udid = udid.into();
+                book.apply(&grant);
+                Arc::new(Mutex::new(book))
+            },
+            Arc::default(),
+        );
+        let opted = apps
+            .apps
+            .with_simulator_installs(true)
+            .with_baseline(Arc::new(|_: &str| {
+                Some(["com.example.Shop".to_string()].into_iter().collect())
+            }));
+        let r = opted
+            .run(
+                &install(udid, "ios", "com.example.Shop"),
+                Some(Platform::Ios),
+            )
+            .await;
+        assert_eq!(code(r), "baseline_app");
+        assert_eq!(leftovers(&s.downloads), 0, "nothing was downloaded");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn refuses_bad_ids_protected_apps_and_wrong_platforms() {
@@ -1303,7 +1431,9 @@ esac
             Arc::new(Mutex::new(book)),
             Arc::default(),
         )
-        .unwrap();
+        .unwrap()
+        .with_simulator_installs(true)
+        .with_baseline(Arc::new(|_: &str| Some(Default::default())));
         let run = |kind: CommandType, params: Value| {
             let mut c = command(kind, 7, params);
             c.device_udid = udid.clone();

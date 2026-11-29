@@ -777,6 +777,11 @@ impl Cleaner {
         self
     }
 
+    /// The apps `udid` had at its grant, when recorded.
+    pub fn baseline(&self, udid: &str) -> Option<BTreeSet<String>> {
+        self.baselines.lock().unwrap().get(udid).cloned()
+    }
+
     /// Where the baselines of a Node with this state file are kept.
     pub fn baseline_path(state_path: &Path) -> PathBuf {
         state_path.with_extension("cleanup.json")
