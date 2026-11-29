@@ -7,7 +7,7 @@ import { expect } from 'chai';
 import { DeviceState } from '@xenon/core';
 import type { Principal } from '../../src/auth/principal';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
-import { LiveEvents, type LiveEvent } from '../../src/events/LiveEvents';
+import { HEAL_LAG_MS, LiveEvents, type LiveEvent } from '../../src/events/LiveEvents';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -557,6 +557,49 @@ const who = (orgId: string, id = 'u1'): Principal => ({
       live.close();
       // Stamped in the future: they would be news to the next test's viewers.
       await db.healingEvent.deleteMany({ where: { sessionId: 's-heal-ms' } });
+    }
+  });
+
+  it('says a heal on the edge of the read window once, and still reads one stamped there late', async () => {
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      const t = Date.now() + 1_000;
+      await heal(
+        '11111111-0000-4000-8000-000000000008',
+        's-heal-edge',
+        'edge-phone',
+        ORG,
+        new Date(t),
+      );
+      await live.poll(ORG);
+      await heal(
+        '11111111-0000-4000-8000-000000000009',
+        's-heal-edge',
+        'edge-phone',
+        ORG,
+        new Date(t + HEAL_LAG_MS),
+      );
+      await live.poll(ORG);
+      // The window now starts exactly at the first heal's stamp: that one is not said again,
+      // and another stamped there that commits only now is still read.
+      await live.poll(ORG);
+      await heal(
+        '11111111-0000-4000-8000-00000000000a',
+        's-heal-edge',
+        'edge-phone',
+        ORG,
+        new Date(t),
+      );
+      await live.poll(ORG);
+      await live.poll(ORG);
+      expect(
+        mine.got.filter((e) => e.type === 'healing.healed').map((e) => Date.parse(e.at) - t),
+      ).to.deep.equal([0, HEAL_LAG_MS, 0]);
+    } finally {
+      live.close();
+      await db.healingEvent.deleteMany({ where: { sessionId: 's-heal-edge' } });
     }
   });
 

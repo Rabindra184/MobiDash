@@ -79,15 +79,16 @@ than a WebSocket, so it goes through the normal authentication.
     command, both locators and the confidence; never a fingerprint or a typed value. Read from
     `created_at` inclusive, `HEAL_LAG_MS` (5 s) behind the newest heal read, skipping ids already
     said: a heal is stamped inside its transaction but visible only at its commit, so another
-    heal committing in between must not move the cursor past it. A heal that commits more than
-    5 s after its stamp, or is stamped before the poll began, is not announced.
+    heal committing in between must not move the cursor past it. A heal stamped before the poll
+    began is not announced; one that commits more than 5 s after its stamp can be missed, when
+    other heals moved the window past it meanwhile.
 - **Source:** read from Postgres, so a viewer sees what every Hub process did. There is one poll per
   organisation with viewers, every second, and none without.
 - **Who sees what:**
   - Each viewer gets only its organisation's events.
-  - Through `HiddenDevices`, it gets only what it may see: team pools (ADR-0038) through `TeamVisibility`,
-    and a viewer's own sessions always show. Node events are not filtered: team pools hide
-    devices, not Nodes, as `GET /v1/nodes` lists them all.
+  - Through `HiddenDevices`, it gets only what it may see: team pools (ADR-0038) through
+    `TeamVisibility`, and a viewer's own sessions (and their heals) always show. Node events are
+    not filtered: team pools hide devices, not Nodes, as `GET /v1/nodes` lists them all.
 - **Ending:** the credential is resolved again every 10 s, so a revoked key, an ended sign-in or a
   lost permission ends the stream. A viewer that cannot keep up (1 MiB queued) is dropped.
 - **Dashboard:** follows the stream and shows its events in the live activity feed, under the
