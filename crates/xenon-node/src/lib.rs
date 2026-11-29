@@ -37,5 +37,7 @@ pub mod sim_install;
 pub mod simulator;
 pub mod state;
 pub mod stream;
+#[cfg(all(test, unix))]
+pub(crate) mod test_support;
 pub mod tls;
 pub mod wda;

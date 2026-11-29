@@ -826,7 +826,6 @@ mod tests {
     /// A fake adb that logs its calls and answers like a phone.
     #[cfg(unix)]
     fn fake_adb(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let log = dir.join("calls.log");
         let script = format!(
             r#"#!/bin/sh
@@ -843,8 +842,7 @@ esac
             log = log.display()
         );
         let path = dir.join("adb");
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::write_script(&path, &script);
         path
     }
 
