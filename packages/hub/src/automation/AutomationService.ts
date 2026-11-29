@@ -7,7 +7,9 @@ import {
   countSessionStart,
   endWithReply,
   inboundContext,
+  nodeTraceOf,
   routeOf,
+  type NodeTraceContext,
   startCommandSpan,
   startSessionCreate,
   startSessionSpan,
@@ -646,7 +648,8 @@ export class AutomationService {
     const began = Date.now();
     let reply: WebDriverReply;
     try {
-      reply = await this.createSession(principal, body, context);
+      // The Node's spans for Appium's start join the create's (docs/adr/0040).
+      reply = await this.createSession(principal, body, context, nodeTraceOf(create));
     } catch (err) {
       endWithReply(create, 500, 'session not created');
       throw err;
@@ -684,6 +687,7 @@ export class AutomationService {
     principal: Principal,
     body: any,
     context: CommandContext = {},
+    trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     const orgId = principal.orgId;
     const startedAt = new Date();
@@ -937,6 +941,8 @@ export class AutomationService {
                 },
               }
             : {}),
+          // Only to the Node, never to a client; an older Node ignores it.
+          ...(trace ? { trace } : {}),
         },
       });
       await withTimeout(
@@ -979,6 +985,8 @@ export class AutomationService {
       JSON.stringify({
         capabilities: { alwaysMatch: caps, firstMatch: [{}] },
       }),
+      true,
+      trace,
     );
     const appiumId = sessionIdOf(reply);
     if (!appiumId) {
@@ -1099,7 +1107,15 @@ export class AutomationService {
     span.setAttribute(ATTR.APPIUM_SESSION_ID, appiumId);
     const began = Date.now();
     try {
-      const reply = await this.runCommand(principal, method, appiumId, rest, body, context);
+      const reply = await this.runCommand(
+        principal,
+        method,
+        appiumId,
+        rest,
+        body,
+        context,
+        nodeTraceOf(span),
+      );
       endWithReply(span, reply.status, errorOf(reply.status, reply.body)?.error);
       countCommand(reply.status, Date.now() - began);
       return reply;
@@ -1116,6 +1132,7 @@ export class AutomationService {
     rest: string,
     body?: string,
     context: CommandContext = {},
+    trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     const session = this.active.get(appiumId);
     // Another organisation's session answers exactly like an unknown one.
@@ -1184,6 +1201,8 @@ export class AutomationService {
       method,
       path,
       method === 'POST' ? (body ?? '{}') : undefined,
+      true,
+      trace,
     );
     // Self-healing of a root find (docs/adr/0031): a "no such element" may be answered with the
     // element that best fits what the same locator found before.
@@ -1976,6 +1995,8 @@ export class AutomationService {
     body?: string,
     /** False for the Hub's own requests: the Node takes no failure screenshot for them. */
     evidence = true,
+    /** The command span's trace context, so the Node's span joins it (docs/adr/0040). */
+    trace: NodeTraceContext | null = null,
   ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
     const socket = tunnel.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -2005,6 +2026,7 @@ export class AutomationService {
       };
       if (body !== undefined) request.body = body;
       if (!evidence) request.evidence = false;
+      if (trace) request.trace = trace;
       socket.send(JSON.stringify(request));
     });
     return answered.then((reply) => ({ reply, requestId: id }));

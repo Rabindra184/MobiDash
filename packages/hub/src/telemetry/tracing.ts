@@ -8,6 +8,7 @@ import {
   type Context,
   type Span,
   type TextMapGetter,
+  type TextMapSetter,
 } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 
@@ -143,6 +144,34 @@ export function startSessionSpan(
 ): { span: Span; context: Context } {
   const span = tracer().startSpan('xenon.session', { kind: SpanKind.INTERNAL, attributes }, parent);
   return { span, context: trace.setSpan(parent, span) };
+}
+
+/** A span's W3C trace context, as the Node protocol carries it (`trace`). */
+// A type, not an interface, so it fits the protocol's open object types.
+export type NodeTraceContext = {
+  traceparent: string;
+  tracestate?: string;
+};
+
+const setter: TextMapSetter<Partial<NodeTraceContext>> = {
+  set: (carrier, key, value) => {
+    if (key === 'traceparent' || key === 'tracestate') carrier[key] = value;
+  },
+};
+
+/**
+ * The trace context to hand a Node with `automation.start` or a tunnel request, so the Node's
+ * spans join the same trace (docs/adr/0040). Only to Nodes, never to a client. Null when the span
+ * has no valid context (no SDK and no inbound `traceparent`): the Node then starts its own.
+ */
+export function nodeTraceOf(span: Span): NodeTraceContext | null {
+  if (!isSpanContextValid(span.spanContext())) return null;
+  const carrier: Partial<NodeTraceContext> = {};
+  propagator.inject(trace.setSpan(ROOT_CONTEXT, span), carrier, setter);
+  if (!carrier.traceparent) return null;
+  return carrier.tracestate
+    ? { traceparent: carrier.traceparent, tracestate: carrier.tracestate }
+    : { traceparent: carrier.traceparent };
 }
 
 export function traceIdOf(span: Span): string | null {

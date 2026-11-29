@@ -12,6 +12,7 @@ import {
 import {
   endWithReply,
   inboundContext,
+  nodeTraceOf,
   routeOf,
   startCommandSpan,
   startSessionSpan,
@@ -72,5 +73,22 @@ describe('tracing on the v1 path', () => {
       'http.response.status_code': 404,
       'xenon.webdriver.error': 'no such element',
     });
+  });
+
+  it("hands a Node the span's own context, and nothing without one (ADR-0040)", () => {
+    const command = startCommandSpan(inboundContext(TP, 'vendor=opaque'), 'GET', '/source');
+    const sent = nodeTraceOf(command);
+    expect(sent).to.deep.equal({
+      traceparent: `00-${TRACE}-${command.spanContext().spanId}-01`,
+      tracestate: 'vendor=opaque',
+    });
+    command.end();
+    // A root span of no SDK (no traceparent came in) has no context to hand on.
+    trace.disable();
+    try {
+      expect(nodeTraceOf(startCommandSpan(ROOT_CONTEXT, 'GET', '/source'))).to.equal(null);
+    } finally {
+      trace.setGlobalTracerProvider(provider);
+    }
   });
 });
