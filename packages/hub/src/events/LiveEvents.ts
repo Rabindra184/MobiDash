@@ -79,6 +79,10 @@ const BATCH = 500;
 
 export class LiveEvents {
   private readonly orgs = new Map<string, OrgPoll>();
+  /** Polls being opened, so concurrent first viewers of an organisation share one. */
+  private readonly opening = new Map<string, Promise<OrgPoll>>();
+  /** Bumped by close(), so a poll that finishes opening after it never starts. */
+  private generation = 0;
 
   constructor(
     private readonly db: any,
@@ -91,30 +95,57 @@ export class LiveEvents {
     const orgId = viewer.principal.orgId;
     let poll = this.orgs.get(orgId);
     if (!poll) {
-      const [cursor] = await this.db.$queryRawUnsafe(
-        `SELECT COALESCE(max(id), 0) AS id FROM device_events WHERE organization_id = $1`,
-        orgId,
-      );
-      // Where the Nodes stand now is the baseline: only changes from it are events.
-      const nodes = new Map<string, { name: string; up: boolean }>();
-      for (const n of await this.readNodes(orgId)) {
-        nodes.set(n.id, { name: n.name, up: nodeIsUp(n) });
+      const generation = this.generation;
+      // One poll per organisation: viewers arriving while it is being opened wait for the same
+      // one. A failed opening is forgotten, so the next subscriber tries again.
+      let opening = this.opening.get(orgId);
+      if (!opening) {
+        opening = this.open(orgId).finally(() => this.opening.delete(orgId));
+        this.opening.set(orgId, opening);
       }
-      poll = {
-        viewers: new Set(),
-        timer: setInterval(() => void this.poll(orgId), this.intervalMs),
-        deviceCursor: BigInt(cursor?.id ?? 0),
-        sessionCursor: new Date(),
-        openedAt: new Date(),
-        reported: new Map(),
-        nodes,
-        polling: false,
-      };
-      poll.timer.unref();
-      this.orgs.set(orgId, poll);
+      const opened = await opening;
+      if (generation !== this.generation) {
+        // close() ran while it was opening: the Hub is stopping, nothing is started.
+        viewer.close('the Hub is stopping');
+        return () => undefined;
+      }
+      // The first waiter to resume starts it; the others find it installed. The timer only
+      // starts here, beside its first viewer, so nothing runs for an opening nobody joined.
+      poll = this.orgs.get(orgId) ?? this.start(orgId, opened);
     }
     poll.viewers.add(viewer);
     return () => this.leave(orgId, viewer);
+  }
+
+  /** Read where the organisation stands now; no timer runs until a viewer is added. */
+  private async open(orgId: string): Promise<OrgPoll> {
+    const [cursor] = await this.db.$queryRawUnsafe(
+      `SELECT COALESCE(max(id), 0) AS id FROM device_events WHERE organization_id = $1`,
+      orgId,
+    );
+    // Where the Nodes stand now is the baseline: only changes from it are events.
+    const nodes = new Map<string, { name: string; up: boolean }>();
+    for (const n of await this.readNodes(orgId)) {
+      nodes.set(n.id, { name: n.name, up: nodeIsUp(n) });
+    }
+    return {
+      viewers: new Set(),
+      timer: undefined as unknown as NodeJS.Timeout,
+      deviceCursor: BigInt(cursor?.id ?? 0),
+      sessionCursor: new Date(),
+      openedAt: new Date(),
+      reported: new Map(),
+      nodes,
+      polling: false,
+    };
+  }
+
+  /** Install an opened poll and start its timer, in the same tick as its first viewer joins. */
+  private start(orgId: string, poll: OrgPoll): OrgPoll {
+    poll.timer = setInterval(() => void this.poll(orgId), this.intervalMs);
+    poll.timer.unref();
+    this.orgs.set(orgId, poll);
+    return poll;
   }
 
   private leave(orgId: string, viewer: LiveViewer): void {
@@ -129,6 +160,7 @@ export class LiveEvents {
 
   /** Stop every poll and drop every viewer. */
   close(): void {
+    this.generation++;
     for (const [orgId, poll] of this.orgs) {
       for (const v of poll.viewers) v.close('the Hub is stopping');
       clearInterval(poll.timer);

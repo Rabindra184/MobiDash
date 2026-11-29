@@ -252,4 +252,92 @@ const who = (orgId: string, id = 'u1'): Principal => ({
       live.close();
     }
   });
+
+  it('opens one poll per organisation for concurrent subscribers, and stops it after the last leaves', async () => {
+    const realSet = global.setInterval;
+    const realClear = global.clearInterval;
+    const started: NodeJS.Timeout[] = [];
+    const cleared: unknown[] = [];
+    (global as any).setInterval = (...args: any[]) => {
+      const t = (realSet as any)(...args);
+      started.push(t);
+      return t;
+    };
+    (global as any).clearInterval = (t: any) => {
+      cleared.push(t);
+      return realClear(t);
+    };
+    const live = new LiveEvents(db);
+    try {
+      const a = viewer(who(ORG, 'ua'));
+      const b = viewer(who(ORG, 'ub'));
+      const [stopA, stopB] = await Promise.all([
+        live.subscribe(a.viewer),
+        live.subscribe(b.viewer),
+      ]);
+      expect(started).to.have.length(1);
+      expect((live as any).orgs.size).to.equal(1);
+      await node('mac-shared');
+      await live.poll(ORG);
+      expect(nodeEvents(a.got)).to.deep.equal(['node.online mac-shared']);
+      expect(nodeEvents(b.got)).to.deep.equal(['node.online mac-shared']);
+      stopA();
+      expect(cleared).to.have.length(0);
+      stopB();
+      expect(cleared).to.deep.equal([started[0]]);
+      expect((live as any).orgs.size).to.equal(0);
+      expect((live as any).opening.size).to.equal(0);
+    } finally {
+      global.setInterval = realSet;
+      global.clearInterval = realClear;
+      live.close();
+    }
+  });
+
+  it('forgets a failed poll opening so the next subscriber tries again', async () => {
+    let fail = true;
+    const flaky = new Proxy(db, {
+      get(target, prop) {
+        if (prop === '$queryRawUnsafe') {
+          return async (...args: any[]) => {
+            if (fail) throw new Error('database away');
+            return target.$queryRawUnsafe(...args);
+          };
+        }
+        return target[prop];
+      },
+    });
+    const live = new LiveEvents(flaky);
+    try {
+      const a = viewer(who(ORG, 'ua'));
+      const b = viewer(who(ORG, 'ub'));
+      const results = await Promise.allSettled([
+        live.subscribe(a.viewer),
+        live.subscribe(b.viewer),
+      ]);
+      expect(results.map((r) => r.status)).to.deep.equal(['rejected', 'rejected']);
+      expect((live as any).orgs.size).to.equal(0);
+      expect((live as any).opening.size).to.equal(0);
+      fail = false;
+      const stop = await live.subscribe(a.viewer);
+      expect((live as any).orgs.size).to.equal(1);
+      stop();
+      expect((live as any).orgs.size).to.equal(0);
+    } finally {
+      live.close();
+    }
+  });
+
+  it('starts no poll that finishes opening after close()', async () => {
+    const live = new LiveEvents(db);
+    const a = viewer(who(ORG, 'ua'));
+    let closed = '';
+    (a.viewer as any).close = (reason: string) => void (closed = reason);
+    const pending = live.subscribe(a.viewer);
+    live.close();
+    const stop = await pending;
+    stop();
+    expect(closed).to.equal('the Hub is stopping');
+    expect((live as any).orgs.size).to.equal(0);
+  });
 });
