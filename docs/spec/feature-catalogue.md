@@ -508,8 +508,9 @@ Each epic is broken into ids when it is scheduled.
 The original Appium plugin (`@xenon-device-management/xenon`, 2.39, a sibling checkout named `xenon`;
 read-only reference, see `AGENTS.md`) already ships many ⬜ features below. Port its logic and
 lessons, not its Appium-coupled code: in Xenon each one runs on protocol v1, the Rust Node,
-organisation scoping and the lease model. Retiring the legacy path (XEN-070) dropped only the
-features recorded as ⬜ rows naming XEN-070 above, each with a port to plan.
+organisation scoping and the lease model. Retiring the legacy path (XEN-070) recorded what it
+dropped without a port as ⬜ rows above (CTRL-016, APP-018, NOD-019, NOD-020, DBG-026, EXE-021);
+everything else it removed is listed in `CHANGELOG.md`.
 
 | Catalogue ids             | In the plugin                                                                 | Plugin module (`src/…`)                          | Limits there                                   |
 | ------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------- |

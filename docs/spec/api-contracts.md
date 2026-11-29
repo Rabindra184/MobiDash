@@ -916,6 +916,7 @@ answer, a redirect included, fails at once.
 | ------------------------------------------------------- | ---------------------------------- |
 | `POST /api/v1/executions`, `GET /api/v1/executions/:id` | test runs and their evidence       |
 | `POST /api/v1/devices/:id/install`, `/reboot`           | direct device operations           |
+| `GET /api/v1/nodes/:id/health`                          | one Node's health                  |
 | OIDC sign-in                                            | enterprise (Entra built, ADR-0044) |
 
 Built since this list was written: `GET /xenon/api/v1/nodes` (Node inventory) and
