@@ -2086,7 +2086,6 @@ mod tests {
     /// A fake adb that answers like a device on which the session installed com.example.shop.
     #[cfg(unix)]
     fn fake_adb(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let log = dir.join("calls.log");
         let gone = dir.join("uninstalled");
         let script = format!(
@@ -2106,8 +2105,7 @@ esac
             gone = gone.display()
         );
         let path = dir.join("adb");
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::write_script(&path, &script);
         path
     }
 
@@ -2160,7 +2158,6 @@ esac
     /// so the real scripts and their quoting are exercised.
     #[cfg(unix)]
     fn fake_settings_adb(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let store = dir.join("settings");
         std::fs::create_dir_all(&store).unwrap();
         let script = format!(
@@ -2191,8 +2188,7 @@ eval "$*"
             store = store.display()
         );
         let path = dir.join("adb");
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::write_script(&path, &script);
         path
     }
 
@@ -2278,9 +2274,11 @@ eval "$*"
             Vec::new(),
             dir.path().join("node.cleanup.json"),
         );
+        let before = Utc::now().timestamp();
         cleaner
             .remember_settings(Some(Platform::Android), "SER")
             .await;
+        let after = Utc::now().timestamp();
         let recorded = cleaner
             .settings
             .lock()
@@ -2291,7 +2289,11 @@ eval "$*"
         assert_eq!(recorded[TIME_ZONE].as_deref(), Some("Asia/Kolkata"));
         assert_eq!(recorded[DENSITY].as_deref(), Some("420"));
         assert_eq!(recorded[NIGHT].as_deref(), Some("no"));
-        assert_eq!(recorded[CLOCK_OFFSET].as_deref(), Some("0"));
+        // The phone's clock (offset 0) is read mid-script and compared with the Node's once the
+        // script is over, so the offset is 0 less however many whole seconds the read took: on
+        // a loaded machine, more than none.
+        let offset: i64 = recorded[CLOCK_OFFSET].as_deref().unwrap().parse().unwrap();
+        assert!((before - after..=0).contains(&offset), "{offset}");
 
         let config = crate::device_config::tests::android_config(
             &device.adb,
@@ -2470,12 +2472,10 @@ eval "$*"
     #[cfg(unix)]
     #[tokio::test]
     async fn a_hanging_tool_does_not_hold_up_recording_a_baseline() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("xenon-baseline-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let adb = dir.join("adb");
-        std::fs::write(&adb, "#!/bin/sh\nsleep 30\n").unwrap();
-        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::write_script(&adb, "#!/bin/sh\nsleep 30\n");
         let mut cleaner = Cleaner::new(
             adb.display().to_string(),
             "ideviceinstaller".into(),
@@ -2616,7 +2616,6 @@ eval "$*"
     /// while `install-fails` exists.
     #[cfg(unix)]
     fn fake_ideviceinstaller(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let entry = |id: &str, dev: bool, signer: &str| {
             format!(
                 "<dict><key>CFBundleIdentifier</key><string>{id}</string>\
@@ -2655,8 +2654,7 @@ esac
             dir = dir.display(),
         );
         let path = dir.join("ideviceinstaller");
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::write_script(&path, &script);
         path
     }
 

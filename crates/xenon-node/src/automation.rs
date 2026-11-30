@@ -89,6 +89,13 @@ fn safe(id: &str) -> String {
         .collect()
 }
 
+/// A started session: Appium's port, and whether the capture CA went in (docs/adr/0034).
+#[derive(Debug)]
+struct Started {
+    port: u16,
+    ca: Option<xenon_proto::CaptureStartAnswer>,
+}
+
 /// A session's capture, its session id, and where its HAR goes.
 type CaptureRun = (Arc<crate::capture::Capture>, String, Option<Arc<Uploads>>);
 
@@ -499,10 +506,14 @@ impl Automation {
             )
             .await
         {
-            Ok(port) => CommandResult::ok(
-                id,
-                object(json!({ "tunnel_id": tunnel_id, "appium_port": port })),
-            ),
+            Ok(Started { port, ca }) => {
+                let answer = xenon_proto::AutomationStartResult {
+                    tunnel_id,
+                    appium_port: port,
+                    capture: ca,
+                };
+                CommandResult::ok(id, object(serde_json::to_value(answer).unwrap_or_default()))
+            }
             Err(e) => {
                 warn!(device = command.device_udid, error = %e, "could not start Appium");
                 CommandResult::error(id, "automation_failed", format!("{e:#}"))
@@ -541,8 +552,9 @@ impl Automation {
         evidence: Option<EvidenceRequest>,
         capture: Option<(crate::capture::CaptureConfig, String)>,
         metrics: Option<(crate::metrics::MetricsRequest, String)>,
-    ) -> Result<u16> {
+    ) -> Result<Started> {
         let collect = self.evidence.clone().zip(evidence);
+        let capturing = capture.is_some() && !ios;
         // From before Appium starts, so a session that fails to start still has its log.
         let mut logs = match &collect {
             Some((config, request)) if request.device_logs => {
@@ -557,6 +569,7 @@ impl Automation {
             _ => None,
         };
         let started = self
+            .clone()
             .launch(
                 udid, tunnel_id, ios, net, collect, &mut logs, capture, metrics,
             )
@@ -564,6 +577,15 @@ impl Automation {
         // Still here only when the start failed: upload what the log caught.
         if let Some((logs, uploads)) = logs.take() {
             logs.finish(uploads).await;
+        }
+        // A start that failed before its network session existed may have mounted the capture
+        // CA (docs/adr/0034): nothing else would take it down until the next start.
+        if started.is_err() && capturing {
+            if let Some(network) = &self.network {
+                if let Err(e) = network.restore_device(udid).await {
+                    warn!(device = udid, error = %e, "could not put the phone back after a failed start");
+                }
+            }
         }
         started
     }
@@ -581,7 +603,7 @@ impl Automation {
         logs: &mut Option<(LogCapture, Arc<Uploads>)>,
         capture: Option<(crate::capture::CaptureConfig, String)>,
         metrics: Option<(crate::metrics::MetricsRequest, String)>,
-    ) -> Result<u16> {
+    ) -> Result<Started> {
         let (node_id, credential) = self
             .identity
             .lock()
@@ -618,6 +640,19 @@ impl Automation {
                     warn!(device = udid, error = %e, "could not check the phone's proxy setting");
                 }
             }
+        }
+        // The CA goes in before Appium starts, so the app under test reads a store that has it
+        // (docs/adr/0034). Emulators with root only; the answer says which.
+        let ca = match (&capture, &self.network, &self.capture) {
+            (Some(_), Some(network), Some((ca, _))) if !ios => {
+                Some(network.install_ca(udid, ca).await)
+            }
+            _ => None,
+        };
+        // Every app that trusts the store is now decrypted: keep the phone's own Google and
+        // Android services out unless the session named its hosts.
+        if let (Some(answer), Some((capture, _, _))) = (&ca, &capture) {
+            capture.set_system_trust(answer.ca == xenon_proto::CaptureCaStatus::Installed);
         }
         let port = free_port().await?;
         let simulator = ios && crate::simulator::is_simulator(udid);
@@ -781,7 +816,7 @@ impl Automation {
                     capture,
                     metrics,
                 );
-                Ok(port)
+                Ok(Started { port, ca })
             }
             Err(e) => {
                 appium.stop().await;

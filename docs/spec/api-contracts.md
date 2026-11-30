@@ -289,6 +289,22 @@ no device, `409 busy` while an Appium session runs on the device (read it throug
 Appium Settings APK) or `501 not_supported_by_node`, `503` with the Node offline, `502` when the
 read failed. The text is never stored or logged; the audit trail records the read and its length.
 
+### `GET /:sessionId/network/requests[?since=&limit=]` (DBG-009/011, ADR-0034)
+
+A capturing session's traffic while it runs, read from the capture on its Node:
+`200 { seq, dropped, more, entries }`, `entries` HAR 1.2 entries without bodies (each with `_id`
+and `_open`), recorded or changed after the cursor `since` (default 0), oldest change first, at
+most `limit` (1–1000, default 200). Poll with `seq`; read again at once while `more`. An entry
+that changed (an open tunnel that closed) comes back with the same `_id`. `dropped` counts
+changes after the cursor the Node no longer holds. `timings` are `dns`, `connect` (including
+`ssl`), `ssl`, `send`, `wait`, `receive` in ms, -1 when not applicable. `Cache-Control:
+no-store`. The rule is the clipboard's: `devices:control`, the creator, and the session's lease.
+`400 invalid_cursor`, `404`, `403`, `409 lease_not_held` (read the `network_capture` artifact),
+`409 not_capturing`, `409 live_unsupported` (an older Node), `502 capture_failed`, `503`, `504`.
+`GET /:sessionId/network/requests/:requestId` answers `{ entry }` with the bodies (or
+`_bodiesOmitted`), `404 unknown_request` once the Node no longer holds it. Nothing is stored or
+logged; `session.network_live_view` is audited once per viewer and session in ten minutes.
+
 ### `GET /:sessionId/device-log/live[?level=&process=&contains=]` (DBG-004/005/006, ADR-0029)
 
 The device's log as it is written, for as long as the session holds the device. `level` is the
@@ -536,6 +552,13 @@ rewriteRequest | rewriteResponse }`), `removeMock { id }`, `clearMocks`, `getMoc
 - **The CA bundle:** `GET /xenon/api/v1/network-capture/ca` (`devices:read`) answers the PEM
   certificates of the organisation's Nodes' capture CAs, for a debug build's
   `network_security_config`.
+- **On emulators** (XEN-136, ADR-0034 amendments): on an Android emulator below API 34 with root
+  that needs no adbd restart, the Node puts its CA in the system trust store for the session, so
+  every app trusting the store is decrypted. Then `includeHosts`, if given, are the only hosts
+  decrypted; without them, Google and Android system endpoints (`*.googleapis.com`,
+  `*.google.com`, `*.gstatic.com`, `*.android.com`, `*.googleusercontent.com`, `*.gvt1.com`,
+  `*.gvt2.com`, `*.ggpht.com`, `*.youtube.com`) are passed through untouched and appear only as
+  pass-through entries. The `session.network_capture` audit says `caInstalled` (and `caReason`).
 
 ## Lab operations — `/xenon/api/v1/lab`, `/xenon/api/v1/metrics` (Built, ADR-0033)
 
@@ -929,8 +952,8 @@ answer, a redirect included, fails at once.
 | OIDC sign-in                                            | enterprise (Entra built, ADR-0044) |
 
 Built since this list was written: `GET /xenon/api/v1/nodes` (Node inventory) and
-`GET /xenon/api/v1/events` (live device-state, session and Node events as NDJSON, ADR-0040),
-which replaced the dashboard's Socket.io feed; both are in `packages/cli/openapi/xenon-v1.yaml`.
+`GET /xenon/api/v1/events` (live device-state, session, Node and heal events as NDJSON,
+ADR-0040), which replaced the dashboard's Socket.io feed; both are in `packages/cli/openapi/xenon-v1.yaml`.
 
 New endpoints go under `/api/v1` (or `/xenon/api/v1` while the dashboard prefix remains); a
 breaking change needs `/v2`.

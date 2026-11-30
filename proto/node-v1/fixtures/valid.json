@@ -901,5 +901,95 @@
       "media_started_at": 1795700000000,
       "sent_at": 1795700060000
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 49,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-capture-live",
+      "command_type": "network.capture",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-29T12:00:00.000Z",
+      "params": {
+        "action": "list_since",
+        "since": 17,
+        "limit": 200
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 50,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-capture-live",
+      "status": "ok",
+      "result": {
+        "value": {
+          "seq": 18,
+          "dropped": 0,
+          "more": false,
+          "log": {
+            "version": "1.2",
+            "creator": { "name": "Xenon", "version": "0.1.0" },
+            "entries": [
+              {
+                "_id": "3f1c2a9e-18",
+                "_open": false,
+                "startedDateTime": "2026-11-29T11:59:58.120Z",
+                "time": 84.2,
+                "request": {
+                  "method": "GET",
+                  "url": "https://api.example.com/v1/items?page=2",
+                  "httpVersion": "HTTP/1.1",
+                  "headers": [{ "name": "authorization", "value": "[redacted]" }],
+                  "queryString": [{ "name": "page", "value": "2" }],
+                  "cookies": [],
+                  "headersSize": -1,
+                  "bodySize": 0
+                },
+                "response": {
+                  "status": 200,
+                  "statusText": "",
+                  "httpVersion": "HTTP/1.1",
+                  "headers": [{ "name": "content-type", "value": "application/json" }],
+                  "cookies": [],
+                  "content": { "size": 512, "mimeType": "application/json" },
+                  "redirectURL": "",
+                  "headersSize": -1,
+                  "bodySize": 512
+                },
+                "cache": {},
+                "timings": {
+                  "blocked": -1,
+                  "dns": 3.1,
+                  "connect": 41.0,
+                  "ssl": 27.5,
+                  "send": 0.2,
+                  "wait": 38.4,
+                  "receive": 1.5
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 61,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-automation-capture",
+      "status": "ok",
+      "result": {
+        "tunnel_id": "tun-7c1e",
+        "appium_port": 4799,
+        "capture": { "ca": "not_installed", "reason": "no_root" }
+      }
+    }
   }
 ]

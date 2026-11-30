@@ -227,6 +227,12 @@ pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDe
                         (d.platform == xenon_proto::Platform::Android)
                             .then_some(&crate::capture::CAPABILITY),
                     )
+                    // An emulator the Node can put its capture CA on (probed at attach).
+                    .chain(
+                        (d.platform == xenon_proto::Platform::Android
+                            && crate::emulator_ca::supported(&d.udid))
+                        .then_some(&crate::emulator_ca::CAPABILITY),
+                    )
                     .map(|c| c.to_string())
                     .collect(),
             );
@@ -383,6 +389,43 @@ mod tests {
                 "device.locale"
             ]
         );
+    }
+
+    #[test]
+    fn only_an_emulator_probed_able_lists_the_capture_ca() {
+        let device = |udid: &str| ReportedDevice {
+            udid: udid.into(),
+            platform: Platform::Android,
+            os_version: "13".into(),
+            model: None,
+            manufacturer: None,
+            name: None,
+            device_type: None,
+            ready: true,
+            audio: None,
+            capabilities: None,
+        };
+        crate::emulator_ca::note("emulator-5910", true);
+        crate::emulator_ca::note("emulator-5912", false);
+        let stamped = stamp(
+            vec![
+                device("emulator-5910"),
+                device("emulator-5912"),
+                device("phone"),
+            ],
+            NONE,
+        );
+        let has = |i: usize| {
+            stamped[i]
+                .capabilities
+                .as_ref()
+                .unwrap()
+                .contains(&crate::emulator_ca::CAPABILITY.to_string())
+        };
+        assert!(has(0));
+        assert!(!has(1));
+        assert!(!has(2));
+        crate::emulator_ca::forget("emulator-5910");
     }
 
     #[test]
