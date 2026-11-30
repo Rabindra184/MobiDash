@@ -8,7 +8,8 @@
 //!
 //! Prints the outcome and the agent's status row, holds the VPN for `--hold` seconds (run the
 //! measuring client meanwhile) printing the counters, optionally switches to `--then`, and tears
-//! down. With `--teardown` it only tears down what a record or the agent says is ours.
+//! down. `--keep` leaves it up (and a second `--keep` run with another profile reshapes it);
+//! `--teardown` only tears down what the record or the agent says is ours.
 
 use std::time::Duration;
 use xenon_node::vpn_shaping::{self, Figures, Outcome, VpnShaper};
@@ -87,6 +88,10 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
+    }
+    if args.iter().any(|a| a == "--keep") {
+        // Left up, its record in `--state`: a later `--teardown` run is the Node after a restart.
+        return Ok(());
     }
     let t2 = std::time::Instant::now();
     let down = shaper.restore(&udid).await;
