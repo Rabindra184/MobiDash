@@ -228,3 +228,23 @@ than a WebSocket, so it goes through the normal authentication.
 - The session poll reads from its cursor inclusive and remembers what it already said about each
   session, so an update written in the cursor's millisecond is neither lost nor repeated. The heal
   poll does the same for heals, by id, over its 5 s window.
+
+## Amended 2026-11-30
+
+Heal and recording metrics are built (XEN-186). The text above stands as it was decided. The new
+names are in `METRIC`, and like the others they carry no id:
+
+- `xenon.healing.attempts` (`outcome` `healed`, `none` or `error`, `tier`: the tier that healed,
+  or `none`) and `xenon.healing.duration_ms` (same attributes). `error` is a heal that threw, ran
+  out of its budget or whose client left. A heal is counted only when a tier actually ran, or when
+  it broke. A find no tier reached is not counted: a locator never learnt, one cooling down, an
+  unchanged page, or an organisation that allows no tier. So a wait polling an absent element is
+  not counted on every poll. `xenon.healing.heals` (by strategy) is unchanged.
+- `xenon.recordings.parts` (`outcome` `stored` or `rejected`, `timing` `exact` or `approximate`:
+  whether the Node sent the part's first-frame time, ADR-0037) and `xenon.recordings.bytes`
+  (`timing`, stored parts only). They are counted by the `artifact.upload_complete` that moves a
+  `video` artifact out of pending, so a repeated or concurrent completion is not counted twice. A
+  part the Node never completes is not counted.
+- Prometheus at `/xenon/api/v1/metrics` (ADR-0033) is still unchanged: it is built from Postgres
+  per organisation, and these are process counters.
+- No longer "not built": heal and recording metrics.

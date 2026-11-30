@@ -749,11 +749,19 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       }
       // Self-healing and Selector Health (ADR-0031, 0047). Its own try: without it, /wd/hub
       // still runs.
-      let healing: { engine: any; store: any } | undefined;
+      let healing: { engine: any; store: any; settings?: any } | undefined;
       try {
         if (!selectorHealth) throw new Error('Selector Health did not load');
         const { SelfHealing } = await import('./healing/SelfHealing');
-        const { makeHealingRouter } = await import('./routers/v1-healing.router');
+        const { makeHealingRouter, makeHealingSettingsRouter } =
+          await import('./routers/v1-healing.router');
+        const { HealingSettingsService } = await import('./healing/HealingSettings');
+        // The organisation's own default, between a session's choice and the Hub's.
+        const healingSettings = new HealingSettingsService({
+          db,
+          audit,
+          hubDefault: config.selfHealing !== false,
+        });
         healing = {
           engine: new SelfHealing(selectorHealth, db, config.selfHealing !== false, {
             ocr,
@@ -761,7 +769,10 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
             audit,
           }),
           store: selectorHealth,
+          settings: healingSettings,
         };
+        // v1 only: the plugin's path has no settings route.
+        app.use('/xenon/api/v1/healing', makeHealingSettingsRouter(healingSettings));
         app.use('/xenon/api/v1/healing', makeHealingRouter(selectorHealth, visibility));
         // The plugin's own path, for its clients and Xenon Studio, with its older reads too.
         app.use(

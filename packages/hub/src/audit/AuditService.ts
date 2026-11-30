@@ -43,6 +43,7 @@ export type AuditAction =
   | 'selector.digest_sent'
   | 'lab.alert_settings'
   | 'ai_settings.update'
+  | 'healing.settings_update'
   | 'ai_settings.test'
   | 'sso.update'
   | 'sso.enable'
@@ -147,6 +148,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'selector.digest_sent',
   'lab.alert_settings',
   'ai_settings.update',
+  'healing.settings_update',
   'ai_settings.test',
   'sso.update',
   'sso.enable',

@@ -121,6 +121,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   routes at `/xenon/api/v1/healing` and the plugin's `/xenon/api/healing`, plus two MCP tools. Hotspots and the CI gate are one SQL query that
   leaves out heals on hidden devices inside it; the digest is the `selector_health_digest`
   webhook, queued only through `xenon_webhook_enqueue`.
+  Whether a session that does not say heals: `xenon:selfHealing`, else the organisation's
+  `healing_settings` (`/xenon/api/v1/healing/settings`, v1 only, `healing:manage` to change,
+  `HealingSettings.ts`, cached 30 s per organisation), else `XENON_SELF_HEALING`.
 - **AI provider** (ADR-0043, `packages/hub/src/ai/`): each organisation chooses Anthropic, OpenAI or
   compatible, Gemini or Ollama on the dashboard's AI settings (`/xenon/api/v1/ai`, `ai:manage`),
   else the Hub's `XENON_AI_PROVIDER` environment applies. Its key is stored encrypted
@@ -204,7 +207,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
   to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable refuses
   a request); the session's trace id goes to `Session.trace_id`. Span and metric names are in
-  `ATTR`/`METRIC` only; metrics never carry an id. The Hub hands the Node its create and command spans' context (`trace` on `automation.start` and tunnel requests, Nodes only); the Node (`crates/xenon-node/src/telemetry.rs`) exports its own spans under them over OTLP HTTP only when its `OTEL_EXPORTER_OTLP_ENDPOINT` is set, only spans of target `xenon_node::otel`, with attributes set one by one, never params, URLs or messages. `GET /xenon/api/v1/events` streams NDJSON
+  `ATTR`/`METRIC` only; metrics never carry an id. Heals the tiers ran (`xenon.healing.attempts`, `.duration_ms`, by outcome and tier) and recording parts a Node completed (`xenon.recordings.parts`, `xenon.recordings.bytes`, by outcome and exact or approximate timing) are OTLP metrics only, not on Prometheus. The Hub hands the Node its create and command spans' context (`trace` on `automation.start` and tunnel requests, Nodes only); the Node (`crates/xenon-node/src/telemetry.rs`) exports its own spans under them over OTLP HTTP only when its `OTEL_EXPORTER_OTLP_ENDPOINT` is set, only spans of target `xenon_node::otel`, with attributes set one by one, never params, URLs or messages. `GET /xenon/api/v1/events` streams NDJSON
   device-state, session, Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
   remembered state) and heal (`healing.healed`, from `healing_events`, read 5 s behind the newest
   heal, never later than now, so a commit up to 5 s late is not lost) events per organisation from
@@ -550,8 +553,9 @@ member's at most the organisation's `apiKeyMaxDays`).
 `OTEL_EXPORTER_OTLP_ENDPOINT` sends traces and metrics to a collector; with `otlp` in
 `OTEL_LOGS_EXPORTER` (a comma list) as well, the Hub's redacted log lines go there too (ADR-0040;
 off otherwise, never from `admin`; `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` is not read).
-`XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
-`xenon:selfHealing` true or false wins) and
+`XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; an
+organisation's own setting on Selector Health wins over it, and a session's `xenon:selfHealing`
+true or false over both) and
 `XENON_HEALING_RETENTION_DAYS` keeps heals that long (90; 0 forever).
 `XENON_CLEANUP_REINSTALL=0` stops the Hub offering app-library builds to reinstall iPhone apps
 during cleanup (on by default when artifact storage is configured).

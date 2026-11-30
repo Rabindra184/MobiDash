@@ -46,6 +46,10 @@ export const METRIC = {
   COMMANDS: 'xenon.commands',
   COMMAND_MS: 'xenon.command.duration_ms',
   HEALS: 'xenon.healing.heals',
+  HEAL_ATTEMPTS: 'xenon.healing.attempts',
+  HEAL_MS: 'xenon.healing.duration_ms',
+  RECORDING_PARTS: 'xenon.recordings.parts',
+  RECORDING_BYTES: 'xenon.recordings.bytes',
   STREAM_STARTS: 'xenon.streams.starts',
   STREAM_START_MS: 'xenon.stream.start_ms',
   STREAMS_DROPPED: 'xenon.streams.dropped',
@@ -78,6 +82,20 @@ function makeInstruments() {
       unit: 'ms',
     }),
     heals: m.createCounter(METRIC.HEALS, { description: 'Finds answered by self-healing' }),
+    healAttempts: m.createCounter(METRIC.HEAL_ATTEMPTS, {
+      description: 'Heals a tier ran, by outcome and the tier that healed (none when none did)',
+    }),
+    healMs: m.createHistogram(METRIC.HEAL_MS, {
+      description: 'Time a heal took, all its tiers together',
+      unit: 'ms',
+    }),
+    recordingParts: m.createCounter(METRIC.RECORDING_PARTS, {
+      description: 'Session recording parts a Node finished uploading, by outcome and start timing',
+    }),
+    recordingBytes: m.createCounter(METRIC.RECORDING_BYTES, {
+      description: 'Bytes of session recordings stored',
+      unit: 'By',
+    }),
     streamStarts: m.createCounter(METRIC.STREAM_STARTS, {
       description: 'Device screen streams asked of a Node, by outcome',
     }),
@@ -250,6 +268,29 @@ export function countCommand(status: number, ms: number) {
 
 export function countHeal(strategy: string) {
   meters().heals.add(1, { strategy });
+}
+
+/**
+ * A heal a tier ran: `healed` with the tier that found it; `none` when the tiers found nothing;
+ * `error` when it broke, ran out of time or the client left (tier `none` for both). A find no
+ * tier reached (a locator never learnt, a cooldown, nothing allowed) is not counted.
+ */
+export function recordHealAttempt(outcome: 'healed' | 'none' | 'error', tier: string, ms: number) {
+  meters().healAttempts.add(1, { outcome, tier });
+  meters().healMs.record(ms, { outcome, tier });
+}
+
+/**
+ * A recording part a Node said it uploaded: `stored` (verified, its bytes counted) or `rejected`.
+ * `exact` when the Node sent when its first frame was (ADR-0037), else `approximate`.
+ */
+export function recordRecordingPart(
+  outcome: 'stored' | 'rejected',
+  timing: 'exact' | 'approximate',
+  bytes: number,
+) {
+  meters().recordingParts.add(1, { outcome, timing });
+  if (outcome === 'stored' && bytes > 0) meters().recordingBytes.add(bytes, { timing });
 }
 
 /** A screen stream's start (STR-012): `started` with its time to the first picture, or why not. */

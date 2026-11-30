@@ -13,7 +13,8 @@ import { AutomationService } from '../../src/automation/AutomationService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
-import { makeHealingRouter } from '../../src/routers/v1-healing.router';
+import { makeHealingRouter, makeHealingSettingsRouter } from '../../src/routers/v1-healing.router';
+import { HealingSettingsService, type HealingDefaults } from '../../src/healing/HealingSettings';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
 import { BOOTSTRAP_PRINCIPAL, type Principal } from '../../src/auth/principal';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
@@ -136,7 +137,7 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     return undefined;
   }
 
-  async function start(selfHealing = true, tiers?: HealingTierDeps) {
+  async function start(selfHealing = true, tiers?: HealingTierDeps, settings?: HealingDefaults) {
     const app = express();
     app.use(express.json());
     server = http.createServer(app);
@@ -162,7 +163,11 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
       timeline: new CommandTimeline(db),
       history: new SessionHistory(db),
       startTimeoutMs: 3_000,
-      healing: { engine: new SelfHealing(health, db, selfHealing, tiers), store: health },
+      healing: {
+        engine: new SelfHealing(health, db, selfHealing, tiers),
+        store: health,
+        ...(settings ? { settings } : {}),
+      },
       ...(tiers
         ? { vision: new VisionCommands({ ocr: tiers.ocr ?? noOcr, ai: null, aiOff: NO_PROVIDER }) }
         : {}),
@@ -232,6 +237,7 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
       'healingEvent',
       'locatorFingerprint',
       'webhookEndpoint',
+      'healingSettings',
       'sessionCommand',
       'session',
       'build',
@@ -407,6 +413,170 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     const healed = await find(asked, 'id', LOGIN_ID).expect(200);
     expect(healed.headers['x-xenon-healed']).to.equal('Fuzzy XML');
     await quit(asked);
+  });
+
+  it("follows the organisation's default over the Hub's, and the session's over both", async () => {
+    const settingsAudit: any[] = [];
+    const settings = new HealingSettingsService({
+      db,
+      hubDefault: true,
+      audit: { record: async (e: any) => void settingsAudit.push(e) } as any,
+    });
+    await start(true, undefined, settings);
+    // The Hub heals by default; the organisation turns it off ...
+    await settings.update(BOOTSTRAP_PRINCIPAL, { enabled: false });
+    const quiet = await newSession();
+    await find(quiet, 'id', LOGIN_ID).expect(200);
+    await sleep(300);
+    expect(own()).to.have.length(0);
+    await quit(quiet);
+    // ... and a session that asks still heals.
+    const asked = await newSession({ 'xenon:selfHealing': true });
+    await find(asked, 'id', LOGIN_ID).expect(200);
+    await learnt();
+    await quit(asked);
+
+    // Each change is audited with what it was before and after.
+    expect(settingsAudit).to.have.length(1);
+    expect(settingsAudit[0]).to.deep.include({
+      orgId: 'org_default',
+      action: 'healing.settings_update',
+      outcome: 'success',
+    });
+    expect(settingsAudit[0].detail).to.deep.equal({
+      enabledBefore: null,
+      enabledAfter: false,
+      effectiveBefore: true,
+      effectiveAfter: false,
+    });
+  });
+
+  it("an organisation turns healing on over a Hub that is off; a session's no still wins", async () => {
+    const onSettings = new HealingSettingsService({ db, hubDefault: false });
+    await start(false, undefined, onSettings);
+    await onSettings.update(BOOTSTRAP_PRINCIPAL, { enabled: true });
+    const declined = await newSession({ 'xenon:selfHealing': false });
+    await find(declined, 'id', LOGIN_ID).expect(200);
+    await sleep(300);
+    expect(own()).to.have.length(0);
+    await quit(declined);
+    const byOrg = await newSession();
+    await find(byOrg, 'id', LOGIN_ID).expect(200);
+    await learnt();
+    release = 2;
+    const healed = await find(byOrg, 'id', LOGIN_ID).expect(200);
+    expect(healed.headers['x-xenon-healed']).to.equal('Fuzzy XML');
+    await quit(byOrg);
+  });
+
+  it("reads the organisation's default while Appium starts, so a slow read delays nothing after it", async () => {
+    const asked: boolean[] = [];
+    const slow: HealingDefaults = {
+      enabledFor: async () => {
+        // Whether the Node had been told to start Appium when the read began.
+        asked.push(node.commands.some((c) => c.command_type === 'automation.start'));
+        await sleep(400);
+        return false;
+      },
+    };
+    await start(true, undefined, slow);
+    const id = await newSession();
+    expect(asked).to.deep.equal([false]);
+    // The organisation's "off" still applies to the session.
+    await find(id, 'id', LOGIN_ID).expect(200);
+    await sleep(300);
+    expect(own()).to.have.length(0);
+    await quit(id);
+    // A session that says what it wants is not held up by a read at all.
+    const said = await newSession({ 'xenon:selfHealing': true });
+    expect(asked).to.have.length(1);
+    await quit(said);
+  });
+
+  it('serves the settings to members, changes them for org admins only, per organisation', async () => {
+    await db.organization.upsert({
+      where: { id: 'org_other' },
+      create: { id: 'org_other', name: 'Other', slug: 'other' },
+      update: {},
+    });
+    const audits: any[] = [];
+    const settings = new HealingSettingsService({
+      db,
+      hubDefault: true,
+      audit: { record: async (e: any) => void audits.push(e) } as any,
+    });
+    const app = express();
+    app.use(express.json());
+    let principal: Principal = BOOTSTRAP_PRINCIPAL;
+    app.use((req: any, _res, next) => {
+      req.principal = principal;
+      next();
+    });
+    app.use('/healing', makeHealingSettingsRouter(settings));
+    const api = request(app);
+    const as = (role: Principal['role'], orgId = 'org_default'): Principal => ({
+      ...BOOTSTRAP_PRINCIPAL,
+      orgId,
+      role,
+      platformAdmin: false,
+      actor: { type: 'user', id: `${role}-${orgId}` },
+      via: 'cookie',
+    });
+
+    expect((await api.get('/healing/settings').expect(200)).body).to.include({
+      enabled: null,
+      hubDefault: true,
+      effective: true,
+    });
+    principal = as('org_admin');
+    const off = (await api.put('/healing/settings').send({ enabled: false }).expect(200)).body;
+    expect(off).to.include({ enabled: false, effective: false });
+    await api.put('/healing/settings').send({ enabled: 'no' }).expect(400);
+    await api.put('/healing/settings').send({}).expect(400);
+
+    // A viewer reads what applies; an engineer may not change it.
+    principal = as('viewer');
+    expect((await api.get('/healing/settings').expect(200)).body.effective).to.equal(false);
+    await api.put('/healing/settings').send({ enabled: true }).expect(403);
+    principal = as('engineer');
+    await api.put('/healing/settings').send({ enabled: true }).expect(403);
+    expect(await settings.enabledFor('org_default')).to.equal(false);
+
+    // Another organisation sees only its own (none), and its change is its own.
+    principal = as('org_admin', 'org_other');
+    expect((await api.get('/healing/settings').expect(200)).body.enabled).to.equal(null);
+    await api.put('/healing/settings').send({ enabled: true }).expect(200);
+    expect(await settings.enabledFor('org_default')).to.equal(false);
+    expect(await settings.enabledFor('org_other')).to.equal(true);
+
+    // null goes back to the Hub's default.
+    principal = as('org_admin');
+    expect(
+      (await api.put('/healing/settings').send({ enabled: null }).expect(200)).body,
+    ).to.include({ enabled: null, effective: true });
+    expect(await db.healingSettings.count({ where: { organizationId: 'org_default' } })).to.equal(
+      0,
+    );
+    expect(audits.map((a) => [a.orgId, a.action, a.actor.id])).to.deep.equal([
+      ['org_default', 'healing.settings_update', 'org_admin-org_default'],
+      ['org_other', 'healing.settings_update', 'org_admin-org_other'],
+      ['org_default', 'healing.settings_update', 'org_admin-org_default'],
+    ]);
+    await db.healingSettings.deleteMany();
+  });
+
+  it('caches the organisation default for 30 s, and a change through this Hub at once', async () => {
+    let now = 1_000_000;
+    const settings = new HealingSettingsService({ db, hubDefault: true, now: () => now });
+    expect(await settings.enabledFor('org_default')).to.equal(null);
+    // Written by another Hub: not seen until the cache is 30 s old.
+    await db.healingSettings.create({ data: { organizationId: 'org_default', enabled: false } });
+    expect(await settings.enabledFor('org_default')).to.equal(null);
+    now += 30_000;
+    expect(await settings.enabledFor('org_default')).to.equal(false);
+    await settings.update(BOOTSTRAP_PRINCIPAL, { enabled: true });
+    expect(await settings.enabledFor('org_default')).to.equal(true);
+    await db.healingSettings.deleteMany();
   });
 
   it('does nothing when the session turns it off, or in a webview', async () => {
