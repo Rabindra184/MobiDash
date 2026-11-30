@@ -48,14 +48,15 @@ android {
     // Node looks for agent-debug*.apk, and the androidTest APK is built against debug only.
     // Without the key each machine signs with its own debug key, and the Node uninstalls an
     // agent signed differently before installing its own (android_agent.rs).
-    val keystore = System.getenv("XENON_AGENT_KEYSTORE")?.takeIf { it.isNotBlank() }
+    // An unset CI secret arrives as an empty string, not as a missing variable.
+    fun env(name: String) = System.getenv(name)?.takeIf { it.isNotEmpty() }
+    val keystore = env("XENON_AGENT_KEYSTORE")?.takeIf { it.isNotBlank() }
     if (keystore != null) {
         val stable = signingConfigs.create("xenonStable") {
             storeFile = file(keystore)
-            storePassword = System.getenv("XENON_AGENT_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("XENON_AGENT_KEY_ALIAS")
-            keyPassword = System.getenv("XENON_AGENT_KEY_PASSWORD")
-                ?: System.getenv("XENON_AGENT_KEYSTORE_PASSWORD")
+            storePassword = env("XENON_AGENT_KEYSTORE_PASSWORD")
+            keyAlias = env("XENON_AGENT_KEY_ALIAS")
+            keyPassword = env("XENON_AGENT_KEY_PASSWORD") ?: env("XENON_AGENT_KEYSTORE_PASSWORD")
         }
         buildTypes.getByName("debug").signingConfig = stable
     }
