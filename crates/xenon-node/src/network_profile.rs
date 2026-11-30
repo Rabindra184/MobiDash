@@ -344,10 +344,30 @@ impl NetworkProfiles {
     }
 
     /// Until the radios report `want` (each `None` is not checked), or `RADIO_SETTLE` passes.
-    async fn settle(&self, udid: &str, want: (Option<&str>, Option<&str>)) -> Result<bool> {
+    /// With `by_setting`, putting radios back, mobile data whose SIM is not reporting yet with
+    /// airplane mode off counts by its setting alone (`cleanup::data_judged_by_setting`), as
+    /// cleanup does; turning them off is judged by the radio.
+    async fn settle(
+        &self,
+        udid: &str,
+        want: (Option<&str>, Option<&str>),
+        by_setting: bool,
+    ) -> Result<bool> {
         let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
         loop {
-            let (wifi, data) = self.radios(udid).await?;
+            let mut now = self
+                .read_state(udid, &[RADIO_WIFI, RADIO_DATA, RADIO_AIRPLANE])
+                .await?;
+            let (wifi, mut data) = (now.remove(RADIO_WIFI), now.remove(RADIO_DATA));
+            if let (true, Some(w), None) = (by_setting, want.1, &data) {
+                let wanted = BTreeMap::from([(RADIO_DATA.to_string(), Some(w.to_string()))]);
+                let seen =
+                    BTreeMap::from([(RADIO_AIRPLANE.to_string(), now.remove(RADIO_AIRPLANE))]);
+                if crate::cleanup::data_judged_by_setting(&wanted, &seen).is_some() {
+                    let setting = self.shell(udid, crate::cleanup::DATA_SETTING_READ).await?;
+                    data = Some(setting.trim().to_string()).filter(|s| !s.is_empty());
+                }
+            }
             let ok = |want: Option<&str>, now: &Option<String>| {
                 want.is_none_or(|w| now.as_deref() == Some(w))
             };
@@ -552,7 +572,7 @@ impl NetworkProfiles {
             self.shell(udid, &script.join("; ")).await.map_err(io)?;
             let data_want = data_then.as_ref().map(|_| "off");
             if !self
-                .settle(udid, (Some("off"), data_want))
+                .settle(udid, (Some("off"), data_want), false)
                 .await
                 .map_err(io)?
             {
@@ -747,7 +767,7 @@ impl NetworkProfiles {
         }
         self.shell(udid, &script.join("; ")).await?;
         if !self
-            .settle(udid, (wifi.as_deref(), data.as_deref()))
+            .settle(udid, (wifi.as_deref(), data.as_deref()), true)
             .await?
         {
             bail!("the radios did not return to their state at the grant");
@@ -884,7 +904,7 @@ pm() {{ :; }}
 getprop() {{
   case "$1" in
     ro.build.version.sdk) cat "{store}/sdk" 2>/dev/null || echo 33 ;;
-    *) cat "{store}/sim" 2>/dev/null ;;
+    gsm.sim.state) cat "{store}/sim" 2>/dev/null ;;
   esac
 }}
 cmd() {{
@@ -909,7 +929,7 @@ svc() {{
       if [ "$(settings get global airplane_mode_on)" = 1 ]; then settings put global wifi_on 2
       else settings put global wifi_on 1; fi ;;
     "wifi disable") settings put global wifi_on 0 ;;
-    "data enable") settings put global mobile_data 1 ;;
+    "data enable") [ -f "{store}/datastuck" ] || settings put global mobile_data 1 ;;
     "data disable") [ -f "{store}/datastuck" ] || settings put global mobile_data 0 ;;
   esac
 }}
@@ -1352,6 +1372,77 @@ eval "$*"
             .unwrap();
         assert_eq!(log(&rig).last().unwrap(), "cmd airplane-mode disable");
         assert!(!log(&rig).iter().any(|l| l.starts_with("svc")));
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("1"));
+    }
+
+    /// A real phone's SIM can take many seconds to report ready after airplane mode goes off,
+    /// and until it does the data radio reads as nothing. Its setting is what was recorded and
+    /// what is put back: cleanup succeeds on it, and the device is not quarantined.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_after_airplane_mode_does_not_wait_for_a_slow_sim() {
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        rig.profiles
+            .run(&airplane("SER", true, 7), Some(Platform::Android))
+            .await;
+        // Off it goes at cleanup, and the SIM is still registering throughout.
+        std::fs::write(rig.dir.path().join("settings/sim"), "UNKNOWN").unwrap();
+        let started = std::time::Instant::now();
+        let steps = rig
+            .cleaner
+            .restore_configuration(Platform::Android, "SER")
+            .await
+            .unwrap();
+        assert!(
+            steps.iter().any(|s| s.step == "restore_settings"),
+            "{steps:?}"
+        );
+        // Not held for the whole radio settle either.
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(radio(&rig, "global.airplane_mode_on").as_deref(), Some("0"));
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("1"));
+        assert_eq!(radio(&rig, "global.mobile_data").as_deref(), Some("1"));
+    }
+
+    /// The same slow SIM, but the data setting itself did not come back: still a failure.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_still_fails_when_the_data_setting_did_not_take() {
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        rig.profiles
+            .run(&airplane("SER", true, 7), Some(Platform::Android))
+            .await;
+        let store = rig.dir.path().join("settings");
+        std::fs::write(store.join("global.mobile_data"), "0").unwrap();
+        std::fs::write(store.join("datastuck"), "").unwrap();
+        std::fs::write(store.join("sim"), "UNKNOWN").unwrap();
+        let err = rig
+            .cleaner
+            .restore_configuration(Platform::Android, "SER")
+            .await
+            .unwrap_err();
+        assert!(err.1.contains("radio/data"), "{err:?}");
+        // Airplane mode itself went back.
+        assert_eq!(radio(&rig, "global.airplane_mode_on").as_deref(), Some("0"));
+    }
+
+    /// `Normal` after `Offline` puts the radios back by the same rule while the SIM registers.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn normal_puts_data_back_by_its_setting_while_the_sim_registers() {
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        let off = rig
+            .profiles
+            .run(&command("SER", "Offline", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(off.status, xenon_proto::CommandStatus::Ok, "{off:?}");
+        std::fs::write(rig.dir.path().join("settings/sim"), "UNKNOWN").unwrap();
+        let back = rig
+            .profiles
+            .run(&command("SER", "Normal", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(back.status, xenon_proto::CommandStatus::Ok, "{back:?}");
+        assert_eq!(radio(&rig, "global.mobile_data").as_deref(), Some("1"));
         assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("1"));
     }
 

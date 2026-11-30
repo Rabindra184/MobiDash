@@ -293,6 +293,23 @@ pub const APPOP_AGENT_VPN: &str = "appop/agent-vpn";
 pub const RADIO_AIRPLANE: &str = "radio/airplane";
 pub const RADIO_WIFI: &str = "radio/wifi";
 pub const RADIO_DATA: &str = "radio/data";
+/// Mobile data's setting alone, `on` or `off` (else empty), whatever the SIM says. `RADIO_DATA`
+/// reads nothing while `gsm.sim.state` is neither ready nor loaded (`UNKNOWN`, `ABSENT`, empty:
+/// `NOT_READY` already passes its pattern), which on a real phone can last many seconds after
+/// airplane mode goes off while the modem registers again; the setting is what `svc data`
+/// changes and what is put back.
+pub const DATA_SETTING_READ: &str =
+    "case $(settings get global mobile_data) in (1) echo on;; (0) echo off;; (*) echo;; esac";
+
+/// Whether mobile data's recorded state may be judged by its setting alone: it was recorded,
+/// it is what differs, airplane mode is verifiably off, and the SIM is not reporting yet (the
+/// `RADIO_DATA` read is empty). A SIM that reports ready is judged as ever.
+pub fn data_judged_by_setting(wanted: &Settings, now: &Settings) -> Option<String> {
+    let known = |s: &Settings, name: &str| s.get(name).cloned().flatten().filter(|v| !v.is_empty());
+    let then = known(wanted, RADIO_DATA)?;
+    (known(now, RADIO_DATA).is_none() && known(now, RADIO_AIRPLANE).as_deref() == Some("off"))
+        .then_some(then)
+}
 /// How long a radio may take to report the state `svc` put it in.
 const RADIO_SETTLE: Duration = Duration::from_secs(10);
 /// How long Wi-Fi takes to follow airplane mode once its setting has changed (within 1 s on an
@@ -952,7 +969,6 @@ impl Cleaner {
                     }
                 }
             }
-            let mut left = differing(&self.read_settings(platform, udid).await?);
             // A radio reports its new state a few seconds after `svc` asks for it.
             let radios = |names: &[String]| {
                 names
@@ -960,9 +976,18 @@ impl Cleaner {
                     .all(|n| n == RADIO_WIFI || n == RADIO_DATA || n == RADIO_AIRPLANE)
             };
             let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
-            while !left.is_empty() && radios(&left) && tokio::time::Instant::now() < deadline {
+            let mut left;
+            loop {
+                let now = self.read_settings(platform, udid).await?;
+                left = differing(&now);
+                if platform == Platform::Android {
+                    self.accept_data_setting(udid, &wanted, &now, &mut left)
+                        .await?;
+                }
+                if left.is_empty() || !radios(&left) || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                left = differing(&self.read_settings(platform, udid).await?);
             }
             if !left.is_empty() {
                 return Err(failed(format!(
@@ -1096,6 +1121,39 @@ impl Cleaner {
         let (script, _) = settings_restore_script(wanted, now);
         if !script.is_empty() {
             shell(script).await?;
+        }
+        Ok(())
+    }
+
+    /// Mobile data counts as put back once its setting is (`data_judged_by_setting`): a SIM still
+    /// registering after airplane mode is not a cleanup failure, and the device is not
+    /// quarantined for it. A setting that did not take still differs.
+    async fn accept_data_setting(
+        &self,
+        udid: &str,
+        wanted: &Settings,
+        now: &Settings,
+        left: &mut Vec<String>,
+    ) -> Result<(), Failure> {
+        if !left.iter().any(|n| n == RADIO_DATA) {
+            return Ok(());
+        }
+        let Some(then) = data_judged_by_setting(wanted, now) else {
+            return Ok(());
+        };
+        let setting = tool(
+            &self.adb,
+            &["-s", udid, "shell", DATA_SETTING_READ],
+            STEP_TIMEOUT,
+        )
+        .await?;
+        if setting.trim() == then {
+            info!(
+                device = udid,
+                data = then,
+                "mobile data's setting is back; the SIM has not reported ready yet"
+            );
+            left.retain(|n| n != RADIO_DATA);
         }
         Ok(())
     }
