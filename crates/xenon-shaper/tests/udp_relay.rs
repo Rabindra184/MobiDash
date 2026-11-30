@@ -109,3 +109,30 @@ fn a_full_queue_drops_the_newest_datagrams() {
     let first = udp_reply(&got[0]).unwrap().2;
     assert_eq!(first[0], 0);
 }
+
+#[test]
+fn a_dns_flow_closes_with_its_answer() {
+    let port = udp_echo();
+    DNS_PORT.store(port, std::sync::atomic::Ordering::SeqCst);
+    let limits = Limits {
+        max_udp_flows: 8,
+        ..Limits::default()
+    };
+    let rig = Rig::start(Shape::default(), limits);
+    // A live flow, then 20 lookups in bursts of 5: answered ones close, so none evicts it.
+    let live = udp_echo();
+    rig.send_raw(&packet::build_udp(app_addr(false, 7100), far(live, false), b"quic").unwrap());
+    rig.recv_raw(Duration::from_millis(50));
+    let mut answered = 0;
+    for burst in 0..4 {
+        for p in 0..5 {
+            let from = app_addr(false, 8000 + burst * 5 + p);
+            rig.send_raw(&packet::build_udp(from, far(53, false), b"q").unwrap());
+        }
+        answered += rig.recv_raw(Duration::from_millis(150)).len();
+    }
+    assert_eq!(answered, 20, "every lookup answered");
+    let st = rig.fresh_stats();
+    assert_eq!(st["udp_evicted"], 0);
+    assert_eq!(st["udp_open"], 1, "only the live flow is left");
+}

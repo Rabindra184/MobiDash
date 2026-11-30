@@ -42,10 +42,18 @@ pub struct TestNet {
     pub opened: Arc<Mutex<Vec<SocketAddr>>>,
 }
 
+/// Where the app's port 53 goes on the loopback (a test's own echo; 53 itself needs root).
+pub static DNS_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(53);
+
 fn local(dst: SocketAddr) -> SocketAddr {
+    let port = if dst.port() == 53 {
+        DNS_PORT.load(std::sync::atomic::Ordering::SeqCst)
+    } else {
+        dst.port()
+    };
     match dst.ip() {
-        IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), dst.port()),
-        IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), dst.port()),
+        IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+        IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
     }
 }
 

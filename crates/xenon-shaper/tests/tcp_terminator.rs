@@ -327,9 +327,47 @@ fn a_connection_closed_by_the_server_lingers_in_time_wait_then_is_counted_closed
     assert_eq!(got, b"bye");
     app.sock(h).close();
     assert!(app.until(W, |a| a.state(h) == State::Closed));
-    // The relay's side did the active close and waits in TimeWait: still counted open.
+    // The relay's side did the active close and waits in TimeWait, its upstream already gone.
     let st = rig.fresh_stats();
-    assert_eq!(st["tcp_open"], 1, "TimeWait kept");
+    assert_eq!(
+        (st["tcp_open"], st["tcp_time_wait"]),
+        (0, 1),
+        "TimeWait kept, upstream closed"
+    );
     assert_eq!(st["upstream_errors"], 0);
     assert_eq!(served.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn connections_in_time_wait_hold_no_upstream_and_do_not_count_against_the_cap() {
+    let port = tcp_server(|mut s: TcpStream| {
+        let _ = s.write_all(b"bye");
+    });
+    let limits = Limits {
+        max_conns: 2,
+        ..Limits::default()
+    };
+    let rig = Rig::start(Shape::default(), limits);
+    let mut app = App::new(&rig);
+    for round in 0..5 {
+        let h = app.connect(far(port, false), 4096);
+        assert!(
+            app.until(W, |a| {
+                let s = a.sock(h);
+                let mut b = [0u8; 16];
+                while s.can_recv() {
+                    let _ = s.recv_slice(&mut b);
+                }
+                if s.state() == State::CloseWait {
+                    s.close();
+                }
+                s.state() == State::Closed
+            }),
+            "round {round} connects and closes, not capped"
+        );
+    }
+    let st = rig.fresh_stats();
+    assert_eq!(st["tcp_capped"], 0);
+    assert_eq!(st["tcp_opened"], 5);
+    assert_eq!(st["tcp_open"], 0);
 }

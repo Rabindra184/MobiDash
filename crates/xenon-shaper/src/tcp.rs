@@ -44,7 +44,9 @@ struct Pending {
 
 struct Conn {
     handle: SocketHandle,
-    sock: Socket,
+    /// The upstream; None once both sides have closed and smoltcp waits in TimeWait, so churn
+    /// keeps no fds and TimeWait does not count against `max_conns`.
+    sock: Option<Socket>,
     up: VecDeque<(Instant, Vec<u8>)>,
     up_bytes: usize,
     down: VecDeque<(Instant, Vec<u8>)>,
@@ -94,8 +96,14 @@ impl TcpRelay {
         SmolInstant::from_micros(self.start.elapsed().as_micros() as i64)
     }
 
+    /// Connections with an upstream: TimeWait ones are not counted.
     pub fn open(&self) -> usize {
-        self.conns.len()
+        self.conns.values().filter(|c| c.sock.is_some()).count()
+    }
+
+    /// Connections smoltcp keeps in TimeWait (their upstream already closed).
+    pub fn time_wait(&self) -> usize {
+        self.conns.values().filter(|c| c.sock.is_none()).count()
     }
 
     pub fn held(&self) -> usize {
@@ -129,7 +137,7 @@ impl TcpRelay {
             return;
         }
         if self.pending.len() >= self.limits.max_held_syns
-            || self.pending.len() + self.conns.len() >= self.limits.max_conns
+            || self.pending.len() + self.open() >= self.limits.max_conns
         {
             stats.tcp_capped += 1;
             tun.rx.push_back(p);
@@ -216,7 +224,7 @@ impl TcpRelay {
                     key,
                     Conn {
                         handle: h,
-                        sock: p.sock,
+                        sock: Some(p.sock),
                         up: VecDeque::new(),
                         up_bytes: 0,
                         down: VecDeque::new(),
@@ -253,6 +261,13 @@ impl TcpRelay {
         let limit = self.limits.tcp_queue;
         for c in self.conns.values_mut() {
             let s = self.sockets.get_mut::<tcp::Socket>(c.handle);
+            if s.state() == tcp::State::TimeWait && c.up.is_empty() && c.down.is_empty() {
+                // Both sides are done: the upstream goes; smoltcp keeps TimeWait alone.
+                c.sock = None;
+            }
+            let Some(sock) = c.sock.as_ref() else {
+                continue;
+            };
             // App to upstream.
             while c.up_bytes < limit && s.can_recv() {
                 let n = s.recv_slice(&mut buf).unwrap_or(0);
@@ -276,7 +291,7 @@ impl TcpRelay {
                         break;
                     }
                     Ok(n) => {
-                        let w = match (&c.sock).write(&data[..n]) {
+                        let w = match (&*sock).write(&data[..n]) {
                             Ok(w) => w,
                             Err(e) => {
                                 up.refund(n);
@@ -304,12 +319,12 @@ impl TcpRelay {
                 }
             }
             if c.app_fin && c.up.is_empty() && !c.shut_wr {
-                let _ = c.sock.shutdown(Shutdown::Write);
+                let _ = sock.shutdown(Shutdown::Write);
                 c.shut_wr = true;
             }
             // Upstream to app.
             while !c.up_eof && c.down_bytes < limit {
-                match (&c.sock).read(&mut buf) {
+                match (&*sock).read(&mut buf) {
                     Ok(0) => c.up_eof = true,
                     Ok(n) => {
                         c.down.push_back((now, buf[..n].to_vec()));
@@ -388,6 +403,9 @@ impl TcpRelay {
             out.push(pollfd(p.sock.as_raw_fd(), libc::POLLOUT));
         }
         for c in self.conns.values() {
+            let Some(sock) = c.sock.as_ref() else {
+                continue;
+            };
             let mut ev = 0;
             if !c.up_eof && c.down_bytes < self.limits.tcp_queue {
                 ev |= libc::POLLIN;
@@ -398,7 +416,7 @@ impl TcpRelay {
             // With nothing to wait for, leave the fd out: POLLHUP after the upstream's EOF
             // would otherwise wake the loop at once while shaped bytes drain.
             if ev != 0 {
-                out.push(pollfd(c.sock.as_raw_fd(), ev));
+                out.push(pollfd(sock.as_raw_fd(), ev));
             }
         }
     }

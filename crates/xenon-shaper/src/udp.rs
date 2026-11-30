@@ -115,6 +115,7 @@ impl UdpRelay {
         }
         // Upstream to app.
         let mut buf = vec![0u8; MAX_DATAGRAM];
+        let mut answered_dns = Vec::new();
         for key in ready {
             let Some(flow) = self.flows.get_mut(key) else {
                 continue;
@@ -123,6 +124,9 @@ impl UdpRelay {
                 match (&flow.sock).read(&mut buf) {
                     Ok(n) => {
                         flow.last = now;
+                        if key.dst.port() == 53 {
+                            answered_dns.push(*key);
+                        }
                         if self.rng.drop(loss_ppm) {
                             stats.udp_lost += 1;
                         } else if self.down.len() >= self.limits.udp_queue {
@@ -139,6 +143,13 @@ impl UdpRelay {
                         break;
                     }
                 }
+            }
+        }
+        // A DNS query is one datagram and one answer: its flow closes at once, so a burst of
+        // lookups never evicts a live flow (a QUIC connection) from the table.
+        for key in answered_dns {
+            if self.flows.remove(&key).is_some() {
+                stats.udp_expired += 1;
             }
         }
         while let Some((t, key, data)) = self.down.front() {

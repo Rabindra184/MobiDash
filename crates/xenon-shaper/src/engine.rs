@@ -164,8 +164,8 @@ fn render(s: &Stats, tun: &Tun, tcp: &TcpRelay, udp: &UdpRelay) -> String {
     let mut o = String::new();
     let _ = write!(
         o,
-        "tun_rx={} tun_tx={} tun_tx_eagain={} tcp_open={} tcp_held={} tcp_opened={} tcp_refused={} \
-         tcp_timeouts={} tcp_capped={} tcp_max_open={} syn_dup={} protect_failed={} \
+        "tun_rx={} tun_tx={} tun_tx_eagain={} tcp_open={} tcp_time_wait={} tcp_held={} tcp_opened={} \
+         tcp_refused={} tcp_timeouts={} tcp_capped={} tcp_max_open={} syn_dup={} protect_failed={} \
          upstream_errors={} tcp_bytes_up={} tcp_bytes_down={} udp_open={} udp_flows={} \
          udp_evicted={} udp_expired={} udp_bytes_up={} udp_bytes_down={} udp_dropped={} \
          udp_lost={} udp_errors={} drop_malformed={} drop_fragment={} drop_protocol={} probes={}",
@@ -173,6 +173,7 @@ fn render(s: &Stats, tun: &Tun, tcp: &TcpRelay, udp: &UdpRelay) -> String {
         tun.tx_packets,
         tun.tx_eagain,
         tcp.open(),
+        tcp.time_wait(),
         tcp.held(),
         s.tcp_opened,
         s.tcp_refused,
@@ -209,7 +210,15 @@ pub fn run(
     upstream: &mut dyn Upstream,
     control: &Control,
 ) -> io::Result<String> {
-    let mut tun = Tun::new(tun_fd)?;
+    let mut tun = match Tun::new(tun_fd) {
+        Ok(t) => t,
+        Err(e) => {
+            // Ours to close even when it is unusable.
+            // SAFETY: the fd was handed to us and is closed once.
+            unsafe { libc::close(tun_fd) };
+            return Err(e);
+        }
+    };
     let mut shape = config.shape;
     let start = Instant::now();
     let mut up = Shaper::new(shape.one_way(), shape.up_kbps, start);

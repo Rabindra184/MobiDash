@@ -112,7 +112,12 @@ pub unsafe extern "C" fn Java_dev_xenon_agent_shaping_NativeShaper_run(
         Ok(s) => s,
         Err(e) => format!("error=io_{}", e.raw_os_error().unwrap_or(0)),
     };
-    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // Only our own: a newer loop may have registered meanwhile (a stop raced a new start).
+    let mut current = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+    if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &control)) {
+        *current = None;
+    }
+    drop(current);
     new_string(env, &out)
 }
 
