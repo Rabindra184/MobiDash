@@ -1386,6 +1386,35 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await endSession(id);
         },
       },
+      ...(['start', 'stop'] as const).map((what) => ({
+        method: 'post' as const,
+        path: `${V1}/sessions/:sessionId/recording/${what}`,
+        kind: 'by-id' as const,
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/recording/${what}`, id, {});
+          // The fake Node of the matrix lists no recording commands: A reaches the Node check
+          // (409 unsupported, or 501 without storage), B never does.
+          const own = await call('post', `${V1}/sessions/${id}/recording/${what}`, asA, {});
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      })),
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/recording/burned`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/recording/burned`, id);
+          // No part was recorded: A learns that (404 not_found, or 501 without ffmpeg's
+          // probe being reached), B only that there is no session.
+          const own = await call('get', `${V1}/sessions/${id}/recording/burned`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.be.oneOf([404, 501]);
+          if (own.status === 404) expect(own.body.error).to.equal('not_found');
+          await endSession(id);
+        },
+      },
       {
         method: 'post',
         path: `${V1}/sessions/:sessionId/device-config`,
@@ -1418,6 +1447,51 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/sessions/:sessionId/inspect/source`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/inspect/source`, id);
+          // A plain v1 session runs no Appium: A reaches the running-test check (409), B never does.
+          const own = await call('get', `${V1}/sessions/${id}/inspect/source`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/inspect/window`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/inspect/window`, id);
+          // A plain v1 session runs no Appium: A reaches the running-test check (409), B never does.
+          const own = await call('get', `${V1}/sessions/${id}/inspect/window`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/inspect/find`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/inspect/find`, id, {
+            strategy: 'id',
+            selector: 'x',
+          });
+          // A plain v1 session runs no Appium: A reaches the running-test check (409), B never does.
+          const own = await call('post', `${V1}/sessions/${id}/inspect/find`, asA, {
+            strategy: 'id',
+            selector: 'x',
+          });
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/sessions/:sessionId/device-log/live`,
         kind: 'by-id',
         check: async () => {
@@ -1425,6 +1499,31 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/device-log/live`, id);
           // The fake Node does not stream logs: A reaches the Node check, B never does.
           const own = await call('get', `${V1}/sessions/${id}/device-log/live`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/network/requests`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/network/requests`, id);
+          // The fake Node does not capture: A reaches the Node check, B never does.
+          const own = await call('get', `${V1}/sessions/${id}/network/requests`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/network/requests/:requestId`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/network/requests/${x}-1`, id);
+          const own = await call('get', `${V1}/sessions/${id}/network/requests/${id}-1`, asA);
           expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
           await endSession(id);
         },

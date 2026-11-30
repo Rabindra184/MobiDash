@@ -1,7 +1,8 @@
 /**
  * A proof bundle (docs/adr/0037): a session's or a session group's recordings, clean, with their
  * marks, bookmarks and command timeline as data on one clock, and each video's SHA-256 as the Hub
- * verified it at upload. Nothing is burned into a video (the Hub has no ffmpeg); every mark,
+ * verified it at upload. The videos are as recorded (a copy with marks burned in is another
+ * route, ADR-0048); every mark,
  * bookmark and command carries its offset into the part of the recording that shows it.
  */
 import type { Request, Response } from 'express';

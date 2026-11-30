@@ -101,7 +101,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-007 | Orientation handling              | P0  | ✅     | stream and touches follow a rotation (XEN-044); iOS landscape touches are slower (session routes)                                                                                          |
 | STR-008 | Reconnection                      | P0  | 🟡     | automatic with back-off (Remote control, wall, share links); real-device run ⬜                                                                                                            |
 | STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                                                                                            |
-| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                                                                                                    |
+| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`, or started and stopped mid-session (ADR-0048); MP4 per session (ADR-0018); bitrate, rotation ⬜                                                                     |
 | STR-011 | Screenshot capture                | P0  | ✅     | dashboard and `POST /sessions/:id/screenshots`; full resolution; iOS through instruments where a runner is configured (ADR-0019)                                                           |
 | STR-012 | Stream health metrics             | P0  | 🟡     | relay counts starts, startup, drops, slow viewers, fps (ADR-0033); Lab + metrics; real-device run ⬜                                                                                       |
 | STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built                                                            |
@@ -110,7 +110,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                                                                                            |
 | STR-017 | Several screens in one view       | P1  | 🟡     | wall view (`#/wall`); Live devices (chosen devices in a 1, 2×1, 2×2, 3×2 or fitted grid, recorded to a video in the browser with drawings and marked errors); view only, no input per tile |
 | STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                                                                                            |
-| STR-019 | Recording marks and proof bundle  | P2  | 🟡     | session recordings: marks, bookmarks, proof bundle (ADR-0037); burned-in marks, on-demand recording ⬜                                                                                     |
+| STR-019 | Recording marks and proof bundle  | P2  | 🟡     | session recordings: marks, bookmarks, proof bundle (ADR-0037); on-demand recording, marks burned into a copy (ADR-0048); on-demand not yet run on a real device                            |
 
 A stream failure never ends an automation execution, and streaming never uses the automation
 engine or WDA screenshots.
@@ -138,42 +138,42 @@ engine or WDA screenshots.
 
 ## 6. Native automation engine (core differentiator — ADR-0009)
 
-| Id      | Feature                          | Pri | Status | Notes                                                                                                                      |
-| ------- | -------------------------------- | --- | ------ | -------------------------------------------------------------------------------------------------------------------------- |
-| AUT-001 | Native automation runtime        | P0  | 🟡     | native runtime in the Node (`xenon-node run-test`); not yet driven by the Hub; Appium path via ADR-0008 (Android and iOS)  |
-| AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                                                |
-| AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                                     |
-| AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                                        |
-| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, picking, checked locators, Java recorder; copy as Java/Python/WebdriverIO                 |
-| AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                                         |
-| AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                                        |
-| AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                                      |
-| AUT-009 | Coordinate actions               | P0  | 🟡     | via remote-control input                                                                                                   |
-| AUT-010 | Tap, swipe, scroll, gestures     | P0  | 🟡     | native tap; swipe/scroll/gestures via remote-control input only                                                            |
-| AUT-011 | Text entry and keyboard          | P0  | 🟡     | native type into a field or the focused one; keys home/back/enter                                                          |
-| AUT-012 | Assertions                       | P0  | 🟡     | assertVisible, assertNotVisible, assertText, assertApp; soft assertions ⬜                                                 |
-| AUT-013 | Explicit and implicit waits      | P0  | 🟡     | implicit waits (10 s, per-step override) and waitFor                                                                       |
-| AUT-014 | Visibility and state checks      | P0  | 🟡     | visible / not visible; enabled ⬜                                                                                          |
-| AUT-015 | App launch and termination       | P0  | ✅     | native launch and terminate on both platforms                                                                              |
-| AUT-016 | App lifecycle management         | P0  | ⬜     |                                                                                                                            |
-| AUT-017 | Hooks and custom actions         | P1  | ⬜     |                                                                                                                            |
-| AUT-018 | Test data and variables          | P1  | ⬜     |                                                                                                                            |
-| AUT-019 | Reusable workflows               | P1  | ⬜     |                                                                                                                            |
-| AUT-020 | Conditions and loops             | P1  | ⬜     |                                                                                                                            |
-| AUT-021 | Setup and teardown               | P0  | ⬜     |                                                                                                                            |
-| AUT-022 | Retry and recovery policies      | P1  | ⬜     |                                                                                                                            |
-| AUT-023 | Cancellation and timeout         | P0  | 🟡     | Appium path: lease expiry ends the session and Appium's helpers (XEN-056)                                                  |
-| AUT-024 | Parallel execution               | P0  | 🟡     | Appium path: one Appium per session                                                                                        |
-| AUT-025 | Multi-device synchronisation     | P1  | ⬜     |                                                                                                                            |
-| AUT-026 | Execution history                | P0  | 🟡     | `Session` rows                                                                                                             |
-| AUT-027 | Step-level reporting             | P0  | 🟡     | native: step timeline JSON (local); Appium: `xenon: step` / `xenon: status` on the timeline, dashboard Sessions (ADR-0026) |
-| AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                                            |
-| AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                            |
-| AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                            |
-| AUT-031 | Self-healing locators            | P1  | 🟡     | in the Hub on `/wd/hub` from learnt fingerprints (XEN-186, ADR-0031); OCR, Visual AI and LLM tiers ⬜                      |
-| AUT-032 | OCR and AI-description locators  | P1  | 🟡     | `-custom:ai-text` (local OCR) and `-custom:ai-icon` (Claude, opt-in), ADR-0041                                             |
-| AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                                                |
-| AUT-034 | Selector health report           | P1  | 🟡     | heals, states, verification by builds, page, routes, MCP tools, webhook (ADR-0031); hotspots, CI gate, digest ⬜           |
+| Id      | Feature                          | Pri | Status | Notes                                                                                                                                                |
+| ------- | -------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AUT-001 | Native automation runtime        | P0  | 🟡     | native runtime in the Node (`xenon-node run-test`); not yet driven by the Hub; Appium path via ADR-0008 (Android and iOS)                            |
+| AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                                                                          |
+| AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                                                               |
+| AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                                                                  |
+| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, checked locators, OCR/AI finds, library apps; code in Java/Python/WebdriverIO; attaches read only to a running test |
+| AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                                                                   |
+| AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                                                                  |
+| AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                                                                |
+| AUT-009 | Coordinate actions               | P0  | 🟡     | via remote-control input                                                                                                                             |
+| AUT-010 | Tap, swipe, scroll, gestures     | P0  | 🟡     | native tap; swipe/scroll/gestures via remote-control input only                                                                                      |
+| AUT-011 | Text entry and keyboard          | P0  | 🟡     | native type into a field or the focused one; keys home/back/enter                                                                                    |
+| AUT-012 | Assertions                       | P0  | 🟡     | assertVisible, assertNotVisible, assertText, assertApp; soft assertions ⬜                                                                           |
+| AUT-013 | Explicit and implicit waits      | P0  | 🟡     | implicit waits (10 s, per-step override) and waitFor                                                                                                 |
+| AUT-014 | Visibility and state checks      | P0  | 🟡     | visible / not visible; enabled ⬜                                                                                                                    |
+| AUT-015 | App launch and termination       | P0  | ✅     | native launch and terminate on both platforms                                                                                                        |
+| AUT-016 | App lifecycle management         | P0  | ⬜     |                                                                                                                                                      |
+| AUT-017 | Hooks and custom actions         | P1  | ⬜     |                                                                                                                                                      |
+| AUT-018 | Test data and variables          | P1  | ⬜     |                                                                                                                                                      |
+| AUT-019 | Reusable workflows               | P1  | ⬜     |                                                                                                                                                      |
+| AUT-020 | Conditions and loops             | P1  | ⬜     |                                                                                                                                                      |
+| AUT-021 | Setup and teardown               | P0  | ⬜     |                                                                                                                                                      |
+| AUT-022 | Retry and recovery policies      | P1  | ⬜     |                                                                                                                                                      |
+| AUT-023 | Cancellation and timeout         | P0  | 🟡     | Appium path: lease expiry ends the session and Appium's helpers (XEN-056)                                                                            |
+| AUT-024 | Parallel execution               | P0  | 🟡     | Appium path: one Appium per session                                                                                                                  |
+| AUT-025 | Multi-device synchronisation     | P1  | ⬜     |                                                                                                                                                      |
+| AUT-026 | Execution history                | P0  | 🟡     | `Session` rows                                                                                                                                       |
+| AUT-027 | Step-level reporting             | P0  | 🟡     | native: step timeline JSON (local); Appium: `xenon: step` / `xenon: status` on the timeline, dashboard Sessions (ADR-0026)                           |
+| AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                                                                      |
+| AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                                                      |
+| AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                                                      |
+| AUT-031 | Self-healing locators            | P1  | 🟡     | in the Hub on `/wd/hub` from learnt fingerprints (XEN-186, ADR-0031); OCR, Visual AI and LLM tiers ⬜                                                |
+| AUT-032 | OCR and AI-description locators  | P1  | 🟡     | `-custom:ai-text` (local OCR) and `-custom:ai-icon` (Claude, opt-in), ADR-0041                                                                       |
+| AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                                                                          |
+| AUT-034 | Selector health report           | P1  | 🟡     | heals, states, verification by builds, page, routes, MCP tools, webhook (ADR-0031); hotspots, CI gate, digest ⬜                                     |
 
 ## 7. App management
 
@@ -201,15 +201,15 @@ engine or WDA screenshots.
 ## 8. Device configuration and real-world conditions
 
 | Id      | Feature                               | Pri | Status |
-| ------- | ------------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------ |
+| ------- | ------------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------- |
 | CFG-001 | GPS location simulation               | P1  | ✅     |
 | CFG-002 | Language and locale                   | P1  | ✅     |
 | CFG-003 | Time zone                             | P1  | 🟡     |
 | CFG-004 | Orientation                           | P0  | ⬜     |
-| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start and mid-session (`xenon: setNetworkProfile`, ADR-0032)    |
-| CFG-006 | Network throttling                    | P1  | 🟡     | emulators, through their console (ADR-0032); real phones' app traffic ⬜ (on-device VPN planned) |
-| CFG-007 | Latency and packet loss               | P1  | 🟡     | per-command delay on every platform, emulator latency (ADR-0032); packet loss ⬜                 |
-| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi and data off on Android over USB, restored by cleanup (ADR-0032); airplane mode, iOS ⬜    |
+| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start and mid-session (`xenon: setNetworkProfile`, ADR-0032)     |
+| CFG-006 | Network throttling                    | P1  | 🟡     | emulators, through their console (ADR-0032); real phones ⬜: on-device VPN spike, ADR-0049        |
+| CFG-007 | Latency and packet loss               | P1  | 🟡     | per-command delay everywhere, emulator latency (ADR-0032); loss ⬜ (VPN relay measured, ADR-0049) |
+| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜     |
 | CFG-009 | Wi-Fi configuration                   | P1  | ⬜     |
 | CFG-010 | Cellular / SIM                        | P2  | ⬜     |
 | CFG-011 | Camera image injection                | P1  | ⬜     |
@@ -281,34 +281,34 @@ and wired headset-jack loopback is untested.
 
 ## 10. Diagnostics, logs and debugging
 
-| Id      | Feature                                   | Pri | Status | Notes                                                                                                                                                     |
-| ------- | ----------------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DBG-001 | Automatic screenshots                     | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                   |
-| DBG-002 | Full test video                           | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`; not on by default (ADR-0026); Android recordings were empty 2026-11-22 to 11-25, fixed (ADR-0018)          |
-| DBG-003 | Step-level screenshots                    | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                          |
-| DBG-004 | Device logs                               | P0  | ✅     | the session span as a `device_log` artifact (ADR-0026); live, filtered view of a held device (ADR-0029)                                                   |
-| DBG-005 | logcat collection                         | P0  | ✅     | `logcat.txt` per Appium session (ADR-0026); live view filtered by level, package and text (ADR-0029)                                                      |
-| DBG-006 | iOS diagnostic logs                       | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                            |
+| Id      | Feature                                   | Pri | Status | Notes                                                                                                                                                                                                                   |
+| ------- | ----------------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DBG-001 | Automatic screenshots                     | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                                                                                 |
+| DBG-002 | Full test video                           | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`, or `xenon: startRecording` mid-session (ADR-0048); not on by default (ADR-0026); Android recordings were empty 2026-11-22 to 11-25, fixed (ADR-0018)                     |
+| DBG-003 | Step-level screenshots                    | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                                                                                        |
+| DBG-004 | Device logs                               | P0  | ✅     | the session span as a `device_log` artifact (ADR-0026); live, filtered view of a held device (ADR-0029)                                                                                                                 |
+| DBG-005 | logcat collection                         | P0  | ✅     | `logcat.txt` per Appium session (ADR-0026); live view filtered by level, package and text (ADR-0029)                                                                                                                    |
+| DBG-006 | iOS diagnostic logs                       | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                                                                                          |
 | DBG-007 | Crash detection                           | P1  | ⬜     |
 | DBG-008 | ANR detection                             | P1  | ⬜     |
-| DBG-009 | Network request/response inspection       | P1  | 🟡     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence; live ⬜                                        |
-| DBG-010 | HAR export                                | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                |
-| DBG-011 | Request timing                            | P1  | ⬜     |
+| DBG-009 | Network request/response inspection       | P1  | ✅     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence, live while the session runs (polled, XEN-136); the CA is put in rooted emulators' trust store (below API 34) |
+| DBG-010 | HAR export                                | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                                                                              |
+| DBG-011 | Request timing                            | P1  | ✅     | DNS, connect, TLS, send, wait and receive per exchange in the HAR (-1 when not applicable) and in the network panel (ADR-0034)                                                                                          |
 | DBG-012 | Console and app logs                      | P1  | ⬜     |
-| DBG-013 | Distributed trace correlation             | P1  | ⬜     |
-| DBG-014 | Command timeline                          | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Sessions (ADR-0026); native runtime ⬜                               |
+| DBG-013 | Distributed trace correlation             | P1  | 🟡     | the test's `traceparent` joins the Hub's spans and, through `automation.start` and tunnel requests, the Node's (ADR-0040); native agents ⬜                                                                             |
+| DBG-014 | Command timeline                          | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Sessions (ADR-0026); native runtime ⬜                                                                                             |
 | DBG-015 | Device state timeline                     | P1  | ⬜     |
 | DBG-016 | Failure classification                    | P1  | 🟡     |
-| DBG-017 | Automatic failure evidence                | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016, ADR-0036) 🟡                                 |
-| DBG-018 | Correlation ids across subsystems         | P0  | 🟡     | `X-Xenon-Command-Id` / `X-Xenon-Session-Id`, tunnel request ids in Hub and Node logs and artifact names, client `X-Request-Id` / `traceparent` (ADR-0026) |
-| DBG-019 | Shareable debug report                    | P1  | 🟡     |
+| DBG-017 | Automatic failure evidence                | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016, ADR-0036) 🟡                                                                                               |
+| DBG-018 | Correlation ids across subsystems         | P0  | 🟡     | `X-Xenon-Command-Id` / `X-Xenon-Session-Id`, tunnel request ids in Hub and Node logs and artifact names, client `X-Request-Id` / `traceparent` (ADR-0026)                                                               |
+| DBG-019 | Shareable debug report                    | P1  | 🟡     | a session's bug report ZIP, whole or a slice whose recording the Hub cuts to the window at a keyframe, no ffmpeg (ADR-0036); not the plugin's path                                                                      |
 | DBG-020 | Failure comparison across devices         | P1  | ⬜     |
 | DBG-021 | Flaky-test identification                 | P2  | ⬜     |
-| DBG-022 | AI failure diagnosis                      | P2  | 🟡     |
+| DBG-022 | AI failure diagnosis                      | P2  | 🟡     | likely cause of a failed session from the organisation's provider: Anthropic, OpenAI or compatible, Gemini, Ollama (ADR-0036, ADR-0043); no re-run                                                                      |
 | DBG-023 | Visual regression testing                 | P1  | ⬜     |
 | DBG-024 | Automated accessibility audit             | P1  | ⬜     |
-| DBG-025 | Network mocking                           | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                       |
-| DBG-026 | Healing events in the live activity panel | P2  | ⬜     | the legacy Socket.io feed that carried them is gone (XEN-070); `/v1/events` has no healing events, so the Overview panel does not show heals; ADR-0031    |
+| DBG-025 | Network mocking                           | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                                                                                     |
+| DBG-026 | Healing events in the live activity panel | P2  | ⬜     | the legacy Socket.io feed that carried them is gone (XEN-070); `/v1/events` has no healing events, so the Overview panel does not show heals; ADR-0031                                                                  |
 
 The single execution timeline (allocation → install → steps → network → assertion → evidence →
 cleanup), every event carrying execution, device, session and trace ids, is a core feature.
@@ -472,24 +472,24 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 
 ## 18. Operations and support
 
-| Id      | Feature                     | Pri | Status | Notes                                                                                               |
-| ------- | --------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------- |
-| OPS-001 | Platform status dashboard   | P0  | 🟡     | the Lab page: Nodes, devices, queue, alerts (ADR-0033); the Hub's own dependencies ⬜               |
-| OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                     |
-| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); v1 session and command spans (ADR-0040)              |
-| OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜ |
-| OPS-005 | Automated backup            | P1  | ⬜     |                                                                                                     |
-| OPS-006 | Disaster recovery           | P1  | ⬜     |                                                                                                     |
-| OPS-007 | Hub HA                      | P2  | 🟡     | ownership logic is multi-process safe; deployment ⬜                                                |
-| OPS-008 | Database failover           | P2  | ⬜     |                                                                                                     |
-| OPS-009 | Rolling Node upgrades       | P1  | ⬜     |                                                                                                     |
-| OPS-010 | Version compatibility       | P1  | 🟡     | protocol version checked; negotiation ⬜                                                            |
-| OPS-011 | Support bundles             | P1  | ⬜     |                                                                                                     |
-| OPS-012 | Configuration validation    | P0  | 🟡     | at startup                                                                                          |
-| OPS-013 | Operational audit history   | P1  | ⬜     |                                                                                                     |
-| OPS-014 | Support workflows           | P2  | ⬜     |                                                                                                     |
-| OPS-015 | Branding / white-labelling  | P2  | ⬜     |                                                                                                     |
-| OPS-016 | Public status page          | P2  | ⬜     | Hub, Node and stream uptime; incident history                                                       |
+| Id      | Feature                     | Pri | Status | Notes                                                                                                                                              |
+| ------- | --------------------------- | --- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OPS-001 | Platform status dashboard   | P0  | 🟡     | the Lab page: Nodes, devices, queue, alerts (ADR-0033); the Hub's own dependencies ⬜                                                              |
+| OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                                                                    |
+| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); v1 spans, Node spans over OTLP when configured, opt-in OTLP logs, live events with heals (ADR-0040) |
+| OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜                                                |
+| OPS-005 | Automated backup            | P1  | ⬜     |                                                                                                                                                    |
+| OPS-006 | Disaster recovery           | P1  | ⬜     |                                                                                                                                                    |
+| OPS-007 | Hub HA                      | P2  | 🟡     | ownership logic is multi-process safe; deployment ⬜                                                                                               |
+| OPS-008 | Database failover           | P2  | ⬜     |                                                                                                                                                    |
+| OPS-009 | Rolling Node upgrades       | P1  | ⬜     |                                                                                                                                                    |
+| OPS-010 | Version compatibility       | P1  | 🟡     | protocol version checked; negotiation ⬜                                                                                                           |
+| OPS-011 | Support bundles             | P1  | ⬜     |                                                                                                                                                    |
+| OPS-012 | Configuration validation    | P0  | 🟡     | at startup                                                                                                                                         |
+| OPS-013 | Operational audit history   | P1  | ⬜     |                                                                                                                                                    |
+| OPS-014 | Support workflows           | P2  | ⬜     |                                                                                                                                                    |
+| OPS-015 | Branding / white-labelling  | P2  | ⬜     |                                                                                                                                                    |
+| OPS-016 | Public status page          | P2  | ⬜     | Hub, Node and stream uptime; incident history                                                                                                      |
 
 ## 19. Further capabilities (tracked as epics)
 
@@ -517,7 +517,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | STR-010, DBG-002, MLT-010 | Session video; several phones recorded side by side                           | `services/recording`                             |                                                                            |
 | STR-019                   | Marks drawn on screens while recording; downloadable proof bundle             | `services/recording`                             |                                                                            |
 | DBG-004, DBG-005, DBG-006 | Live, filtered device logs per session                                        | `services/logcat`                                | built: ADR-0029; iOS from syslog, not os_trace                             |
-| DBG-009, DBG-010, DBG-025 | Network capture through a proxy, request mocks, HAR export                    | `services/interceptor`                           | Android only                                                               |
+| DBG-009–011, DBG-025      | Network capture through a proxy, request mocks, HAR export, live view, timing | `services/interceptor`                           | Android only                                                               |
 | CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | built: XEN-133 without the real-phone relay                                |
 | PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: no device memory; thresholds: Xenon's own                             |
 | DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                                            |
@@ -538,7 +538,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | simulators: ADR-0039; cloud: won't build                                   |
 | EXE-019, ANA-003          | Sessions and builds pages: totals, build page, CSV export, copy failed tests  | `app/routers/build-export.ts`, `dashboard`       | built: XEN-184; no trend chart                                             |
 | CTRL                      | Shell terminal on a controlled phone                                          | `app/routers/control.ts`                         | constitution 15: no shell                                                  |
-| OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | built: ADR-0040 (spans, `/v1/events`)                                      |
+| OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | built: ADR-0040 (Hub and Node spans, logs, `/v1/events`, heals)            |
 | SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        |                                                                            |
 | IAM-012                   | Password-reset email                                                          | `services/EmailService`                          | built: SMTP, forgot-password (XEN-188)                                     |
 | —                         | Xenon Control, the macOS app that installs and runs a server                  | `mac-app`                                        | Node installer: ADR-0021                                                   |

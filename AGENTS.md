@@ -103,8 +103,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (register, authorize, token, revoke) sit before the guard like `/login`.
   `xenon_execute_script` runs only the scripts the Hub answers itself (`XENON_SCRIPT_KINDS` in
   `pluginCompat.ts`, one list with `/wd/hub`) through `AutomationService.command`, never one that
-  would reach Appium; the two recording tools always answer `unsupported` (recording is
-  `xenon:record` at a session's start, never on demand).
+  would reach Appium; the two recording tools record the caller's own session on each phone
+  named, mid-session, never another person's (ADR-0048: `groupId` is those session ids).
 - **Self-healing and Selector Health** (ADR-0031, `packages/hub/src/healing/`): the Hub, not the
   Node, heals a root `find element` that answers `no such element` on `/wd/hub`, only from a
   fingerprint the same locator learnt earlier (per organisation and app), and answers with
@@ -129,14 +129,25 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   the organisation's "send screenshots" (or `XENON_AI_SCREENSHOTS=send`); `xenon:aiVision: false` withholds a session. Each AI call is
   audited (`session.ai_vision`). The dashboard's live inspector (ADR-0042, Remote control,
   `web/src/screens/Inspector.tsx`) starts its own Appium session through `/wd/hub` with the
-  viewer's sign-in and checks locators with `verify-locator`.
+  viewer's sign-in, checks locators with `verify-locator`, finds by text or description with
+  `test-locator`, and installs library apps under that session's Xenon id. Attached to a running test instead
+  (ADR-0042 amended, `automation/SessionInspector.ts`) it only reads, through
+  `/xenon/api/v1/sessions/:id/inspect/source|window|find` on the test's own tunnel
+  (`evidence: false`, never on its timeline, no lease renewal, find never acts): the creator or an
+  admin with `devices:control`, audited `session.inspector_attach`, one read per session at a
+  time and rate-limited per viewer. Every inspector call that would act refuses an attached
+  session in `web/src/inspector/client.ts`.
 - **Network profiles** (ADR-0032, `automation/networkProfiles.ts`,
   `crates/xenon-node/src/network_profile.rs`): `xenon:networkProfile` (the plugin's
   `xe:networkProfile`) delays every forwarded `/wd/hub` command by the profile's latency;
   `device.network` takes an Android device over USB offline with `svc` (capability
-  `network.offline`) or throttles an emulator through its console (`network.shaping`). Radio state
-  is recorded at the grant with the other settings and put back by cleanup; nothing is switched
-  off that was not recorded. A real phone's app traffic is never routed through the lab.
+  `network.offline`) or throttles an emulator through its console (`network.shaping`).
+  `xenon:airplaneMode` and `xenon: setAirplaneMode {enabled}` switch airplane mode
+  (`device.network {airplane}`, `cmd connectivity airplane-mode`, Android 11+ over USB, capability
+  `network.airplane`; refused on iOS, wireless adb, with a tunnel or capture). Radio and airplane
+  state is recorded at the grant with the other settings and put back by cleanup, airplane mode
+  first; nothing is switched off that was not recorded, and while airplane mode the session
+  turned on is on, profiles leave the radios alone (`Offline` is refused). A real phone's app traffic is never routed through the lab.
 - **Session CPU and memory** (ADR-0035, `crates/xenon-node/src/metrics.rs`,
   `session/SessionMetricsService.ts`): `automation.start` carries `metrics {app_package?}` only to
   a Node listing `session.metrics`, unless `xenon:metrics: false`. The Node samples every 2 s
@@ -157,25 +168,40 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   A provider (ADR-0043) adds a likely cause (`ai_analysis`, plain text) from
   redacted reasons and command names only; a key alone turns nothing on. `GET .../failure` and
   `POST .../bug-report?mode=full|slice` (a ZIP, `artifacts:read`; the HAR needs
-  `devices:control`, via `hiddenKindsFor`; never capabilities).
+  `devices:control`, via `hiddenKindsFor`; never capabilities). Full carries every recording part
+  in clock order; a slice cuts each part the window touches in the Hub (`recordings/mp4Cut.ts`:
+  an index rewrite over the Node's `mp4.rs` layout from the keyframe at or before the window, read
+  by ranges, no ffmpeg); a part it cannot parse is named with a warning, never fails the report.
+  Its tests read `packages/hub/test/fixtures/recording/xenon-gops.mp4`, which `mp4.rs`'s own test
+  checks byte for byte (`XENON_REGEN_FIXTURES=1 cargo test -p xenon-node mp4` regenerates it).
 - **Recording marks and proof bundles** (ADR-0037, `packages/hub/src/recordings/`): everything
   on the Hub's clock. A recording part starts at its first frame (`artifact.upload_request`
   `media_started_at` + `sent_at`, stored as `artifacts.media_started_at`; an older Node's part is
   `approximate`). Marks (0..1 shapes, `recording_marks`) and bookmarks (`recording_bookmarks`,
   also `xenon: bookmark` from tests) per session; `GET .../recording`, a session group's
   recordings side by side, and proof-bundle ZIPs through `artifacts/zipStream.ts` (shared with
-  bug reports). Nothing is burned into video.
+  bug reports). Recording can also start and stop mid-session (ADR-0048,
+  `recordings/RecordingControl.ts`: `POST .../recording/start|stop`, `xenon: startRecording` /
+  `stopRecording`, the MCP tools; Node `recording.start`/`recording.stop`, each take its own
+  upload ids), always as the real caller (scripts too): `devices:control`, and the session's
+  creator or a role acting on others', while it holds its device. The recording limits hold per
+  session (seconds of takes kept in the Hub process, bytes from stored videos), with at most 20
+  takes and one start every 5 s. Burn-in (`recordings/BurnIn.ts`, the `recording/burned` route)
+  draws marks on a copy: the Hub renders PNG overlays itself (sharp) and runs ffmpeg from an argument array in a private temp dir, reading the part only as MP4 from
+  the local file (`-f mov`, `-protocol_whitelist file`: never let ffmpeg pick a demuxer from
+  stored bytes); no ffmpeg, 501.
 - **Tracing and live events** (ADR-0040, `packages/hub/src/telemetry/tracing.ts`,
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
-  to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable
-  refuses a request); the session's trace id goes to `Session.trace_id`. Span and metric names are
-  in `ATTR`/`METRIC` only; metrics never carry an id. `GET /xenon/api/v1/events` streams NDJSON
-  device-state, session and Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
-  remembered state) events per organisation from Postgres (one 1 s poll per organisation
-  with viewers), re-checking the credential every 10 s (not as use, and ending the stream when what
-  it grants changed); `auth/Revocation.ts` ends a stream at once for every revocation made through
-  this Hub (in-process only: the CLI and other Hubs wait for the re-check). The dashboard's live
-  activity reads it.
+  to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable refuses
+  a request); the session's trace id goes to `Session.trace_id`. Span and metric names are in
+  `ATTR`/`METRIC` only; metrics never carry an id. The Hub hands the Node its create and command spans' context (`trace` on `automation.start` and tunnel requests, Nodes only); the Node (`crates/xenon-node/src/telemetry.rs`) exports its own spans under them over OTLP HTTP only when its `OTEL_EXPORTER_OTLP_ENDPOINT` is set, only spans of target `xenon_node::otel`, with attributes set one by one, never params, URLs or messages. `GET /xenon/api/v1/events` streams NDJSON
+  device-state, session, Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
+  remembered state) and heal (`healing.healed`, from `healing_events`, read 5 s behind the newest
+  heal, never later than now, so a commit up to 5 s late is not lost) events per organisation from
+  Postgres (one 1 s poll per organisation with viewers), re-checking the credential every 10 s (not
+  as use, and ending the stream when what it grants changed); `auth/Revocation.ts` ends a stream at
+  once for every revocation made through this Hub (in-process only: the CLI and other Hubs wait for
+  the re-check). The dashboard's live activity reads it.
 - **Lab operations** (ADR-0033, `packages/hub/src/lab/`): `/xenon/api/v1/lab/health`,
   `/utilisation`, `/alerts`, `/alert-settings` and Prometheus text at `/xenon/api/v1/metrics`,
   per organisation, from what Postgres already holds (`device_events`, `nodes`,
@@ -260,7 +286,14 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   is passed through untouched from then on. Upstreams go through the session's tunnel, or from
   the Node to public addresses only (the webhook guard, ported). Credential headers are redacted
   at capture. The HAR is a `network_capture` artifact readable with `devices:control` only; the
-  dashboard reads it through `/xenon/api/v1/artifacts/:id/har` (50 MiB at most). The only
+  dashboard reads it through `/xenon/api/v1/artifacts/:id/har` (50 MiB at most), and while the
+  session runs polls `/xenon/api/v1/sessions/:id/network/requests` (`NetworkLiveService`, the
+  clipboard's rule; a cursor of the Node's change sequence; never stored). On an Android
+  emulator below API 34 with root that costs nothing (adbd already root, or `su`; never
+  `adb root`), the Node mounts a tmpfs copy of the system trust store with its CA added before
+  Appium starts (`crates/xenon-node/src/emulator_ca.rs`), recorded as `ca_mount` in the tunnel's
+  records and taken down with the proxy; never on a real phone. The start answers
+  `capture {ca, reason?}` and the audit says `caInstalled`. The only
   other artifact route that serves bytes is `/log`: a `device_log`'s last 2 MiB as text, cut at a
   line, for the session page's log viewer (`web/src/screens/DeviceLogViewer.tsx`).
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
@@ -502,6 +535,9 @@ the LAN).
 `XENON_MCP_REFRESH_IDLE_DAYS` (30) and `XENON_MCP_REFRESH_MAX_DAYS` (90): an agent's OAuth sign-in
 ends when its refresh token goes unused that long, or that long after it began (ADR-0045; an SSO
 member's at most the organisation's `apiKeyMaxDays`).
+`OTEL_EXPORTER_OTLP_ENDPOINT` sends traces and metrics to a collector; with `otlp` in
+`OTEL_LOGS_EXPORTER` (a comma list) as well, the Hub's redacted log lines go there too (ADR-0040;
+off otherwise, never from `admin`; `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` is not read).
 `XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
 `xenon:selfHealing` true or false wins) and
 `XENON_HEALING_RETENTION_DAYS` keeps heals that long (90; 0 forever).
@@ -509,6 +545,8 @@ member's at most the organisation's `apiKeyMaxDays`).
 during cleanup (on by default when artifact storage is configured).
 Session recording (ADR-0018), limits sent to the Node: `XENON_RECORDING_MAX_BYTES` (1 GiB, never
 above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDING_MAX_SIZE` (1280).
+`XENON_FFMPEG` (absolute path of the ffmpeg that burns marks into recordings, ADR-0048; else
+`ffmpeg` on PATH; without one with overlay, concat, png and H.264, burn-in answers 501).
 
 Node-side extras: `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
@@ -517,7 +555,9 @@ the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on atta
 `XENON_DEVICE_LOG_MAX_BYTES` (64 MiB) and `XENON_IDEVICESYSLOG` for Appium session device logs
 (ADR-0026); `XENON_HEALTH_INTERVAL_S` (60; 0 off)
 sets how often device and host health is sampled (ADR-0023); `XENON_NET_PROXY_DEVICE_PORT`
-(18765) is the phone port of a tunnel session's proxy; `XENON_WHISPER_MODEL` /
+(18765) is the phone port of a tunnel session's proxy; `OTEL_EXPORTER_OTLP_ENDPOINT` (unset: no
+spans) exports the Node's spans to that collector, with the other standard `OTEL_*` variables
+(ADR-0040); `XENON_WHISPER_MODEL` /
 `XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node
 with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every third-party app.
 

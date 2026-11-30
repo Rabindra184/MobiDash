@@ -4,7 +4,8 @@
  * command timeline on the same clock.
  *
  * A mark is a shape over the picture, in coordinates from 0 to 1, shown from `at` until `endAt`.
- * Nothing is burned into a video: the player and the proof bundle carry marks as data.
+ * The stored video is never changed: the player and the proof bundle carry marks as data, and
+ * `BurnIn.ts` draws them on a copy when asked (ADR-0048).
  */
 import { createLogger } from '@xenon/core';
 import type { AuditSink } from '../audit/AuditService';
