@@ -548,25 +548,25 @@ copyleft. `libxenon_shaper.so` for arm64-v8a: 443,592 bytes.
 Through the Node's own code (`examples/vpn_shaping.rs`), the measuring client a copy of the spike
 app under another package name, the server the Mac on the same LAN.
 
-| Check                                     | Android 10 phone                                                                                               | Android 13 emulator                          |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| C2 no consent                             | `no_consent`, no dialog, no VPN                                                                                | same                                         |
-| Start to `shaped` (Node, checks included) | 1.25–1.49 s (probe 26–41 ms); a reshape 0.8–0.9 s                                                              | 2.5–2.7 s                                    |
-| C3 another VPN up                         | —                                                                                                              | `vpn_present` in 242 ms; it was not revoked  |
-| C4 leaks right after `shaped`             | 0 of 900 datagrams in 10 runs                                                                                  | 0 of 950 in 10 runs                          |
-| C5 HTTPS 64 MiB unshaped                  | 151 Mbps (direct 152–158)                                                                                      | —                                            |
-| C5 4G (15 Mbps), 16 MiB                   | 14.75 Mbps over the whole transfer; connect +25 ms                                                             | —                                            |
-| C5 3G (2 Mbps), 1 MiB                     | 1.99 Mbps after the handshake; connect 113 ms, first byte 119 ms                                               | —                                            |
-| C5 Edge (250 kbps), 1 MiB                 | 0.250 Mbps after the handshake; connect 414 ms                                                                 | —                                            |
-| C6 UDP RTT (direct 5.8 ms p50)            | 4G 29.5 ms, 3G 110.7 ms; 4G flood at the 7.5 Mbps up rate (4.74 MB in 5 s)                                     | 3G 105–107 ms                                |
-| C7 DNS                                    | relayed; a failed lookup took 131–145 ms at 3G against 26–37 ms direct                                         | —                                            |
-| C9 32 connections at once                 | unshaped 121 Mbps (direct 124), no errors; 4G 14.85 Mbps for all 32                                            | —                                            |
-| C9 relay CPU                              | 22 ms per MB at 193 Mbps (about half a core); about 500 ms per MB at 3G                                        | —                                            |
-| C10 capture with 3G                       | —                                                                                                              | `none` / `proxied`, no VPN (through the Hub) |
-| C12 mid-session (through the Hub)         | 3G → Edge 1.07 s → Normal 0.58 s (VPN gone) → 3G 1.69 s                                                        | → Offline (VPN gone, radios off) → 3G 3.05 s |
-| C13 teardown                              | 1.2 s; record lost but agent live: torn down; agent killed first: 0.48 s; consent default                      | same path                                    |
-| C14 install                               | —                                                                                                              | clean 2.3 s; another key replaced, 3.1 s     |
-| C15 Hub session on `/wd/hub`              | created in 7.3 s with `xe:networkProfile: 3G`; timeline "3G: app traffic shaped (on-phone VPN)"; cleanup clean | —                                            |
+| Check                                     | Android 10 phone                                                                                                                                                             | Android 13 emulator                          |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| C2 no consent                             | `no_consent`, no dialog, no VPN                                                                                                                                              | same                                         |
+| Start to `shaped` (Node, checks included) | 1.25–1.49 s (probe 26–41 ms); a reshape 0.8–0.9 s                                                                                                                            | 2.5–2.7 s                                    |
+| C3 another VPN up                         | —                                                                                                                                                                            | `vpn_present` in 242 ms; it was not revoked  |
+| C4 leaks right after `shaped`             | 0 of 900 datagrams in 10 runs                                                                                                                                                | 0 of 950 in 10 runs                          |
+| C5 HTTPS 64 MiB unshaped                  | 149–151 Mbps (direct 152–158)                                                                                                                                                | —                                            |
+| C5 4G (15 Mbps), 16 MiB                   | 14.75 Mbps over the whole transfer; connect +25 ms                                                                                                                           | —                                            |
+| C5 3G (2 Mbps), 1 MiB                     | 1.99 Mbps after the handshake; connect 113 ms, first byte 119 ms                                                                                                             | —                                            |
+| C5 Edge (250 kbps), 1 MiB                 | 0.250 Mbps after the handshake; connect 414 ms                                                                                                                               | —                                            |
+| C6 UDP RTT (direct 5.8 ms p50)            | 4G 29.5 ms, 3G 110.7 ms; 4G flood at the 7.5 Mbps up rate (4.74 MB in 5 s); the 3G flood read 1.18 Mbps by the client's 5 s divisor, its 764 KB took the 1 Mbps rate's 6.1 s | 3G 105–107 ms                                |
+| C7 DNS                                    | relayed; a failed lookup took 131–145 ms at 3G against 26–37 ms direct                                                                                                       | —                                            |
+| C9 32 connections at once                 | unshaped 121 Mbps (direct 124), no errors; 4G 14.85 Mbps for all 32                                                                                                          | —                                            |
+| C9 relay CPU                              | 22 ms per MB at 193 Mbps (about half a core); about 500 ms per MB at 3G                                                                                                      | —                                            |
+| C10 capture with 3G                       | —                                                                                                                                                                            | `none` / `proxied`, no VPN (through the Hub) |
+| C12 mid-session (through the Hub)         | 3G → Edge 1.07 s → Normal 0.58 s (VPN gone) → 3G 1.69 s                                                                                                                      | → Offline (VPN gone, radios off) → 3G 3.05 s |
+| C13 teardown                              | 1.2 s; record lost but agent live: torn down; agent killed first: 0.48 s; consent default                                                                                    | same path                                    |
+| C14 install                               | —                                                                                                                                                                            | clean 2.3 s; another key replaced, 3.1 s     |
+| C15 Hub session on `/wd/hub`              | created in 7.3 s with `xe:networkProfile: 3G`; timeline "3G: app traffic shaped (on-phone VPN)"; cleanup clean                                                               | —                                            |
 
 TLS 1.3's handshake under added latency took about 1.6 round trips (180 ms at 3G, 470 ms at
 Edge), as S8b saw. Android 10 does keep a record of the last prepared package: the phone's log
@@ -587,6 +587,9 @@ Both mean the default mode; the history entry stays until the package is uninsta
   foreground-service type there), other OEMs, a Play Protect dialog, an always-on VPN set by a
   real app, Wi-Fi-to-mobile handover.
 - A VPN that dies mid-session is not reported until cleanup (security.md, gap 23).
+- Changes made after the device runs, checked on the host only: the loop ends when the tun
+  reports an error or hang-up (it would otherwise spin), the Node bounds the whole agent install
+  at 30 s, and cleanup asks the agent only on devices adb discovered.
 
 ## Not verified (spike)
 

@@ -19,6 +19,7 @@ change.
 | `packages/cli`            | `xenon` command-line client and the OpenAPI document of `/xenon/api/v1` (`docs/cli.md`)                  |
 | `crates/xenon-node`       | Rust Node agent (the device agent going forward); see its README                                         |
 | `crates/xenon-proto`      | Rust protocol v1 types                                                                                   |
+| `crates/xenon-shaper`     | On-phone network shaping engine (smoltcp) for the Android agent VPN, ADR-0049                            |
 | `proto/node-v1`           | Protocol v1 JSON Schema and shared fixtures — the source of truth for Hub↔Node                           |
 | `native/ios-capture`      | macOS helper app that captures iPhone screens (CoreMediaIO)                                              |
 | `native/ios-input-runner` | Build script for the iOS input runner (XCTest)                                                           |

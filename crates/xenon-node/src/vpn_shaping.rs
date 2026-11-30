@@ -124,6 +124,11 @@ pub fn forget_device(serial: &str) {
     DEVICES.lock().unwrap().remove(serial);
 }
 
+/// An Android device adb discovered (only those are noted).
+fn android(serial: &str) -> bool {
+    DEVICES.lock().unwrap().contains_key(serial)
+}
+
 /// `XENON_ANDROID_VPN_EMULATORS=1` (tests only): emulators are shaped by the VPN, not their
 /// console, so a Hub session on an emulator exercises the product path.
 pub fn vpn_emulators() -> bool {
@@ -469,10 +474,19 @@ impl VpnShaper {
                 );
             }
         }
-        // Never while a VPN is up: `install -r` kills the package.
-        match android_agent::ensure_installed(&self.adb, udid, &apk, &test_apk, INSTALL_TIMEOUT)
-            .await
-        {
+        // Never while a VPN is up: `install -r` kills the package. One bound for the whole of
+        // it (two installs, maybe an uninstall), so the answer beats the Hub's 60 s.
+        let install = timeout(
+            INSTALL_TIMEOUT,
+            android_agent::ensure_installed(&self.adb, udid, &apk, &test_apk, INSTALL_TIMEOUT),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow!(
+                "installing the agent took over {INSTALL_TIMEOUT:?}"
+            ))
+        });
+        match install {
             Ok(true) => info!(device = udid, "Android agent installed for shaping"),
             Ok(false) => {}
             Err(e) => {
@@ -760,6 +774,9 @@ impl VpnShaper {
     pub async fn restore(&self, udid: &str) -> Result<bool> {
         let live = if self.record(udid).is_some() {
             true
+        } else if !android(udid) {
+            // An iPhone or a simulator: no agent to ask, and no adb call for it.
+            false
         } else {
             self.status(udid).await.is_some_and(|s| s.live())
         };

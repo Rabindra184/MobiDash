@@ -315,6 +315,7 @@ async fn refuses_without_touching_consent_and_never_leaves_a_vpn_up() {
 #[tokio::test]
 async fn a_node_that_died_still_tears_down_at_the_next_cleanup() {
     let phone = Phone::new();
+    note_device("R2", "10", "arm64-v8a");
     note_session("R2", Some("com.example.app"), false);
     assert_eq!(phone.shaper().apply("R2", G3).await, Outcome::Shaped);
     // A new Node process: the record was durable.
@@ -332,6 +333,16 @@ async fn a_node_that_died_still_tears_down_at_the_next_cleanup() {
     assert!(!phone.vpn_up());
     assert_eq!(phone.file("appop").as_deref(), Some("default"));
     forget_session("R2");
+    forget_device("R2");
+}
+
+/// An iPhone's cleanup and session end never shell out to adb for the agent.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_device_adb_never_saw_is_left_alone() {
+    let phone = Phone::new();
+    assert!(!phone.shaper().restore("00008110-IPHONE").await.unwrap());
+    assert!(phone.log().is_empty(), "{}", phone.log());
 }
 
 #[cfg(unix)]

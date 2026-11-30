@@ -858,8 +858,8 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   `appium:appPackage` only (`via: "vpn"`, ADR-0049); an iPhone is not (`appTraffic: "none"`).
   When the VPN cannot be had (no app package, another VPN up, a tunnel or capture, ...) the
   answer is `appTraffic: "none"` with `notApplied.reason` and commands are only delayed.
-  `shaped` covers connections opened after the answer: Android aborts the app's earlier ones
-  as the VPN comes up, so set the profile at session start. A profile the device refuses is
+  `shaped` covers connections opened after the answer (Android 10 was measured aborting the
+  app's earlier ones as the VPN came up), so set the profile at session start. A profile the device refuses is
   `500 session not created`. `xenon: setNetworkProfile` (`{ profile }` or the bare name) changes
   it mid-session and `xenon: getNetworkProfile` reads it; both answer
   `{ profile, appTraffic: shaped|radios|none, via?, commandDelayMs, notApplied? }`. Cleanup puts

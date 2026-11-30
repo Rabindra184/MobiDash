@@ -317,6 +317,11 @@ pub fn run(
         if fds[1].revents != 0 {
             control.drain_wake();
         }
+        // The tun is gone (closed or broken): nothing more will come, so the loop ends rather
+        // than spin on a fd that is always "ready".
+        if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            break;
+        }
         ready.clear();
         for (i, k) in udp_keys.iter().enumerate() {
             if fds[udp_from + i].revents != 0 {

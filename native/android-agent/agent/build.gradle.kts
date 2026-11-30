@@ -40,7 +40,8 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
-    sourceSets["main"].jniLibs.srcDir(shaperOut)
+    // Only with the shaper on: a .so left from an earlier build must not ship without it.
+    if (!shaperOff) sourceSets["main"].jniLibs.srcDir(shaperOut)
     // Stored uncompressed and page-aligned (minSdk 26): the .so is mapped from the APK.
     packaging {
         jniLibs.useLegacyPackaging = false
