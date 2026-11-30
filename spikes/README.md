@@ -15,6 +15,7 @@ code: no tests, not part of the pnpm workspace, not linted. Results are written 
 | S6    | Which device settings can a Mac set on an iPhone, and put back?           | `device-config/`       |
 | S7    | Can an iPhone launch, stop apps and take stills without WDA or devicectl? | `ios-dev-services/`    |
 | S8    | Can a VpnService on the phone shape an app's traffic without the lab?     | `android-vpn-shaping/` |
+| S9    | Can an emulator trust the capture CA without `adb root` or a remount?     | `emulator-ca/`         |
 
 ## Status
 
@@ -73,3 +74,8 @@ open -W -n $APP --stdout out.json --stderr err.log --args measure --seconds 20
   S8b terminated TCP on the phone with smoltcp (0BSD, about 330 KiB, `rust/`): HTTPS ran at Wi-Fi
   speed, rate limits within 1%, delay on connect and first byte within about 10 ms.
   Results in `docs/adr/0049-on-phone-vpn-shaping-spike.md`.
+- **S9**: a tmpfs copy of `/system/etc/security/cacerts` with the CA added, mounted through `su 0`,
+  is trusted by `app_process` and Chrome on API 30 and 33 `google_apis` emulators, reaches running
+  apps, and an unmount undoes it; adbd is not restarted. The API 34 Play Store image has no root.
+  `make.sh` builds the CA and probe, `install.sh` mounts, `probe.sh <serial>` checks. Results in
+  the amendment of `docs/adr/0034-network-capture.md`.

@@ -3,8 +3,11 @@ import { createLogger } from '@xenon/core';
 
 const log = createLogger('Hub');
 
+/** How long an exit waits for telemetry to flush its last spans and log lines. */
+const EXIT_TELEMETRY_MS = 5_000;
+
 async function main(): Promise<void> {
-  const { startHubTelemetry, shutdownTelemetry } = await import('./telemetry');
+  const { startHubTelemetry, shutdownTelemetryWithin } = await import('./telemetry');
   startHubTelemetry();
   const { parseConfig } = await import('./config');
   const { createHubServer } = await import('./server');
@@ -27,6 +30,7 @@ async function main(): Promise<void> {
   );
   if (auth.refuse) {
     log.error(auth.refuse);
+    await shutdownTelemetryWithin(EXIT_TELEMETRY_MS);
     process.exit(1);
   }
   if (auth.warn) log.warn(auth.warn);
@@ -52,9 +56,10 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     log.info('Shutting down Hub...');
-    await shutdownTelemetry();
-    server.close(() => process.exit(0));
+    // Armed first, so nothing below (a silent collector included) can keep the process alive.
     setTimeout(() => process.exit(1), 10_000);
+    await shutdownTelemetryWithin(EXIT_TELEMETRY_MS);
+    server.close(() => process.exit(0));
   };
 
   process.on('SIGTERM', shutdown);
@@ -71,8 +76,14 @@ if (process.argv[2] === 'admin') {
     },
   );
 } else {
-  main().catch((err) => {
+  main().catch(async (err) => {
     console.error('Hub startup failed:', err);
-    process.exit(1);
+    // Telemetry may have started before the failure; loading the module starts nothing.
+    try {
+      const { shutdownTelemetryWithin } = await import('./telemetry');
+      await shutdownTelemetryWithin(EXIT_TELEMETRY_MS);
+    } finally {
+      process.exit(1);
+    }
   });
 }

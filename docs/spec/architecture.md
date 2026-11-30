@@ -45,7 +45,7 @@ viewers and clients never reach a Node.
 | `automation/AutomationService`               | `/wd/hub`: lease, start Appium on the Node, forward WebDriver over a tunnel                  | Built                           |
 | `routers/*`                                  | HTTP surface (`docs/spec/api-contracts.md`)                                                  | Built                           |
 | `web/`                                       | React dashboard (Vite, Tailwind)                                                             | Built (remote control; history) |
-| `events/LiveEvents`, `routers/v1-events`     | Live device-state, session and Node events as NDJSON (`/xenon/api/v1/events`, ADR-0040)      | Built                           |
+| `events/LiveEvents`, `routers/v1-events`     | Live device-state, session, Node and heal events, NDJSON (`/xenon/api/v1/events`, ADR-0040)  | Built                           |
 | `auth/*`, `routers/auth`, `routers/identity` | Principal resolver, users, sessions, roles, API keys, organisation scoping (ADR-0011)        | Built                           |
 | `audit/*`, `routers/audit`                   | Append-only organisation-scoped audit trail, emitted by services; read and export (ADR-0014) | Built                           |
 | `artifacts/*`, `routers/v1-artifact`         | Artifact rows, presigned uploads for Nodes, verified storage, signed downloads (ADR-0012)    | Built (no producer yet)         |

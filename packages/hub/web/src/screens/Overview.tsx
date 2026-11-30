@@ -798,6 +798,18 @@ function eventToActivity(env: DashboardEnvelope): ActivityItem {
         msg: `Node ${payload.name ?? payload.host ?? payload.nodeId ?? ''} disconnected`,
         sub: 'offline or no heartbeat for 2 min',
       };
+    case DashboardEvents.SESSION_HEALED: {
+      // The row truncates the locators; the score is a word, never a color.
+      const score =
+        typeof payload.confidence === 'number' ? ` · ${Math.round(payload.confidence * 100)}%` : '';
+      return {
+        at: ageSec,
+        kind: 'heal',
+        msg: `Session ${payload.id ?? '?'} healed a find`,
+        sub: `${payload.strategy ?? ''} ${payload.selector ?? ''} → ${payload.healedStrategy ?? ''} ${payload.healedSelector ?? ''}${score}`,
+        sess: payload.id,
+      };
+    }
     case DashboardEvents.DEVICE_ADDED:
       return {
         at: ageSec,
@@ -859,7 +871,7 @@ export const LiveActivityPanel = () => {
           title="No recent activity"
           note={
             connected
-              ? 'Events from sessions, devices, and nodes will appear here.'
+              ? 'Events from sessions, devices, nodes, and heals will appear here.'
               : 'Not connected to the Hub’s live events.'
           }
         />
