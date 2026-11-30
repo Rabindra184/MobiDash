@@ -587,15 +587,16 @@ export const EXECUTE_DESCRIPTION =
   'adds a description.\n' +
   '  Performance: xenon:assertPerformance {appCpu:{max:80},appMemMb:{p95:400},...} (or the ' +
   "session's xenon:performanceThresholds) fails while the test runs when a limit is passed.\n" +
+  '  Autowait: xe:setAutowaitProperties {enabled?,timeoutMs?,intervalMs?,excludeEnabledCheck?}; xe:getAutowaitProperties.\n' +
   'Errors: bad_request (not one of these commands); not_found (no such session of yours); ' +
   "otherwise the command's own WebDriver error.";
 
 /**
  * `xenon_execute_script` (docs/adr/0030), with the plugin's name, arguments and answer. Only a
- * command the Hub answers itself is run (`XENON_SCRIPT_KINDS`, vision and `assertPerformance`
- * included): anything else under the prefix would go on to Appium, where `xe: document.title` in
- * a webview is JavaScript, which this tool must never run. So the plugin's autowait commands, not
- * built here, are refused rather than forwarded.
+ * command the Hub answers itself is run (`XENON_SCRIPT_KINDS`: vision, autowait and
+ * `assertPerformance` included): anything else under the prefix would go on to Appium, where
+ * `xe: document.title` in a webview is JavaScript, which this tool must never run. Any other
+ * name is refused rather than forwarded.
  */
 function executeScriptTool(automation: Pick<AutomationService, 'command'>): McpTool {
   const unknownSession = (id: string) =>

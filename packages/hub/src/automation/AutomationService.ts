@@ -80,6 +80,15 @@ import {
   type SelfHealing,
 } from '../healing/SelfHealing';
 import { platformOf } from '../healing/locatorMatch';
+import {
+  AUTOWAIT_DEFAULTS,
+  autowaitAnswer,
+  enabledCheckedAction,
+  enabledTimeoutMessage,
+  mergeAutowait,
+  parseAutowait,
+  type AutowaitProps,
+} from './autowait';
 import { claimUpgrade } from '../http/upgradeClaim';
 import {
   AIRPLANE_CAPABILITY,
@@ -260,6 +269,8 @@ export interface CommandContext {
   /** The request's W3C trace context, so the Hub's spans join the test's trace (ADR-0040). */
   traceparent?: unknown;
   tracestate?: unknown;
+  /** Aborted when the client hangs up: an autowait stops asking the device (catalogue AUT-013). */
+  signal?: AbortSignal;
 }
 
 export interface AutomationOptions {
@@ -340,6 +351,10 @@ interface AutomationSession {
   spanContext?: Context;
   /** Screenshots after each command that changes the screen (`xenon:screenshotOnEveryCommand`). */
   stepShots: StepShots | null;
+  /** Its implicit wait (catalogue AUT-013): `xenon:autowait`, changed by the test's scripts. */
+  autowait: AutowaitProps;
+  /** Whether a failed command gets a screenshot (`xenon:failureScreenshots`, ADR-0026). */
+  failureScreenshots: boolean;
 }
 
 /**
@@ -447,6 +462,45 @@ const USE_REFUSALS: Record<UseRefusal, [number, string, (id: string) => string]>
 };
 
 /** WebDriver error body, as clients expect it. */
+/** What a command answers when its client hung up during an autowait: nothing more is sent. */
+function clientGone(): WebDriverReply {
+  return webdriverError(
+    500,
+    'unknown error',
+    'The client closed the connection; autowait stopped waiting',
+  );
+}
+
+/** A sleep that ends early when the client hangs up. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/** The device connection's own failure (`forward`): no answer from Appium at all. */
+function unreachable(reply: WebDriverReply): boolean {
+  return reply.status === 502 || reply.status === 504;
+}
+
+/** A `/elements` answer that found nothing: 200 with an empty list. */
+function isEmptyList(reply: WebDriverReply): boolean {
+  if (reply.status !== 200) return false;
+  try {
+    const value = JSON.parse(reply.body)?.value;
+    return Array.isArray(value) && value.length === 0;
+  } catch {
+    return false;
+  }
+}
+
 export function webdriverError(status: number, error: string, message: string): WebDriverReply {
   return { status, body: JSON.stringify({ value: { error, message, stacktrace: '' } }) };
 }
@@ -776,6 +830,11 @@ export class AutomationService {
           : [];
       requested['xenon:capabilities'] = [...new Set([...list, CAPTURE_CAPABILITY])];
     }
+    // Autowait (catalogue AUT-013), checked before any device is leased.
+    const autowait = parseAutowait(requested['xenon:autowait']);
+    if ('error' in autowait) {
+      return webdriverError(400, 'invalid argument', `xenon:autowait: ${autowait.error}`);
+    }
     // Performance limits (docs/adr/0035), checked before any device is leased.
     const thresholds = requestedThresholds(requested);
     if (typeof thresholds === 'string') return webdriverError(400, 'invalid argument', thresholds);
@@ -1073,6 +1132,8 @@ export class AutomationService {
       airplane: false,
       capturing: !!capture,
       stepShots: stepScreenshotsRequested(requested) ? new StepShots() : null,
+      autowait: mergeAutowait(AUTOWAIT_DEFAULTS, autowait.props),
+      failureScreenshots: evidenceFor(requested).failure_screenshots,
     });
     if (thresholds) {
       // Kept only once Appium has the session, so a start that failed gets no verdict.
@@ -1255,16 +1316,46 @@ export class AutomationService {
       return this.visionReply(session, method, rest, body, vision, startedAt, correlation, trace);
     }
     const path = `/session/${encodeURIComponent(appiumId)}${rest}`;
-    // The profile's latency, before the command reaches the device, as in the plugin.
+    // The profile's latency, before the command reaches the device, as in the plugin. Once per
+    // client command, however many times autowait asks the device.
     if (session.network.commandDelayMs > 0) await sleep(session.network.commandDelayMs);
-    let { reply, requestId } = await this.forward(
-      session.tunnel,
-      method,
-      path,
-      method === 'POST' ? (body ?? '{}') : undefined,
-      true,
-      trace,
-    );
+    let reply: WebDriverReply;
+    let requestId: number | null;
+    const action = session.autowait.enabled ? enabledCheckedAction(method, rest) : null;
+    const notEnabled =
+      action && !session.autowait.excludeEnabledCheck.includes(action.command)
+        ? await this.waitUntilEnabled(session, action.elementId, context.signal)
+        : null;
+    // An element that stayed disabled never reaches the Node, so the Node takes no failure
+    // screenshot: the Hub asks for one, as the Node would before replying (docs/adr/0026).
+    const refusalShot =
+      notEnabled?.status === 400 && session.failureScreenshots
+        ? await this.stepScreenshot(session)
+        : null;
+    if (notEnabled) {
+      ({ reply, requestId } = { reply: notEnabled, requestId: null });
+    } else if (
+      session.autowait.enabled &&
+      method === 'POST' &&
+      (rest === '/element' || rest === '/elements')
+    ) {
+      ({ reply, requestId } = await this.findWithAutowait(
+        session,
+        path,
+        rest,
+        body ?? '{}',
+        context.signal,
+      ));
+    } else {
+      ({ reply, requestId } = await this.forward(
+        session.tunnel,
+        method,
+        path,
+        method === 'POST' ? (body ?? '{}') : undefined,
+        true,
+        trace,
+      ));
+    }
     // Self-healing of a root find (docs/adr/0031): a "no such element" may be answered with the
     // element that best fits what the same locator found before.
     const healing = session.healing;
@@ -1289,8 +1380,10 @@ export class AutomationService {
       detail,
       status: reply.status,
       error: failure?.error,
-      // What was typed could come back in the message; the error code is enough there.
-      message: typing ? null : failure?.message,
+      // What was typed could come back in the message; the error code is enough there. The
+      // Hub's own refusal holds no typed text, and the failure categories read it.
+      message: typing && !notEnabled ? null : failure?.message,
+      ...(refusalShot?.artifactId ? { screenshotArtifactId: refusalShot.artifactId } : {}),
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),
       tunnelRequestId: requestId,
@@ -1330,7 +1423,7 @@ export class AutomationService {
    */
   private async mark(
     session: AutomationSession,
-    script: { kind: XenonScriptKind; args: unknown[] },
+    script: { kind: XenonScriptKind; args: unknown[]; waitPlugin?: true },
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
     principal: Principal,
@@ -1355,6 +1448,9 @@ export class AutomationService {
     }
     if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
       return this.networkScript(session, script.kind, script.args, startedAt, correlation);
+    }
+    if (script.kind === 'setAutowaitProperties' || script.kind === 'getAutowaitProperties') {
+      return this.autowaitScript(session, { ...script, kind: script.kind }, startedAt, correlation);
     }
     if (script.kind === 'setAirplaneMode') {
       return this.airplaneScript(session, script.args, startedAt, correlation);
@@ -1613,6 +1709,8 @@ export class AutomationService {
       | 'getNetworkProfile'
       | 'setAirplaneMode'
       | 'assertPerformance'
+      | 'setAutowaitProperties'
+      | 'getAutowaitProperties'
       | CaptureScript
     >,
     args: unknown[],
@@ -1766,6 +1864,148 @@ export class AutomationService {
       ...correlation,
     });
     return { ...reply, headers: { ...reply.headers, ...headers } };
+  }
+
+  /**
+   * The plugin's `setAutowaitProperties` and `getAutowaitProperties` (catalogue AUT-013), also as
+   * `plugin: setWaitPluginProperties` and `getWaitPluginProperties`. Set changes only the fields
+   * it names and answers the session's settings, as get does. A field of the wrong type is a
+   * WebDriver error and changes nothing. The appium-wait-plugin waits whenever it is loaded, so
+   * its `setWaitPluginProperties` turns autowait on unless it says `enabled: false`.
+   */
+  private autowaitScript(
+    session: AutomationSession,
+    script: {
+      kind: 'setAutowaitProperties' | 'getAutowaitProperties';
+      args: unknown[];
+      waitPlugin?: boolean;
+    },
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): WebDriverReply {
+    if (script.kind === 'getAutowaitProperties') {
+      return { status: 200, body: JSON.stringify({ value: autowaitAnswer(session.autowait) }) };
+    }
+    const parsed = parseAutowait(script.args[0] ?? {});
+    if ('error' in parsed) {
+      const refused = webdriverError(
+        400,
+        'invalid argument',
+        `xenon: setAutowaitProperties: ${parsed.error}`,
+      );
+      const headers = this.record(session.timeline, {
+        kind: 'note',
+        name: 'autowait',
+        status: 400,
+        error: 'invalid argument',
+        message: `refused, nothing changed: ${parsed.error}`,
+        startedAt,
+        durationMs: 0,
+        ...correlation,
+      });
+      return { ...refused, headers };
+    }
+    const change =
+      script.waitPlugin && parsed.props.enabled === undefined
+        ? { ...parsed.props, enabled: true }
+        : parsed.props;
+    session.autowait = mergeAutowait(session.autowait, change);
+    const a = session.autowait;
+    const headers = this.record(session.timeline, {
+      kind: 'note',
+      name: 'autowait',
+      message: a.enabled
+        ? `on: up to ${a.timeoutMs} ms, every ${a.intervalMs} ms` +
+          (a.excludeEnabledCheck.length
+            ? `; no enabled check before ${a.excludeEnabledCheck.join(', ')}`
+            : '')
+        : 'off',
+      startedAt,
+      durationMs: 0,
+      ...correlation,
+    });
+    return { status: 200, body: JSON.stringify({ value: autowaitAnswer(a) }), headers };
+  }
+
+  /**
+   * A root find under autowait: asked again while it finds nothing (`no such element`, or `[]`
+   * for `/elements`) until the timeout. Every attempt but the last is the Hub's own request, so
+   * the Node takes no failure screenshot for a miss the test never sees; the last, the one after
+   * which no other fits before the deadline, is the client's and keeps its evidence. Any other
+   * answer ends the wait at once. `/elements` that finds nothing answers `[]`, as without
+   * autowait; self-healing comes after, on the last answer. A client that hung up stops it.
+   */
+  private async findWithAutowait(
+    session: AutomationSession,
+    path: string,
+    rest: '/element' | '/elements',
+    body: string,
+    signal?: AbortSignal,
+  ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
+    const { timeoutMs, intervalMs } = session.autowait;
+    const deadline = Date.now() + timeoutMs;
+    const own = this.hubRequest(session);
+    const missed = (reply: WebDriverReply) =>
+      rest === '/elements' ? isEmptyList(reply) : isNoSuchElement(reply.status, reply.body);
+    for (;;) {
+      if (signal?.aborted) return { reply: clientGone(), requestId: null };
+      const last =
+        Date.now() + intervalMs >= deadline || this.active.get(session.appiumId) !== session;
+      if (last) return this.forward(session.tunnel, 'POST', path, body);
+      const answer = await own('POST', path, body);
+      if (!missed(answer.reply)) {
+        // Found, or the device did not answer (asking again would wait as long once more).
+        if (answer.reply.status < 400 || unreachable(answer.reply)) return answer;
+        // Not a miss: the client's own request gets the real answer, with its evidence. A find
+        // changes nothing on the device, so asking once more is safe.
+        if (signal?.aborted) return { reply: clientGone(), requestId: null };
+        return this.forward(session.tunnel, 'POST', path, body);
+      }
+      await pause(intervalMs, signal);
+    }
+  }
+
+  /**
+   * Before a click, value or clear under autowait: wait while the element says it is disabled.
+   * Null when it is enabled, or when Appium answers anything but `false` (an error, or a value
+   * it should not give), so the action goes on and Appium answers it; the error the client gets
+   * when it stayed disabled until the timeout, when the device stopped answering, or when the
+   * client hung up. The polls are the Hub's own.
+   */
+  private async waitUntilEnabled(
+    session: AutomationSession,
+    elementId: string,
+    signal?: AbortSignal,
+  ): Promise<WebDriverReply | null> {
+    const { timeoutMs, intervalMs } = session.autowait;
+    const deadline = Date.now() + timeoutMs;
+    const own = this.hubRequest(session);
+    const path =
+      `/session/${encodeURIComponent(session.appiumId)}` +
+      `/element/${encodeURIComponent(elementId)}/enabled`;
+    for (;;) {
+      if (signal?.aborted) return clientGone();
+      if (this.active.get(session.appiumId) !== session) return null;
+      const { reply } = await own('GET', path);
+      // The device did not answer: the action would wait as long again.
+      if (unreachable(reply)) return reply;
+      // A stale or unknown element: Appium's own answer to the action says so better than a wait.
+      if (reply.status >= 400) return null;
+      let enabled: unknown;
+      try {
+        enabled = JSON.parse(reply.body)?.value;
+      } catch {
+        return null;
+      }
+      if (enabled !== false) return null;
+      if (Date.now() >= deadline) break;
+      await pause(Math.min(intervalMs, Math.max(0, deadline - Date.now())), signal);
+    }
+    return webdriverError(
+      400,
+      'element not interactable',
+      enabledTimeoutMessage(timeoutMs, elementId),
+    );
   }
 
   /**
