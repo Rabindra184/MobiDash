@@ -34,6 +34,8 @@ import { hiddenKindsFor } from '../artifacts/ArtifactService';
 import { zipHeaders } from '../artifacts/zipStream';
 import { MarkError, type RecordingMarks } from '../recordings/RecordingMarks';
 import type { ProofBundleService } from '../recordings/ProofBundleService';
+import { RecordingControlError, type RecordingControl } from '../recordings/RecordingControl';
+import type { BurnInService } from '../recordings/BurnIn';
 import type { TeamVisibility } from '../teams/TeamVisibility';
 import { actsOnOthersSessions } from '../auth/sessionOwnership';
 import {
@@ -83,6 +85,10 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /:sessionId/network/requests/:requestId  one exchange with its bodies (ADR-0034)
  *   GET    /:sessionId/device-log/live  the device's log as it is written, one JSON event a
  *                            line (?level=&process=&contains=), until the lease ends (ADR-0029)
+ *   POST   /:sessionId/recording/start|stop  record the session's device from now, or stop
+ *                            (devices:control, the session's creator, lease held; ADR-0048)
+ *   GET    /:sessionId/recording/burned?part=N  that part as MP4 with its marks burned in
+ *                            (artifacts:read; 501 without ffmpeg; ADR-0048)
  *   DELETE /:sessionId       cancel a queued request or end an allocated session
  *                            (?result=failed&reason=... records a failed run)
  *
@@ -109,6 +115,10 @@ export function makeV1SessionRouter(
     bugReports?: BugReportService;
     marks?: RecordingMarks;
     proofBundles?: ProofBundleService;
+    /** Start and stop recording mid-session (docs/adr/0048). */
+    recordingControl?: RecordingControl;
+    /** A part with its marks burned in (docs/adr/0048). */
+    burnIn?: BurnInService;
     /** Team pools (ADR-0038): sessions on devices hidden from the caller, unless theirs, are 404. */
     visibility?: TeamVisibility;
   },
@@ -515,6 +525,36 @@ export function makeV1SessionRouter(
     }
     await bundles.serve(req, res, { sessionIds: [req.params.sessionId] });
   });
+
+  // A part of the recording with its marks and bookmark labels burned in (docs/adr/0048).
+  router.get('/:sessionId/recording/burned', canWatch, async (req, res) => {
+    const burnIn = live?.burnIn;
+    if (!burnIn) {
+      return res
+        .status(501)
+        .json({ error: 'burn_in_unavailable', message: 'burn-in is not configured' });
+    }
+    await burnIn.serve(req, res, req.params.sessionId);
+  });
+
+  // Start or stop recording mid-session (docs/adr/0048): the session's creator, while it holds
+  // its device, like input.
+  for (const what of ['start', 'stop'] as const) {
+    router.post(`/:sessionId/recording/${what}`, canControl, async (req, res) => {
+      const control = live?.recordingControl;
+      if (!control) {
+        return res.status(503).json({ error: 'recording_unavailable', message: 'not configured' });
+      }
+      try {
+        res.json(await control[what]({ principal: req.principal! }, req.params.sessionId, 'api'));
+      } catch (err: any) {
+        if (err instanceof RecordingControlError) {
+          return res.status(err.status).json({ error: err.code, message: err.message });
+        }
+        res.status(500).json({ error: err.message });
+      }
+    });
+  }
 
   router.post('/:sessionId/renew', canCreate, async (req, res) => {
     try {

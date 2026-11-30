@@ -249,7 +249,9 @@
         "platform": "ios",
         "session_id": "9b2e6f1a-3c4d-4e8f-a1b2-c3d4e5f60718",
         "app_package": "com.example.App-1",
-        "metrics": { "app_bundle_id": "com.example.App-1" }
+        "metrics": {
+          "app_bundle_id": "com.example.App-1"
+        }
       }
     }
   },
@@ -989,6 +991,66 @@
         "tunnel_id": "tun-7c1e",
         "appium_port": 4799,
         "capture": { "ca": "not_installed", "reason": "no_root" }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 62,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-recording-start",
+      "command_type": "recording.start",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-29T12:00:00.000Z",
+      "params": {
+        "lease_id": "5f0d7c3e-0000-4000-8000-000000000042",
+        "owner_id": "3660e2f3-8e77-451d-9c1a-000000000001",
+        "recording": {
+          "max_size": 1280,
+          "max_bytes": 1073741824,
+          "max_seconds": 3600
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 63,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-recording-start",
+      "status": "ok",
+      "result": {
+        "state": "started"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 64,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-recording-stop",
+      "command_type": "recording.stop",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-29T12:00:00.000Z",
+      "params": {
+        "lease_id": "5f0d7c3e-0000-4000-8000-000000000042"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 65,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-recording-stop",
+      "status": "ok",
+      "result": {
+        "state": "stopped"
       }
     }
   }

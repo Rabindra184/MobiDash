@@ -285,6 +285,8 @@ export interface AutomationOptions {
   marks?: Pick<import('../recordings/RecordingMarks').RecordingMarks, 'addBookmark'>;
   /** `xenon:performanceThresholds` and `xenon: assertPerformance` (docs/adr/0035). */
   performance?: Pick<SessionPerformance, 'expect' | 'assert'>;
+  /** `xenon: startRecording` / `xenon: stopRecording` (docs/adr/0048). */
+  recording?: Pick<import('../recordings/RecordingControl').RecordingControl, 'start' | 'stop'>;
   /** How long a new session may wait for a device. */
   queueTimeoutMs?: number;
   /** Appium start-up plus the Node opening its tunnel. */
@@ -535,6 +537,7 @@ export class AutomationService {
   /** Bookmarks of `xenon: bookmark` (docs/adr/0037); without it they are not kept. */
   private readonly marks: AutomationOptions['marks'] | null;
   private readonly performance: AutomationOptions['performance'] | null;
+  private readonly recording: AutomationOptions['recording'] | null;
   private readonly queueTimeoutMs: number;
   private readonly startTimeoutMs: number;
   private readonly requestTimeoutMs: number;
@@ -588,6 +591,7 @@ export class AutomationService {
     this.leaseTtlMs = options.leaseTtlMs ?? 10 * 60_000;
     this.marks = options.marks ?? null;
     this.performance = options.performance ?? null;
+    this.recording = options.recording ?? null;
     this.queueTimeoutMs = options.queueTimeoutMs ?? 5 * 60_000;
     this.startTimeoutMs = options.startTimeoutMs ?? 120_000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10 * 60_000;
@@ -1221,7 +1225,7 @@ export class AutomationService {
     }
     if (method === 'POST' && rest === '/execute/sync') {
       const script = xenonScript(body);
-      if (script) return this.mark(session, script, startedAt, correlation);
+      if (script) return this.mark(session, script, startedAt, correlation, principal);
     }
     // The plugin's OCR and AI vision commands are the Hub's (docs/adr/0041), never Appium's.
     const vision = visionCommandOf(method, rest, body);
@@ -1307,6 +1311,7 @@ export class AutomationService {
     script: { kind: XenonScriptKind; args: unknown[] },
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
+    principal: Principal,
   ): Promise<WebDriverReply> {
     if (isCaptureScript(script.kind)) {
       return this.captureScript(session, script.kind, script.args, startedAt, correlation);
@@ -1332,6 +1337,9 @@ export class AutomationService {
     }
     if (script.kind === 'bookmark') {
       return this.bookmarkScript(session, script.args, startedAt, correlation);
+    }
+    if (script.kind === 'startRecording' || script.kind === 'stopRecording') {
+      return this.recordingScript(session, script.kind, startedAt, correlation, principal);
     }
     if (script.kind === 'assertPerformance') {
       return this.assertPerformance(session, script.args, startedAt, correlation);
@@ -1435,6 +1443,89 @@ export class AutomationService {
       ...correlation,
     });
     return { status: 200, body: JSON.stringify({ value }), headers };
+  }
+
+  /**
+   * `xenon: startRecording` / `xenon: stopRecording` (docs/adr/0048): record the session's device
+   * from now, or stop. As the caller, with devices:control, like the REST route. A refusal
+   * (the Node cannot, no storage) is a WebDriver error the test sees; repeating either is not.
+   */
+  private async recordingScript(
+    session: AutomationSession,
+    kind: 'startRecording' | 'stopRecording',
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+    principal: Principal,
+  ): Promise<WebDriverReply> {
+    const control = this.recording;
+    const name = kind === 'startRecording' ? 'recording start' : 'recording stop';
+    let value: Record<string, unknown> | null = null;
+    let failure: { status: number; code: string; message: string } | null = null;
+    if (!control) {
+      failure = { status: 501, code: 'recording_unavailable', message: 'not configured' };
+    } else {
+      try {
+        // The caller, never the session's creator: devices:control and who may act are checked
+        // for them, and the audit trail names them (an admin acting on another's session).
+        const caller = { principal };
+        const sessionId = session.leaseSession.sessionId;
+        const answer =
+          kind === 'startRecording'
+            ? await control.start(caller, sessionId, 'webdriver')
+            : await control.stop(caller, sessionId, 'webdriver');
+        value = { ...answer };
+      } catch (err: any) {
+        failure = {
+          status: typeof err?.status === 'number' ? err.status : 500,
+          code: typeof err?.code === 'string' ? err.code : 'internal_error',
+          message: err?.message ?? 'failed',
+        };
+      }
+    }
+    const headers = this.record(session.timeline, {
+      kind: 'note',
+      name,
+      detail: value ? String(value.state).replace('_', ' ') : null,
+      message: failure ? `${failure.code}: ${failure.message}` : null,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    if (failure) {
+      const unsupported =
+        failure.code === 'unsupported' || failure.code === 'storage_not_configured';
+      const reply = webdriverError(
+        unsupported || failure.status >= 500 ? 500 : 400,
+        unsupported
+          ? 'unsupported operation'
+          : failure.status >= 500
+            ? 'unknown error'
+            : 'invalid argument',
+        `xenon: ${kind}: ${failure.code}: ${failure.message}`,
+      );
+      return { ...reply, headers: { ...reply.headers, ...headers } };
+    }
+    return { status: 200, body: JSON.stringify({ value }), headers };
+  }
+
+  /**
+   * A note on the timeline of the Appium session running as lab session `sessionId`, if any:
+   * entries go through that session's own cursor, never a second one.
+   */
+  noteForSession(orgId: string, sessionId: string, name: string, detail: string | null): void {
+    for (const session of this.active.values()) {
+      if (session.orgId !== orgId || session.leaseSession.sessionId !== sessionId) continue;
+      const now = new Date();
+      this.record(session.timeline, {
+        kind: 'note',
+        name,
+        detail,
+        startedAt: now,
+        durationMs: 0,
+        appiumSessionId: session.appiumId,
+      });
+      return;
+    }
   }
 
   /**

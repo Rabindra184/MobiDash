@@ -257,6 +257,9 @@ export const XENON_SCRIPT_KINDS = [
   'analyzeScreen',
   'omniScan',
   'assertVisualState',
+  // Xenon's own: record from now, or stop (docs/adr/0048). The plugin had no scripts for it.
+  'startRecording',
+  'stopRecording',
   // Xenon's own: CPU and memory limits checked while the test runs (docs/adr/0035).
   'assertPerformance',
 ] as const;

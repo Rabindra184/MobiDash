@@ -1333,6 +1333,35 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await endSession(id);
         },
       },
+      ...(['start', 'stop'] as const).map((what) => ({
+        method: 'post' as const,
+        path: `${V1}/sessions/:sessionId/recording/${what}`,
+        kind: 'by-id' as const,
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/recording/${what}`, id, {});
+          // The fake Node of the matrix lists no recording commands: A reaches the Node check
+          // (409 unsupported, or 501 without storage), B never does.
+          const own = await call('post', `${V1}/sessions/${id}/recording/${what}`, asA, {});
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      })),
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/recording/burned`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/recording/burned`, id);
+          // No part was recorded: A learns that (404 not_found, or 501 without ffmpeg's
+          // probe being reached), B only that there is no session.
+          const own = await call('get', `${V1}/sessions/${id}/recording/burned`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.be.oneOf([404, 501]);
+          if (own.status === 404) expect(own.body.error).to.equal('not_found');
+          await endSession(id);
+        },
+      },
       {
         method: 'post',
         path: `${V1}/sessions/:sessionId/device-config`,

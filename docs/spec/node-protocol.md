@@ -101,6 +101,8 @@ The Hub keeps the newest values and derives a Node's `degraded` state from `host
 | `device.clipboard`  | none; answers `text`, `truncated` (at most 64 KiB)                                                                                                                                                                                                                                                             | token must equal the device's **current** lease        |
 | `device.network`    | `profile` (`Normal`, `4G`, `3G`, `Edge`, `Offline`); answers `profile`, `app_traffic` (`shaped`, `radios`, `none`), `not_applied?`. Or `airplane` (bool) alone, `network.airplane`: answers `airplane` read back; an older Node answers `invalid_params` (ADR-0032)                                            | token must equal the device's **current** lease        |
 | `network.capture`   | `action` (`add_mock` with `rule`, `remove_mock` with `id`, `clear_mocks`, `get_mocks`, `get_requests`, `export_har`, `list_since` with `since`, `limit`, `get_entry` with `id`); answers `value` (ADR-0034; `list_since` `{seq, dropped, more, log}`, `get_entry` `{entry}`, null when gone)                   | token must equal the device's **current** lease        |
+| `recording.start`   | `lease_id`, `owner_id`, `recording` (below; ADR-0048); answers `state` (`started`, `already_recording`)                                                                                                                                                                                                        | token must equal the device's **current** lease        |
+| `recording.stop`    | `lease_id`; answers `state` (`stopped`, `not_recording`)                                                                                                                                                                                                                                                       | token must equal the device's **current** lease        |
 
 `automation.start` answers `{ tunnel_id, appium_port, capture? }` (`AutomationStartResult`).
 `capture` is there only when the start carried `capture`: `{ ca: installed | not_installed,
@@ -116,6 +118,18 @@ as not installed. An emulator the Node probed able at attach lists the device ca
 sends it only to a Node whose `supported_commands` lists `session.recording` (a capability name,
 not a command type); an older Node ignores the parameter. The Node stops recording at `lease.end`,
 before it acts on `device.cleanup`, before it answers a newer `lease.grant`, and at either limit.
+
+`recording.start` and `recording.stop` (ADR-0048) record mid-lease. `recording.start` carries
+`lease_id`, `owner_id` (the session) and `recording` as on `lease.grant`; it answers
+`{ state: "started" }`, or `{ state: "already_recording" }` when that lease is being recorded
+(nothing changes), and is refused `unsupported` for a device the Node cannot record.
+`recording.stop` carries `lease_id` and answers `{ state: "stopped" }` or
+`{ state: "not_recording" }`; the parts are uploaded as for a recording asked for at the grant.
+Both carry the token of the device's **current** lease and never move it; the Hub sends them only to
+a Node that lists them in `supported_commands`. Each take started mid-lease has its own upload
+`request_id` (`recording:{lease_id}:{segment}:{part}`, the segment being the starting command's id),
+so a second take of one lease never reuses the first's. `lease.end`, cleanup and a newer grant still
+stop any recording.
 
 ## Node rules (every Node implementation must)
 
