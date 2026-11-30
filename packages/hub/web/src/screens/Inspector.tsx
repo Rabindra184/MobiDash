@@ -4,6 +4,9 @@
  * its attributes and locators checked live, and actions on it through the same session. Also: finds
  * by OCR text or AI description (ADR-0041), library apps installed and opened under the session,
  * and code copied and recorded in Java, Python or WebdriverIO.
+ *
+ * Attached to a running test instead (ADR-0042, amended 2026-11-29), it reads the test's tree and
+ * checks locators, and nothing else: no actions, recorder, OCR or AI finds, apps or touches.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -33,6 +36,7 @@ import {
 } from '../inspector/source';
 import { codeFor, type RecordedStep } from '../inspector/recorder';
 import {
+  attachInspection,
   back,
   elementText,
   endInspection,
@@ -50,6 +54,7 @@ import {
   type VisionMatch,
   type VisionStrategy,
 } from '../inspector/webdriver';
+import { readLater, testEnded } from '../inspector/wire';
 
 export type InspectMode = 'select' | 'interact';
 
@@ -71,6 +76,24 @@ const KEEP_ALIVE_MS = 30_000;
 const SETTLE_MS = 700;
 /** A tap on a vision match holds as briefly as the Hub's own vision taps. */
 const MATCH_TAP_MS = 100;
+
+/** Said when the test an attached inspector reads from has ended. */
+export const TEST_ENDED = 'The test has ended. The inspector is no longer attached.';
+
+/**
+ * An attached read, tried again a few times when the Hub says "not now" (another read of the
+ * test running, or reads coming faster than it allows), never queued without end.
+ */
+async function politely<T>(read: () => Promise<T>, tries = 4): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await read();
+    } catch (err) {
+      if (!readLater(err) || i >= tries) throw err;
+      await new Promise((r) => setTimeout(r, 350 * i));
+    }
+  }
+}
 
 /** The client language copied and recorded in, kept in this browser. */
 const LANGUAGE_KEY = 'xenon.inspector.language';
@@ -120,7 +143,10 @@ export function useInspector(udid: string, platform: Platform) {
     if (!s) return;
     setLoading(true);
     try {
-      const [xml, size] = await Promise.all([pageSource(s), windowSize(s)]);
+      // Attached, one read at a time: the Hub runs one per test, so the test waits for one only.
+      const [xml, size] = s.attached
+        ? [await politely(() => pageSource(s)), await politely(() => windowSize(s))]
+        : await Promise.all([pageSource(s), windowSize(s)]);
       const root = parseSource(xml, new DOMParser());
       if (!root) throw new Error('The page source could not be read');
       // A key is a path of child positions: after the screen changed, the same path may be
@@ -139,6 +165,14 @@ export function useInspector(udid: string, platform: Platform) {
       setWindow(size.width > 0 && size.height > 0 ? size : null);
       setError(null);
     } catch (err: any) {
+      // Attached: an ended test, or one this viewer may not read, leaves nothing to show.
+      if (s.attached && (testEnded(err) || err?.status === 403)) {
+        setError(
+          testEnded(err) ? TEST_ENDED : (err?.message ?? 'Not allowed to inspect this test'),
+        );
+        setSession(null);
+        return;
+      }
       setError(err?.message ?? 'The page source could not be read');
     } finally {
       setLoading(false);
@@ -159,6 +193,27 @@ export function useInspector(udid: string, platform: Platform) {
       setStarting(false);
     }
   }, [udid, platform, refresh]);
+
+  /**
+   * Attach to the running test of Xenon session `sessionId`, read only. The first read is the
+   * attach the Hub checks and audits; a refusal (someone else's test, an ended one) says why.
+   */
+  const attach = useCallback(
+    async (sessionId: string) => {
+      setStarting(true);
+      setError(null);
+      setNote(null);
+      setMode('select');
+      try {
+        const s = attachInspection(sessionId, platform);
+        setSession(s);
+        await refresh(s);
+      } finally {
+        setStarting(false);
+      }
+    },
+    [platform, refresh],
+  );
 
   const stop = useCallback(async () => {
     const s = sessionRef.current;
@@ -181,7 +236,9 @@ export function useInspector(udid: string, platform: Platform) {
     if (!session) return;
     const timer = setInterval(() => {
       keepAlive(session).catch((err: any) => {
-        setError(err?.message ?? 'The inspector session ended');
+        // Attached, only the test's end detaches; anything else is a read to try again later.
+        if (session.attached && !testEnded(err)) return;
+        setError(session.attached ? TEST_ENDED : (err?.message ?? 'The inspector session ended'));
         setSession(null);
       });
     }, KEEP_ALIVE_MS);
@@ -218,8 +275,18 @@ export function useInspector(udid: string, platform: Platform) {
         if (cancelled) return;
         let check: Check;
         try {
-          check = { state: 'done', result: await verifyLocator(s, l) };
+          check = {
+            state: 'done',
+            result: s.attached
+              ? await politely(() => verifyLocator(s, l))
+              : await verifyLocator(s, l),
+          };
         } catch (err: any) {
+          if (s.attached && testEnded(err)) {
+            setError(TEST_ENDED);
+            setSession(null);
+            return;
+          }
           check = { state: 'error', message: err?.message ?? 'not checked' };
         }
         if (!cancelled) setChecks((c) => ({ ...c, [locatorKey(l)]: check }));
@@ -260,7 +327,8 @@ export function useInspector(udid: string, platform: Platform) {
       step?: RecordedStep,
     ) => {
       const s = sessionRef.current;
-      if (!s) return;
+      // Attached to a running test, nothing acts on its device (the buttons are disabled too).
+      if (!s || s.attached) return;
       setBusy(label);
       setNote(null);
       try {
@@ -294,7 +362,7 @@ export function useInspector(udid: string, platform: Platform) {
   const findOnScreen = useCallback(async (strategy: VisionStrategy, query: string) => {
     const s = sessionRef.current;
     const q = query.trim();
-    if (!s || !q) return;
+    if (!s || !q || s.attached) return;
     const seq = ++findSeq.current;
     setVisionFind({ state: 'finding', strategy, query: q });
     try {
@@ -326,7 +394,7 @@ export function useInspector(udid: string, platform: Platform) {
 
   const readWords = useCallback(async () => {
     const s = sessionRef.current;
-    if (!s) return;
+    if (!s || s.attached) return;
     // A re-read or stop while OCR runs bumps the sequence: the words were of the screen before.
     const seq = findSeq.current;
     setBusy('Reading the words on screen');
@@ -344,7 +412,8 @@ export function useInspector(udid: string, platform: Platform) {
   // screen has settled, and only once for a burst of touches.
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const screenChanged = useCallback(() => {
-    if (!sessionRef.current) return;
+    // Attached, the test changes the screen all the time: the tree is read on Refresh only.
+    if (!sessionRef.current || sessionRef.current.attached) return;
     if (settleTimer.current) clearTimeout(settleTimer.current);
     settleTimer.current = setTimeout(() => void refresh(), SETTLE_MS * 2);
   }, [refresh]);
@@ -371,6 +440,9 @@ export function useInspector(udid: string, platform: Platform) {
     busy,
     note,
     start,
+    attach,
+    /** Attached to a running test: reads only. */
+    attached: !!session?.attached,
     stop,
     refresh: () => refresh(),
     act,
@@ -431,8 +503,12 @@ export function InspectorPanel({
   onOpenApps: () => void;
 }) {
   const { tree, selected, locators, checks, unique, busy, mode, setMode, session } = inspector;
+  const attached = inspector.attached;
   const [text, setText] = useState('');
-  const [tab, setTab] = useState<InspectorTab>('details');
+  const [chosenTab, setTab] = useState<InspectorTab>('details');
+  // Attached, nothing acts and nothing is recorded: those tabs are disabled.
+  const tab: InspectorTab =
+    attached && (chosenTab === 'actions' || chosenTab === 'recorder') ? 'details' : chosenTab;
   const langName = languageName(inspector.language);
   const platform = session?.platform ?? 'android';
   const disabled = !!busy || !selected;
@@ -461,7 +537,13 @@ export function InspectorPanel({
     <section aria-label="Inspector" className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-h-14 flex-none flex-wrap items-center gap-2 border-b border-line px-4 py-2">
         <h2 className="m-0 text-sm font-semibold text-ink">Inspector</h2>
+        {attached && (
+          <Status tone="busy" size="sm">
+            Attached to a running test — read only
+          </Status>
+        )}
         <div
+          hidden={attached}
           role="group"
           aria-label="What a click on the screen does"
           className="ml-auto inline-flex h-9 items-center rounded-control border border-line bg-inset p-0.5"
@@ -531,8 +613,12 @@ export function InspectorPanel({
           variant="secondary"
           size="md"
           icon={<IconApps size={16} />}
-          disabled={!session}
-          title="Install or open a build from the app library"
+          disabled={!session || attached}
+          title={
+            attached
+              ? 'Read only while attached to a running test'
+              : 'Install or open a build from the app library'
+          }
           onClick={onOpenApps}
         >
           Apps
@@ -545,12 +631,21 @@ export function InspectorPanel({
           <div className="flex-none px-4 pb-1 pt-3">
             <h3 className="m-0 text-sm font-semibold text-ink">Elements</h3>
             <p className="m-0 mt-0.5 text-xs leading-4 text-text-muted">
-              {mode === 'select'
-                ? 'Click the screen or a row to pick an element.'
-                : 'Clicks on the screen go to the device. Switch to Pick element to choose one.'}
+              {attached
+                ? "The test's screen when last read. Refresh reads it again; the test keeps running."
+                : mode === 'select'
+                  ? 'Click the screen or a row to pick an element.'
+                  : 'Clicks on the screen go to the device. Switch to Pick element to choose one.'}
             </p>
           </div>
-          <FindOnScreen inspector={inspector} />
+          {attached ? (
+            <p className="m-0 flex-none px-4 pb-2 text-xs leading-4 text-text-muted">
+              Finds by text or description are off while attached: they would run in the test&apos;s
+              session.
+            </p>
+          ) : (
+            <FindOnScreen inspector={inspector} />
+          )}
           <div
             data-tree
             className="max-h-[40vh] min-h-[160px] overflow-auto py-1 lg:max-h-none lg:min-h-0 lg:flex-1"
@@ -589,8 +684,14 @@ export function InspectorPanel({
                     type="button"
                     role="tab"
                     aria-selected={tab === key}
+                    disabled={attached && (key === 'actions' || key === 'recorder')}
+                    title={
+                      attached && (key === 'actions' || key === 'recorder')
+                        ? 'Read only while attached to a running test'
+                        : undefined
+                    }
                     onClick={() => setTab(key)}
-                    className={`relative flex h-10 items-center gap-1.5 px-2 text-[13px] font-medium transition-colors duration-150 ease-out ${
+                    className={`relative flex h-10 items-center gap-1.5 px-2 text-[13px] font-medium transition-colors duration-150 ease-out disabled:opacity-40 disabled:hover:text-text-muted ${
                       tab === key ? 'text-ink' : 'text-text-muted hover:text-ink'
                     }`}
                   >
@@ -623,8 +724,9 @@ export function InspectorPanel({
                 {tab === 'locators' && (
                   <>
                     <p className="m-0 mb-3 text-xs leading-4 text-text-muted">
-                      Each runs on the device. Actions use the first one that matches only this
-                      element.
+                      {attached
+                        ? "Each is found in the test's session, and nothing is done with it."
+                        : 'Each runs on the device. Actions use the first one that matches only this element.'}
                     </p>
                     <ul className="m-0 flex list-none flex-col gap-2 p-0">
                       {locators.map((l) => {

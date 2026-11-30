@@ -308,6 +308,28 @@ export class RunHistory {
     };
   }
 
+  /**
+   * Which of `ids` the actor created (`session_requests.created_by_*`): the dashboard offers the
+   * read-only inspector on a running test to its creator (ADR-0042, amended 2026-11-29).
+   */
+  async createdBy(
+    orgId: string,
+    ids: string[],
+    actor: { type: string; id: string },
+  ): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const rows: { id: string }[] = await this.db.sessionRequest.findMany({
+      where: {
+        id: { in: ids },
+        organizationId: orgId,
+        createdByType: actor.type,
+        createdById: actor.id,
+      },
+      select: { id: true },
+    });
+    return new Set(rows.map((r) => r.id));
+  }
+
   /** At most `EXPORT_LIMIT` rows, newest first; `truncated` when there were more. */
   async export(
     orgId: string,

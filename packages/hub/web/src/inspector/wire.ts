@@ -128,3 +128,110 @@ export async function uiInventoryWith(
   }
   return out;
 }
+
+/**
+ * A read of an inspector attached to a running test refused by the Hub (ADR-0042, amended
+ * 2026-11-29): 409 once the test has ended, 429 while another read runs or reads come too fast.
+ */
+export class InspectReadError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** True when a read failed because the test it was attached to is no longer running. */
+export const testEnded = (err: unknown): boolean =>
+  err instanceof InspectReadError && (err.status === 409 || err.status === 404);
+
+/** True when a read was refused only for now: another read was running, or reads came too fast. */
+export const readLater = (err: unknown): boolean =>
+  err instanceof InspectReadError && err.status === 429;
+
+/** What a find of an attached inspector answers: matches, and the rect when there is one. */
+export interface AttachedFind {
+  found: boolean;
+  count: number;
+  rect?: Rect;
+  actionPerformed: 'none';
+  error?: string;
+  elapsedMs: number;
+}
+
+async function inspectCall<T>(
+  fetcher: WireFetch,
+  method: 'GET' | 'POST',
+  sessionId: string,
+  what: 'source' | 'window' | 'find',
+  body?: unknown,
+): Promise<T> {
+  const res = await fetcher(`/v1/sessions/${encodeURIComponent(sessionId)}/inspect/${what}`, {
+    method,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const raw = await res.text();
+  let parsed: any = null;
+  try {
+    parsed = raw ? JSON.parse(raw) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!res.ok) {
+    throw new InspectReadError(
+      res.status,
+      String(parsed?.error ?? 'error'),
+      String(parsed?.message ?? parsed?.error ?? `The Hub answered ${res.status}`),
+    );
+  }
+  return parsed as T;
+}
+
+/** The page source of the screen a running test is on. */
+export async function attachedSourceWith(fetcher: WireFetch, sessionId: string): Promise<string> {
+  const { source } = await inspectCall<{ source: string }>(fetcher, 'GET', sessionId, 'source');
+  return String(source ?? '');
+}
+
+/** The running test's window in the driver's units. */
+export async function attachedWindowWith(
+  fetcher: WireFetch,
+  sessionId: string,
+): Promise<{ width: number; height: number }> {
+  const w = await inspectCall<any>(fetcher, 'GET', sessionId, 'window');
+  return { width: Number(w?.width), height: Number(w?.height) };
+}
+
+/** How many elements a locator matches in a running test; only the locator is ever sent. */
+export async function attachedFindWith(
+  fetcher: WireFetch,
+  sessionId: string,
+  locator: { strategy: string; selector: string },
+): Promise<AttachedFind> {
+  return inspectCall<AttachedFind>(fetcher, 'POST', sessionId, 'find', {
+    strategy: locator.strategy,
+    selector: locator.selector,
+  });
+}
+
+/**
+ * Throws a 409 `InspectReadError` once the test is no longer running, from the Hub's session
+ * record (`GET /v1/sessions/:id`): asking sends nothing to the test's Appium session.
+ */
+export async function attachedStillRunning(fetcher: WireFetch, sessionId: string): Promise<void> {
+  const res = await fetcher(`/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'GET' });
+  const raw = await res.text();
+  let parsed: any = null;
+  try {
+    parsed = raw ? JSON.parse(raw) : null;
+  } catch {
+    parsed = null;
+  }
+  if (res.status === 404) throw new InspectReadError(404, 'unknown_session', 'unknown session');
+  if (!res.ok) return; // Not known to have ended: the next read will say.
+  if (parsed?.status !== 'ALLOCATED') {
+    throw new InspectReadError(409, 'session_ended', 'The test has ended');
+  }
+}

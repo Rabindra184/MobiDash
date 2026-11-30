@@ -40,6 +40,7 @@ export type AuditAction =
   | 'selector.cancel_verification'
   | 'selector.mute'
   | 'selector.unmute'
+  | 'selector.digest_sent'
   | 'lab.alert_settings'
   | 'ai_settings.update'
   | 'ai_settings.test'
@@ -60,6 +61,7 @@ export type AuditAction =
   | 'session.configure_device'
   | 'session.device_log_view'
   | 'session.clipboard_read'
+  | 'session.inspector_attach'
   | 'session.network_live_view'
   | 'pool.create'
   | 'pool.update'
@@ -94,11 +96,17 @@ export type AuditAction =
   | 'session.mark_remove'
   | 'session.bookmark_remove'
   | 'session.proof_bundle'
+  | 'session.recording_start'
+  | 'session.recording_stop'
+  | 'session.recording_burn'
   | 'team.create'
   | 'team.update'
   | 'team.delete'
   | 'team.member_add'
-  | 'team.member_remove';
+  | 'team.member_remove'
+  | 'oauth.consent'
+  | 'oauth.grant_revoke'
+  | 'oauth.refresh_reuse';
 
 export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'auth.sign_in',
@@ -136,6 +144,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'selector.cancel_verification',
   'selector.mute',
   'selector.unmute',
+  'selector.digest_sent',
   'lab.alert_settings',
   'ai_settings.update',
   'ai_settings.test',
@@ -156,6 +165,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'session.configure_device',
   'session.device_log_view',
   'session.clipboard_read',
+  'session.inspector_attach',
   'session.network_live_view',
   'pool.create',
   'pool.update',
@@ -190,11 +200,17 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'session.mark_remove',
   'session.bookmark_remove',
   'session.proof_bundle',
+  'session.recording_start',
+  'session.recording_stop',
+  'session.recording_burn',
   'team.create',
   'team.update',
   'team.delete',
   'team.member_add',
   'team.member_remove',
+  'oauth.consent',
+  'oauth.grant_revoke',
+  'oauth.refresh_reuse',
 ];
 
 export type AuditOutcome = 'success' | 'failure';

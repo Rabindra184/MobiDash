@@ -39,6 +39,7 @@ import {
   fetchV1Builds,
 } from '../api';
 import type { BuildDevice, BuildSummary, RunFilter, RunSession, RunSummary } from '../api';
+import type { V1Session } from '../types';
 import { buildKey } from '../runModel';
 import { formatDur, relTime } from '../format';
 
@@ -385,8 +386,11 @@ function SessionTable({
   onBuild,
   empty,
   hideBuild,
+  onInspect,
 }: {
   filter: RunFilter;
+  /** Opens the live inspector attached to a running session, read only (ADR-0042). */
+  onInspect?: (session: V1Session) => void;
   /** Inside one build, its name on every row says nothing. */
   hideBuild?: boolean;
   onTag?: (tag: string) => void;
@@ -414,6 +418,7 @@ function SessionTable({
           session={open}
           onClose={() => setOpenId(null)}
           recording={open.recording ? <Player session={open} /> : undefined}
+          onInspect={onInspect}
         />
       )}
       {error && <LoadError error={error} />}
@@ -716,9 +721,12 @@ function ActiveFilter({
 export function SessionsPage({
   initialFilter,
   onOpenBuild,
+  onInspect,
 }: {
   initialFilter?: { q?: string; build?: string };
   onOpenBuild?: (name: string) => void;
+  /** Opens the live inspector attached to a running session, read only (ADR-0042). */
+  onInspect?: (session: V1Session) => void;
 }) {
   const [period, setPeriod] = useState<Period>(initialFilter?.build ? 'all' : '7d');
   const [status, setStatus] = useState('');
@@ -873,6 +881,7 @@ export function SessionsPage({
           filter={filter}
           onTag={setTag}
           onBuild={onOpenBuild ?? setBuild}
+          onInspect={onInspect}
           empty={
             <EmptyState
               icon={IconSessions}

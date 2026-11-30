@@ -38,6 +38,7 @@ pub mod screenshot;
 pub mod simulator;
 pub mod state;
 pub mod stream;
+pub mod telemetry;
 #[cfg(all(test, unix))]
 pub(crate) mod test_support;
 pub mod tls;
