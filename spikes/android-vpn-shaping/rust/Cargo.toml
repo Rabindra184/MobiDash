@@ -1,0 +1,24 @@
+# Spike S8b (XEN-133): a TCP terminator on smoltcp for the VPN spike app. It is its own
+# workspace, so the repository's root workspace never builds it.
+[workspace]
+
+[package]
+name = "smolterm"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+smoltcp = { version = "=0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "socket-tcp"] }
+jni-sys = "=0.3.0"
+libc = "=0.2.174"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

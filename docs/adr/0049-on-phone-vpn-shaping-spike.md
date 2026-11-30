@@ -1,7 +1,8 @@
 # ADR-0049: Spike S8 result — shaping a real Android phone's app traffic through a VpnService
 
-Status: proposed, 2026-11-29. Measured on one Android 10 phone and one Android 13 emulator.
-Code: `spikes/android-vpn-shaping/` (throwaway, constitution §18).
+Status: proposed, 2026-11-29; follow-up S8b (TCP through smoltcp) 2026-11-30. Measured on one
+Android 10 phone and one Android 13 emulator (S8b: the phone only).
+Code: `spikes/android-vpn-shaping/` (throwaway, constitution §18); S8b's Rust is in its `rust/`.
 
 ## Question
 
@@ -207,21 +208,191 @@ uninstall. This is harmless, but it is not a "VPN up" signal.
   the renumbering is not the spike's. The emulator was read-only and has
   been killed.
 
+## Follow-up S8b: TCP terminated on the phone by smoltcp
+
+The owner approved this spike as "Spike smoltcp first". It tested only smoltcp; the in-house
+terminator was not built.
+
+### What was built
+
+- **Rust:** a `cdylib` (`rust/`, its own Cargo workspace, so the root workspace never builds it)
+  on smoltcp `=0.14.0`. Features: `std`, `medium-ip`, `proto-ipv4`, `socket-tcp`.
+- **Handover:** Kotlin detaches the tun fd and calls `SmolTerm.run(vpn, fd, delayMs, rateKbps)`
+  on its own thread. The call blocks, so that thread's `JNIEnv` stays valid for the
+  `VpnService.protect(int)` callback.
+- **Interface:** one smoltcp interface over the fd (`Medium::Ip`, MTU 1500) at 10.111.0.1/24,
+  with `set_any_ip(true)` and a default route through its own address.
+- **Accepting connections:** smoltcp only answers a SYN that a listening socket already matches.
+  The loop therefore reads the tun itself, and for each new SYN it:
+  1. holds the SYN;
+  2. opens a non-blocking socket, protects it, and connects it to the original destination;
+  3. when the connect succeeds, adds a socket listening on that exact address and port, then
+     hands the SYN to smoltcp.
+
+  The app's connect therefore takes the real connect time. A refused upstream becomes a RST:
+  the SYN is handed over with no listener. Each smoltcp socket has 512 KiB buffers, Nagle off.
+
+- **Relay:** one `poll` loop moves bytes both ways.
+  - Back-pressure: at most 1 MiB is queued per direction per connection. Reading from upstream
+    stops when the queue is full, and taking from smoltcp stops when upstream would block.
+  - Closing: the app's FIN becomes `shutdown(SHUT_WR)` once the queue has drained. Upstream EOF
+    becomes `close()` after draining. An upstream error becomes `abort()`.
+- **Shaping on the relay:**
+  - Delay: each chunk is held `delayMs`, each way. The held SYN waits 2 × `delayMs`.
+  - Rate: a link-wide limit per direction, released in grants of 10 ms of the rate.
+- **UDP is not relayed in S8b.** The Rust loop owns the tun and drops anything but IPv4 TCP. Only
+  the test server's /32 was routed into the tun, so DNS and everything else stayed direct. The
+  Kotlin UDP relay from S8 was not combined with it.
+- **Client:** experiment `exp https` in the same app. It downloads with `Connection: close` and a
+  fresh `SSLContext` per run, so there is no reuse or TLS resumption. It times TCP connect, TLS
+  and first byte separately over a plain `Socket` plus `SSLSocket`; that is also the only way to
+  plain HTTP under targetSdk 33. A second case uses `HttpsURLConnection`.
+- **Server:** the Mac's LAN address (`scripts/serve.py`): HTTPS on :8443, HTTP on :8080, and
+  random files. Not `adb reverse`, because loopback bypasses the VPN.
+- **Certificate:** self-signed RSA 2048 with an IP SAN, trusted only by that connection's
+  context; hostname checking stayed on. A P-256 certificate made by the Mac's LibreSSL failed
+  the TLS handshake on the phone (direct, so not smoltcp) and with LibreSSL clients on the Mac
+  under TLS 1.3; the RSA one, made by OpenSSL 3, worked. The cause was not looked into.
+- **Build:** the APK was a debug (debuggable) build, so the client's Java CPU is inflated in
+  direct and VPN rows alike.
+
+### Method
+
+- **Device and order:** the S9+ (SM-G965F, Android 10) on Wi-Fi, by itself. The 14 cases ran
+  interleaved, in 5 repetitions (`scripts/https-matrix.sh`); the figures below are medians of 5.
+- **CPU:** the process's (`Process.getElapsedCpuTime`, client included, as in S8), plus the
+  relay thread's own (`RUSAGE_THREAD`).
+- **Proof of path:** each VPN run logged the Rust counters (connections, tun packets, relayed
+  bytes), so it is known to have gone through smoltcp.
+
+### Results (S9+, medians of 5)
+
+| Case                             | Mbps  | Connect ms     | TLS ms | TTFB ms | CPU ms/MB (process) | Relay thread ms/MB | CPU % of a core |
+| -------------------------------- | ----- | -------------- | ------ | ------- | ------------------- | ------------------ | --------------- |
+| HTTPS 64 MiB direct              | 136.5 | 10.2           | 16.3   | 9.4     | 13.7                | —                  | 23              |
+| HTTPS 64 MiB smoltcp unshaped    | 131.1 | 15.2           | 21.9   | 14.8    | 41.6                | 27.3               | 72              |
+| HTTP 64 MiB direct               | 157.4 | 9.6            | —      | 5.6     | 8.2                 | —                  | 16              |
+| HTTP 64 MiB smoltcp unshaped     | 159.2 | 15.8           | —      | 8.8     | 39.4                | 24.4               | 82              |
+| HTTPS 1 MiB direct               | 42.5  | 8.0            | 13.4   | 8.4     | 40.1                | —                  | 21              |
+| HTTPS 1 MiB smoltcp unshaped     | 37.9  | 17.5           | 24.1   | 12.5    | 133.5               | 80                 | 57              |
+| HTTPS 1 MiB smoltcp +50 ms/way   | 15.4  | 116.0          | 164.3  | 123.1   | 179.3               | 99                 | 35              |
+| HTTPS 1 MiB smoltcp 1000 kbps    | 0.99  | 16.6           | 29.1   | 13.7    | 973.7               | 660                | 12              |
+| HTTPS 4 MiB smoltcp 5000 kbps    | 4.95  | 16.6           | 24.5   | 10.5    | 523.1               | 324                | 32              |
+| HttpsURLConnection 8 MiB direct  | 110.4 | 30.2 (TCP+TLS) | —      | 16.1    | 31.0                | —                  | 37              |
+| HttpsURLConnection 8 MiB smoltcp | 94.0  | 52.2 (TCP+TLS) | —      | 17.5    | 64.7                | 34                 | 72              |
+| 8 × 8 MiB HTTPS at once, direct  | 114.4 | 10.8           | 16.5   | 11.4    | 16.7                | —                  | 25              |
+| 8 × 8 MiB HTTPS at once, smoltcp | 106.4 | 29.1           | 32.8   | 13.8    | 66.1                | 31                 | 91              |
+| Refused port through smoltcp     | —     | RST, 16 ms     | —      | —       | —                   | —                  | —               |
+
+Per-run Mbps varied a lot on Wi-Fi: HTTPS 64 MiB direct ran 97.7–168.8, and through smoltcp
+128.7–155.4.
+
+**What this shows**
+
+- **HTTPS works through smoltcp:** all 75 transfers through it (70 HTTPS, 5 plain HTTP)
+  completed, with no errors.
+  - Every byte arrived: `bytes_down` matched the file plus headers.
+  - There were no tun write failures (`tun_tx_eagain=0`) and no upstream errors.
+  - Every connection had closed by the time the loop stopped (`open_at_stop=0`), so FIN handling
+    worked both ways.
+  - A refused port gave the app `ECONNREFUSED` in 16 ms, through smoltcp's RST.
+- **Throughput:** unshaped throughput was within Wi-Fi noise of direct: −4% for HTTPS and −0%
+  for HTTP on 64 MiB, and −7% with 8 connections at once. The Wi-Fi link, not the relay, was
+  the limit at about 130–160 Mbps. The relay's own ceiling was not reached and is not known.
+- **Rate limit:** accurate. 1000 kbps gave 0.99 Mbps and 5000 kbps gave 4.95 Mbps, each within
+  1% and steady across runs.
+- **Added delay** (+50 ms each way, so +100 ms per round trip):
+  - **Connect:** +98.5 ms against unshaped smoltcp; the held SYN does this.
+  - **First byte:** +110.6 ms.
+  - **TLS 1.3 handshake:** +140 ms against an expected +100, for its one round trip. The extra
+    40 ms was not explained; probably the server's flights cross the shaper as separate chunks.
+  - **Caveat:** the delay sits in the relay's queues. The real upstream connection sees the
+    phone's real round trip, and only what the app sees is delayed. Throughput under delay is
+    bounded by the 1 MiB queue and by the app's window. It is not a faithful long-fat-pipe model.
+- **CPU against the UDP relay of S8**, converted to ms of CPU per MB, process-wide, client
+  included:
+
+  | Path               | UDP relay (S8) ms/MB | smoltcp TCP ms/MB |
+  | ------------------ | -------------------- | ----------------- |
+  | Direct             | 181                  | 14 (HTTPS)        |
+  | Relay, unshaped    | 297                  | 42 (HTTPS)        |
+  | Added by the relay | +116                 | +28               |
+  | Relay, 1000 kbps   | 5130                 | 974               |
+
+  TCP through smoltcp added about a quarter of what the UDP relay added per MB, but the two are
+  not like for like:
+  - the S8 flood was an echo, so each payload byte crossed the relay twice and the client both
+    sent and received;
+  - the S8 relay moved 1200-byte datagrams through a Kotlin thread per flow, while TCP moves
+    16 KiB chunks in Rust.
+
+  Read it as "TCP through smoltcp is not more expensive than the UDP relay", not as a ratio.
+
+- **Where the CPU goes:** at full speed, about 72% of one core against 23% direct.
+  - Per-phase thread CPU puts 80–87% of the relay thread in smoltcp's egress at full speed, and
+    about half when rate-limited. Egress is mostly the `write()` to the tun; the kernel
+    probably delivers each segment to the app's socket inside that syscall (not checked).
+  - If so, that cost belongs to any tun design, not to smoltcp.
+  - Rate-limited runs cost far more per MB, and why is not known. A tun write cost about ten
+    times as much per packet as at full speed. Making the rate grants 4× larger cut wake-ups from
+    4369 to 1647, but the thread's CPU only from 1468 to 1360 ms. The one CPU frequency reading
+    taken (1.69–1.79 GHz) does not support an idle-core explanation.
+- **Many connections:** 8 at once worked.
+  - `syn_dup` was 2 in each run: the app retransmitted SYNs while they were held, so some
+    upstream connects took over 1 s. A guess, not checked: the Mac's Python server has a listen
+    backlog of 5. Per-connection connect times on the direct runs were not examined.
+  - At most 7 to 8 connections were open at once.
+- **Window and back-pressure:** in downloads, no stall and no tun drop were seen, and the relay's
+  own rate limit held the queues. With 512 KiB buffers, smoltcp's window scaling kept up with
+  Wi-Fi. Every case was a download, with about 400 bytes going up, so the upload direction was
+  not tested.
+- **Licence:**
+  - smoltcp 0.14.0: **0BSD** (`LICENSE-0BSD.txt`).
+  - Its dependencies on aarch64-linux-android: managed 0.8.0 (0BSD), heapless 0.9.4,
+    hash32 0.3.1, stable_deref_trait 1.2.1, bitflags 1.3.2 and cfg-if 1.0.5 (each MIT OR
+    Apache-2.0), and byteorder 1.5.0 (Unlicense OR MIT).
+  - The glue adds jni-sys 0.3.0 and libc 0.2.174 (each MIT OR Apache-2.0).
+  - Nothing is copyleft.
+- **Size:**
+  - `libsmolterm.so`, arm64-v8a, release, LTO, stripped, with the spike's profiling counters:
+    335,304 bytes (327 KiB), or 177 KiB under gzip -9.
+  - With `minSdk 26` the library is stored uncompressed in the APK, so the APK grows by its
+    size: the measured entry delta was 332,416 bytes, on an earlier build.
+  - The file size of a debug APK is no guide here: incremental packaging leaves holes in it.
+  - Only arm64-v8a was built; the other ABIs were not, because only that Rust target is
+    installed. How much of the size is Rust's std and how much is smoltcp was not measured.
+- **Code:**
+  - Rust glue: 733 lines (`rust/src/lib.rs` after rustfmt), 642 of them neither blank nor
+    comment. That covers the device, SYN holding, relay, shaping, JNI and counters.
+  - Kotlin: 18 lines for `SmolTerm`, and about 140 for the experiment and its client.
+  - Compare the S8 estimate of "a few thousand lines plus fuzzing" for an in-house terminator.
+- **IPv6:** not exercised. The crate was built without `proto-ipv6` and only an IPv4 /32 was
+  routed.
+
+**Phone restored.** The baseline snapshot was taken before the install. Afterwards: `am
+force-stop`, `appops set … ACTIVATE_VPN default`, uninstall, and a second snapshot. The two
+were identical: settings, `ip link`, `ip rule`, VPN entries, reverse list, spike packages and
+appops. `dev.xenon.agent` and its test APK were untouched.
+
 ## Decision (recommendation)
 
-**Build only if the owner approves a TCP path (below); otherwise do not build.**
+**Build with smoltcp, after the owner's approval of the dependency.**
 
-UDP alone would shape DNS and QUIC but not HTTPS, which is most app traffic, so it is not worth
-shipping as "throttling" by itself. With a TCP path, build it as designed here: UDP first, since
-it needs no new dependency, then TCP.
+- **TCP path:** a smoltcp-based TCP terminator in the Android agent, beside the UDP relay.
+- **Licence:** 0BSD (smoltcp), with only permissive licences beneath it.
+- **Size:** about 330 KiB uncompressed for arm64-v8a, the only ABI built.
+- **Code:** about 650 lines of glue.
+- **Results:** HTTPS through it ran at Wi-Fi speed, with accurate rate limits and connect and
+  first-byte delays.
 
-**Preferred TCP path:** vendoring smoltcp, in Rust, if its licence and its size in the agent pass
-review. It is the Node's language, and a small stack is easier to audit than a hand-written TCP
-terminator. The in-house terminator is the fallback, if no stack is approved. A short follow-up
-spike should decide between them by:
+UDP alone would not be worth shipping as "throttling", because HTTPS is most app traffic; with
+this TCP path it is. Build it as designed here: TCP and UDP in one Rust loop that owns the tun
+(the S8 relay ported to Rust), so there is one reader.
 
-1. putting an HTTPS download through each on the S9+;
-2. measuring throughput and CPU against the UDP figures above.
+**Fall back to the in-house terminator** only if the owner rejects the dependency. Nothing
+measured argues for it.
+
+**Do not build** if the owner rejects both. Then ADR-0032's "delay only, `none`" stands.
 
 ### Design
 
@@ -251,38 +422,55 @@ spike should decide between them by:
 - **Saying what happened:** answer `appTraffic: shaped` only after a probe packet was seen on the
   tun, because routing lags `establish()`.
 
-### UDP and DNS (no new dependency)
+### UDP and DNS
 
-The measured relay, rewritten:
+The measured S8 relay, rewritten in the same Rust loop as TCP, so one reader owns the tun:
 
 - IPv4 and IPv6;
 - flow expiry and fd limits;
 - non-blocking I/O instead of a thread per flow.
 
-Until TCP lands, TCP from the app under test is passed unshaped and reported as `appTraffic: none`.
+If TCP were dropped from the plan, TCP from the app under test would be passed unshaped and
+reported as `appTraffic: none`.
 
-### TCP (needs the owner)
+### TCP (smoltcp, needs the owner)
 
-This needs a userspace TCP/IP stack or a TCP terminator. There are two options:
+This needs a userspace TCP/IP stack or a TCP terminator. S8b measured smoltcp. lwIP and gVisor's
+netstack were not evaluated.
 
-- **Vendor a stack.** Candidates the spike did not evaluate are lwIP (C, through JNI), smoltcp
-  (Rust, through the NDK, in the Node's language) and gVisor's netstack (Go, through gomobile).
-  Each is a third-party dependency, which needs the owner's approval and a licence and size
-  review.
-- **Write a minimal terminator in-house.** It would be in-order only, with no SACK, over the
-  lossless tun. The estimate is a few thousand lines, plus fuzzing.
+**Build it on S8b's shape:**
+
+- hold each SYN until the protected upstream connect finishes, then listen on that exact
+  endpoint;
+- shape on the relay's queues;
+- bound the queues per connection.
+
+**Work the spike did not do:**
+
+- IPv6 (`proto-ipv6`);
+- connection limits and idle expiry;
+- a cap on SYNs held at once;
+- refusing non-TCP/UDP packets explicitly;
+- fuzzing the packet parsing in front of smoltcp;
+- Rust builds for armeabi-v7a and x86_64 if the agent ships them.
+
+**The in-house terminator** stays the fallback: in-order only, with no SACK, over the lossless
+tun. The estimate is a few thousand lines, plus fuzzing.
 
 ### Cost
 
 - the agent gains a service;
 - the Node gains the pre-checks and cleanup;
 - the protocol gains a `network.shaping` capability for real phones;
-- device runs on Android 10 to current, on a phone whose VPN state is known.
+- device runs on Android 10 to current, on a phone whose VPN state is known;
+- a Rust and NDK build step in the agent APK and in CI, with one `.so` for each ABI shipped
+  (about 330 KiB for arm64-v8a).
 
-### If the owner declines a stack
+### If the owner declines smoltcp
 
-Do not build. Keep ADR-0032's "delay only, `none`" on real phones. Users who need throttling use
-emulators.
+Build the in-house terminator in its place (see the Decision). If the owner declines that too, do
+not build: keep ADR-0032's "delay only, `none`" on real phones, and users who need throttling
+use emulators.
 
 ## Not verified
 
@@ -294,7 +482,28 @@ emulators.
   `vpn_management` does. Android 10 has no shell view of it. The phone was not rebooted to clear
   one.
 - Work profiles and secondary users: only user 0.
-- TCP through any forwarder, and HTTPS or QUIC throughput.
+- QUIC throughput, and TCP through anything but smoltcp (S8b). lwIP, gVisor's netstack and an
+  in-house terminator were not built.
+- **S8b, smoltcp:**
+  - Only one phone (Android 10), on one Wi-Fi network, against one server. Throughput was capped
+    by Wi-Fi, so the relay's own ceiling is unknown.
+  - Lossy or mobile networks upstream.
+  - IPv6.
+  - UDP and TCP together in one loop.
+  - Uploads: bulk traffic from the app to upstream, its back-pressure, and rate and delay in that
+    direction.
+  - An app that reads slowly.
+  - An upstream connect that times out rather than being refused. In the spike, its SYN would
+    stay held for ever.
+  - Why rate-limited runs cost so much CPU per MB.
+  - More than 8 concurrent connections, long-lived connections, idle timeouts, and many
+    short-lived connections over time (TIME_WAIT growth).
+  - What happens when the app resets a connection mid-transfer, or upstream resets.
+  - Delay combined with a rate limit.
+  - Any ABI but arm64-v8a.
+  - Battery and thermal effects of the extra CPU (about 50 points of one core at 130 Mbps).
+  - A real app other than the spike's own client.
+  - Whether the extra 40 ms on the TLS handshake under added delay comes from the shaper.
 - Battery, thermal and long sessions.
 - Wi-Fi to mobile handover under the VPN.
 - Combining with `svc` Offline (ADR-0032).

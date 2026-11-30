@@ -123,6 +123,10 @@ class ShapingVpnService : VpnService() {
             udpClient(i, direct = true)
             return
         }
+        if (exp == "https" && i.getStringExtra("path") != "vpn") {
+            download(i, "direct")
+            return
+        }
         if (!prepared) {
             r("exp=$exp skipped=not_prepared")
             return
@@ -147,6 +151,7 @@ class ShapingVpnService : VpnService() {
             }
             "tcp" -> tcp(i, target)
             "loopback" -> loopback(i, target)
+            "https" -> smoltcp(i, target)
             else -> r("exp=$exp unknown")
         }
     }
@@ -414,5 +419,142 @@ class ShapingVpnService : VpnService() {
         running = false
         reader.join()
         pfd.close()
+    }
+
+    // --- S8b: TCP terminated on the phone by smoltcp (rust/) -------------------------------
+
+    /** Routes [target]/32 into the tun, hands the tun to Rust, and downloads through it. */
+    private fun smoltcp(i: Intent, target: String) {
+        val pfd = establish(listOf("$target/32")) ?: return
+        val delay = i.getIntExtra("delayMs", 0)
+        val rate = i.getIntExtra("rateKbps", 0)
+        var stats = ""
+        val fd = pfd.detachFd() // Rust owns and closes it.
+        val loop = thread(name = "smolterm") { stats = SmolTerm.run(this, fd, delay, rate) }
+        try {
+            download(i, "vpn delayMs=$delay rateKbps=$rate")
+        } finally {
+            SmolTerm.stop()
+            loop.join()
+            r("smolterm $stats")
+        }
+    }
+
+    /** utime + stime of this process from /proc/self/stat, in ms (USER_HZ is 100 on Android). */
+    private fun procCpuMs(): Long {
+        val f = java.io.File("/proc/self/stat").readText().substringAfterLast(')').trim().split(' ')
+        // After the command name: state is field 3, utime 14 and stime 15 (1-based).
+        return (f[11].toLong() + f[12].toLong()) * 10
+    }
+
+    /** An SSLContext that trusts only the certificate in `certB64` (DER, base64); fresh per run. */
+    private fun pinnedContext(certB64: String): javax.net.ssl.SSLContext {
+        val cert = java.security.cert.CertificateFactory.getInstance("X.509")
+            .generateCertificate(java.io.ByteArrayInputStream(android.util.Base64.decode(certB64, 0)))
+        val ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType()).apply {
+            load(null, null); setCertificateEntry("spike", cert)
+        }
+        val tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm())
+        tmf.init(ks)
+        return javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, tmf.trustManagers, null) }
+    }
+
+    private class Dl(var bytes: Long = 0, var connectMs: Double = -1.0, var tlsMs: Double = -1.0,
+                     var ttfbMs: Double = -1.0, var totalMs: Double = 0.0, var tls: String = "-", var error: String? = null)
+
+    /**
+     * Downloads `url` (`par` copies at once). `client=raw` (default) times TCP connect, TLS and the
+     * first byte separately over a plain Socket (also the only way to plain HTTP under
+     * targetSdk 33); `client=url` uses HttpsURLConnection, whose connect covers TCP and TLS.
+     */
+    private fun download(i: Intent, label: String) {
+        val url = java.net.URL(i.getStringExtra("url") ?: run { r("https error=no_url"); return })
+        val client = i.getStringExtra("client") ?: "raw"
+        val par = i.getIntExtra("par", 1)
+        val certB64 = i.getStringExtra("certB64")
+        val cpu0 = Process.getElapsedCpuTime()
+        val proc0 = procCpuMs()
+        val t0 = System.nanoTime()
+        val results = (0 until par).map { Dl() }
+        val threads = results.map { d ->
+            thread { try { if (client == "url") viaUrl(url, certB64, d) else viaSocket(url, certB64, d) } catch (e: Exception) { d.error = "${e.javaClass.simpleName}:${e.message}" } }
+        }
+        threads.forEach { it.join() }
+        val wall = (System.nanoTime() - t0) / 1e9
+        val cpu = Process.getElapsedCpuTime() - cpu0
+        val proc = procCpuMs() - proc0
+        val bytes = results.sumOf { it.bytes }
+        val mb = bytes / 1e6
+        results.forEachIndexed { k, d ->
+            r("https conn=$k ${url.protocol} bytes=${d.bytes} connect_ms=${"%.1f".format(d.connectMs)} tls_ms=${"%.1f".format(d.tlsMs)} ttfb_ms=${"%.1f".format(d.ttfbMs)} total_ms=${"%.0f".format(d.totalMs)} tls=${d.tls} error=${d.error}")
+        }
+        r("https path=$label scheme=${url.protocol} client=$client par=$par bytes=$bytes seconds=${"%.3f".format(wall)} mbps=${"%.2f".format(bytes * 8 / wall / 1e6)} " +
+            "connect_ms=${"%.1f".format(results[0].connectMs)} tls_ms=${"%.1f".format(results[0].tlsMs)} ttfb_ms=${"%.1f".format(results[0].ttfbMs)} " +
+            "cpu_ms=$cpu proc_cpu_ms=$proc cpu_ms_per_mb=${"%.1f".format(if (mb > 0) cpu / mb else -1.0)} cpu_pct=${"%.0f".format(cpu / (wall * 10))} errors=${results.count { it.error != null }}")
+    }
+
+    private fun viaSocket(url: java.net.URL, certB64: String?, d: Dl) {
+        val port = if (url.port > 0) url.port else url.defaultPort
+        val t0 = System.nanoTime()
+        val raw = Socket()
+        raw.connect(InetSocketAddress(url.host, port), 15000)
+        raw.soTimeout = 30000
+        val t1 = System.nanoTime()
+        d.connectMs = (t1 - t0) / 1e6
+        val sock: Socket = if (url.protocol == "https") {
+            val ctx = pinnedContext(certB64 ?: error("certB64 needed for https"))
+            val s = ctx.socketFactory.createSocket(raw, url.host, port, true) as javax.net.ssl.SSLSocket
+            // Hostname (IP SAN) checked as HttpsURLConnection would.
+            s.sslParameters = s.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+            s.startHandshake()
+            d.tlsMs = (System.nanoTime() - t1) / 1e6
+            d.tls = s.session.protocol
+            s
+        } else raw
+        sock.use {
+            val t2 = System.nanoTime()
+            it.getOutputStream().write("GET ${url.path} HTTP/1.1\r\nHost: ${url.host}\r\nConnection: close\r\n\r\n".toByteArray())
+            it.getOutputStream().flush()
+            val input = it.getInputStream()
+            val buf = ByteArray(65536)
+            var n = input.read(buf)
+            d.ttfbMs = (System.nanoTime() - t2) / 1e6
+            var header = -1
+            var total = 0L
+            while (n > 0) {
+                if (header < 0) {
+                    val h = String(buf, 0, minOf(n, 4096), Charsets.ISO_8859_1).indexOf("\r\n\r\n")
+                    if (h >= 0) { header = h + 4; total -= header }
+                }
+                total += n
+                n = input.read(buf)
+            }
+            d.bytes = total
+        }
+        d.totalMs = (System.nanoTime() - t0) / 1e6
+    }
+
+    private fun viaUrl(url: java.net.URL, certB64: String?, d: Dl) {
+        val t0 = System.nanoTime()
+        val c = url.openConnection() as java.net.HttpURLConnection
+        if (c is javax.net.ssl.HttpsURLConnection) c.sslSocketFactory = pinnedContext(certB64 ?: error("certB64 needed")).socketFactory
+        c.setRequestProperty("Connection", "close")
+        c.useCaches = false
+        c.connectTimeout = 15000
+        c.readTimeout = 30000
+        c.connect()
+        val t1 = System.nanoTime()
+        d.connectMs = (t1 - t0) / 1e6 // TCP and TLS together
+        if (c is javax.net.ssl.HttpsURLConnection) d.tls = c.cipherSuite
+        c.inputStream.use { input ->
+            val buf = ByteArray(65536)
+            var n = input.read(buf)
+            d.ttfbMs = (System.nanoTime() - t1) / 1e6
+            var total = 0L
+            while (n > 0) { total += n; n = input.read(buf) }
+            d.bytes = total
+        }
+        c.disconnect()
+        d.totalMs = (System.nanoTime() - t0) / 1e6
     }
 }
