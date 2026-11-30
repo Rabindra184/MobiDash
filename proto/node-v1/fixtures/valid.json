@@ -835,6 +835,37 @@
   },
   {
     "protocol_version": 1,
+    "seq": 46,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-network-3g",
+      "status": "ok",
+      "result": {
+        "profile": "3G",
+        "app_traffic": "shaped",
+        "via": "vpn"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 46,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-network-3g-refused",
+      "status": "ok",
+      "result": {
+        "profile": "3G",
+        "app_traffic": "none",
+        "not_applied": {
+          "reason": "vpn_present",
+          "message": "another VPN is up on the phone; it is left alone and nothing is shaped"
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 47,
     "type": "session.metrics",
     "payload": {

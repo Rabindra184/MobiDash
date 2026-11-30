@@ -514,6 +514,12 @@ export { xenonScript };
 const SCREENSHOT_COMMAND = 'device.screenshot';
 const STEP_SCREENSHOT_TIMEOUT_MS = 30_000;
 
+/** How shaped app traffic was shaped, for the timeline (docs/adr/0049). */
+export function viaNote(n: NetworkState): string {
+  if (n.appTraffic !== 'shaped' || !n.via) return '';
+  return n.via === 'vpn' ? ' (on-phone VPN)' : ' (emulator console)';
+}
+
 /**
  * Appium sessions through the Hub. A client opens a WebDriver session at the Hub; the Hub leases
  * a matching device, tells its Node to start Appium for it, and forwards every WebDriver command
@@ -1838,7 +1844,7 @@ export class AutomationService {
     return this.record(session.timeline, {
       kind: 'note',
       name: 'network profile',
-      detail: `${n.profile}: app traffic ${n.appTraffic}, commands delayed ${n.commandDelayMs} ms`,
+      detail: `${n.profile}: app traffic ${n.appTraffic}${viaNote(n)}, commands delayed ${n.commandDelayMs} ms`,
       message: n.notApplied?.message ?? null,
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),

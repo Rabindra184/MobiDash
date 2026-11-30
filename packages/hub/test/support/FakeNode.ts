@@ -82,7 +82,8 @@ export class FakeNode {
   readonly executed: nodeProtocol.CommandPayload[] = [];
   /**
    * What device.network answers (docs/adr/0032): by default Offline takes the radios off, an
-   * `emulator-` device is shaped, anything else delays only; or an error code to refuse with.
+   * `emulator-` device is shaped through its console, anything else delays only; or an error code
+   * to refuse with. A real phone shaped by the agent's VPN (docs/adr/0049) is a test's override.
    */
   /**
    * What network.capture answers as `value` (docs/adr/0034), or `error:<code>[:<message>]` to
@@ -99,7 +100,7 @@ export class FakeNode {
       : profile === 'Normal'
         ? { profile, app_traffic: 'none' }
         : udid.startsWith('emulator-')
-          ? { profile, app_traffic: 'shaped' }
+          ? { profile, app_traffic: 'shaped', via: 'console' }
           : {
               profile,
               app_traffic: 'none',
