@@ -6,8 +6,7 @@ import {
   autowaitAnswer,
   enabledCheckedAction,
   enabledTimeoutMessage,
-  findLookIntervalMs,
-  isLastFindLook,
+  findLook,
   mergeAutowait,
   parseAutowait,
 } from '../../src/automation/autowait';
@@ -105,13 +104,19 @@ describe('Autowait settings (catalogue AUT-013)', () => {
   });
 
   it('looks again at least once whenever the timeout is above 0, even when it is no longer than the interval', () => {
-    /** The times a find looks, as `findWithAutowait` paces them, if each look took no time. */
-    const looks = (timeoutMs: number, intervalMs: number): number[] => {
-      const every = findLookIntervalMs({ timeoutMs, intervalMs });
+    /**
+     * The times a find looks, as `findWithAutowait` paces them: the deadline set at 0, the first
+     * check `lateMs` after it (the clock moved on), each look taking `lookMs`.
+     */
+    const looks = (timeoutMs: number, intervalMs: number, lateMs = 0, lookMs = 0): number[] => {
+      const props = { timeoutMs, intervalMs };
       const at: number[] = [];
-      for (let now = 0; ; now += every) {
+      let now = lateMs;
+      for (let looked = 0; ; looked++) {
         at.push(now);
-        if (isLastFindLook(now, timeoutMs, every)) return at;
+        if (findLook(props, looked, now, timeoutMs).last) return at;
+        now += lookMs;
+        now += findLook(props, looked, now, timeoutMs).pauseMs;
       }
     };
     expect(looks(500, 500)).to.deep.equal([0, 500]);
@@ -120,12 +125,16 @@ describe('Autowait settings (catalogue AUT-013)', () => {
     expect(looks(0, 500)).to.deep.equal([0]);
     expect(looks(200, 50)).to.deep.equal([0, 50, 100, 150, 200]);
     expect(looks(10_000, 500)).to.have.length(21);
-    // The interval stored and answered is the one asked for; only the pacing is bounded.
-    expect(findLookIntervalMs({ timeoutMs: 300, intervalMs: 500 })).to.equal(300);
-    expect(findLookIntervalMs({ timeoutMs: 0, intervalMs: 500 })).to.equal(500);
-    // Each look takes time: once the next would come after the deadline, this one is the last.
-    expect(isLastFindLook(460, 500, 50)).to.equal(true);
-    expect(isLastFindLook(450, 500, 50)).to.equal(false);
+    // The clock moved on before the first look, or a look outlived the deadline: still two.
+    expect(looks(500, 500, 3)).to.deep.equal([3, 500]);
+    expect(looks(500, 500, 0, 700)).to.deep.equal([0, 700]);
+    expect(looks(300, 500, 400)).to.deep.equal([400, 400]);
+    // After the first, a look is the last once the next would come after the deadline.
+    expect(findLook({ timeoutMs: 500, intervalMs: 50 }, 3, 460, 500).last).to.equal(true);
+    expect(findLook({ timeoutMs: 500, intervalMs: 50 }, 3, 440, 500)).to.deep.equal({
+      last: false,
+      pauseMs: 50,
+    });
   });
 
   it('times out with the message the failure categories read as a timeout', () => {

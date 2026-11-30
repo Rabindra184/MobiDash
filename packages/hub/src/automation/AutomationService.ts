@@ -89,8 +89,7 @@ import {
   autowaitAnswer,
   enabledCheckedAction,
   enabledTimeoutMessage,
-  findLookIntervalMs,
-  isLastFindLook,
+  findLook,
   mergeAutowait,
   parseAutowait,
   type AutowaitProps,
@@ -2039,7 +2038,8 @@ export class AutomationService {
    * A root find under autowait: asked again while it finds nothing (`no such element`, or `[]`
    * for `/elements`) until the timeout. Every attempt but the last is the Hub's own request, so
    * the Node takes no failure screenshot for a miss the test never sees; the last, the one after
-   * which no other fits before the deadline, is the client's and keeps its evidence. Any other
+   * which no other fits before the deadline (never the first while the timeout is above 0:
+   * `findLook`), is the client's and keeps its evidence. Any other
    * answer ends the wait at once. `/elements` that finds nothing answers `[]`, as without
    * autowait; self-healing comes after, on the last answer. A client that hung up stops it.
    */
@@ -2051,16 +2051,15 @@ export class AutomationService {
     signal?: AbortSignal,
   ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
     const deadline = Date.now() + session.autowait.timeoutMs;
-    const intervalMs = findLookIntervalMs(session.autowait);
     const own = this.hubRequest(session);
     const missed = (reply: WebDriverReply) =>
       rest === '/elements' ? isEmptyList(reply) : isNoSuchElement(reply.status, reply.body);
-    for (;;) {
+    for (let looked = 0; ; looked++) {
       if (signal?.aborted) return { reply: clientGone(), requestId: null };
-      const last =
-        isLastFindLook(Date.now(), deadline, intervalMs) ||
-        this.active.get(session.appiumId) !== session;
-      if (last) return this.forward(session.tunnel, 'POST', path, body);
+      const look = findLook(session.autowait, looked, Date.now(), deadline);
+      if (look.last || this.active.get(session.appiumId) !== session) {
+        return this.forward(session.tunnel, 'POST', path, body);
+      }
       const answer = await own('POST', path, body);
       if (!missed(answer.reply)) {
         // Found, or the device did not answer (asking again would wait as long once more).
@@ -2070,7 +2069,7 @@ export class AutomationService {
         if (signal?.aborted) return { reply: clientGone(), requestId: null };
         return this.forward(session.tunnel, 'POST', path, body);
       }
-      await pause(intervalMs, signal);
+      await pause(findLook(session.autowait, looked, Date.now(), deadline).pauseMs, signal);
     }
   }
 
