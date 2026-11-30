@@ -598,8 +598,13 @@ Both mean the default mode; the history entry stays until the package is uninsta
   app is unknown.
 - **Airplane mode** (ADR-0032 amendment of 2026-11-29): the VPN is stopped before airplane mode
   goes on, and a shaping profile under the session's airplane mode answers `airplane_on`.
-- **Engine:** TimeWait keeps no upstream and does not count against the connection cap; a DNS
-  flow closes with its answer.
+- **Engine:** TimeWait keeps no upstream and does not count against the connection cap, but
+  at most 32 TimeWait connections are kept (each still holds smoltcp's two buffers), the oldest
+  ended early beyond that; a DNS flow closes with its answer. A listener the app reset in
+  SynReceived (smoltcp takes it back to Listen) or that has not finished its handshake 10 s
+  after its SYN is ended with its upstream, so a cancelled connect cannot hold back later SYNs
+  to the same endpoint; a SYN held back that long by another listener is dropped (the app's
+  retransmission starts afresh).
 - After these changes the S9+ shaped HTTPS again at 3G (1.75–1.83 Mbps over the whole 1 MiB
   transfer, connect 113–187 ms) and reshaped to Edge in 0.9 s.
 

@@ -58,6 +58,12 @@ struct Conn {
     dead: bool,
     /// The last upstream write would block: wait for POLLOUT.
     up_blocked: bool,
+    /// When its SYN went to smoltcp, and whether smoltcp has since left Listen for it. A RST
+    /// in SynReceived puts smoltcp back in Listen (RFC 793), where it would wait for a SYN that
+    /// never comes and, being a listener on the endpoint, hold back every later one (`busy`).
+    released_at: Instant,
+    answered: bool,
+    time_wait_since: Option<Instant>,
 }
 
 pub struct TcpRelay {
@@ -176,6 +182,7 @@ impl TcpRelay {
     ) -> Option<Instant> {
         let mut wake: Option<Instant> = None;
         let mut done = Vec::new();
+        let mut expired = Vec::new();
         let mut soonest = |w: Instant| wake = Some(wake.map_or(w, |x: Instant| x.min(w)));
         for (key, p) in self.pending.iter_mut() {
             if p.connected_at.is_none() {
@@ -204,10 +211,19 @@ impl TcpRelay {
                     });
                 if due <= now && !busy {
                     done.push(*key);
+                } else if busy && now >= due + self.limits.connect_timeout {
+                    // Held back by another listener that never got its SYN: give up on this
+                    // one rather than hold a slot (and an upstream) indefinitely. The app's
+                    // retransmitted SYN starts afresh.
+                    expired.push(*key);
                 } else {
                     soonest(due.max(now + Duration::from_millis(1)));
                 }
             }
+        }
+        for key in expired {
+            self.pending.remove(&key);
+            stats.tcp_timeouts += 1;
         }
         let mut released: Vec<SocketAddr> = Vec::new();
         for key in done {
@@ -235,6 +251,9 @@ impl TcpRelay {
                         closing: false,
                         dead: false,
                         up_blocked: false,
+                        released_at: now,
+                        answered: false,
+                        time_wait_since: None,
                     },
                 );
                 stats.tcp_opened += 1;
@@ -259,8 +278,35 @@ impl TcpRelay {
         let mut soonest = |w: Instant| wake = Some(wake.map_or(w, |x: Instant| x.min(w)));
         let mut buf = vec![0u8; CHUNK];
         let limit = self.limits.tcp_queue;
+        let handshake_deadline = self.limits.connect_timeout;
         for c in self.conns.values_mut() {
             let s = self.sockets.get_mut::<tcp::Socket>(c.handle);
+            // The loop polls smoltcp between releasing a SYN and pumping, so a listener still
+            // in Listen here was reset by the app (or its SYN never landed): end it, with its
+            // upstream, so the endpoint takes the next SYN.
+            let stale = match s.state() {
+                tcp::State::Listen => c.answered || now >= c.released_at + handshake_deadline,
+                tcp::State::SynReceived => {
+                    c.answered = true;
+                    now >= c.released_at + handshake_deadline
+                }
+                _ => {
+                    c.answered = true;
+                    false
+                }
+            };
+            if stale {
+                s.abort();
+                c.closing = true;
+                stats.tcp_abandoned += 1;
+                continue;
+            }
+            if matches!(s.state(), tcp::State::Listen | tcp::State::SynReceived) {
+                soonest(c.released_at + handshake_deadline);
+            }
+            if s.state() == tcp::State::TimeWait && c.time_wait_since.is_none() {
+                c.time_wait_since = Some(now);
+            }
             if s.state() == tcp::State::TimeWait && c.up.is_empty() && c.down.is_empty() {
                 // Both sides are done: the upstream goes; smoltcp keeps TimeWait alone.
                 c.sock = None;
@@ -376,6 +422,21 @@ impl TcpRelay {
             // The app reset the connection: drop the upstream too.
             if s.state() == tcp::State::Closed && !c.closing {
                 c.closing = true;
+            }
+        }
+        // TimeWait keeps both smoltcp buffers for 10 s; past the bound the oldest are ended now
+        // (their upstream is already gone), so churn cannot grow memory without limit.
+        let mut waiting: Vec<(Instant, SocketHandle)> = self
+            .conns
+            .values()
+            .filter_map(|c| c.time_wait_since.map(|t| (t, c.handle)))
+            .collect();
+        if waiting.len() > self.limits.max_time_wait {
+            waiting.sort_by_key(|(t, _)| *t);
+            let over = waiting.len() - self.limits.max_time_wait;
+            for (_, h) in waiting.into_iter().take(over) {
+                self.sockets.get_mut::<tcp::Socket>(h).abort();
+                stats.tcp_time_wait_dropped += 1;
             }
         }
         // Drop connections smoltcp is finished with. TimeWait stays, so a retransmitted FIN is

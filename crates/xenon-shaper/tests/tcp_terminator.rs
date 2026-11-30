@@ -371,3 +371,67 @@ fn connections_in_time_wait_hold_no_upstream_and_do_not_count_against_the_cap() 
     assert_eq!(st["tcp_opened"], 5);
     assert_eq!(st["tcp_open"], 0);
 }
+
+#[test]
+fn a_connect_the_app_cancels_mid_handshake_does_not_block_the_next_one_to_that_endpoint() {
+    let port = tcp_server(echo);
+    // A round trip long enough that the app gives up before the SYN-ACK arrives.
+    let shape = Shape {
+        latency_ms: 300,
+        ..Shape::default()
+    };
+    let rig = Rig::start(shape, Limits::default());
+    let mut app = App::new(&rig);
+    let first = app.connect(far(port, false), 4096);
+    app.poll();
+    // The app cancels its connect: the SYN-ACK finds no socket and the app's stack answers RST,
+    // which smoltcp takes back to Listen.
+    app.sock(first).abort();
+    app.until(Duration::from_millis(1200), |_| false);
+    let t0 = Instant::now();
+    let second = app.connect(far(port, false), 4096);
+    assert!(
+        app.until(W, |a| a.state(second) == State::Established),
+        "the next connect to the same host and port goes through"
+    );
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    // The cancelled one's upstream is closed and its listener gone.
+    assert!(app.until(W, |_| rig.stats().get("tcp_open") == Some(&1)));
+    assert_eq!(rig.fresh_stats()["tcp_abandoned"], 1);
+}
+
+#[test]
+fn time_wait_connections_are_bounded() {
+    let port = tcp_server(|mut s: TcpStream| {
+        let _ = s.write_all(b"bye");
+    });
+    let limits = Limits {
+        max_time_wait: 2,
+        ..Limits::default()
+    };
+    let rig = Rig::start(Shape::default(), limits);
+    let mut app = App::new(&rig);
+    for round in 0..5 {
+        let h = app.connect(far(port, false), 4096);
+        assert!(
+            app.until(W, |a| {
+                let s = a.sock(h);
+                let mut b = [0u8; 16];
+                while s.can_recv() {
+                    let _ = s.recv_slice(&mut b);
+                }
+                if s.state() == State::CloseWait {
+                    s.close();
+                }
+                s.state() == State::Closed
+            }),
+            "round {round} connects and closes"
+        );
+    }
+    // The server closed first each time, so the relay's side is the one in TimeWait (10 s):
+    // only the newest two are kept, the rest ended early.
+    let st = rig.fresh_stats();
+    assert_eq!(st["tcp_opened"], 5);
+    assert_eq!(st["tcp_time_wait"], 2);
+    assert_eq!(st["tcp_time_wait_dropped"], 3);
+}
