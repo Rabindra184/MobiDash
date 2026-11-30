@@ -576,6 +576,33 @@ The phone's snapshot after the runs matched the one before, except the agent's a
 read "No operations. / Default mode: ignore" before and "ACTIVATE_VPN: default; time=…" after.
 Both mean the default mode; the history entry stays until the package is uninstalled.
 
+### After review (2026-11-30)
+
+- **One answer per request.** The agent sets a request's id together with its first state
+  (`starting`, `reshaping`, `stopping`, or the refusal) under one lock, and the status provider
+  reads them together. A reshape is `shaped` only once the engine took the figures. Before, a new
+  id could be read beside the previous request's `shaped`.
+- **Consent is read, not inferred.** The agent reads its ACTIVATE_VPN app-op itself before
+  `prepare()`, which can also answer yes for the last prepared package. Measured on the S9+
+  after a teardown: the app-op read not allowed and `prepare()` was non-null as well, so the
+  consent claim held on Android 10; the direct read keeps it from depending on that.
+- **The VPN follows the network.** A start waits up to 8 s for a validated network (5 s more for
+  Wi-Fi that is switched on); none is `no_network`. While shaping, a lost underlying network, a
+  DNS change, or Wi-Fi validating while the VPN sits on mobile data builds the VPN again on the
+  new network (connections end, as they do on any network change); with none left it stops.
+  Measured on the emulator: Offline then 3G shaped in 6.1–6.3 s; Wi-Fi off moved the VPN to
+  mobile data and Wi-Fi on moved it back, downloads unaffected after each.
+- **Bounded.** All of `device.network`, a failure's teardown included, ends within 45 s; the
+  checks run before the lazy install; an unreadable record starts nothing; cleanup takes back an
+  `allow` even without a record; a record that survived a restart is torn down when the session's
+  app is unknown.
+- **Airplane mode** (ADR-0032 amendment of 2026-11-29): the VPN is stopped before airplane mode
+  goes on, and a shaping profile under the session's airplane mode answers `airplane_on`.
+- **Engine:** TimeWait keeps no upstream and does not count against the connection cap; a DNS
+  flow closes with its answer.
+- After these changes the S9+ shaped HTTPS again at 3G (1.75–1.83 Mbps over the whole 1 MiB
+  transfer, connect 113–187 ms) and reshaped to Edge in 0.9 s.
+
 ### Not verified (Built)
 
 - QUIC through the VPN; IPv6 on a device (the phone's network had no global IPv6 address that

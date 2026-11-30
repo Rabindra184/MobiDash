@@ -226,8 +226,10 @@ This document states what protects that today, what does not yet, and the target
     - The SSO rate limiters are in-process like gap 11: one counts probes only (never people
       signing in), the other bounds starts at 60 a minute per address.
 23. **On-phone shaping limits** (ADR-0049): a VPN that dies mid-session (revoked by a tester's own
-    VPN, an agent crash, a panic) is not reported until cleanup, and the Hub keeps saying
-    `shaped` meanwhile; a watchdog is a follow-up. Anything holding the shell's identity (adb,
+    VPN, an agent crash, a panic, or no network left to build it on) is not reported until
+    cleanup, and the Hub keeps saying `shaped` meanwhile; a watchdog is a follow-up. The agent's
+    consent check reads the ACTIVATE_VPN app-op itself, because `prepare()` alone can answer yes
+    for the last prepared package (measured not to on Android 10; other releases unmeasured). Anything holding the shell's identity (adb,
     an instrumentation that adopts the shell's permissions) can start or stop shaping, as it can
     do anything else adb can.
 

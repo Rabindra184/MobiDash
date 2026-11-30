@@ -983,7 +983,7 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   emulator is throttled through its console (`via: "console"`), and a real Android phone (10 or
   later, over USB, its Node holding the agent APK) through the agent's VPN for the session's
   `appium:appPackage` only (`via: "vpn"`, ADR-0049); an iPhone is not (`appTraffic: "none"`).
-  When the VPN cannot be had (no app package, another VPN up, a tunnel or capture, ...) the
+  When the VPN cannot be had (no app package, another VPN up, a tunnel or capture, airplane mode, no network, ...) the
   answer is `appTraffic: "none"` with `notApplied.reason` and commands are only delayed.
   `shaped` covers connections opened after the answer (Android 10 was measured aborting the
   app's earlier ones as the VPN came up), so set the profile at session start. A profile the device refuses is
