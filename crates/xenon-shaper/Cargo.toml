@@ -1,0 +1,20 @@
+[package]
+name = "xenon-shaper"
+description = "On-phone network shaping for the Android agent's VPN (ADR-0049): TCP terminated by smoltcp, UDP relayed, both shaped"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+# rlib for the host tests; cdylib is the agent's libxenon_shaper.so, built by `cargo ndk` with the
+# root's `android-shaper` profile. The Node never depends on this crate.
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+# 0BSD; only TCP sockets: UDP is relayed by our own code on smoltcp::wire.
+smoltcp = { version = "=0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp"] }
+libc.workspace = true
+socket2.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "=0.3.0"

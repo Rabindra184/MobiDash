@@ -2,7 +2,7 @@
 # The pnpm/turbo workspace does not build these; run `cargo test` / `cargo build --release`.
 [workspace]
 resolver = "2"
-members = ["crates/xenon-proto", "crates/xenon-node"]
+members = ["crates/xenon-proto", "crates/xenon-node", "crates/xenon-shaper"]
 
 [workspace.package]
 edition = "2021"
@@ -21,6 +21,8 @@ futures-util = "0.3"
 idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "location_simulation", "sysmontap", "device_info"] }
 # kill(2) on process groups, so Appium's helpers end with it (XEN-056).
 libc = "0.2"
+# Portable non-blocking sockets for the on-phone shaper (ADR-0049); already in the lock.
+socket2 = { version = "0.6", features = ["all"] }
 # Property lists: lockdown values and `ideviceinstaller list --xml` (iOS cleanup).
 plist = "1"
 # Artifact uploads to S3/MinIO (docs/adr/0012). rustls with the OS trust store, so an on-premises
@@ -54,3 +56,15 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# The Android agent's libxenon_shaper.so (ADR-0049), built by `cargo ndk ... --profile
+# android-shaper`. A member's own [profile] is ignored, so it lives here. panic = "abort" only
+# here, never in `release` (the Node): an abort kills the agent, which closes the tun, so the VPN
+# goes away rather than carrying traffic unshaped.
+[profile.android-shaper]
+inherits = "release"
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

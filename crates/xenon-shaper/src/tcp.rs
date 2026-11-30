@@ -1,0 +1,441 @@
+//! The TCP terminator (ADR-0049 S8b, ported and generalised to IPv4 and IPv6): smoltcp ends each
+//! of the app's connections on the phone, and the engine relays its bytes over a protected
+//! socket to the real destination, shaping on the relay's queues.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr};
+use std::os::fd::AsRawFd;
+use std::time::{Duration, Instant};
+
+use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
+use smoltcp::socket::tcp;
+use smoltcp::time::Instant as SmolInstant;
+use smoltcp::wire::{HardwareAddress, IpCidr, IpEndpoint, IpListenEndpoint};
+use socket2::Socket;
+
+use crate::engine::Stats;
+use crate::limits::Limits;
+use crate::net::{would_block, OpenError, Upstream};
+use crate::shape::{Shape, Shaper};
+use crate::tun::Tun;
+
+/// smoltcp's own addresses on the tun. The app's side is .2 (`VpnService.Builder.addAddress`);
+/// any_ip makes smoltcp answer for every destination the app connects to.
+pub const IFACE_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
+pub const IFACE_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x7865, 0x6e6f, 0, 0, 0, 0, 1);
+const CHUNK: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub app: SocketAddr,
+    pub dst: SocketAddr,
+}
+
+/// A SYN held until the upstream connect finishes, so the app's connect takes the real connect
+/// time plus the added round trip, and a refused upstream becomes a RST.
+struct Pending {
+    syn: Vec<u8>,
+    sock: Socket,
+    since: Instant,
+    connected_at: Option<Instant>,
+    ok: bool,
+}
+
+struct Conn {
+    handle: SocketHandle,
+    sock: Socket,
+    up: VecDeque<(Instant, Vec<u8>)>,
+    up_bytes: usize,
+    down: VecDeque<(Instant, Vec<u8>)>,
+    down_bytes: usize,
+    app_fin: bool,
+    shut_wr: bool,
+    up_eof: bool,
+    closing: bool,
+    dead: bool,
+    /// The last upstream write would block: wait for POLLOUT.
+    up_blocked: bool,
+}
+
+pub struct TcpRelay {
+    pub iface: Interface,
+    pub sockets: SocketSet<'static>,
+    pending: HashMap<Key, Pending>,
+    conns: HashMap<Key, Conn>,
+    start: Instant,
+    limits: Limits,
+}
+
+impl TcpRelay {
+    pub fn new(tun: &mut Tun, limits: Limits, seed: u64) -> TcpRelay {
+        let start = Instant::now();
+        let mut cfg = Config::new(HardwareAddress::Ip);
+        cfg.random_seed = seed;
+        let mut iface = Interface::new(cfg, tun, SmolInstant::from_micros(0));
+        iface.update_ip_addrs(|a| {
+            let _ = a.push(IpCidr::new(IFACE_V4.into(), 24));
+            let _ = a.push(IpCidr::new(IFACE_V6.into(), 64));
+        });
+        let _ = iface.routes_mut().add_default_ipv4_route(IFACE_V4);
+        let _ = iface.routes_mut().add_default_ipv6_route(IFACE_V6);
+        iface.set_any_ip(true);
+        TcpRelay {
+            iface,
+            sockets: SocketSet::new(vec![]),
+            pending: HashMap::new(),
+            conns: HashMap::new(),
+            start,
+            limits,
+        }
+    }
+
+    pub fn now(&self) -> SmolInstant {
+        SmolInstant::from_micros(self.start.elapsed().as_micros() as i64)
+    }
+
+    pub fn open(&self) -> usize {
+        self.conns.len()
+    }
+
+    pub fn held(&self) -> usize {
+        self.pending.len()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// A TCP segment from the app. A new SYN is held while its upstream connects; everything
+    /// else goes to smoltcp, which answers a SYN nobody listens for with RST.
+    pub fn from_app(
+        &mut self,
+        tun: &mut Tun,
+        p: Vec<u8>,
+        key: Key,
+        syn: bool,
+        upstream: &mut dyn Upstream,
+        stats: &mut Stats,
+        now: Instant,
+    ) {
+        if !syn || self.conns.contains_key(&key) {
+            tun.rx.push_back(p);
+            return;
+        }
+        if self.pending.contains_key(&key) {
+            stats.syn_dup += 1;
+            return;
+        }
+        if key.dst.port() == 0 || key.app.port() == 0 {
+            stats.tcp_refused += 1;
+            tun.rx.push_back(p);
+            return;
+        }
+        if self.pending.len() >= self.limits.max_held_syns
+            || self.pending.len() + self.conns.len() >= self.limits.max_conns
+        {
+            stats.tcp_capped += 1;
+            tun.rx.push_back(p);
+            return;
+        }
+        match upstream.tcp(key.dst) {
+            Ok(sock) => {
+                self.pending.insert(
+                    key,
+                    Pending {
+                        syn: p,
+                        sock,
+                        since: now,
+                        connected_at: None,
+                        ok: false,
+                    },
+                );
+            }
+            Err(e) => {
+                if matches!(e, OpenError::Protect) {
+                    stats.protect_failed += 1;
+                }
+                stats.tcp_refused += 1;
+                tun.rx.push_back(p);
+            }
+        }
+    }
+
+    /// Finishes upstream connects and releases held SYNs; returns when to look again.
+    pub fn release(
+        &mut self,
+        tun: &mut Tun,
+        shape: &Shape,
+        stats: &mut Stats,
+        now: Instant,
+    ) -> Option<Instant> {
+        let mut wake: Option<Instant> = None;
+        let mut done = Vec::new();
+        let mut soonest = |w: Instant| wake = Some(wake.map_or(w, |x: Instant| x.min(w)));
+        for (key, p) in self.pending.iter_mut() {
+            if p.connected_at.is_none() {
+                if writable(&p.sock) {
+                    p.ok = matches!(p.sock.take_error(), Ok(None)) && p.sock.peer_addr().is_ok();
+                    p.connected_at = Some(now);
+                } else if now >= p.since + self.limits.connect_timeout {
+                    // A silent upstream: give up; the released SYN finds no listener (RST).
+                    p.ok = false;
+                    p.connected_at = Some(now);
+                    stats.tcp_timeouts += 1;
+                } else {
+                    soonest(p.since + self.limits.connect_timeout);
+                }
+            }
+            if let Some(at) = p.connected_at {
+                // The answer, either way, crosses the shaped link: one added round trip.
+                let due = at + shape.handshake();
+                // Listeners on one endpoint take SYNs in slot order, not ours: release a SYN
+                // only while no other socket listens on its endpoint, so each lands on its own.
+                let busy = p.ok
+                    && self.conns.iter().any(|(k, c)| {
+                        k.dst == key.dst
+                            && self.sockets.get::<tcp::Socket>(c.handle).state()
+                                == tcp::State::Listen
+                    });
+                if due <= now && !busy {
+                    done.push(*key);
+                } else {
+                    soonest(due.max(now + Duration::from_millis(1)));
+                }
+            }
+        }
+        let mut released: Vec<SocketAddr> = Vec::new();
+        for key in done {
+            if self.pending[&key].ok {
+                if released.contains(&key.dst) {
+                    continue; // next pass, once this round's listener has its SYN
+                }
+                released.push(key.dst);
+            }
+            let p = self.pending.remove(&key).expect("pending key");
+            if p.ok {
+                let h = self.sockets.add(listener(key.dst, self.limits.tcp_buffer));
+                self.conns.insert(
+                    key,
+                    Conn {
+                        handle: h,
+                        sock: p.sock,
+                        up: VecDeque::new(),
+                        up_bytes: 0,
+                        down: VecDeque::new(),
+                        down_bytes: 0,
+                        app_fin: false,
+                        shut_wr: false,
+                        up_eof: false,
+                        closing: false,
+                        dead: false,
+                        up_blocked: false,
+                    },
+                );
+                stats.tcp_opened += 1;
+                stats.tcp_max_open = stats.tcp_max_open.max(self.conns.len() as u64);
+            } else {
+                stats.tcp_refused += 1;
+            }
+            tun.rx.push_back(p.syn);
+        }
+        wake
+    }
+
+    /// Moves bytes between each smoltcp socket and its upstream; returns when to look again.
+    pub fn pump(
+        &mut self,
+        up: &mut Shaper,
+        down: &mut Shaper,
+        stats: &mut Stats,
+        now: Instant,
+    ) -> Option<Instant> {
+        let mut wake: Option<Instant> = None;
+        let mut soonest = |w: Instant| wake = Some(wake.map_or(w, |x: Instant| x.min(w)));
+        let mut buf = vec![0u8; CHUNK];
+        let limit = self.limits.tcp_queue;
+        for c in self.conns.values_mut() {
+            let s = self.sockets.get_mut::<tcp::Socket>(c.handle);
+            // App to upstream.
+            while c.up_bytes < limit && s.can_recv() {
+                let n = s.recv_slice(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                c.up.push_back((now, buf[..n].to_vec()));
+                c.up_bytes += n;
+            }
+            if !c.app_fin
+                && !s.may_recv()
+                && s.state() != tcp::State::Listen
+                && s.state() != tcp::State::SynReceived
+            {
+                c.app_fin = true;
+            }
+            while let Some((t, data)) = c.up.front_mut() {
+                match up.allow(*t, data.len(), now) {
+                    Err(w) => {
+                        soonest(w);
+                        break;
+                    }
+                    Ok(n) => {
+                        let w = match (&c.sock).write(&data[..n]) {
+                            Ok(w) => w,
+                            Err(e) => {
+                                up.refund(n);
+                                if would_block(&e) {
+                                    c.up_blocked = true;
+                                } else {
+                                    c.dead = true;
+                                }
+                                break;
+                            }
+                        };
+                        c.up_blocked = w < n;
+                        up.refund(n - w);
+                        stats.tcp_bytes_up += w as u64;
+                        c.up_bytes -= w;
+                        if w == data.len() {
+                            c.up.pop_front();
+                        } else {
+                            data.drain(..w);
+                        }
+                        if w < n {
+                            break;
+                        }
+                    }
+                }
+            }
+            if c.app_fin && c.up.is_empty() && !c.shut_wr {
+                let _ = c.sock.shutdown(Shutdown::Write);
+                c.shut_wr = true;
+            }
+            // Upstream to app.
+            while !c.up_eof && c.down_bytes < limit {
+                match (&c.sock).read(&mut buf) {
+                    Ok(0) => c.up_eof = true,
+                    Ok(n) => {
+                        c.down.push_back((now, buf[..n].to_vec()));
+                        c.down_bytes += n;
+                    }
+                    Err(e) => {
+                        if !would_block(&e) {
+                            c.dead = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            while let Some((t, data)) = c.down.front_mut() {
+                if !s.can_send() {
+                    break;
+                }
+                let room = s.send_capacity() - s.send_queue();
+                match down.allow(*t, data.len().min(room), now) {
+                    Err(w) => {
+                        soonest(w);
+                        break;
+                    }
+                    Ok(n) => {
+                        let w = s.send_slice(&data[..n]).unwrap_or(0);
+                        down.refund(n - w);
+                        stats.tcp_bytes_down += w as u64;
+                        c.down_bytes -= w;
+                        if w == data.len() {
+                            c.down.pop_front();
+                        } else {
+                            data.drain(..w);
+                        }
+                        if w < n {
+                            break;
+                        }
+                    }
+                }
+            }
+            if c.up_eof && c.down.is_empty() && !c.closing {
+                s.close();
+                c.closing = true;
+            }
+            if c.dead && !c.closing {
+                stats.upstream_errors += 1;
+                s.abort();
+                c.closing = true;
+            }
+            // The app reset the connection: drop the upstream too.
+            if s.state() == tcp::State::Closed && !c.closing {
+                c.closing = true;
+            }
+        }
+        // Drop connections smoltcp is finished with. TimeWait stays, so a retransmitted FIN is
+        // re-ACKed rather than reset.
+        let gone: Vec<Key> = self
+            .conns
+            .iter()
+            .filter(|(_, c)| {
+                self.sockets.get::<tcp::Socket>(c.handle).state() == tcp::State::Closed
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        for k in gone {
+            let c = self.conns.remove(&k).expect("conn key");
+            self.sockets.remove(c.handle);
+            // Dropping the socket closes it; an app RST becomes a close upstream.
+        }
+        wake
+    }
+
+    /// The fds the loop waits on: pending connects (writable) and connections (readable while
+    /// their queue has room, writable while blocked).
+    pub fn poll_fds(&self, out: &mut Vec<libc::pollfd>) {
+        for p in self.pending.values().filter(|p| p.connected_at.is_none()) {
+            out.push(pollfd(p.sock.as_raw_fd(), libc::POLLOUT));
+        }
+        for c in self.conns.values() {
+            let mut ev = 0;
+            if !c.up_eof && c.down_bytes < self.limits.tcp_queue {
+                ev |= libc::POLLIN;
+            }
+            if c.up_blocked {
+                ev |= libc::POLLOUT;
+            }
+            // With nothing to wait for, leave the fd out: POLLHUP after the upstream's EOF
+            // would otherwise wake the loop at once while shaped bytes drain.
+            if ev != 0 {
+                out.push(pollfd(c.sock.as_raw_fd(), ev));
+            }
+        }
+    }
+}
+
+pub fn pollfd(fd: i32, events: i16) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    }
+}
+
+fn writable(s: &Socket) -> bool {
+    let mut p = pollfd(s.as_raw_fd(), libc::POLLOUT);
+    // SAFETY: one valid pollfd.
+    let n = unsafe { libc::poll(&mut p, 1, 0) };
+    n > 0 && p.revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0
+}
+
+fn listener(dst: SocketAddr, buffer: usize) -> tcp::Socket<'static> {
+    let mut s = tcp::Socket::new(
+        tcp::SocketBuffer::new(vec![0; buffer]),
+        tcp::SocketBuffer::new(vec![0; buffer]),
+    );
+    s.set_nagle_enabled(false);
+    let ep = IpEndpoint::new(
+        match dst.ip() {
+            IpAddr::V4(a) => a.into(),
+            IpAddr::V6(a) => a.into(),
+        },
+        dst.port(),
+    );
+    // Port 0 never gets here (`from_app` refuses it), the only way listen() fails.
+    let _ = s.listen(IpListenEndpoint {
+        addr: Some(ep.addr),
+        port: ep.port,
+    });
+    s
+}
