@@ -10,6 +10,7 @@ import { can, type Principal } from '../auth/principal';
 import type { AuditService } from '../audit/AuditService';
 import { actorOf, requestIp, withAuditContext } from '../audit/context';
 import { instructionsFor, ToolRefusal, type McpCaller, type McpTool } from './tools';
+import { hubOrigin, mcpChallenge } from '../oauth/rules';
 
 const log = createLogger('McpEndpoint');
 
@@ -31,8 +32,10 @@ export interface McpEndpointOptions {
  * 405: no tool sends server messages, and there is no session to end.
  *
  * It sits outside `/xenon/api`, so it does its own authentication: an explicit credential only
- * (an API key header or Bearer key), never the dashboard cookie, which a browser would send with
- * any page's request; nor a stream or WebDriver token. A request from a browser page of another
+ * (an API key header or Bearer key, or an agent's OAuth access token as Bearer, ADR-0045), never
+ * the dashboard cookie, which a browser would send with any page's request; nor a stream or
+ * WebDriver token. A 401 names the protected-resource metadata (RFC 9728), where an agent learns
+ * how to sign in. A request from a browser page of another
  * origin is refused before its credential is read: in open dev mode none stands in the way.
  * Tool calls run in the caller's audit context, so services record them as the caller.
  */
@@ -64,8 +67,10 @@ export function makeMcpRouter(options: McpEndpointOptions): Router {
       return;
     }
     if (!principal) {
-      // No OAuth yet (docs/adr/0030), so no resource_metadata to point a client at.
-      res.setHeader('WWW-Authenticate', 'Bearer');
+      // RFC 9728: where an agent finds how to sign in (ADR-0045). `invalid_token` when it sent
+      // one, so a client refreshes or signs in again rather than retrying.
+      const origin = hubOrigin(req, options.publicUrl);
+      res.setHeader('WWW-Authenticate', mcpChallenge(origin, extractCredential(req) !== null));
       res.status(401).json({ error: 'unauthenticated' });
       return;
     }
@@ -121,12 +126,18 @@ export function makeMcpRouter(options: McpEndpointOptions): Router {
 }
 
 /**
- * The caller of an MCP request: an explicit key credential, or no credential at all in open dev
- * mode. A cookie, a stream token or a WebDriver token is no caller here.
+ * The caller of an MCP request: an explicit key credential, an agent's OAuth access token
+ * (ADR-0045), or no credential at all in open dev mode. A cookie, a stream token or a WebDriver
+ * token is no caller here.
  */
 async function callerOf(resolver: PrincipalResolver, req: Request): Promise<Principal | null> {
   const credential = extractCredential(req);
-  if (credential && credential.kind !== 'key' && credential.kind !== 'invalid') {
+  if (
+    credential &&
+    credential.kind !== 'key' &&
+    credential.kind !== 'invalid' &&
+    credential.kind !== 'oauth_token'
+  ) {
     // The cookie alone: treated as no credential at all, never as the signed-in user.
     if (credential.kind !== 'cookie') return null;
     return resolver.resolve(null);

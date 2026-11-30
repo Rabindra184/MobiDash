@@ -128,7 +128,8 @@ export function parseSource(xml: string): SourceNode[] | null {
   return out.length ? out : null;
 }
 
-const editable = (tag: string) => EDITABLE.test(tag);
+/** Whether an element is a field people type into: its text is what they typed. */
+export const editable = (tag: string) => EDITABLE.test(tag);
 
 /**
  * What to remember of an element: its identity attributes (no text of an editable field, no
@@ -317,4 +318,130 @@ export function nodeAt(nodes: SourceNode[], rect: Rect, type?: string | null): S
   if (found.length > 1 && type) found = found.filter((n) => n.tag === type);
   // Nested containers can share a rect: with no way to tell them apart, learn nothing.
   return found.length === 1 ? found[0] : null;
+}
+
+/**
+ * The node an OCR or AI box (in driver units) is on, when one plainly is: the smallest node that
+ * holds the box's centre and has an identity attribute (so an XPath can name it). A canvas, a
+ * game view or the page itself also holds it, and a click on those lands at their centre, so a
+ * node bigger than a fifth of the page is never taken. A wide button with short words on it is.
+ */
+export function nodeForBox(nodes: SourceNode[], box: Rect, platform: Platform): SourceNode | null {
+  const page = nodes.reduce((max, n) => Math.max(max, area(n.rect)), 0);
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  let best: SourceNode | null = null;
+  for (const n of nodes) {
+    const r = n.rect;
+    if (!r || r.width <= 0 || r.height <= 0) continue;
+    if (cx < r.x || cy < r.y || cx > r.x + r.width || cy > r.y + r.height) continue;
+    const a = area(r);
+    if (page > 0 && a > page / 5) continue;
+    if (!fingerprintOf(n, platform)) continue;
+    if (!best || a < area(best.rect)) best = n;
+  }
+  return best;
+}
+
+const area = (r: Rect | null) => (r ? Math.max(0, r.width) * Math.max(0, r.height) : 0);
+
+/**
+ * The attributes of a page source that may go to an AI provider (docs/adr/0047): what an element
+ * is, where, and how it is labelled. An allow-list, so an attribute nobody thought of stays home.
+ * Never `value`; a field people type into (or a password) keeps only its type, id and rect.
+ */
+const LLM_ATTRIBUTES: Record<Platform, string[]> = {
+  android: [
+    'class',
+    'resource-id',
+    'content-desc',
+    'text',
+    'hint',
+    'bounds',
+    'clickable',
+    'enabled',
+    'checkable',
+    'checked',
+    'selected',
+    'scrollable',
+    'displayed',
+  ],
+  ios: ['type', 'name', 'label', 'x', 'y', 'width', 'height', 'enabled', 'visible', 'accessible'],
+};
+/** All a field people type into keeps: its type, its Android id and its rect. */
+const SECRET_FIELD_ATTRIBUTES = new Set([
+  'class',
+  'resource-id',
+  'bounds',
+  'x',
+  'y',
+  'width',
+  'height',
+]);
+/** At most this much of a page source is sent; the rest is cut at an element's end. */
+export const LLM_SOURCE_MAX = 60_000;
+
+const escapeXml = (v: string) =>
+  v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/**
+ * A page source rebuilt from the allow-list above, for the LLM tier. Null when it is not XML.
+ * Text nodes are dropped (Appium puts nothing there); a source over `max` characters is cut at
+ * the end of an element and says so.
+ */
+export function redactedSource(
+  xml: string,
+  platform: Platform,
+  max = LLM_SOURCE_MAX,
+): string | null {
+  if (typeof xml !== 'string' || !xml.trimStart().startsWith('<')) return null;
+  let doc: any;
+  try {
+    let broken = false;
+    doc = new DOMParser({
+      errorHandler: {
+        warning: () => undefined,
+        error: () => (broken = true),
+        fatalError: () => (broken = true),
+      },
+    }).parseFromString(xml, 'text/xml');
+    if (broken) return null;
+  } catch {
+    return null;
+  }
+  const allowed = LLM_ATTRIBUTES[platform];
+  const out: string[] = [];
+  const walk = (el: any, depth: number) => {
+    for (let child = el.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType !== 1) continue;
+      const tag = String(child.nodeName);
+      const secret =
+        editable(tag) || child.getAttribute?.('password') === 'true' || /Secure/.test(tag);
+      const attrs: string[] = [];
+      for (const name of allowed) {
+        if (!child.hasAttribute?.(name)) continue;
+        // A field people type into: what it is and where, never what it says or is called.
+        if (secret && !SECRET_FIELD_ATTRIBUTES.has(name)) continue;
+        attrs.push(`${name}="${escapeXml(String(child.getAttribute(name)).slice(0, 200))}"`);
+      }
+      const open = `${'  '.repeat(Math.min(depth, 20))}<${tag}${attrs.length ? ' ' + attrs.join(' ') : ''}`;
+      const hasChildren = Array.from({ length: child.childNodes?.length ?? 0 }).some(
+        (_, i) => child.childNodes[i].nodeType === 1,
+      );
+      if (!hasChildren) {
+        out.push(`${open}/>`);
+        continue;
+      }
+      out.push(`${open}>`);
+      walk(child, depth + 1);
+      out.push(`${'  '.repeat(Math.min(depth, 20))}</${tag}>`);
+    }
+  };
+  walk(doc, 0);
+  let text = out.join('\n');
+  if (text.length > max) {
+    const cut = text.lastIndexOf('>', max);
+    text = `${text.slice(0, cut + 1)}\n<!-- the rest of the page was cut -->`;
+  }
+  return text || null;
 }

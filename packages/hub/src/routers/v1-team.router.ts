@@ -20,14 +20,17 @@ function answerError(res: Response, err: unknown, what: string): void {
  *
  *   GET    /                            the teams the caller may see      devices:read
  *   GET    /:id                         one                               devices:read
- *   POST   /                            { name, description?, members? }  members:manage
- *   PATCH  /:id                         { name?, description? }           members:manage
+ *   POST   /                            { name, description?, members?,   members:manage
+ *                                         maxDevices? }
+ *   PATCH  /:id                         { name?, description?,            members:manage
+ *                                         maxDevices? }  (null: unlimited)
  *   DELETE /:id                         409 while anything uses it        members:manage
  *   POST   /:id/members                 { type, id }                      members:manage
  *   DELETE /:id/members/:type/:actorId                                    members:manage
  *
  * An org admin sees every team; anyone else sees the teams they are in. Another organisation's
- * team, or one the caller may not see, is 404 like an unknown id.
+ * team, or one the caller may not see, is 404 like an unknown id. A team says its device limit
+ * and how many devices it holds now (`inUse`, ADR-0046), never which.
  */
 export function makeV1TeamRouter(teams: TeamService): Router {
   const router = Router();

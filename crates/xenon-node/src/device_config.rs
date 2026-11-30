@@ -714,7 +714,12 @@ wm() {{
   echo "Physical density: 420"
   if [ "$(cat "$S/density")" != 420 ]; then echo "Override density: $(cat "$S/density")"; fi
 }}
-pm() {{ case "$1" in path) echo "package:/data/app/base.apk" ;; esac; }}
+pm() {{
+  case "$1 $2" in
+    "list packages") echo "package:io.appium.settings" ;;
+    path*) echo "package:/data/app/base.apk" ;;
+  esac
+}}
 appops() {{ :; }}
 am() {{
   case "$1" in

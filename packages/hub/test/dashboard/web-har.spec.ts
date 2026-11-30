@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { harFailed, harMatches, harRows } from '../../web/src/har';
+import { harFailed, harMatches, harRows, mergeHarRows, visibleRows } from '../../web/src/har';
 
 const entry = (over: Record<string, unknown> = {}) => ({
   startedDateTime: '2026-11-27T10:00:00.000Z',
@@ -100,5 +100,79 @@ describe('Network capture rows (har.ts)', () => {
     expect(harFailed(tunnel!)).to.equal(false);
     expect(refused).to.include({ passthrough: true, failure: 'not_decrypted' });
     expect(harFailed(refused!)).to.equal(true);
+  });
+
+  it('reads timings, with -1 as a phase that did not happen (DBG-011)', () => {
+    const [https, plain, none] = harRows({
+      log: {
+        entries: [
+          entry({
+            timings: {
+              blocked: -1,
+              dns: 2,
+              connect: 40,
+              ssl: 25.5,
+              send: 0.1,
+              wait: 30,
+              receive: 4,
+            },
+          }),
+          entry({
+            timings: { blocked: -1, dns: -1, connect: 3, ssl: -1, send: 0, wait: 9, receive: 1 },
+          }),
+          entry({ timings: 'nonsense' }),
+        ],
+      },
+    });
+    expect(https!.timings).to.deep.equal({
+      dns: 2,
+      connect: 40,
+      ssl: 25.5,
+      send: 0.1,
+      wait: 30,
+      receive: 4,
+    });
+    expect(plain!.timings).to.include({ dns: null, ssl: null, connect: 3, send: 0 });
+    expect(none!.timings).to.equal(null);
+  });
+
+  it('merges live reads by id: a changed exchange replaces its row in place, new ones follow', () => {
+    const live = (id: string, over: Record<string, unknown> = {}) =>
+      entry({ _id: id, _open: false, ...over });
+    let rows = mergeHarRows(
+      [],
+      [live('s-1', { _open: true, _passthrough: true, response: { status: 0 } }), live('s-2')],
+    );
+    expect(rows.map((r) => [r.id, r.index, r.open])).to.deep.equal([
+      ['s-1', 0, true],
+      ['s-2', 1, false],
+    ]);
+    // The tunnel closes and a third request arrives: same row, same key, now closed.
+    rows = mergeHarRows(rows, [
+      live('s-1', { _passthrough: true, response: { status: 0 }, time: 900 }),
+      live('s-3'),
+      null,
+      'junk',
+    ]);
+    expect(rows.map((r) => [r.id, r.index, r.open])).to.deep.equal([
+      ['s-1', 0, false],
+      ['s-2', 1, false],
+      ['s-3', 2, false],
+    ]);
+    expect(rows[0]!.timeMs).to.equal(900);
+    // At most `max` rows: the oldest go first, keys stay unique.
+    const capped = mergeHarRows(rows, [live('s-4'), live('s-5')], 3);
+    expect(capped.map((r) => r.id)).to.deep.equal(['s-3', 's-4', 's-5']);
+    expect(new Set(capped.map((r) => r.index)).size).to.equal(3);
+  });
+
+  it('draws a live view’s newest rows past the limit, a finished capture’s first ones', () => {
+    const rows = mergeHarRows(
+      [],
+      Array.from({ length: 7 }, (_, i) => entry({ _id: `s-${i}` })),
+    );
+    expect(visibleRows(rows, 3, true).map((r) => r.id)).to.deep.equal(['s-4', 's-5', 's-6']);
+    expect(visibleRows(rows, 3, false).map((r) => r.id)).to.deep.equal(['s-0', 's-1', 's-2']);
+    expect(visibleRows(rows, 10, true)).to.have.length(7);
   });
 });

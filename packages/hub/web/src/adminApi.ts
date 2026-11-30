@@ -137,6 +137,7 @@ export interface AiSettingsView {
   baseUrl: string | null;
   diagnosis: boolean;
   sendScreenshots: boolean;
+  sendPageSource: boolean;
   source: 'organisation' | 'environment' | null;
   key: { set: boolean; hint: string | null; from: 'organisation' | 'environment' | null };
   effective: { provider: AiProviderId; model: string; baseUrl: string | null } | null;

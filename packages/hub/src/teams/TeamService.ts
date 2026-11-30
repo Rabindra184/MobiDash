@@ -1,6 +1,6 @@
 import { audited, NO_AUDIT, type AuditSink } from '../audit/AuditService';
 import type { Principal } from '../auth/principal';
-import { seesEverything } from './access';
+import { seesEverything, teamDevicesInUse } from './access';
 
 /**
  * Teams of one organisation (docs/adr/0038): named sets of users and service accounts. A team
@@ -19,6 +19,10 @@ export interface TeamView {
   members: TeamMemberRef[];
   /** Names of the pools that list the team, sorted. */
   pools: string[];
+  /** Most devices the team may hold at once (ADR-0046); null is unlimited. */
+  maxDevices: number | null;
+  /** Devices the team holds now through leases charged to it; names none of them. */
+  inUse: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -55,6 +59,23 @@ function parseDescription(value: unknown): string | null {
   if (value === null || value === '') return null;
   if (typeof value !== 'string' || value.length > MAX_DESCRIPTION) {
     throw invalid(`description must be a string of at most ${MAX_DESCRIPTION} characters`);
+  }
+  return value;
+}
+
+/** Highest device limit accepted: far beyond any lab, low enough to stay an int. */
+export const MAX_DEVICE_LIMIT = 100_000;
+
+/** A team's device limit: null clears it; 0 lets the team hold no device at all. */
+export function parseMaxDevices(value: unknown): number | null {
+  if (value === null) return null;
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > MAX_DEVICE_LIMIT
+  ) {
+    throw invalid(`maxDevices must be null or a whole number from 0 to ${MAX_DEVICE_LIMIT}`);
   }
   return value;
 }
@@ -99,6 +120,8 @@ export class TeamService {
       where: { actorType: 'team', actorId: row.id },
       select: { pool: { select: { name: true } } },
     });
+    // The count grants enforce, so the dashboard never disagrees with them.
+    const [count] = await this.db.$queryRawUnsafe(`SELECT ${teamDevicesInUse('$1')} AS n`, row.id);
     return {
       id: row.id,
       name: row.name,
@@ -109,6 +132,8 @@ export class TeamService {
           `${a.type}:${a.id}`.localeCompare(`${b.type}:${b.id}`),
         ),
       pools: pools.map((p: any) => p.pool.name).sort(),
+      maxDevices: row.maxDevices ?? null,
+      inUse: Number(count?.n ?? 0),
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
     };
@@ -164,7 +189,7 @@ export class TeamService {
 
   async create(
     orgId: string,
-    input: { name?: unknown; description?: unknown; members?: unknown },
+    input: { name?: unknown; description?: unknown; members?: unknown; maxDevices?: unknown },
   ): Promise<TeamView> {
     const name = parseName(input.name);
     return audited(
@@ -174,6 +199,8 @@ export class TeamService {
         const description =
           input.description === undefined ? null : parseDescription(input.description);
         const members = input.members === undefined ? [] : parseMembers(input.members);
+        const maxDevices =
+          input.maxDevices === undefined ? null : parseMaxDevices(input.maxDevices);
         await this.checkMembers(orgId, members);
         try {
           const row = await this.db.team.create({
@@ -181,6 +208,7 @@ export class TeamService {
               organizationId: orgId,
               name,
               description,
+              maxDevices,
               members: {
                 create: members.map((m) => ({ actorType: m.type, actorId: m.id })),
               },
@@ -197,16 +225,20 @@ export class TeamService {
       },
       (view) => ({
         target: { type: 'team', id: view.id },
-        detail: { name: view.name, members: view.members.length },
+        detail: { name: view.name, members: view.members.length, maxDevices: view.maxDevices },
       }),
     );
   }
 
-  /** Renames or redescribes it. Null when unknown or another organisation's. */
+  /**
+   * Renames or redescribes it, or sets its device limit (ADR-0046). Lowering the limit below what
+   * the team holds ends nothing: it only stops new grants until the team is back under it. Null
+   * when unknown or another organisation's.
+   */
   async update(
     orgId: string,
     id: string,
-    input: { name?: unknown; description?: unknown },
+    input: { name?: unknown; description?: unknown; maxDevices?: unknown },
   ): Promise<TeamView | null> {
     const existing = await this.db.team.findFirst({ where: { id, organizationId: orgId } });
     if (!existing) return null;
@@ -222,12 +254,15 @@ export class TeamService {
         const name = input.name === undefined ? undefined : parseName(input.name);
         const description =
           input.description === undefined ? undefined : parseDescription(input.description);
+        const maxDevices =
+          input.maxDevices === undefined ? undefined : parseMaxDevices(input.maxDevices);
         try {
           const row = await this.db.team.update({
             where: { id },
             data: {
               ...(name !== undefined && { name }),
               ...(description !== undefined && { description }),
+              ...(maxDevices !== undefined && { maxDevices }),
             },
             include: { members: true },
           });
@@ -239,7 +274,16 @@ export class TeamService {
           throw err;
         }
       },
-      (view) => ({ detail: { name: view.name } }),
+      (view) => ({
+        detail: {
+          name: view.name,
+          // Audit details are flat: the limit before and after, null for unlimited.
+          ...(input.maxDevices !== undefined && {
+            maxDevicesBefore: existing.maxDevices ?? null,
+            maxDevicesAfter: view.maxDevices,
+          }),
+        },
+      }),
     );
   }
 

@@ -138,6 +138,44 @@ legacy guard):
 They keep the plugin's field names and add `appId`. `fingerprint` names the attributes it learnt,
 never their values.
 
+**Hotspots and the CI gate** (`devices:read`, both paths), from the plugin's `aggregateHotspots`:
+
+- `GET /hotspots?windowDays&limit&tier&platform&status`: selectors healed in the window, most
+  healed first, with the most frequent healed selector as `suggestedRewrite`, its share, the
+  average confidence and first and last heal. `status` is `active` (default: no state, or
+  `active`), `pending`, `resolved`, `muted` or `all`.
+- `GET /hotspots/violations?windowDays&minHealCount&tier&platform&build`: the same for a CI job,
+  seven days and five heals by default, `active` only, at most 100. Always 200: the pipeline
+  decides what a violation means. `build` is a build's name (or id), matched through the heal's
+  session.
+- One SQL query over `healing_events`, grouped by app, strategy and selector, joined to
+  `selector_states`. Unlike the plugin, the state filter applies before the limit, so a muted
+  selector never takes a place. As in the plugin, only the window's 5000 most recent heals are
+  read, and every count covers those. Heals on devices hidden from the caller (team pools, ADR-0038)
+  are excluded inside the query, so they are in no count either.
+
+**The digest.** `POST /healing/digest/send { windowDays, limit, minHealCount }` needs
+`webhooks:manage`. It takes the organisation's `active` hotspots, every team's, since the
+digest goes to the organisation's webhooks and not back to the caller. It queues one
+`selector_health_digest` event (ADR-0028) through `xenon_webhook_enqueue` in one transaction, is
+audited as `selector.digest_sent`, and answers `{ sent, windowDays, hotspotsIncluded }`. `sent`
+counts the deliveries queued, one per active webhook that subscribes and whose backlog is not
+full (1000 waiting). The payload is the plugin's: `windowDays`, `totalHeals`, `distinctSelectors`,
+`hotspots`, each hotspot's `state` in the plugin's snake_case fields with the Hub's camelCase
+ones beside them. Defaults are 7 days, 5 selectors and
+2 heals. The dashboard's Selector Health page has a "Send digest now" button for whoever may
+manage webhooks. Nothing sends it on a schedule; a CI job or cron calls the route.
+
+**The plugin's older reads**, at `/xenon/api/healing` only (`devices:read`), in its shapes:
+
+- `GET /selector?value&windowDays`: one selector by its text, any strategy or app.
+- `GET /state/muted?limit&offset`: the muted selectors.
+- `GET /state/:strategy/:value?appId`: one state, or `{ state: null }`. A state is per app here;
+  without `appId`, the app whose state changed last answers.
+
+The Hub records who acted, not with which key, so `muted_by_api_key` and `fixed_by_api_key` are
+null, and `muted_by` and `fixed_by` (`{ type, id }`) are added.
+
 The MCP tools `xenon_healing_events` and `xenon_selector_health` need `devices:read`. The
 dashboard's Selector Health page lists the tabs and their actions.
 
@@ -166,6 +204,40 @@ dashboard's Selector Health page lists the tabs and their actions.
 - Not built:
   - the plugin's tiers 3 to 5: OCR, Visual AI, LLM (XEN-186 continues);
   - `healed_` element ids, which only those tiers produced;
-  - hotspots and the CI gate (`/healing/hotspots`, `/violations`);
-  - the `selector_health_digest` webhook;
   - the plugin's lab-wide switch in the dashboard (the Hub's is `XENON_SELF_HEALING`).
+
+## Amended 2026-11-29
+
+Decided with the owner; the full decision is ADR-0047. The text above stands as it was decided.
+
+- **Tiers 3 to 5 are built**: OCR, then Visual AI, then an LLM, after Fuzzy XML. They are no
+  longer ignored.
+- **"The client never sees a synthetic id"** no longer holds for OCR and Visual AI. When no real
+  element of the page is plainly under what they found, they answer a virtual element
+  (`omni_heal_ocr_…`, `omni_heal_ai_…`), which the vision commands act on (ADR-0041).
+- **"Without a fingerprint, never"** no longer holds for OCR and Visual AI. They may use the text
+  a locator names outright (an accessibility id, an XPath `@text`, ...). An `id` locator that was
+  never learnt still heals nothing.
+- **`healingTiers`** is read as the plugin's `coerceHealingTiersCap` and kept as
+  `xenon:healingTiers`. A list of only 3 to 5 now turns healing on. An unreadable list is the
+  local tiers `[1, 2, 3]`.
+- **`X-Xenon-Healed`** and the heal's `tier` name the tier that healed it.
+
+## Amended 2026-11-30
+
+The organisation switch (XEN-186) is built; the text above stands as it was decided.
+
+- **Per-organisation default.** `healing_settings` holds an organisation's own default
+  (`enabled`). The order is the session's `xenon:selfHealing` (or `healingTiers`), then the
+  organisation's setting, then the Hub's `XENON_SELF_HEALING`. With no row, the Hub's applies.
+- **Routes.** `GET /xenon/api/v1/healing/settings` (`devices:read`) answers `enabled` (null when
+  none is saved), `hubDefault` and `effective`. `PUT` (`healing:manage`, org admins only) takes
+  `{ enabled: true | false | null }`, where null removes the row. Both are on the v1 path only,
+  not on the plugin's `/xenon/api/healing`. A change is audited as `healing.settings_update`,
+  with the value and the effective default before and after.
+- **When it applies.** The setting is read when a session starts, and cached per organisation
+  for 30 s (bounded). A change through this Hub applies to the next session. Other Hubs pick it
+  up within 30 s. A running session keeps what it started with.
+- **Dashboard.** Selector Health shows the effective default to everyone. Org admins get the
+  switch and "Use Hub default".
+- No longer "not built": the lab-wide switch.

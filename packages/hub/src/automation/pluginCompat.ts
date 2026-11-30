@@ -8,6 +8,8 @@
  * without it would give a result the test did not ask for (an offline test on a live network).
  */
 
+import { coerceHealingTiers } from '../healing/tierList';
+
 /** Secrets the plugin takes in `xe:options`. The Hub authenticates by header; these are dropped. */
 const OPTION_SECRETS = ['accessKey', 'token', 'sessionToken', 'leaseToken'];
 const OPTION_KEYS = ['xe:options', 'xenon:options'];
@@ -93,7 +95,12 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
   // `xe:options` wins over its `xenon:options` alias, field by field.
   const options: Record<string, unknown> = {};
   for (const key of [...OPTION_KEYS].reverse()) {
-    if (isObject(caps[key])) Object.assign(options, caps[key]);
+    if (!isObject(caps[key])) continue;
+    // A field left null or undefined says nothing, so it never hides the alias's value (as the
+    // plugin's xenonOptionsIn).
+    for (const [field, value] of Object.entries(caps[key] as Record<string, unknown>)) {
+      if (value !== undefined && value !== null) options[field] = value;
+    }
   }
   // Secrets leave before anything stores, forwards or logs the capabilities.
   for (const key of OPTION_KEYS) {
@@ -130,16 +137,21 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
   ) {
     ignored.push('xe:maskInput (typing is never kept)');
   }
-  // Self-healing (docs/adr/0031). The Hub heals with learnt fingerprints, which is the plugin's
-  // tiers 1 and 2; OCR, Visual AI and LLM (3 to 5) are not built. `[]`, or a list without 1 or 2,
-  // turns healing and learning off. Anything else that is not a list is the plugin's [1,2,3].
-  const tiers = options.healingTiers;
-  if (tiers !== undefined && tiers !== null) {
-    const list = Array.isArray(tiers) ? tiers.filter((t) => Number.isInteger(t)) : [1, 2, 3];
-    add('xenon:selfHealing', list.includes(1) || list.includes(2));
-    const later = list.filter((t) => t >= 3 && t <= 5);
-    if (later.length)
-      ignored.push(`xe:options.healingTiers ${later.join(',')} (OCR, Visual AI, LLM)`);
+  // Self-healing (docs/adr/0031, 0047): the plugin's tiers, 1 and 2 (learnt fingerprints), 3 OCR,
+  // 4 Visual AI, 5 LLM. Read as the plugin's coerceHealingTiersCap: a list of tier numbers is
+  // exactly those, `[]` turns healing and learning off, and anything else that cannot be read is
+  // the local tiers [1,2,3], so a list meant to keep the screen from the AI provider never sends it.
+  // An options namespace that is not an object cannot say which tiers it meant: local only, as
+  // the plugin's healingTiersFromCaps.
+  const unreadableOptions = OPTION_KEYS.some(
+    (key) => caps[key] !== undefined && caps[key] !== null && !isObject(caps[key]),
+  );
+  const tiers = unreadableOptions
+    ? coerceHealingTiers('unreadable')
+    : coerceHealingTiers(options.healingTiers);
+  if (tiers) {
+    add('xenon:selfHealing', tiers.length > 0);
+    add('xenon:healingTiers', tiers);
   }
   // The plugin's team (`xe:options.team`, `teamId`, or the flat spellings older clients send)
   // is the Hub's `xenon:team` (docs/adr/0038): only that team counts on team pools, and a team
@@ -226,14 +238,23 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
 }
 
 /**
- * Whether the session's capabilities make Appium install an app at its start: `appium:app` or
- * `appium:otherApps` (docs/adr/0039: refused on a simulator whose Node did not opt in).
+ * Whether the session's capabilities make Appium install an app at its start: `app` or
+ * `otherApps` (docs/adr/0039: refused on a simulator whose Node did not opt in). Every spelling
+ * Appium reads counts: with or without the `appium:` prefix (Appium adds it to a bare
+ * non-standard name), at the top level or inside `appium:options` (which Appium lifts to the top
+ * level), so none of them reaches Appium unchecked.
  */
 export function asksAppInstall(caps: Record<string, unknown>): boolean {
-  return ['appium:app', 'appium:otherApps'].some((key) => {
-    const value = caps[key];
-    return value !== undefined && value !== null && value !== '' && value !== false;
-  });
+  const names = ['app', 'otherApps', 'appium:app', 'appium:otherApps'];
+  const asks = (source: unknown): boolean =>
+    !!source &&
+    typeof source === 'object' &&
+    !Array.isArray(source) &&
+    names.some((key) => {
+      const value = (source as Record<string, unknown>)[key];
+      return value !== undefined && value !== null && value !== '' && value !== false;
+    });
+  return asks(caps) || asks(caps['appium:options']) || asks(caps['options']);
 }
 
 /**
@@ -267,6 +288,8 @@ export const XENON_SCRIPT_KINDS = [
   'captureEvidence',
   'setNetworkProfile',
   'getNetworkProfile',
+  // Xenon's own: airplane mode on an Android device (docs/adr/0032).
+  'setAirplaneMode',
   'addMock',
   'removeMock',
   'clearMocks',
@@ -282,13 +305,29 @@ export const XENON_SCRIPT_KINDS = [
   'analyzeScreen',
   'omniScan',
   'assertVisualState',
+  // Xenon's own: record from now, or stop (docs/adr/0048). The plugin had no scripts for it.
+  'startRecording',
+  'stopRecording',
   // Xenon's own: CPU and memory limits checked while the test runs (docs/adr/0035).
   'assertPerformance',
+  // The plugin's implicit wait (catalogue AUT-013, automation/autowait.ts).
+  'setAutowaitProperties',
+  'getAutowaitProperties',
 ] as const;
 
 export type XenonScriptKind = (typeof XENON_SCRIPT_KINDS)[number];
 
 const SCRIPT = new RegExp(`^\\s*(?:xenon|xe):\\s*(${XENON_SCRIPT_KINDS.join('|')})\\s*$`);
+
+/**
+ * The appium-wait-plugin's names for the autowait commands, which the Xenon plugin also answered.
+ * Only these two: any other `plugin:` script is not the Hub's and goes to Appium as before.
+ */
+const WAIT_PLUGIN_SCRIPT = /^\s*plugin\s*:\s*(setWaitPluginProperties|getWaitPluginProperties)\s*$/;
+const WAIT_PLUGIN_KINDS: Record<string, XenonScriptKind> = {
+  setWaitPluginProperties: 'setAutowaitProperties',
+  getWaitPluginProperties: 'getAutowaitProperties',
+};
 
 /** The Hub's own command a script string names, alone after its prefix; null for any other. */
 export function xenonScriptKind(script: unknown): XenonScriptKind | null {
@@ -340,12 +379,13 @@ export function visionRoute(method: string, rest: string): VisionRoute | null {
 }
 
 /**
- * An execute-script the Hub answers itself: its own `xenon: step` and `xenon: status`, and the
- * plugin's session-detail commands. Null for anything else, which goes to Appium.
+ * An execute-script the Hub answers itself: its own `xenon: step` and `xenon: status`, the
+ * plugin's session-detail commands, and the appium-wait-plugin's two `plugin:` autowait names.
+ * Null for anything else, which goes to Appium.
  */
 export function xenonScript(
   body: string | undefined,
-): { kind: XenonScriptKind; args: unknown[] } | null {
+): { kind: XenonScriptKind; args: unknown[]; waitPlugin?: true } | null {
   if (!body) return null;
   let parsed: any;
   try {
@@ -353,9 +393,12 @@ export function xenonScript(
   } catch {
     return null;
   }
-  const kind = xenonScriptKind(parsed?.script);
+  const alias = typeof parsed?.script === 'string' ? WAIT_PLUGIN_SCRIPT.exec(parsed.script) : null;
+  const kind = alias ? WAIT_PLUGIN_KINDS[alias[1]] : xenonScriptKind(parsed?.script);
   if (!kind) return null;
-  return { kind, args: Array.isArray(parsed.args) ? parsed.args : [] };
+  const args = Array.isArray(parsed.args) ? parsed.args : [];
+  // The appium-wait-plugin waits whenever it is loaded: its set turns autowait on (AutomationService).
+  return alias ? { kind, args, waitPlugin: true } : { kind, args };
 }
 
 /**

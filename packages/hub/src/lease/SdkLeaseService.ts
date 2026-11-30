@@ -8,6 +8,8 @@ import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { ClaimedRequest, SessionQueue } from '../session/SessionQueue';
 import type { AcquireResult, GroupMember, LeaseService, LeasedDevice } from './LeaseService';
 import { LeaseNotHeldError, SDK_LEASE_OWNER } from './LeaseService';
+import { PoolAccessError, SelectorError, TeamRequiredError } from '../device/selection';
+import { DeviceSetService } from '../device/DeviceSetService';
 
 const log = createLogger('SdkLeaseService');
 
@@ -83,11 +85,21 @@ export interface CreateLeaseInput {
   waitMs?: unknown;
   reason?: unknown;
   buildId?: unknown;
+  /**
+   * The team the lease is charged to, by id or name (ADR-0046); only it counts on team pools.
+   * Needed when several of the caller's teams could be charged and one has a device limit.
+   */
+  team?: unknown;
 }
 
 /** How the lease was taken: an agent's (`/xenon/mcp`) needs no heartbeats. Never from a body. */
 export interface CreateLeaseContext {
   agent?: boolean;
+  /**
+   * The agent's OAuth grant (ADR-0045), for an agent's lease only: revoking the grant ends the
+   * lease (`grant_revoked`).
+   */
+  grantId?: string;
 }
 
 type LeasePrincipal = Pick<Principal, 'orgId' | 'actor'> &
@@ -339,6 +351,13 @@ export class SdkLeaseService {
     this.dispatchQueue = dispatch;
   }
 
+  /** Whether an agent's OAuth grant still stands (ADR-0045); the sweep ends leases of one that does not. */
+  private grantLive: ((grantId: string) => Promise<boolean>) | null = null;
+
+  setGrantCheck(check: ((grantId: string) => Promise<boolean>) | null): void {
+    this.grantLive = check;
+  }
+
   /**
    * Take a lease: granted now, waiting in line (`waitMs` > 0), or refused with the plugin's
    * codes: 404 `no_matching_device`, 409 `all_matching_busy` (with `retryAfterMs`).
@@ -348,7 +367,7 @@ export class SdkLeaseService {
     input: CreateLeaseInput,
     context: CreateLeaseContext = {},
   ): Promise<LeaseAnswer> {
-    const keyTeam = principal.teamId;
+    const keyTeam = await this.teamOf(principal, input.team);
     const members = this.readMembers(input).map((f) => (keyTeam ? { ...f, team: keyTeam } : f));
     const waitMs = integer(input.waitMs, 'waitMs', 0);
     if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > MAX_WAIT_MS) {
@@ -388,6 +407,7 @@ export class SdkLeaseService {
           durationMs,
           heartbeatSeconds,
           agent,
+          grantId: agent ? (context.grantId ?? null) : null,
           reason,
           buildId,
         }),
@@ -405,6 +425,30 @@ export class SdkLeaseService {
         },
       }),
     );
+  }
+
+  /**
+   * The team the lease counts and is charged to: the one it names, checked as `xenon:team` is
+   * (the caller must be in it; a key limited to a team may name only that one), else the key's.
+   */
+  private async teamOf(principal: LeasePrincipal, named: unknown): Promise<string | undefined> {
+    if (named === undefined || named === null) return principal.teamId ?? undefined;
+    if (typeof named !== 'string' || named === '' || named.length > MAX_TEXT) {
+      throw bad('team must be a team id or name');
+    }
+    try {
+      const checked = await new DeviceSetService(this.db).check(
+        principal.orgId,
+        principal.actor,
+        { team: named },
+        principal.teamId ?? null,
+      );
+      return checked.teamId;
+    } catch (err) {
+      if (err instanceof PoolAccessError) throw new SdkLeaseError(403, 'forbidden', err.message);
+      if (err instanceof SelectorError) throw bad(err.message);
+      throw err;
+    }
   }
 
   private readMembers(input: CreateLeaseInput): LeaseFilters[] {
@@ -434,6 +478,7 @@ export class SdkLeaseService {
       durationMs: number;
       heartbeatSeconds: number;
       agent: boolean;
+      grantId: string | null;
       reason: string | null;
       buildId: string | null;
     },
@@ -442,9 +487,9 @@ export class SdkLeaseService {
     await this.db.$queryRawUnsafe(
       `INSERT INTO sdk_leases (id, organization_id, token_hash, created_by_type, created_by_id,
                                members, heartbeat_seconds, heartbeat_free, duration_ms, reason,
-                               build_id, state, wait_until)
+                               build_id, state, wait_until, grant_id)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, 'WAITING',
-               ${NOW} + ($12::double precision * interval '1 millisecond'))`,
+               ${NOW} + ($12::double precision * interval '1 millisecond'), $13)`,
       l.id,
       orgId,
       sha256Hex(l.token),
@@ -457,15 +502,39 @@ export class SdkLeaseService {
       l.reason,
       l.buildId,
       l.waitMs,
+      l.grantId,
     );
     let row = (await this.load(orgId, l.id))!;
     // Asked now, it comes after everyone already waiting: it takes no device one of them holds.
-    const result = await this.reserve(row, await this.queue.heldInOrg(orgId));
+    let result;
+    try {
+      result = await this.reserve(
+        row,
+        await this.queue.heldInOrg(orgId),
+        await this.queue.heldTeamsInOrg(orgId),
+      );
+    } catch (err) {
+      if (!(err instanceof TeamRequiredError)) throw err;
+      await this.end(row, 'team_required');
+      throw new SdkLeaseError(400, 'team_required', err.message);
+    }
     if (result.granted) {
       row = (await this.markGranted(row, result.granted)) ?? row;
       if (row.state === 'GRANTED') {
         return { status: 'granted', body: await this.grantedNow(row, l.token) };
       }
+    } else if (result.quota && (!result.feasible || l.waitMs === 0)) {
+      // Its team already holds what its device limit allows (ADR-0046); with no wait asked for,
+      // or more devices than the limit, it is refused rather than queued.
+      await this.end(row, 'quota_exceeded');
+      throw new SdkLeaseError(
+        409,
+        'quota_exceeded',
+        result.feasible
+          ? 'Your team already holds as many devices as its limit allows'
+          : "The lease needs more of your team's devices than its device limit",
+        result.feasible ? { retryAfterMs: 2_000 } : {},
+      );
     } else if (!result.feasible) {
       await this.end(row, 'no_matching_device');
       throw new SdkLeaseError(
@@ -501,7 +570,11 @@ export class SdkLeaseService {
   }
 
   /** The lease's devices, all or none. Ends any half-grant a crashed process left first. */
-  private async reserve(row: Row, excludeDeviceIds: string[]) {
+  private async reserve(
+    row: Row,
+    excludeDeviceIds: string[],
+    heldTeams: Record<string, number> = {},
+  ) {
     for (const held of await this.leases.listGroup(row.organizationId, row.id)) {
       await this.leases
         .release(held.lease.id, held.lease.fencingToken, 'abandoned', { cleanup: false })
@@ -513,6 +586,7 @@ export class SdkLeaseService {
       ttlMs: this.reservationTtlMs(row, row.durationMs),
       members: row.members.map((m) => criteriaOf(m.filters, creator)),
       excludeDeviceIds,
+      heldTeams,
       sdkLease: row.id,
     });
   }
@@ -561,12 +635,26 @@ export class SdkLeaseService {
       await this.queue.finish(request.id, ['DISPATCHING'], 'CANCELLED', 'sdk lease ended');
       return;
     }
-    const result = await this.reserve(row, await this.queue.heldAhead(request.id));
+    let result;
+    try {
+      result = await this.reserve(
+        row,
+        await this.queue.heldAhead(request.id),
+        await this.queue.heldTeamsAhead(request.id),
+      );
+    } catch (err) {
+      // A team limit set since it was queued makes its team ambiguous (ADR-0046).
+      if (!(err instanceof TeamRequiredError)) throw err;
+      await this.end(row, 'team_required');
+      return;
+    }
     if (!result.granted) {
-      // A lease whose devices are all gone keeps waiting (the plugin's rule), holding nothing.
+      // A lease whose devices are all gone keeps waiting (the plugin's rule), holding nothing;
+      // so does one over its team's device limit (ADR-0046), whose `partial` is empty.
       await this.queue.hold(
         row.id,
         result.feasible ? result.partial : result.partial.map(() => null),
+        result.teams,
       );
       await this.queue.unclaim(request.id);
       return;
@@ -981,16 +1069,68 @@ export class SdkLeaseService {
   }
 
   /**
+   * Ends every lease taken under the agent sign-in `grantId` (ADR-0045), once it is revoked.
+   * Answers how many ended now.
+   */
+  async endLeasesOfGrant(grantId: string, reason: string): Promise<number> {
+    const rows: Row[] = await this.db.$queryRawUnsafe(
+      `SELECT ${ROW} FROM sdk_leases WHERE grant_id = $1 AND state <> 'ENDED'`,
+      grantId,
+    );
+    return this.endAll(rows, reason);
+  }
+
+  /**
+   * Ends the agent leases (heartbeat-free, taken through `/xenon/mcp`, under a grant or a key) of
+   * user `userId` in every organisation but `keepOrgIds`: a user who left an organisation, or every
+   * one, holds no phone there through an agent. Answers how many ended now.
+   */
+  async endAgentLeasesOf(userId: string, keepOrgIds: string[], reason: string): Promise<number> {
+    const rows: Row[] = await this.db.$queryRawUnsafe(
+      `SELECT ${ROW} FROM sdk_leases
+        WHERE created_by_type = 'user' AND created_by_id = $1 AND heartbeat_free
+          AND state <> 'ENDED' AND NOT (organization_id = ANY($2::text[]))`,
+      userId,
+      keepOrgIds,
+    );
+    return this.endAll(rows, reason);
+  }
+
+  private async endAll(rows: Row[], reason: string): Promise<number> {
+    let ended = 0;
+    for (const row of rows) {
+      const after = await this.end(row, reason);
+      if (after.endReason === reason) ended++;
+    }
+    return ended;
+  }
+
+  /**
    * End what the clock or a lost device ended, without waiting for a client to ask: a wait that
    * ran out or missed its heartbeats, a granted lease whose reservations are gone, and a lease of
    * several devices one of which has been unplugged for LOST_AFTER_MS, or blocked or quarantined.
+   * Also an agent's lease whose OAuth grant no longer stands (ADR-0045): revoking the grant ends
+   * its leases at once, and this catches one that revocation missed (an acquire racing the
+   * revoke, or a failure to end it then).
    */
   async sweep(): Promise<number> {
-    const rows: Row[] = await this.db.$queryRawUnsafe(
-      `SELECT ${ROW} FROM sdk_leases WHERE state <> 'ENDED' ORDER BY created_at LIMIT 1000`,
+    const rows: (Row & { grantId: string | null })[] = await this.db.$queryRawUnsafe(
+      `SELECT ${ROW}, grant_id AS "grantId" FROM sdk_leases WHERE state <> 'ENDED'
+        ORDER BY created_at LIMIT 1000`,
     );
+    const grantStands = new Map<string, boolean>();
     let ended = 0;
     for (const row of rows) {
+      if (row.grantId && this.grantLive) {
+        if (!grantStands.has(row.grantId)) {
+          grantStands.set(row.grantId, await this.grantLive(row.grantId).catch(() => true));
+        }
+        if (!grantStands.get(row.grantId)) {
+          await this.end(row, 'grant_revoked');
+          ended++;
+          continue;
+        }
+      }
       let current = await this.settle(row);
       if (current.state === 'GRANTED' && current.members.length > 1) {
         const lost = await this.lostMember(current);

@@ -47,6 +47,11 @@ model Session {
   aiAnalysis            String?   @map("ai_analysis")
   tags                  String?
   traceId               String?   @map("trace_id")
+  /// A lease-only session's (POST /xenon/api/v1/sessions) span parent, as a W3C `traceparent`:
+  /// the request's own, else its `xenon.session.create` span (ADR-0040). Its `xenon.session` span
+  /// is written from it when the session ends, by whichever Hub process ends it. Null on /wd/hub,
+  /// whose spans live in the process holding the Appium session.
+  traceParent           String?   @map("trace_parent")
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
@@ -243,6 +248,10 @@ model DeviceLease {
   /// Set on every lease of one atomic multi-device grant (ADR-0022): they start, renew and end
   /// together. Null for a single-device lease.
   groupId        String?      @map("group_id")
+  /// The team the device is charged to while the lease is live (ADR-0046): the team the request
+  /// named, or the one whose pool membership admitted the creator. Null when no team is charged.
+  /// A partial index on ACTIVE rows (raw SQL in its migration) keeps the count cheap.
+  teamId         String?      @map("team_id")
   device         Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
   organization   Organization @relation(fields: [organizationId], references: [id])
 
@@ -268,7 +277,8 @@ model SessionRequest {
   attempts       Int          @default(0)
   failureReason  String?      @map("failure_reason")
   leaseId        String?      @map("lease_id")
-  /// Set at allocation when the request asked for a recording (`xenon:record`): `on`, or
+  /// Set at allocation when the request asked for a recording (`xenon:record`), or to `on` by a
+  /// recording started mid-session (ADR-0048): `on`, or
   /// `unavailable:<reason>` (ADR-0018). Null when it did not ask.
   recording      String?
   /// No database default: v1 code always says which organisation the request is for.
@@ -288,9 +298,18 @@ model SessionRequest {
   groupRole      String?      @map("group_role")
   /// The free device a waiting group would take for this member: refused to requests behind it.
   heldDeviceId   String?      @map("held_device_id")
+  /// The team this member of a group waiting on its team's device limit would be charged to
+  /// (ADR-0046): requests behind the group count it against that team, so they cannot starve it.
+  heldTeamId     String?      @map("held_team_id")
   /// `session`, or `sdk_lease`: a waiting SDK lease (ADR-0030), served by reserving its devices.
   /// Both wait in one line, so neither is passed over by the other.
   kind           String       @default("session")
+  /// The queue writes this request's spans (ADR-0040): a lease-only session, from
+  /// POST /xenon/api/v1/sessions or /session-groups. False on /wd/hub, which traces its own.
+  traced         Boolean      @default(false)
+  /// The request's inbound W3C `traceparent`, normalised, kept so its spans join the test's trace
+  /// after a wait in the queue or a Hub restart. Null when it sent none, or none readable.
+  traceParent    String?      @map("trace_parent")
   organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@unique([groupId, groupIndex])
@@ -342,9 +361,13 @@ model Organization {
   recordingBookmarks   RecordingBookmark[]
   teams                Team[]
   aiSettings           AiSettings?
+  healingSettings      HealingSettings?
   ssoConfig            SsoConfig?
   ssoLoginStates       SsoLoginState[]
   userIdentities       UserIdentity[]
+  oauthAuthorizations  OAuthAuthorization[]
+  oauthGrants          OAuthGrant[]
+  oauthAccessTokens    OAuthAccessToken[]
 
   @@map("organizations")
 }
@@ -834,11 +857,14 @@ model SdkLease {
   /// Once GRANTED: when it ends whatever the heartbeats say; never more than 24 h after the grant.
   endsAt           DateTime? @map("ends_at")
   endedAt          DateTime? @map("ended_at")
+  /// The agent sign-in (`oauth_grants`, docs/adr/0045) it was taken under; revoking it ends the lease.
+  grantId          String?   @map("grant_id")
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([organizationId])
   @@index([state])
+  @@index([grantId])
   @@map("sdk_leases")
 }
 
@@ -1190,6 +1216,9 @@ model Team {
   organizationId String       @map("organization_id")
   name           String
   description    String?
+  /// Most distinct devices the team may hold at once through live leases charged to it
+  /// (ADR-0046); null is unlimited.
+  maxDevices     Int?         @map("max_devices")
   createdAt      DateTime     @default(now()) @map("created_at")
   updatedAt      DateTime     @updatedAt @map("updated_at")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -1232,10 +1261,134 @@ model AiSettings {
   diagnosis       Boolean  @default(true)
   /// Whether the vision commands may send screenshots to the provider.
   sendScreenshots Boolean  @default(false) @map("send_screenshots")
+  /// Whether the LLM healing tier may send a redacted page source (ADR-0047).
+  sendPageSource  Boolean  @default(false) @map("send_page_source")
   updatedBy       String?  @map("updated_by")
   updatedAt       DateTime @default(now()) @updatedAt @map("updated_at")
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("ai_settings")
+}
+
+/// An organisation's own self-healing default (docs/adr/0031): whether a /wd/hub session that does
+/// not say heals and learns. No row: the Hub's `XENON_SELF_HEALING` applies. A session's own
+/// `xenon:selfHealing` wins either way.
+model HealingSettings {
+  organizationId String   @id @map("organization_id")
+  enabled        Boolean
+  updatedBy      String?  @map("updated_by")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("healing_settings")
+}
+
+/// An agent registered by dynamic client registration (RFC 7591, docs/adr/0045). Global, like
+/// `User`: an anonymous request creates it before anyone of any organisation has consented to it,
+/// and it holds no organisation's data (a name and redirect URIs). What an organisation lets it do
+/// is an `oauth_grants` row of that organisation. Public clients only: no secret is kept.
+model OAuthClient {
+  id             String   @id
+  name           String
+  /// https, or http on a loopback host; matched exactly (any port on loopback) at authorize.
+  redirectUris   String[] @map("redirect_uris")
+  createdAt      DateTime @default(now()) @map("created_at")
+  /// The last code or refresh exchange; a client unused for 30 days is forgotten.
+  lastUsedAt     DateTime @default(now()) @map("last_used_at")
+  /// SHA-256 of the registering address's prefix (IPv4 address, IPv6 /64), to cap registrations
+  /// per network; never the address itself.
+  registeredFrom String?  @map("registered_from")
+
+  @@index([lastUsedAt])
+  @@index([registeredFrom, createdAt])
+  @@map("oauth_clients")
+}
+
+/// A pending agent sign-in (docs/adr/0045): written by the public authorize step, answered on the
+/// dashboard's consent page, then exchanged once for a grant. `organization_id` and `user_id` stay
+/// null until a signed-in person opens the consent page: the authorize request carries no
+/// credential, so no organisation is known before then. From that moment the row is that person's
+/// in that organisation (anyone else gets 404). A row lives 10 minutes, its code 60 seconds.
+model OAuthAuthorization {
+  id               String        @id
+  clientId         String        @map("client_id")
+  redirectUri      String        @map("redirect_uri")
+  /// Whether the authorize request named `redirect_uri`; then the token request must repeat it.
+  redirectUriGiven Boolean       @default(false) @map("redirect_uri_given")
+  /// SHA-256 of the requesting address's prefix, to cap unanswered requests per network.
+  addressKey       String?       @map("address_key")
+  /// The S256 PKCE challenge.
+  codeChallenge    String        @map("code_challenge")
+  /// The scopes asked for (unknown ones dropped).
+  scopes           String[]
+  /// The client's `state`, handed back on the redirect; never logged or audited.
+  state            String?
+  resource         String
+  createdAt        DateTime      @default(now()) @map("created_at")
+  expiresAt        DateTime      @map("expires_at")
+  organizationId   String?       @map("organization_id")
+  userId           String?       @map("user_id")
+  /// allow or deny, once.
+  decision         String?
+  decidedAt        DateTime?     @map("decided_at")
+  /// The scopes consented to: those asked for, cut to the person's role.
+  grantedScopes    String[]      @default([]) @map("granted_scopes")
+  /// SHA-256 hex of the authorization code; the code itself is never stored.
+  codeHash         String?       @unique @map("code_hash")
+  codeExpiresAt    DateTime?     @map("code_expires_at")
+  usedAt           DateTime?     @map("used_at")
+  /// The grant the code was exchanged for; a second exchange revokes it.
+  grantId          String?       @map("grant_id")
+  organization     Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@index([organizationId])
+  @@index([clientId])
+  @@index([addressKey])
+  @@map("oauth_authorizations")
+}
+
+/// An agent's sign-in (docs/adr/0045): one person's membership in one organisation, lent to one
+/// client for the consented scopes. The row whose `rotated_from` is null is the grant and holds the
+/// SHA-256 of the current refresh token. Each refresh adds a spent row (`rotated_from` = the
+/// grant's id) holding the old hash, so a refresh token presented twice is recognised and revokes
+/// the whole grant. No team: a grant is the person's own, never a team-limited key's.
+model OAuthGrant {
+  id             String       @id
+  organizationId String       @map("organization_id")
+  userId         String       @map("user_id")
+  clientId       String       @map("client_id")
+  scopes         String[]
+  refreshHash    String       @unique @map("refresh_hash")
+  rotatedFrom    String?      @map("rotated_from")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  lastUsedAt     DateTime     @default(now()) @map("last_used_at")
+  /// Absolute end: XENON_MCP_REFRESH_MAX_DAYS, or the organisation's apiKeyMaxDays for an SSO member.
+  expiresAt      DateTime     @map("expires_at")
+  revokedAt      DateTime?    @map("revoked_at")
+  revokeReason   String?      @map("revoke_reason")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, userId])
+  @@index([rotatedFrom])
+  @@map("oauth_grants")
+}
+
+/// An access token (`xoa_…`) of a grant, good on `/xenon/mcp` only (docs/adr/0045): its SHA-256
+/// hex, checked on every request like an API key's. An hour at most.
+model OAuthAccessToken {
+  tokenHash      String       @id @map("token_hash")
+  grantId        String       @map("grant_id")
+  organizationId String       @map("organization_id")
+  /// The scopes of this token: the grant's, or fewer when a refresh narrowed them.
+  scopes         String[]
+  createdAt      DateTime     @default(now()) @map("created_at")
+  expiresAt      DateTime     @map("expires_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([grantId])
+  @@index([expiresAt])
+  @@map("oauth_access_tokens")
 }

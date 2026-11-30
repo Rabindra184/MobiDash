@@ -29,30 +29,82 @@
 //!                            simulators (ADR-0039); off by default, since a simulator app runs as
 //!                            the Node's macOS user: run such a Node under a dedicated user
 //!   RUST_LOG                 log filter, default "info"
+//!   OTEL_EXPORTER_OTLP_ENDPOINT  export OpenTelemetry spans of Appium sessions, commands,
+//!                            cleanups and uploads over OTLP HTTP/protobuf to this collector (e.g.
+//!                            http://collector:4318), joined to the Hub's traces (docs/adr/0040).
+//!                            Unset, nothing is exported. The other standard OTEL_* variables
+//!                            apply (OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, _HEADERS,
+//!                            OTEL_SERVICE_NAME, OTEL_RESOURCE_ATTRIBUTES, OTEL_TRACES_SAMPLER,
+//!                            OTEL_SDK_DISABLED); the protocol is always http/protobuf
 //!
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the
 //! native agents instead (src/native, ADR-0009).
 
 use anyhow::Result;
 use tokio::sync::watch;
-use tracing::info;
-use xenon_node::{adb, config, hub, ios, native, renewal, sim_install, simulator, state};
+use tracing::{info, warn};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use xenon_node::{
+    adb, config, hub, ios, native, renewal, sim_install, simulator, state, telemetry,
+};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("run-test") {
+    let run_test = args.first().map(String::as_str) == Some("run-test");
+    // The log filter is the log's alone, so RUST_LOG never decides what spans are exported; the
+    // Node's own spans (telemetry::TARGET) never show in the log.
+    let log = telemetry::log_layer(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    // Spans only for the agent, and only when an OTLP endpoint is configured (docs/adr/0040).
+    // Logged once the log is up. Never the endpoint itself: it may carry credentials.
+    let mut spans_failed = None;
+    let mut exporting_to = None;
+    let telemetry = if !run_test && telemetry::enabled(telemetry::process_env) {
+        match telemetry::endpoint(telemetry::process_env) {
+            Err(why) => {
+                spans_failed = Some(why);
+                None
+            }
+            Ok(endpoint) => match telemetry::Telemetry::start(&endpoint, telemetry::resource()) {
+                Ok(t) => {
+                    exporting_to = Some(telemetry::endpoint_for_log(&endpoint));
+                    Some(t)
+                }
+                Err(e) => {
+                    spans_failed = Some(e.to_string());
+                    None
+                }
+            },
+        }
+    } else {
+        None
+    };
+    let spans = telemetry.as_ref().map(|t| t.layer());
+    tracing_subscriber::registry().with(log).with(spans).init();
+    if let Some(why) = spans_failed {
+        warn!(reason = why, "OpenTelemetry export not started");
+    } else if let Some(to) = exporting_to {
+        info!(collector = to, "exporting OpenTelemetry spans");
+    }
+
+    if run_test {
         let code = native::cli(&args[1..]).await?;
         std::process::exit(code);
     }
 
+    let result = run_agent().await;
+    // The last spans leave, or are given up on, within a few seconds.
+    if let Some(telemetry) = telemetry {
+        telemetry.shutdown().await;
+    }
+    result
+}
+
+async fn run_agent() -> Result<()> {
     let config = config::Config::from_env()?;
     let state = state::State::load(&config.state_path)?;
     sim_install::enable_installs(
