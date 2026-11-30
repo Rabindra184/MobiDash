@@ -18,6 +18,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **Live network view** (DBG-009, ADR-0034): a capturing session's traffic appears in its
+  "Network traffic" panel while it runs, polled every 2 s, with bodies read on demand;
+  `GET /xenon/api/v1/sessions/:id/network/requests?since=&limit=` and
+  `.../network/requests/:requestId` (`devices:control`, the session's creator, while the lease is
+  held). The Node gets two `network.capture` actions, `list_since` and `get_entry`; an older Node
+  answers 409 `live_unsupported` and its capture is shown when the session ends. A new audit
+  action, `session.network_live_view`.
+- **Request timings** (DBG-011): HAR `timings` now carry `dns`, `connect`, `ssl`, `send`, `wait`
+  and `receive` as measured on the Node (-1 for a phase that did not happen), and HAR entries
+  carry `_id` and `_open`; the network panel shows the breakdown per request.
 - **Live inspector** (ADR-0042): copy and record code in Java, Python or WebdriverIO (the choice is
   kept in the browser); find on the screen by text (OCR) or by description (the organisation's AI
   provider), with the matches outlined and a tap for each, and the Hub's reason shown when it

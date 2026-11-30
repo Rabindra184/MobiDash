@@ -825,11 +825,15 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         capabilitiesOf: capabilitiesReader(db),
         audit,
       });
+      // A session's capture while it runs (DBG-009, ADR-0034).
+      const { NetworkLiveService } = await import('./session/NetworkLiveService');
+      const network = new NetworkLiveService({ sessions, leases, gateway, audit });
       app.use(
         '/xenon/api/v1/sessions',
         makeV1SessionRouter(sessions, screenshots, deviceConfig, timeline, {
           deviceLogs,
           clipboard,
+          network,
           runs,
           metrics: sessionMetrics,
           performance: sessionPerformance,

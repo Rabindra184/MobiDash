@@ -136,7 +136,8 @@ session (ADR-0012). Without artifact storage it is not kept; a session's
 
 **Mid-session**, `network.capture` (lease-bound) answers the plugin's scripts: `addMock`,
 `removeMock`, `clearMocks`, `getMocks`, `getRequests` and `exportHar`. `getRequests` and
-`exportHar` answer the newest entries that fit in 4 MiB, bodies first dropped; the artifact has
+`exportHar` answer the newest entries that fit in 900 KiB (the answer budget: the Hub refuses a
+`/ws/nodes` message over 1 MiB by closing the Node's connection), bodies first dropped; the artifact has
 everything. The timeline keeps neither their arguments nor their answers.
 
 ### Reading captures
@@ -147,6 +148,40 @@ phone reached during the session. A `network_capture` artifact is listed and dow
 The dashboard shows a session's capture in its evidence ("Network traffic"), read through
 `GET /xenon/api/v1/artifacts/:id/har`, which streams the HAR through the Hub under the same rule
 (ADR-0012); it is parsed in the browser and never stored again.
+
+**Live view** (DBG-009, XEN-136, 2026-11-29). While the session runs, the panel follows the
+capture on the session's Node. `GET /xenon/api/v1/sessions/:id/network/requests?since=&limit=`
+asks the Node (`network.capture` `list_since`) for the entries recorded or changed after a
+cursor, as HAR entries without bodies (with `_id` and `_open`), oldest change first; the answer's
+`seq` is the next cursor. Every entry carries a change sequence bumped when it is recorded and
+again when it changes in place (a pass-through tunnel is recorded open and completed at its
+close), and the sequence and the entries share one lock, so a reader's cursor never passes an
+entry not yet visible. A page cut by `limit` or by the 900 KiB answer budget ends at its last
+entry (`more`); `dropped` counts changes after the cursor that left the bounded buffer (the
+Node remembers the last 5000 evictions) or were alone too large to send. Failed exchanges are
+listed too, unlike the HAR's plugin rule: the cursor passes them either way, and the panel shows
+them as failed. `GET .../network/requests/:requestId` (`get_entry`) answers one entry with its
+bodies, or with `_bodiesOmitted` when they would not fit; an id the Node no longer holds is a
+null value, so the Hub can tell 404 from an older Node, which refuses the action as
+`invalid_params` "unknown capture action" (409 `live_unsupported`; the panel then waits for the
+artifact). Polled every 2 s, not streamed: the capture already sits in the Node's memory, a read
+is cheap, and a poll goes through the ordinary sign-in and permission checks. The rule is the
+clipboard's (ADR-0029): `devices:control`, the session's creator (or a role that acts on others'
+sessions), and the lease the session holds now, whose fencing token the Node checks; a team pool
+hides the session as for every `/:sessionId` route. Entries are never stored, logged, put on the
+timeline or audited; `session.network_live_view` records that a viewer followed a session, once
+per viewer and session in ten minutes. When the session ends the panel switches to the uploaded
+HAR, which has the bodies and whatever the buffer dropped.
+
+**Timings** (DBG-011). Each forwarded exchange records HAR `timings` in ms: `dns` (the Node's own
+lookup; -1 through a tunnel, whose far end looks up), `connect` (TCP, including `ssl`, as HAR
+says), `ssl` (the upstream TLS handshake; -1 for plain HTTP), `send` (until the request body was
+handed to the connection), `wait` (until the response head), `receive` (until the body ended),
+and `time` is their sum. A mock is all `wait`; a response rewrite's `receive` is reading the
+original whole; a `101` upgrade has no `receive`; a pass-through tunnel has `dns` and `connect`,
+then its whole life as `receive` (its TLS is the phone's own and never seen); an exchange that
+failed before an answer is all `wait`. `blocked` is always -1: each request dials its own
+connection.
 
 **The CA bundle.** `GET /xenon/api/v1/network-capture/ca` (`devices:read`) answers the PEM
 certificates of the organisation's Nodes. Each Node reports its own in `node.hello`

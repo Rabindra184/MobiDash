@@ -291,9 +291,9 @@ and wired headset-jack loopback is untested.
 | DBG-006 | iOS diagnostic logs                       | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                            |
 | DBG-007 | Crash detection                           | P1  | ⬜     |
 | DBG-008 | ANR detection                             | P1  | ⬜     |
-| DBG-009 | Network request/response inspection       | P1  | 🟡     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence; live ⬜                                        |
+| DBG-009 | Network request/response inspection       | P1  | ✅     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence, live while the session runs (polled, XEN-136)  |
 | DBG-010 | HAR export                                | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                |
-| DBG-011 | Request timing                            | P1  | ⬜     |
+| DBG-011 | Request timing                            | P1  | ✅     | DNS, connect, TLS, send, wait and receive per exchange in the HAR (-1 when not applicable) and in the network panel (ADR-0034)                            |
 | DBG-012 | Console and app logs                      | P1  | ⬜     |
 | DBG-013 | Distributed trace correlation             | P1  | ⬜     |
 | DBG-014 | Command timeline                          | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Sessions (ADR-0026); native runtime ⬜                               |
@@ -517,7 +517,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | STR-010, DBG-002, MLT-010 | Session video; several phones recorded side by side                           | `services/recording`                             |                                                |
 | STR-019                   | Marks drawn on screens while recording; downloadable proof bundle             | `services/recording`                             |                                                |
 | DBG-004, DBG-005, DBG-006 | Live, filtered device logs per session                                        | `services/logcat`                                | built: ADR-0029; iOS from syslog, not os_trace |
-| DBG-009, DBG-010, DBG-025 | Network capture through a proxy, request mocks, HAR export                    | `services/interceptor`                           | Android only                                   |
+| DBG-009–011, DBG-025      | Network capture through a proxy, request mocks, HAR export, live view, timing | `services/interceptor`                           | Android only                                   |
 | CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | built: XEN-133 without the real-phone relay    |
 | PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: no device memory; thresholds: Xenon's own |
 | DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                |
