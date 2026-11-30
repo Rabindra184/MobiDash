@@ -7,7 +7,15 @@
 #   linux-x86_64     xenon-node (static, x86_64-unknown-linux-musl)
 #   linux-aarch64    xenon-node (static, aarch64-unknown-linux-musl)
 #   macos-universal  xenon-node (arm64 + x86_64) and XenonCapture.app (native/ios-capture)
-# Each also carries install-node.sh and VERSION.
+# Each also carries install-node.sh, VERSION and the Xenon Android agent
+# (android-agent/agent-debug.apk and agent-debug-androidTest.apk, native/android-agent, with the
+# on-phone shaper of ADR-0049). The archive layout is the installer's contract (ADR-0021).
+#
+# The agent APKs are built once per release, not per platform (release.yml), and taken from
+# XENON_ANDROID_AGENT_APKS: a directory holding both, directly or as Gradle's build output
+# (debug/, androidTest/debug/). Unset, the repository's own build output is used. Packaging fails
+# when they are missing; XENON_ANDROID_AGENT_APKS=none packages without them, and a Node installed
+# from that archive advertises no shaping for real phones.
 #
 # The iOS input runner is not included: it is built from a WebDriverAgent fork and signed with
 # the lab's own Apple team (native/ios-input-runner/build.sh).
@@ -25,6 +33,31 @@ stage="$(mktemp -d "${TMPDIR:-/tmp}/xenon-package.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 dir="$stage/xenon-node-$platform"
 mkdir -p "$dir" "$out"
+
+# Before the slow builds, so a missing agent fails at once.
+agent_src="${XENON_ANDROID_AGENT_APKS:-$root/native/android-agent/agent/build/outputs/apk}"
+find_apk() {
+  local f
+  for f in "$agent_src/$1" "$agent_src/debug/$1" "$agent_src/androidTest/debug/$1"; do
+    if [ -f "$f" ]; then
+      printf '%s' "$f"
+      return 0
+    fi
+  done
+  return 1
+}
+if [ "$agent_src" = none ]; then
+  echo "packaging without the Android agent (XENON_ANDROID_AGENT_APKS=none)" >&2
+else
+  if ! app_apk="$(find_apk agent-debug.apk)" || ! test_apk="$(find_apk agent-debug-androidTest.apk)"; then
+    echo "no Android agent APKs under $agent_src: build them (gradle -p native/android-agent assembleDebug assembleDebugAndroidTest), point XENON_ANDROID_AGENT_APKS at them, or set it to none" >&2
+    exit 1
+  fi
+  mkdir -p "$dir/android-agent"
+  cp "$app_apk" "$dir/android-agent/agent-debug.apk"
+  cp "$test_apk" "$dir/android-agent/agent-debug-androidTest.apk"
+  chmod 644 "$dir/android-agent/"*.apk
+fi
 
 build() {
   cargo build --release --locked -p xenon-node --target "$1" --manifest-path "$root/Cargo.toml" >&2

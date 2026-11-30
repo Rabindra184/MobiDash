@@ -16,8 +16,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
   (`no_app_package`, `vpn_present`, `proxied`, ...) and commands are only delayed. The Node
   installs the agent on first use and stops the VPN at the session's end and at cleanup.
   Building the agent now needs `cargo-ndk`, NDK 27.1 and the Rust Android targets, or
-  `-PxenonShaper=none`. Release archives do not ship the agent yet, so a released Node
-  advertises no shaping for real phones.
+  `-PxenonShaper=none`.
+- **The Android agent ships with the Node** (XEN-133, ADR-0021 amended): every Node release
+  archive carries the agent's two APKs under `android-agent/`, built once per release (also
+  attached as `xenon-android-agent.apk` and `xenon-android-agent-test.apk`, in `SHA256SUMS`).
+  `install-node.sh` installs them to `~/.xenon/android-agent` (macOS) or
+  `/usr/local/share/xenon/android-agent` (Linux) and sets `XENON_ANDROID_AGENT`, so a released
+  Node shapes real phones; `--android-agent DIR` does the same for a `--binary` install. Releases
+  sign the agent with the `ANDROID_AGENT_KEYSTORE` secret when it is set; without it each release
+  has its own key, and the Node uninstalls the older agent from a phone before installing the
+  new one. `scripts/package-node.sh` now needs the APKs (`XENON_ANDROID_AGENT_APKS`, or `none`).
 - **OAuth sign-in for agents on `/xenon/mcp`** (XEN-185, INT-018, ADR-0045): MCP clients sign in
   without an API key. A 401 names the protected-resource metadata (RFC 9728); the Hub publishes
   its authorization-server metadata (RFC 8414), takes dynamic client registration (RFC 7591, https

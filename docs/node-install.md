@@ -42,11 +42,19 @@ workflow. Until then, build the Node yourself and pass it in with `--binary`:
 
 ```bash
 cargo build --release -p xenon-node
-sudo bash scripts/install-node.sh --binary target/release/xenon-node --hub-url http://hub.lab:4723   # Linux
+gradle -p native/android-agent assembleDebug assembleDebugAndroidTest   # needs cargo-ndk, see below
+sudo bash scripts/install-node.sh --binary target/release/xenon-node \
+  --android-agent native/android-agent/agent/build/outputs/apk --hub-url http://hub.lab:4723   # Linux
 native/ios-capture/build-app.sh   # macOS, then:
 bash scripts/install-node.sh --binary target/release/xenon-node \
-  --capture-app native/ios-capture/build/XenonCapture.app --hub-url http://hub.lab:4723
+  --capture-app native/ios-capture/build/XenonCapture.app \
+  --android-agent native/android-agent/agent/build/outputs/apk --hub-url http://hub.lab:4723
 ```
+
+Without `--android-agent` a `--binary` install has no Android agent, and the Node gives real
+Android phones no on-phone network shaping (ADR-0049). Building the agent needs JDK 17, Gradle,
+the Android SDK with NDK 27.1.12297006, the Rust targets `aarch64-linux-android` and
+`x86_64-linux-android`, and `cargo install cargo-ndk --version =4.1.2`.
 
 You can also copy a release archive across and pass `--archive`.
 
@@ -76,11 +84,13 @@ The installer:
 1. Downloads `xenon-node-<platform>.tar.gz` for this machine and checks it against `SHA256SUMS`.
    `--version vX.Y.Z` picks a release (default: latest). `--archive FILE` uses a local archive, and
    `--binary target/release/xenon-node` uses a local build.
-2. Installs `adb`, plus `libimobiledevice` and `ideviceinstaller` on macOS (Homebrew; iOS cleanup
+2. Installs the Xenon Android agent's two APKs from the archive and points `XENON_ANDROID_AGENT`
+   at them; the Node installs the agent on a phone the first time it shapes that phone's network.
+3. Installs `adb`, plus `libimobiledevice` and `ideviceinstaller` on macOS (Homebrew; iOS cleanup
    needs `ideviceinstaller`, ADR-0013). `--no-deps` skips this step.
-3. Writes the settings to a file that is mode 0600: `/etc/xenon/xenon-node.env` (owned by root) on
+4. Writes the settings to a file that is mode 0600: `/etc/xenon/xenon-node.env` (owned by root) on
    Linux, `~/.xenon/node.env` on macOS.
-4. Registers the service and starts it.
+5. Registers the service and starts it.
 
 To see what an install would do first, add `--dry-run`. It checks the options, then prints the
 paths, the packages it would install and every file it would write (the settings file with the
@@ -103,16 +113,17 @@ create a new Node.
 
 ## What gets installed
 
-|             | Linux                                                                              | macOS                                                      |
-| ----------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Service     | `/etc/systemd/system/xenon-node.service`                                           | `~/Library/LaunchAgents/dev.xenon.node.plist`              |
-| Runs as     | system user `xenon` (`--user NAME` for another)                                    | the user who ran the installer, in their login session     |
-| Binary      | `/usr/local/bin/xenon-node`                                                        | `~/.xenon/bin/xenon-node`, started by `xenon-node-service` |
-| Settings    | `/etc/xenon/xenon-node.env` (0600 root)                                            | `~/.xenon/node.env` (0600)                                 |
-| Credential  | `/var/lib/xenon-node/node-<name>.json` (directory 0700)                            | `~/.xenon/node-<name>.json`                                |
-| Logs        | `journalctl -u xenon-node -f`                                                      | `~/.xenon/logs/node.log` (rotated at 50 MB, one kept)      |
-| USB access  | `/etc/udev/rules.d/51-xenon-adb.rules` (adb interfaces → the service user's group) | n/a                                                        |
-| iOS helpers | n/a                                                                                | `~/.xenon/XenonCapture.app`                                |
+|               | Linux                                                                              | macOS                                                      |
+| ------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Service       | `/etc/systemd/system/xenon-node.service`                                           | `~/Library/LaunchAgents/dev.xenon.node.plist`              |
+| Runs as       | system user `xenon` (`--user NAME` for another)                                    | the user who ran the installer, in their login session     |
+| Binary        | `/usr/local/bin/xenon-node`                                                        | `~/.xenon/bin/xenon-node`, started by `xenon-node-service` |
+| Settings      | `/etc/xenon/xenon-node.env` (0600 root)                                            | `~/.xenon/node.env` (0600)                                 |
+| Credential    | `/var/lib/xenon-node/node-<name>.json` (directory 0700)                            | `~/.xenon/node-<name>.json`                                |
+| Logs          | `journalctl -u xenon-node -f`                                                      | `~/.xenon/logs/node.log` (rotated at 50 MB, one kept)      |
+| USB access    | `/etc/udev/rules.d/51-xenon-adb.rules` (adb interfaces → the service user's group) | n/a                                                        |
+| iOS helpers   | n/a                                                                                | `~/.xenon/XenonCapture.app`                                |
+| Android agent | `/usr/local/share/xenon/android-agent/` (0644 files, `XENON_ANDROID_AGENT`)        | `~/.xenon/android-agent/` (`XENON_ANDROID_AGENT`)          |
 
 Restarts: systemd uses `Restart=on-failure`, and launchd uses `KeepAlive` with `SuccessfulExit`
 false. Either way a crash or a non-zero exit brings the Node back within about 10 seconds. A clean
@@ -162,6 +173,26 @@ starts `xenon-node-service`, which loads `node.env`.
   `adb`, `idevice_id` and `appium`. If you install those somewhere else later, run the installer
   again.
 
+### The Android agent
+
+On-phone network shaping (`4G`, `3G`, `Edge` on a real Android 10+ phone over USB, ADR-0049) runs
+in the Xenon Android agent. Every release archive carries its two APKs, `agent-debug.apk` and
+`agent-debug-androidTest.apk`; the installer puts them in the directory above and sets
+`XENON_ANDROID_AGENT`. The Node installs them on a phone at the first shaping command for it, and
+again whenever the APKs change.
+
+- **Signing.** A release built with the repository's `ANDROID_AGENT_KEYSTORE` secret signs every
+  agent with one stable key, and an upgrade installs over the old agent. Without that secret each
+  release is signed by a different throwaway key, so after a Node upgrade the first shaping
+  command on each phone uninstalls the old agent and installs the new one (a few seconds more,
+  and Play Protect may ask again). Nothing else is lost: VPN consent is granted per use.
+- **Your own build.** `--env XENON_ANDROID_AGENT=/path/to/apks` makes the Node use another
+  directory; the installer keeps that setting on upgrades (it still refreshes its own copy) until
+  you pass `--env XENON_ANDROID_AGENT=<the directory above>`. `--android-agent DIR` installs a
+  local build into the installer's directory instead.
+- A Node with no agent APKs works as before, but advertises no shaping for real phones; `--dry-run`
+  says so.
+
 ## Upgrade
 
 Running the installer again upgrades the Node. For an upgrade with no prompts, run the same
@@ -196,16 +227,23 @@ certificate and key, and the logs. The Node then needs a new enrollment token, a
 `scripts/package-node.sh` and attaches them to the GitHub release. Their names are the contract
 with the installer:
 
-| Asset                               | Contents                                                                           |
-| ----------------------------------- | ---------------------------------------------------------------------------------- |
-| `xenon-node-linux-x86_64.tar.gz`    | `xenon-node` (static musl), `install-node.sh`, `VERSION`                           |
-| `xenon-node-linux-aarch64.tar.gz`   | the same, for arm64                                                                |
-| `xenon-node-macos-universal.tar.gz` | `xenon-node` and `XenonCapture.app` (arm64 + x86_64), `install-node.sh`, `VERSION` |
-| `SHA256SUMS`                        | checksums of the archives                                                          |
+| Asset                               | Contents                                                                   |
+| ----------------------------------- | -------------------------------------------------------------------------- |
+| `xenon-node-linux-x86_64.tar.gz`    | `xenon-node` (static musl), `android-agent/`, `install-node.sh`, `VERSION` |
+| `xenon-node-linux-aarch64.tar.gz`   | the same, for arm64                                                        |
+| `xenon-node-macos-universal.tar.gz` | the same, plus `XenonCapture.app`; `xenon-node` is arm64 + x86_64          |
+| `xenon-android-agent.apk`           | the Android agent (`android-agent/agent-debug.apk` in every archive)       |
+| `xenon-android-agent-test.apk`      | its instrumentation APK (`android-agent/agent-debug-androidTest.apk`)      |
+| `SHA256SUMS`                        | checksums of the archives and the two APKs                                 |
 
-To build one locally, run `scripts/package-node.sh linux-x86_64` (or `macos-universal` on a Mac). A
-Linux archive needs the musl target: `rustup target add x86_64-unknown-linux-musl`, plus
-`musl-tools`.
+Every archive holds its files under `xenon-node-<platform>/`; that layout is part of the contract
+(ADR-0021). The agent is built once per release and the same two APKs go into every archive.
+
+To build one locally, build the agent first (above), then run `scripts/package-node.sh linux-x86_64`
+(or `macos-universal` on a Mac). Packaging takes the APKs from the repository's build output, or
+from `XENON_ANDROID_AGENT_APKS=<dir>`, and fails without them; `XENON_ANDROID_AGENT_APKS=none`
+packages an archive without the agent. A Linux archive needs the musl target:
+`rustup target add x86_64-unknown-linux-musl`, plus `musl-tools`.
 
 ## Testing the installer
 
@@ -214,17 +252,22 @@ Three tests, all in CI:
 - `scripts/test-install-node-dry-run.sh` runs anywhere, with no root and no build. It renders both
   platforms' files through `--dry-run` (with `XENON_INSTALL_OS=linux|macos`, which only works with
   `--dry-run`), and checks the unit and plist restart on failure, the plist holds no settings, the
-  wrapper is valid `sh`, the token is redacted, and nothing is created.
+  wrapper is valid `sh`, the token is redacted, and nothing is created. It also checks that a
+  release install and a local archive with `android-agent/` set `XENON_ANDROID_AGENT`, that one
+  without it says real phones get no shaping, and that `--android-agent` needs both APKs.
 - `scripts/test-install-node-macos.sh` (macOS) runs the real installer with `HOME` set to a
   temporary directory, a launchd label unique to the run, `--no-start` and `--no-deps`, so it is
   safe on a developer's Mac. It checks file modes, `plutil -lint`, that the wrapper starts the Node
   with the settings exported and without logging the token, that a second run changes nothing,
-  upgrade, uninstall (identity kept), reinstall without a token, and purge. It cannot check launchd
-  itself starting the agent.
+  upgrade, uninstall (identity kept), reinstall without a token, and purge; and that the agent
+  APKs are installed 0644, exported to the Node, kept on upgrade, and that an operator's own
+  `XENON_ANDROID_AGENT` is kept. It cannot check launchd itself starting the agent.
 - `scripts/test-install-node.sh <linux archive>` boots systemd in a privileged container. It checks
   install, the unit (`systemd-analyze verify`), the file modes, a restart after SIGKILL, that the
   token does not appear in the journal, upgrade, uninstall (the credential is kept), reinstall
-  without a token, and purge. CI runs it on every pull request (the `node-installer` job). No Hub
+  without a token, and purge; and that the `xenon` user can read the agent APKs and the running
+  Node has `XENON_ANDROID_AGENT`. The archive must carry the agent; CI packages stand-in APKs,
+  since the installer only copies them. CI runs it on every pull request (the `node-installer` job). No Hub
   is involved: the Node points at a closed port and keeps retrying.
 
 Not yet verified:
@@ -235,7 +278,9 @@ Not yet verified:
   deliberately registers nothing;
 - a clean Mac, and the Homebrew dependency step;
 - a clean Linux virtual machine or bare-metal host (only the Ubuntu 24.04 container);
-- the tag-triggered release jobs, including the cross-linked `linux-aarch64` build;
+- the tag-triggered release jobs, including the cross-linked `linux-aarch64` build and the
+  `android-agent` job (its signing with and without `ANDROID_AGENT_KEYSTORE`, the release-asset
+  hand-off to the archive jobs);
 - downloading through `gh` under `sudo` from the private repository;
 - Android devices over USB as the `xenon` user through the udev rule;
 - an iOS stream and its camera prompt from the Node when launchd starts it;

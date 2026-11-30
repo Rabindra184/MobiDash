@@ -609,7 +609,11 @@ Running things locally:
   (environment documented in `crates/xenon-node/src/main.rs` and its README). As a service:
   `scripts/install-node.sh --binary target/release/xenon-node --hub-url ...`. The release asset
   names `xenon-node-<platform>.tar.gz` are the installer's contract with `release.yml` (layout:
-  ADR-0021). `--dry-run` prints the plan and files without changing anything. Test the installer
+  ADR-0021); each carries the Android agent's two APKs under `android-agent/`, built once per
+  release (`release.yml` `android-agent`, signed with the `ANDROID_AGENT_KEYSTORE` secret when
+  set), which the installer puts in `~/.xenon/android-agent` or
+  `/usr/local/share/xenon/android-agent` and names in `XENON_ANDROID_AGENT`. `package-node.sh`
+  needs them (`XENON_ANDROID_AGENT_APKS`, or `none`). `--dry-run` prints the plan and files without changing anything. Test the installer
   with `scripts/test-install-node-dry-run.sh` (anywhere), `scripts/test-install-node-macos.sh`
   (sandboxed `HOME`, registers nothing) and `scripts/test-install-node.sh <linux archive>`, which
   needs Docker.

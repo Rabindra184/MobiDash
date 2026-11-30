@@ -6,7 +6,8 @@
 #
 #   scripts/test-install-node.sh <xenon-node-linux-<arch>.tar.gz> [image]
 #
-# The archive must match the Docker host's architecture (scripts/package-node.sh builds it).
+# The archive must match the Docker host's architecture (scripts/package-node.sh builds it) and
+# carry the Android agent APKs (stand-ins will do: the installer only copies them).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 archive="$(cd "$(dirname "${1:?usage: test-install-node.sh <archive> [base-image]}")" && pwd)/$(basename "$1")"
@@ -71,11 +72,23 @@ ctr 'test -f /etc/udev/rules.d/51-xenon-adb.rules' || fail "udev rule missing"
 ctr 'command -v adb >/dev/null' || fail "adb not installed"
 pass "state dir 0700 xenon, udev rule, adb installed"
 
+agent=/usr/local/share/xenon/android-agent
+ctr "grep -qx \"XENON_ANDROID_AGENT='$agent'\" /etc/xenon/xenon-node.env" || fail "XENON_ANDROID_AGENT not configured"
+for apk in agent-debug.apk agent-debug-androidTest.apk; do
+  [ "$(ctr "stat -c '%a %U' $agent/$apk")" = "644 root" ] || fail "$apk not 0644 root"
+  # What the Node does with it: the service user must read it, or shaping is silently off.
+  ctr "runuser -u xenon -- cat $agent/$apk >/dev/null" || fail "the xenon user cannot read $apk"
+done
+pass "agent APKs in $agent, readable by the service user, XENON_ANDROID_AGENT set"
+
 ctr 'systemctl is-enabled --quiet xenon-node' || fail "not enabled at boot"
 sleep 3
 ctr 'systemctl is-active --quiet xenon-node' || fail "not running"
 [ "$(ctr 'ps -o user= -p "$(systemctl show -p MainPID --value xenon-node)"')" = xenon ] || fail "not running as xenon"
 pass "enabled, running as xenon"
+ctr 'tr "\0" "\n" < /proc/"$(systemctl show -p MainPID --value xenon-node)"/environ' |
+  grep -qx "XENON_ANDROID_AGENT=$agent" || fail "the running Node has no XENON_ANDROID_AGENT"
+pass "the running Node sees XENON_ANDROID_AGENT"
 
 pid="$(ctr 'systemctl show -p MainPID --value xenon-node')"
 ctr "kill -9 $pid"
@@ -98,6 +111,8 @@ ctr "grep -q \"^XENON_HUB_URL='http://127.0.0.1:9'\" /etc/xenon/xenon-node.env" 
 [ "$(ctr 'grep -c "^XENON_SERVICE_USER=" /etc/xenon/xenon-node.env')" = 1 ] || fail "duplicate keys after upgrade"
 sleep 2
 ctr 'systemctl is-active --quiet xenon-node' || fail "not running after upgrade"
+[ "$(ctr 'grep -c "^XENON_ANDROID_AGENT=" /etc/xenon/xenon-node.env')" = 1 ] || fail "upgrade duplicated XENON_ANDROID_AGENT"
+ctr "test -f $agent/agent-debug.apk" || fail "upgrade lost the agent APKs"
 [ "$(ctr 'sha256sum /var/lib/xenon-node/node-lab-01.json')" = "$state_sum" ] || fail "state changed by upgrade"
 pass "upgrade keeps config and credential, service running"
 
@@ -106,9 +121,11 @@ ctr 'test ! -e /etc/systemd/system/xenon-node.service' || fail "unit left behind
 ctr 'test ! -e /usr/local/bin/xenon-node' || fail "binary left behind"
 ctr 'test ! -e /etc/xenon/xenon-node.env' || fail "config (with token) left behind"
 ctr 'test ! -e /etc/udev/rules.d/51-xenon-adb.rules' || fail "udev rule left behind"
+ctr "test ! -e $agent" || fail "agent APKs left behind"
+ctr 'test ! -e /usr/local/share/xenon' || fail "/usr/local/share/xenon left behind"
 if ctr 'systemctl is-active --quiet xenon-node'; then fail "still running"; fi
 [ "$(ctr 'sha256sum /var/lib/xenon-node/node-lab-01.json')" = "$state_sum" ] || fail "uninstall touched the credential"
-pass "uninstall removes service, binary, config; keeps the credential"
+pass "uninstall removes service, binary, config, agent APKs; keeps the credential"
 
 # Reinstall with no token and no terminal: the kept credential is enough.
 out="$(ctr 'bash /opt/xenon/install-node.sh --archive /opt/xenon/archive.tar.gz --hub-url http://127.0.0.1:9 --no-deps 2>&1 </dev/null')" ||
@@ -167,8 +184,12 @@ out="$(ctr 'bash /opt/xenon/install-node.sh --archive /opt/xenon/archive.tar.gz 
 sleep 3
 ctr 'systemctl is-active --quiet xenon-node' || fail "not running with --prefix /opt/xenon-node"
 [ "$(ctr 'stat -c "%a" /opt/xenon-node/bin')" = 755 ] || fail "prefix bin dir not 0755"
+ctr 'runuser -u xenon -- cat /opt/xenon-node/share/xenon/android-agent/agent-debug.apk >/dev/null' ||
+  fail "the xenon user cannot read the agent under --prefix"
+ctr "grep -qx \"XENON_ANDROID_AGENT='/opt/xenon-node/share/xenon/android-agent'\" /etc/xenon/xenon-node.env" ||
+  fail "XENON_ANDROID_AGENT does not follow --prefix"
 ctr 'bash /opt/xenon/install-node.sh --uninstall --prefix /opt/xenon-node >/dev/null 2>&1'
 ctr 'test ! -e /opt/xenon-node/bin/xenon-node' || fail "uninstall with --prefix left the binary"
-pass "install with --prefix runs as xenon"
+pass "install with --prefix runs as xenon and can read the agent APKs"
 
 echo "all install checks passed"
