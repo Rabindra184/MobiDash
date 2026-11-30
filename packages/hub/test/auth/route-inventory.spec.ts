@@ -111,6 +111,11 @@ const UNAUTHENTICATED = new Set([
   'GET /xenon/api/v1/auth/sso/options',
   'GET /xenon/api/v1/auth/sso/start',
   'GET /xenon/api/v1/auth/sso/callback',
+  // Agent sign-in (ADR-0045): an agent holds nothing but its PKCE verifier until it has a token.
+  'POST /xenon/api/v1/oauth/register',
+  'GET /xenon/api/v1/oauth/authorize',
+  'POST /xenon/api/v1/oauth/token',
+  'POST /xenon/api/v1/oauth/revoke',
 ]);
 const isUnauthenticated = (p: Probe) => UNAUTHENTICATED.has(`${p.method.toUpperCase()} ${p.path}`);
 
@@ -194,8 +199,9 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       const mounts = new Set<string>();
       walk(app._router.stack, '', probes, mounts);
       // /xenon is the dashboard redirect, /xenon/health is open by design, /wd/hub and /xenon/mcp
-      // authenticate themselves (WebDriver- and MCP-shaped 401s; mcp-endpoint.spec.ts). Anything
-      // else must sit under the /xenon/api guard.
+      // authenticate themselves (WebDriver- and MCP-shaped 401s; test/mcp/mcp-endpoint.spec.ts),
+      // and the OAuth discovery documents (RFC 9728, RFC 8414; ADR-0045) are public by design and
+      // hold nothing of any organisation. Anything else must sit under the /xenon/api guard.
       const allowed = (p: string) =>
         p === '/xenon' ||
         p.startsWith('/xenon/api/') ||
@@ -203,7 +209,10 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         p.startsWith('/xenon/health') ||
         p === '/xenon/mcp' ||
         p.startsWith('/xenon/mcp/') ||
-        p.startsWith('/wd/hub');
+        p.startsWith('/wd/hub') ||
+        p === '/.well-known/oauth-protected-resource' ||
+        p === '/.well-known/oauth-protected-resource/xenon/mcp' ||
+        p === '/.well-known/oauth-authorization-server';
       const outside = [...mounts, ...probes.map((x) => x.path)].filter((p) => !allowed(p));
       expect(outside).to.deep.equal([]);
     });
@@ -230,6 +239,22 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         'post /xenon/api/v1/auth/token',
         'post /xenon/api/v1/auth/accept-invite',
         'post /xenon/api/v1/auth/reset-password',
+        'post /xenon/api/v1/oauth/register',
+        'get /xenon/api/v1/oauth/authorize',
+        'post /xenon/api/v1/oauth/token',
+        'post /xenon/api/v1/oauth/revoke',
+      ]);
+      // Agent sign-in's public routes refuse a request that names no client before anything else.
+      await request(base).post('/xenon/api/v1/oauth/register').send({}).expect(400);
+      await request(base).get('/xenon/api/v1/oauth/authorize').expect(401);
+      await request(base).post('/xenon/api/v1/oauth/token').expect(401);
+      await request(base).post('/xenon/api/v1/oauth/revoke').expect(401);
+      // Consent and grants need a principal, like every other route.
+      await expectAllRefused(base, [
+        { method: 'get', path: '/xenon/api/v1/oauth/consent/some-id' },
+        { method: 'post', path: '/xenon/api/v1/oauth/consent/some-id' },
+        { method: 'get', path: '/xenon/api/v1/oauth/grants' },
+        { method: 'delete', path: '/xenon/api/v1/oauth/grants/some-id' },
       ]);
       // Without a body each is refused before anything else happens.
       await request(base).post('/xenon/api/v1/auth/login').expect(400);
@@ -263,6 +288,9 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'post', path: '/xenon/api/v1/sessions/some-id/bookmarks' },
         { method: 'delete', path: '/xenon/api/v1/sessions/some-id/bookmarks/b1' },
         { method: 'post', path: '/xenon/api/v1/sessions/some-id/proof-bundle' },
+        { method: 'post', path: '/xenon/api/v1/sessions/some-id/recording/start' },
+        { method: 'post', path: '/xenon/api/v1/sessions/some-id/recording/stop' },
+        { method: 'get', path: '/xenon/api/v1/sessions/some-id/recording/burned?part=1' },
         { method: 'get', path: '/xenon/api/v1/session-groups/some-id/recordings' },
         { method: 'get', path: '/xenon/api/v1/teams' },
         { method: 'post', path: '/xenon/api/v1/teams' },
@@ -275,6 +303,9 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'post', path: '/xenon/api/v1/sessions/some-id/bug-report?mode=full' },
         { method: 'post', path: '/xenon/api/v1/sessions/some-id/device-config' },
         { method: 'get', path: '/xenon/api/v1/sessions/some-id/clipboard' },
+        { method: 'get', path: '/xenon/api/v1/sessions/some-id/inspect/source' },
+        { method: 'get', path: '/xenon/api/v1/sessions/some-id/inspect/window' },
+        { method: 'post', path: '/xenon/api/v1/sessions/some-id/inspect/find' },
         { method: 'get', path: '/xenon/api/v1/sessions/summary' },
         { method: 'get', path: '/xenon/api/v1/sessions/performance-trends' },
         { method: 'get', path: '/xenon/api/v1/events' },
@@ -282,6 +313,8 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'get', path: '/xenon/api/v1/builds' },
         { method: 'get', path: '/xenon/api/v1/builds/by-name?name=x' },
         { method: 'get', path: '/xenon/api/v1/sessions/some-id/device-log/live' },
+        { method: 'get', path: '/xenon/api/v1/sessions/some-id/network/requests' },
+        { method: 'get', path: '/xenon/api/v1/sessions/some-id/network/requests/r1' },
         { method: 'post', path: '/xenon/api/v1/session-groups' },
         { method: 'get', path: '/xenon/api/v1/session-groups/some-id' },
         { method: 'delete', path: '/xenon/api/v1/session-groups/some-id' },
@@ -319,9 +352,20 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'get', path: '/xenon/api/v1/healing/selectors/detail' },
         { method: 'get', path: '/xenon/api/v1/healing/fingerprint' },
         { method: 'post', path: '/xenon/api/v1/healing/selector/state' },
+        { method: 'get', path: '/xenon/api/v1/healing/settings' },
+        { method: 'put', path: '/xenon/api/v1/healing/settings' },
         { method: 'get', path: '/xenon/api/healing/events' },
         { method: 'get', path: '/xenon/api/healing/selector-health' },
         { method: 'post', path: '/xenon/api/healing/selector/state' },
+        { method: 'get', path: '/xenon/api/v1/healing/hotspots' },
+        { method: 'get', path: '/xenon/api/v1/healing/hotspots/violations' },
+        { method: 'post', path: '/xenon/api/v1/healing/digest/send' },
+        { method: 'get', path: '/xenon/api/healing/hotspots' },
+        { method: 'get', path: '/xenon/api/healing/hotspots/violations' },
+        { method: 'post', path: '/xenon/api/healing/digest/send' },
+        { method: 'get', path: '/xenon/api/healing/selector?value=x' },
+        { method: 'get', path: '/xenon/api/healing/state/muted' },
+        { method: 'get', path: '/xenon/api/healing/state/xpath/%2F%2Fbutton' },
         { method: 'get', path: '/xenon/api/v1/artifacts' },
         { method: 'get', path: '/xenon/api/v1/artifacts/some-id/download' },
         { method: 'get', path: '/xenon/api/v1/artifacts/some-id/har' },

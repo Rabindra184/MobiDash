@@ -6,6 +6,12 @@ import {
   translatePluginCapabilities,
   xenonScript,
 } from '../../src/automation/pluginCompat';
+import {
+  airplaneArgument,
+  airplaneRefusal,
+  requestedAirplane,
+} from '../../src/automation/networkProfiles';
+import { captureRefusal } from '../../src/automation/networkCapture';
 
 const translate = (caps: Record<string, unknown>) => translatePluginCapabilities(caps);
 
@@ -169,14 +175,24 @@ describe('Capabilities written for the Xenon plugin', () => {
     ).to.equal('real');
   });
 
+  it('lets a null field of xe:options leave the xenon:options value standing', () => {
+    const caps = translate({
+      'xe:options': { healingTiers: null, build: undefined },
+      'xenon:options': { healingTiers: [1, 2], build: 'b7' },
+    }).capabilities;
+    expect(caps['xenon:healingTiers']).to.deep.equal([1, 2]);
+    expect(caps['xenon:build']).to.equal('b7');
+  });
+
   it('names what it read and ignored', () => {
     const { ignored, refusals } = translate({
       'xe:options': { maskInput: true, healingTiers: [1, 2, 4] },
     });
     expect(refusals).to.deep.equal([]);
-    // Tiers 1 and 2 are the Hub's own healing (translated); 4 is not built (ignored).
-    expect(ignored).to.have.length(2);
-    expect(ignored.join()).to.contain('healingTiers 4');
+    // Every healing tier is built now (ADR-0047): only maskInput is ignored.
+    expect(ignored).to.have.length(1);
+    expect(ignored.join()).to.contain('maskInput');
+    expect(ignored.join()).to.not.contain('healingTiers');
   });
 
   it("translates the plugin's debug log switch, and leaves it out when unsaid", () => {
@@ -289,6 +305,63 @@ describe('Execute commands written for the Xenon plugin', () => {
     }
     expect(xenonScript('{"script":"xenon: flyAway"}')).to.equal(null);
     expect(xenonScript('{"script":"xenon: debug; evil()"}')).to.equal(null);
+  });
+
+  it("answers the autowait commands itself, and the appium-wait-plugin's two names for them", () => {
+    const script = (s: string) => JSON.stringify({ script: s, args: [{ enabled: true }] });
+    expect(xenonScript(script('xe:setAutowaitProperties'))).to.deep.equal({
+      kind: 'setAutowaitProperties',
+      args: [{ enabled: true }],
+    });
+    expect(xenonScript(script('xenon: getAutowaitProperties'))?.kind).to.equal(
+      'getAutowaitProperties',
+    );
+    // Marked as the wait plugin's: its set turns autowait on, as loading that plugin did.
+    expect(xenonScript(script('plugin: setWaitPluginProperties'))).to.deep.equal({
+      kind: 'setAutowaitProperties',
+      args: [{ enabled: true }],
+      waitPlugin: true,
+    });
+    expect(xenonScript(script('xe:setAutowaitProperties'))).to.not.have.property('waitPlugin');
+    expect(xenonScript(script('plugin:getWaitPluginProperties'))?.kind).to.equal(
+      'getAutowaitProperties',
+    );
+    // Only those two: any other plugin: script is not the Hub's and goes on to Appium.
+    for (const other of [
+      'plugin: somethingElse',
+      'plugin: setSessionName',
+      'plugin: setAutowaitProperties',
+      'plugin: setWaitPluginProperties; evil()',
+      'xe: setWaitPluginProperties',
+    ]) {
+      expect(xenonScript(script(other)), other).to.equal(null);
+    }
+  });
+
+  it("answers Xenon's own setAirplaneMode itself, with { enabled } or a bare boolean", () => {
+    expect(
+      xenonScript(JSON.stringify({ script: 'xenon: setAirplaneMode', args: [{ enabled: true }] })),
+    ).to.deep.equal({ kind: 'setAirplaneMode', args: [{ enabled: true }] });
+    expect(xenonScript(JSON.stringify({ script: 'xe:setAirplaneMode' }))?.kind).to.equal(
+      'setAirplaneMode',
+    );
+    expect(airplaneArgument([{ enabled: false }])).to.equal(false);
+    expect(airplaneArgument([true])).to.equal(true);
+    expect(airplaneArgument([{ enabled: 'true' }])).to.equal(true);
+    expect(airplaneArgument(['false'])).to.equal(false);
+    expect(airplaneArgument([{ enabled: 'yes' }])).to.equal(null);
+    expect(airplaneArgument([1])).to.equal(null);
+    expect(airplaneArgument([])).to.equal(null);
+    expect(requestedAirplane({ 'xenon:airplaneMode': 'true' })).to.equal(true);
+    expect(requestedAirplane({})).to.equal(false);
+    expect(requestedAirplane({ 'xenon:airplaneMode': 1 })).to.have.property('refusal');
+    expect(airplaneRefusal('iOS', undefined)).to.contain('iPhone');
+    expect(airplaneRefusal('Android', 't1')).to.contain('xenon:networkTunnel');
+    expect(airplaneRefusal('Android', undefined)).to.equal(null);
+    expect(captureRefusal({ platformName: 'Android', 'xenon:airplaneMode': true })).to.contain(
+      'xenon:airplaneMode',
+    );
+    expect(captureRefusal({ platformName: 'Android', 'xenon:airplaneMode': false })).to.equal(null);
   });
 
   it('reads a verdict as an object or as two arguments, in any case', () => {

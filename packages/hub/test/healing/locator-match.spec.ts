@@ -17,6 +17,7 @@ import {
   isNoSuchElement,
   locatorOf,
   selfHealingWanted,
+  sessionTiers,
   startsInWeb,
 } from '../../src/healing/SelfHealing';
 
@@ -186,14 +187,36 @@ describe('Self-healing: requests and capabilities', () => {
     expect(startsInWeb({ 'appium:appPackage': 'com.app' })).to.equal(false);
   });
 
-  it("maps the plugin's healingTiers: [] and lists without 1 or 2 turn healing off", () => {
+  it("maps the plugin's healingTiers as its coerceHealingTiersCap: unreadable is local only", () => {
     const tiers = (healingTiers: unknown) =>
-      translatePluginCapabilities({ 'xe:options': { healingTiers } });
-    expect(tiers([]).capabilities['xenon:selfHealing']).to.equal(false);
-    expect(tiers([3, 4]).capabilities['xenon:selfHealing']).to.equal(false);
-    expect(tiers([1, 2, 3]).capabilities['xenon:selfHealing']).to.equal(true);
-    expect(tiers([1, 2, 3]).ignored.join()).to.contain('healingTiers 3');
-    expect(tiers('all').capabilities['xenon:selfHealing']).to.equal(true);
+      translatePluginCapabilities({ 'xe:options': { healingTiers } }).capabilities;
+    expect(tiers([])).to.include({ 'xenon:selfHealing': false });
+    expect(tiers([])['xenon:healingTiers']).to.deep.equal([]);
+    // OCR alone is healing now (ADR-0047).
+    expect(tiers([3])['xenon:selfHealing']).to.equal(true);
+    expect(tiers([3, 4])['xenon:healingTiers']).to.deep.equal([3, 4]);
+    expect(tiers([1, 2, 3, 4, 5])['xenon:healingTiers']).to.deep.equal([1, 2, 3, 4, 5]);
+    // A list the plugin cannot read keeps the screen and the page on the Hub.
+    for (const unreadable of ['all', '1,2', ['1', '2'], [4, 6], { tiers: [5] }]) {
+      expect(tiers(unreadable)['xenon:healingTiers']).to.deep.equal([1, 2, 3]);
+      expect(tiers(unreadable)['xenon:selfHealing']).to.equal(true);
+    }
+    // Options that are not an object cannot be read either.
+    expect(
+      translatePluginCapabilities({ 'xe:options': 'healingTiers=[5]' }).capabilities[
+        'xenon:healingTiers'
+      ],
+    ).to.deep.equal([1, 2, 3]);
+    // A client's own Xenon spelling is kept, and read the same way.
+    const own = translatePluginCapabilities({
+      'xenon:healingTiers': [2],
+      'xe:options': { healingTiers: [5] },
+    }).capabilities;
+    expect(own['xenon:healingTiers']).to.deep.equal([2]);
+    expect([...sessionTiers({ 'xenon:healingTiers': [4, 9] })]).to.deep.equal([1, 2, 3]);
+    expect([...sessionTiers({})]).to.deep.equal([1, 2, 3, 4]);
+    expect(selfHealingWanted({ 'xenon:healingTiers': [] })).to.equal(false);
+    expect(selfHealingWanted({ 'xenon:healingTiers': [3] })).to.equal(true);
     expect(translatePluginCapabilities({}).capabilities).to.not.have.property('xenon:selfHealing');
   });
 });

@@ -3,7 +3,8 @@
 Status: accepted, 2026-11-28
 
 Superseded in part by XEN-070 (2026-11-29): the legacy path and its AI providers are removed;
-`Session` rows it wrote keep their old statuses.
+`Session` rows it wrote keep their old statuses. Its provider choice and tenancy are superseded by
+ADR-0043 (marked below). Amended 2026-11-29: a slice cuts the recording ("Cutting the recording").
 
 ## Context
 
@@ -37,7 +38,9 @@ session's commands. The dashboard shows a short runbook per category.
 
 ### AI diagnosis (`FailureDiagnosis`)
 
-**Off unless asked for.** Needs `XENON_AI_PROVIDER=anthropic` and `XENON_ANTHROPIC_API_KEY` (or
+_Superseded by ADR-0043: each organisation chooses its provider (Anthropic, OpenAI or
+compatible, Gemini, Ollama) and whether failures are diagnosed; the environment below is the
+Hub's default._ **Off unless asked for.** Needs `XENON_AI_PROVIDER=anthropic` and `XENON_ANTHROPIC_API_KEY` (or
 `ANTHROPIC_API_KEY`). A key alone never turns it on: a key exported for something else must not
 start sending lab data out. Another provider is refused at start; the legacy path's providers are
 unchanged.
@@ -60,6 +63,7 @@ declined request stores nothing.
 quotes the test's own reason and locators. Every send is audited (`session.ai_diagnosis`, system
 actor, the model and the prompt's length; never the prompt).
 
+_Superseded by ADR-0043, which gives each organisation its own provider, key and switch._
 **Tenancy.** One provider key serves every organisation on the Hub. There is no per-organisation
 switch yet; an operator who must keep one organisation's data in the lab leaves it off.
 
@@ -78,17 +82,62 @@ switch yet; an operator who must keep one organisation's data in the lab leaves 
 - `device-log/`, `network/` (the HAR: only with `devices:control`, otherwise left out with a
   warning, through `hiddenKindsFor`, the one place that rule is applied), `metrics.json`,
   `ai-summary.txt`;
-- the recording whole in full mode. A slice is not cut: the Hub has no ffmpeg, so the manifest
-  names the recording and where the window is in it.
+- `recording/partN.mp4`: every part of the recording, numbered in clock order (as in proof
+  bundles, ADR-0037), whole in full mode; in a slice, each part the window touches, cut to it
+  (below). `artifacts.recording` keeps `artifactId` and `windowOffsetSec`, measured from the
+  first frame of the part the window starts in (ADR-0037's clock, not the session's start), and
+  lists the parts (`parts[]`: source id and SHA-256, file, the part's start, whether it was cut,
+  where the cut starts, its lead-in and duration).
 
 At most 512 MB of files (the rest named in `warnings`), 2 reports building at once, aborted when
 the client goes away. A legacy session or another organisation's is 404. Each report is audited
-(`session.bug_report`, the mode and whether it holds a network capture).
+(`session.bug_report`, the mode, whether it holds a network capture and whether it holds a cut
+recording, `recordingCut`).
+
+### Cutting the recording (amendment, 2026-11-29)
+
+A slice carries the recording cut to its window, cut **in the Hub, in TypeScript, without
+ffmpeg** (`recordings/mp4Cut.ts`). Shipping ffmpeg in the Hub image for one feature, or decoding
+untrusted video in the Hub's process, was not worth it: the Node's writer (`mp4.rs`) always makes
+the same simple file, so a cut is an index rewrite.
+
+- **The layout is fixed and checked.** ftyp, moov, one mdat; one `avc1` track, version-0 boxes,
+  32-bit chunk offsets, no `ctts` (no B-frames) and no `edts`, samples back to back in the mdat.
+  The file comes from a Node, so it is parsed strictly: a second track, `co64`, `ctts`, `edts`,
+  another codec or several sample descriptions, version-1 boxes, a moov over 16 MiB, tables that
+  run past their box, offsets outside the object, samples that are not contiguous or a first
+  frame that is not a keyframe are refused with a reason.
+- **Keyframe-aligned.** The cut starts at the last keyframe at or before the window, so its first
+  frame decodes, and stops at the first frame at or after the window's end. There is no edit
+  list hiding the lead-in: the manifest says where the cut really starts (`cutStartedAt`) and
+  how much comes before the window (`leadInSec`).
+- **A new index over the same bytes.** ftyp and the sample description are copied; `stts`,
+  `stss` and `stsz` are trimmed and renumbered, `stsc` becomes one chunk and `stco` one offset,
+  and the movie, track and media durations are recomputed. Nothing is decoded or re-encoded.
+- **Read by ranges.** The index is read with at most two ranged GETs (the first 64 KiB, then
+  exactly ftyp + moov when larger), and the cut's samples with one ranged GET streamed into the
+  ZIP after the new index, stored, not deflated. The whole object is never fetched, and the cut's
+  size is known before the response starts, so the 512 MB budget stays exact.
+- **Never fails a report.** A part that cannot be read or cut is named in the manifest, not
+  included, with a warning naming the artifact and how far into it the window starts; a store
+  error's text goes to the Hub's log, not the report. A part whose Node did not say when it
+  started (`approximate`) is still cut, with a warning that the cut may be off; when its guessed
+  start puts it before the window, it is named uncut rather than dropped. When the recording
+  ended before the window, the manifest says so. At most 16 parts are cut per report, the last
+  16 (nearest the failure; earlier ones are named uncut), and at most 64 MiB of rebuilt indexes
+  (a part past that is named uncut). A report takes one of the two slots before it reads any
+  index, so preparing one is bounded like streaming it.
+- **Only the one path.** Only moov → trak → mdia → minf → stbl is descended, read or rebuilt; a
+  container or sample table anywhere else is refused, so a file cannot make the Hub recurse.
+- **Simulator recordings are not cut.** `simctl io recordVideo` (ADR-0039) writes the mdat before
+  the moov; such a part is refused with that reason and named uncut. A cut over 4 GiB (past
+  32-bit offsets) is refused the same way.
 
 ## Consequences
 
 - With diagnosis on, failed sessions' reasons and command names leave the lab for Anthropic.
   It is off by default and its inputs are listed above.
-- Not built: other AI providers on the v1 path, a per-organisation diagnosis switch, screenshots
-  sent for diagnosis, re-running a diagnosis, cutting the recording, the category in webhook
-  payloads, and the plugin's `/xenon/api/sessions/:id/bug-report` path.
+- A cut starts at a keyframe, up to one GOP before the window; a player shows that lead-in.
+- Not built: screenshots sent for diagnosis, re-running a diagnosis, the category in webhook
+  payloads, and the plugin's `/xenon/api/sessions/:id/bug-report` path. (Other providers and a
+  per-organisation switch came with ADR-0043.)

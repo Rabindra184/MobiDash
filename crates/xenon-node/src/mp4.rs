@@ -734,6 +734,50 @@ mod tests {
         );
     }
 
+    /// The Hub cuts recordings by rewriting this layout (packages/hub/src/recordings/mp4Cut.ts),
+    /// and its tests read this file. It must change only when the writer does: regenerate it with
+    /// `XENON_REGEN_FIXTURES=1 cargo test -p xenon-node mp4` and commit it with the change.
+    #[test]
+    fn writes_the_hub_cut_fixture_byte_for_byte() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/hub/test/fixtures/recording/xenon-gops.mp4");
+        let sps: &[u8] = &[
+            0x67, 0x42, 0xc0, 0x1f, 0xd9, 0x00, 0x50, 0x05, 0xbb, 0x01, 0x10, 0x00, 0x00, 0x03,
+            0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0xc0, 0xf1, 0x83, 0x19, 0x60,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("r.mp4");
+        let sets = ParameterSets::parse(&annexb(&[sps, PPS])).unwrap();
+        let mut writer = Mp4Writer::create(&dir.path().join("r.spool"), 1280, 720, sets).unwrap();
+        // Four GOPs of 40 frames over 150 samples: three and a half chunks, frame gaps of 33 ms
+        // with a still screen of 120 ms every seventh frame, as a phone's encoder sends them.
+        let mut pts = 7_000_000u64;
+        for i in 0..150u32 {
+            let key = i % 40 == 0;
+            let len = if key { 200 } else { 20 + (i % 13) as usize };
+            let mut unit = vec![if key { 0x65 } else { 0x41 }];
+            unit.resize(len + 1, (i % 250) as u8 + 1);
+            writer.write(&annexb(&[&unit]), key, pts).unwrap();
+            pts += if i % 7 == 3 { 120_000 } else { 33_333 };
+        }
+        writer.finish(500, &out).unwrap().unwrap();
+        let written = std::fs::read(&out).unwrap();
+        if std::env::var("XENON_REGEN_FIXTURES").as_deref() == Ok("1") {
+            std::fs::create_dir_all(fixture.parent().unwrap()).unwrap();
+            std::fs::write(&fixture, &written).unwrap();
+        }
+        let expected = std::fs::read(&fixture).unwrap_or_else(|_| {
+            panic!(
+                "{} is missing: run with XENON_REGEN_FIXTURES=1",
+                fixture.display()
+            )
+        });
+        assert!(
+            written == expected,
+            "the writer no longer produces the Hub's cut fixture; regenerate it with XENON_REGEN_FIXTURES=1"
+        );
+    }
+
     #[test]
     fn an_empty_recording_writes_no_file() {
         let dir = tempfile::tempdir().unwrap();

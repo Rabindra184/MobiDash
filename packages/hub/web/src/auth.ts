@@ -117,6 +117,49 @@ export function parseWatchRoute(hash: string): string | null {
   return m ? m[1] : null;
 }
 
+/**
+ * `#/oauth/consent/<id>`, where the Hub's authorize step sends an agent's sign-in (ADR-0045).
+ * The id names a consent request, not a credential: only the person who opens it first, signed
+ * in, can answer it. Anything else is null.
+ */
+export function parseConsentRoute(hash: string): string | null {
+  const m = /^#\/oauth\/consent\/([0-9a-f-]{36})\/?$/.exec(hash ?? '');
+  return m ? m[1] : null;
+}
+
+/** Where a tab keeps the consent request a sign-in interrupted (`web/src/consentReturn.ts`). */
+export interface ConsentStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+const PENDING_CONSENT = 'xenon.oauthConsent';
+
+/**
+ * Keeps the consent request across a Microsoft sign-in, whose callback lands on `/xenon/` without
+ * the hash. Per tab (sessionStorage), and only the request's id; null forgets it.
+ */
+export function rememberConsent(store: ConsentStore | null, id: string | null): void {
+  try {
+    if (id) store?.setItem(PENDING_CONSENT, id);
+    else store?.removeItem(PENDING_CONSENT);
+  } catch {
+    /* storage off: a signed-out person opens the agent's link again after signing in */
+  }
+}
+
+/** The consent request a sign-in interrupted in this tab, if the page opened with no route. */
+export function pendingConsent(store: ConsentStore | null, hash: string): string | null {
+  if (hash && hash !== '#' && hash !== '#/') return null;
+  try {
+    const id = store?.getItem(PENDING_CONSENT) ?? null;
+    return id && parseConsentRoute(`#/oauth/consent/${id}`) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 /** `#/invite/<token>` and `#/reset/<token>`, the links the Hub builds. Anything else is null. */
 export function parseLinkRoute(hash: string): LinkRoute | null {
   const m = /^#\/(invite|reset)\/([A-Za-z0-9_-]+)\/?$/.exec(hash ?? '');

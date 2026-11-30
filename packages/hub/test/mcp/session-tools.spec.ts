@@ -8,7 +8,14 @@ import { BOOTSTRAP_PRINCIPAL, type Principal } from '../../src/auth/principal';
 import { SESSION_OWNED_BY_ANOTHER } from '../../src/auth/sessionOwnership';
 import { webdriverError, type WebDriverReply } from '../../src/automation/AutomationService';
 import { XENON_SCRIPT_KINDS, xenonScript } from '../../src/automation/pluginCompat';
-import { instructionsFor, makeMcpTools, ToolRefusal, type McpTool } from '../../src/mcp/tools';
+import {
+  EXECUTE_DESCRIPTION,
+  instructionsFor,
+  makeMcpTools,
+  ToolRefusal,
+  type McpTool,
+} from '../../src/mcp/tools';
+import { RecordingControlError } from '../../src/recordings/RecordingControl';
 
 const principal: Principal = { ...BOOTSTRAP_PRINCIPAL };
 const caller = { principal, origin: 'http://hub.test' };
@@ -92,11 +99,28 @@ describe('MCP session tools', () => {
       for (const call of calls) expect(xenonScript(call.body)).to.not.equal(null);
     });
 
+    it('names every command it runs in its description, each after its prefix', () => {
+      const { tool } = toolsWith(() => ok(null));
+      const description = tool('xenon_execute_script').description;
+      expect(description).to.equal(EXECUTE_DESCRIPTION);
+      for (const kind of XENON_SCRIPT_KINDS) {
+        // `status` alone, not inside `setSessionStatus`.
+        expect(description, kind).to.match(new RegExp(`(?:xe|xenon):${kind}\\b`));
+      }
+    });
+
     it('refuses any other script before anything runs', async () => {
       const { tool, calls } = toolsWith(() => ok(null));
       const run = (script: string) =>
         refusal(tool('xenon_execute_script').run({ script, sessionId: 's' }, caller));
-      for (const script of ['return 1', 'mobile: shell', 'document.title', '']) {
+      for (const script of [
+        'return 1',
+        'mobile: shell',
+        'document.title',
+        '',
+        // The appium-wait-plugin's name is /wd/hub's alias; this tool takes the prefixed names.
+        'plugin: setWaitPluginProperties',
+      ]) {
         const err = await run(script);
         expect(err.error).to.equal('bad_request');
         expect(err.message).to.contain('must start with');
@@ -108,6 +132,8 @@ describe('MCP session tools', () => {
         'xenon: smartTap(); evil()',
         'xe: step; return 1',
         'xe:',
+        'xe: setWaitPluginProperties',
+        'xe: setAutowaitProperties; return 1',
       ]) {
         const err = await run(script);
         expect(err.error).to.equal('bad_request');
@@ -158,30 +184,133 @@ describe('MCP session tools', () => {
   });
 
   describe('the recording tools', () => {
-    it("keep the plugin's arguments and refuse: this lab records sessions, not phones on demand", async () => {
-      const { tool, calls } = toolsWith(() => ok(null));
+    /** Tools whose recording control answers, and a lab of the given devices. */
+    function recordingWith(devices: { udid: string; host: string; sessionId: string | null }[]) {
+      const calls: { what: string; sessionId: string; via: string }[] = [];
+      const control = {
+        async start(_c: unknown, sessionId: string, via: string) {
+          calls.push({ what: 'start', sessionId, via });
+          if (sessionId === 'theirs') {
+            throw new RecordingControlError(403, 'forbidden', SESSION_OWNED_BY_ANOTHER);
+          }
+          return { sessionId, state: 'started' as const };
+        },
+        async stop(_c: unknown, sessionId: string, via: string) {
+          calls.push({ what: 'stop', sessionId, via });
+          return { sessionId, state: 'stopped' as const };
+        },
+      };
+      const db = {
+        $queryRawUnsafe: async () => devices,
+        $queryRaw: async () => [],
+        pool: { findMany: async () => [] },
+        team: { findMany: async () => [] },
+        // Who started each session: the caller, but for 'theirs'.
+        sessionRequest: {
+          findFirst: async ({ where }: any) =>
+            where.id === 'theirs'
+              ? { createdByType: 'user', createdById: 'someone-else' }
+              : { createdByType: 'bootstrap', createdById: 'bootstrap' },
+        },
+      };
+      const tools = makeMcpTools({
+        db,
+        sdkLeases: {} as any,
+        tokens: {} as any,
+        recording: control,
+        bootstrapKeySet: true,
+        hubVersion: 'test',
+      });
+      const tool = (name: string) => tools.find((t) => t.name === name) as McpTool;
+      return { tool, calls, tools };
+    }
+
+    it("keep the plugin's arguments and answers, recording the caller's session on each phone", async () => {
+      const { tool, calls } = recordingWith([
+        { udid: 'pixel', host: 'mac-1', sessionId: 's-1' },
+        { udid: 'iphone', host: 'mac-2', sessionId: 's-2' },
+      ]);
       const start = tool('xenon_start_recording');
       const stop = tool('xenon_stop_recording');
       expect(
         start.params.safeParse({ udids: ['pixel', { udid: 'p', host: 'h' }] }).success,
       ).to.equal(true);
       expect(start.params.safeParse({ udids: [] }).success).to.equal(false);
-      expect(stop.params.safeParse({ groupId: 'g' }).success).to.equal(true);
-
-      const started = await refusal(start.run({ udids: ['pixel'] }, caller));
-      expect(started.error).to.equal('unsupported');
-      expect(started.message).to.contain('"xenon:record": true');
-      const stopped = await refusal(stop.run({ groupId: 'g' }, caller));
-      expect(stopped.error).to.equal('unsupported');
-      expect(stopped.message).to.contain('proof-bundle');
-      expect(calls).to.have.length(0);
+      const started: any = await start.run(
+        { udids: ['pixel', { udid: 'iphone', host: 'mac-2' }] },
+        caller,
+      );
+      expect(started.groupId).to.equal('s-1,s-2');
+      expect(started.sessions.map((s: any) => s.state)).to.deep.equal(['started', 'started']);
+      const stopped: any = await stop.run({ groupId: started.groupId }, caller);
+      expect(stopped.proofBundleUrl).to.equal(
+        'http://hub.test/xenon/api/v1/sessions/s-1/proof-bundle',
+      );
+      expect(calls.map((c) => `${c.what} ${c.sessionId} ${c.via}`)).to.deep.equal([
+        'start s-1 mcp',
+        'start s-2 mcp',
+        'stop s-1 mcp',
+        'stop s-2 mcp',
+      ]);
     });
 
-    it('are shown to who may start a session, and the instructions say how to record', () => {
-      const { tool, tools } = toolsWith();
-      expect(tool('xenon_start_recording').permission).to.equal('sessions:create');
-      expect(tool('xenon_stop_recording').permission).to.equal('sessions:create');
+    it("refuse a phone with no session, an ambiguous one, a colleague's and a made-up group", async () => {
+      const { tool, calls } = recordingWith([
+        { udid: 'idle', host: 'mac-1', sessionId: null },
+        { udid: 'twin', host: 'mac-1', sessionId: 's-a' },
+        { udid: 'twin', host: 'mac-2', sessionId: 's-b' },
+        { udid: 'busy', host: 'mac-1', sessionId: 'theirs' },
+      ]);
+      const start = tool('xenon_start_recording');
+      expect((await refusal(start.run({ udids: ['idle'] }, caller))).error).to.equal('no_session');
+      expect((await refusal(start.run({ udids: ['twin'] }, caller))).error).to.equal(
+        'ambiguous_phone',
+      );
+      expect((await refusal(start.run({ udids: ['nope'] }, caller))).error).to.equal(
+        'unknown_device',
+      );
+      // Someone else's session reads as none.
+      expect((await refusal(start.run({ udids: ['busy'] }, caller))).error).to.equal('no_session');
+      const stop = tool('xenon_stop_recording');
+      expect((await refusal(stop.run({ groupId: '../etc,x' }, caller))).error).to.equal(
+        'bad_request',
+      );
+      expect(calls).to.deep.equal([]);
+    });
+
+    it('are shown to who may control a device, and the instructions say how to record', () => {
+      const { tool, tools } = recordingWith([]);
+      expect(tool('xenon_start_recording').permission).to.equal('devices:control');
+      expect(tool('xenon_stop_recording').permission).to.equal('devices:control');
       expect(instructionsFor(tools)).to.contain('"xenon:record": true');
+      expect(instructionsFor(tools)).to.contain('xenon_stop_recording with the groupId');
+    });
+
+    it('answer unsupported on a Hub without on-demand recording', async () => {
+      const { tool } = toolsWith(() => ok(null));
+      const started = await refusal(
+        tool('xenon_start_recording').run({ udids: ['pixel'] }, caller),
+      );
+      expect(started.error).to.equal('unsupported');
+    });
+  });
+
+  describe('xenon_lab_info', () => {
+    it("reports self-healing as the Hub's default, off when it is not wired", async () => {
+      const info = (selfHealingDefault?: boolean) =>
+        makeMcpTools({
+          db: null,
+          sdkLeases: {} as any,
+          tokens: {} as any,
+          bootstrapKeySet: true,
+          hubVersion: 'test',
+          selfHealingDefault,
+        })
+          .find((t) => t.name === 'xenon_lab_info')!
+          .run({}, caller) as Promise<any>;
+      expect((await info(true)).features.selfHealing).to.equal(true);
+      expect((await info(false)).features.selfHealing).to.equal(false);
+      expect((await info()).features.selfHealing).to.equal(false);
     });
   });
 });

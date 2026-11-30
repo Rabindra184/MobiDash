@@ -414,6 +414,45 @@ export const removeTeamMember = (id: string, member: TeamMemberRef): Promise<Tea
 export const revokeApiKey = (id: string): Promise<void> =>
   apiFetch<void>(`/v1/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
+// ───────── Agent sign-in (OAuth on /xenon/mcp, ADR-0045) ─────────
+/** One of the caller's agent sign-ins; never a token. */
+export interface OAuthGrant {
+  id: string;
+  clientId: string;
+  clientName: string;
+  scopes: string[];
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+}
+
+/** What an agent's sign-in asks for, as the consent page shows it. */
+export interface OAuthConsent {
+  id: string;
+  client: { id: string; name: string };
+  redirectUri: string;
+  redirectHost: string;
+  scopes: string[];
+  expiresAt: string;
+}
+
+export const fetchOAuthGrants = (): Promise<OAuthGrant[]> =>
+  apiFetch<{ items: OAuthGrant[] }>('/v1/oauth/grants').then((r) => r.items ?? []);
+
+export const revokeOAuthGrant = (id: string): Promise<void> =>
+  apiFetch<void>(`/v1/oauth/grants/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export const fetchOAuthConsent = (id: string): Promise<OAuthConsent> =>
+  apiFetch<OAuthConsent>(`/v1/oauth/consent/${encodeURIComponent(id)}`);
+
+/** The answer is where the browser goes back to the agent. */
+export const answerOAuthConsent = (id: string, allow: boolean): Promise<{ redirectTo: string }> =>
+  apiFetch<{ redirectTo: string }>(`/v1/oauth/consent/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ allow }),
+  });
+
 export interface Member {
   id: string;
   email: string;
@@ -1006,6 +1045,35 @@ export async function downloadProofBundle(
   setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
+/** Start or stop recording a running session's device (ADR-0048). */
+export const setSessionRecording = (
+  sessionId: string,
+  what: 'start' | 'stop',
+): Promise<{
+  sessionId: string;
+  state: 'started' | 'already_recording' | 'stopped' | 'not_recording';
+}> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/recording/${what}`, { method: 'POST' });
+
+/** Save one part (from 1) of a session's recording with its marks burned in (ADR-0048). */
+export async function downloadBurnedRecording(sessionId: string, part: number): Promise<void> {
+  const res = await hubFetch(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/recording/burned?part=${part}`,
+  );
+  if (!res.ok) throw await failureOf(res);
+  const name =
+    /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ??
+    'recording-marked.mp4';
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
 /** A session's recording files, oldest first: one per part. */
 export const fetchSessionRecordings = (sessionId: string): Promise<RecordingFile[]> =>
   apiFetch<{ items: { id: string; name: string | null; sizeBytes: number | string }[] }>(
@@ -1451,6 +1519,30 @@ export async function takeControl(udid: string): Promise<ControlOutcome> {
 export const readClipboard = (sessionId: string): Promise<{ text: string; truncated: boolean }> =>
   apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/clipboard`);
 
+/** Exchanges of a running session's capture changed after `since` (DBG-009, ADR-0034). */
+export interface LiveNetworkPage {
+  seq: number;
+  dropped: number;
+  more: boolean;
+  /** HAR entries without bodies, `_id` naming each. */
+  entries: unknown[];
+}
+
+/**
+ * The live network view. A refusal's message is the Hub's code: `not_capturing`,
+ * `live_unsupported` (an older Node) or `lease_not_held` (the session has ended).
+ */
+export const fetchLiveNetwork = (sessionId: string, since: number): Promise<LiveNetworkPage> =>
+  apiFetch(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/network/requests?since=${since}&limit=500`,
+  );
+
+/** One exchange of the live capture with its bodies. */
+export const fetchLiveNetworkEntry = (sessionId: string, requestId: string): Promise<unknown> =>
+  apiFetch<{ entry: unknown }>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/network/requests/${encodeURIComponent(requestId)}`,
+  ).then((r) => r.entry);
+
 /** One line of a live device log: a record as the Node read it. */
 export interface DeviceLogRecord {
   ts: number;
@@ -1681,6 +1773,13 @@ export const fetchSelectorDetail = (
   days: number,
 ) => apiFetch<SelectorDetail>(`/v1/healing/selectors/detail?${selectorQuery(k)}&days=${days}`);
 
+/** Sends the Selector Health digest now to the webhooks that subscribe to it (ADR-0031). */
+export const sendSelectorDigest = (windowDays: number) =>
+  apiFetch<{ sent: number; windowDays: number; hotspotsIncluded: number }>(
+    '/v1/healing/digest/send',
+    jsonBody('POST', { windowDays }),
+  );
+
 export const actOnSelector = (
   k: { appId: string; strategy: string; selector: string },
   action: SelectorAction,
@@ -1696,6 +1795,20 @@ export const actOnSelector = (
       ...(reason ? { reason } : {}),
     }),
   );
+
+/** The organisation's self-healing default (ADR-0031): `enabled` null means the Hub's applies. */
+export interface HealingSettings {
+  enabled: boolean | null;
+  hubDefault: boolean;
+  effective: boolean;
+  updatedAt: string | null;
+}
+
+export const fetchHealingSettings = () => apiFetch<HealingSettings>('/v1/healing/settings');
+
+/** Needs `healing:manage` (org admins). `null` goes back to the Hub's default. */
+export const saveHealingSettings = (enabled: boolean | null) =>
+  apiFetch<HealingSettings>('/v1/healing/settings', jsonBody('PUT', { enabled }));
 
 // ───────── Lab operations (ADR-0033) ─────────
 export interface LabAttention {

@@ -7,7 +7,10 @@ import {
   countSessionStart,
   endWithReply,
   inboundContext,
+  recordHealAttempt,
+  nodeTraceOf,
   routeOf,
+  type NodeTraceContext,
   startCommandSpan,
   startSessionCreate,
   startSessionSpan,
@@ -72,21 +75,35 @@ import {
   isNoSuchElement,
   locatorOf,
   selfHealingWanted,
+  sessionTiers,
   startsInWeb,
   type HealingSession,
   type HubRequest,
   type SelfHealing,
 } from '../healing/SelfHealing';
 import { platformOf } from '../healing/locatorMatch';
+import {
+  AUTOWAIT_DEFAULTS,
+  autowaitAnswer,
+  enabledCheckedAction,
+  enabledTimeoutMessage,
+  mergeAutowait,
+  parseAutowait,
+  type AutowaitProps,
+} from './autowait';
 import { claimUpgrade } from '../http/upgradeClaim';
 import {
+  AIRPLANE_CAPABILITY,
   NETWORK_COMMAND,
   NORMAL,
   OFFLINE_CAPABILITY,
   PROFILE_LIST,
+  airplaneArgument,
+  airplaneRefusal,
   delayOnly,
   isNetworkProfile,
   offlineRefusal,
+  requestedAirplane,
   requestedProfile,
   stateOf,
   type NetworkProfile,
@@ -225,8 +242,16 @@ function runVision(
 
 /** Listed by a Node that samples sessions' CPU and memory (docs/adr/0035). */
 const SESSION_METRICS_CAPABILITY = 'session.metrics';
+/** Why a Node did not put its capture CA in a device's trust store (XEN-136). */
+const CA_REASONS: ReadonlySet<string> = new Set([
+  'real_device',
+  'android_14_or_later',
+  'no_root',
+  'install_failed',
+]);
 import type { AuditSink } from '../audit/AuditService';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
+import type { HealingDefaults } from '../healing/HealingSettings';
 
 const log = createLogger('AutomationService');
 
@@ -247,6 +272,8 @@ export interface CommandContext {
   /** The request's W3C trace context, so the Hub's spans join the test's trace (ADR-0040). */
   traceparent?: unknown;
   tracestate?: unknown;
+  /** Aborted when the client hangs up: an autowait stops asking the device (catalogue AUT-013). */
+  signal?: AbortSignal;
 }
 
 export interface AutomationOptions {
@@ -265,7 +292,12 @@ export interface AutomationOptions {
   /** The plugin's OCR and AI vision commands (docs/adr/0041); without it they are refused. */
   vision?: VisionCommands | null;
   /** Self-healing of root finds (docs/adr/0031); without it nothing heals or is learnt. */
-  healing?: { engine: SelfHealing; store: Pick<SelectorHealthService, 'recordHeal'> };
+  healing?: {
+    engine: SelfHealing;
+    store: Pick<SelectorHealthService, 'recordHeal'>;
+    /** The organisation's own default (`healing_settings`); without it the Hub's applies. */
+    settings?: HealingDefaults;
+  };
   /** The sessions' records; without it a test cannot name or tag its session. */
   history?: Pick<SessionHistory, 'rename' | 'addTag'>;
   /** Lease length for an automation session; renewed by every command. */
@@ -274,6 +306,8 @@ export interface AutomationOptions {
   marks?: Pick<import('../recordings/RecordingMarks').RecordingMarks, 'addBookmark'>;
   /** `xenon:performanceThresholds` and `xenon: assertPerformance` (docs/adr/0035). */
   performance?: Pick<SessionPerformance, 'expect' | 'assert'>;
+  /** `xenon: startRecording` / `xenon: stopRecording` (docs/adr/0048). */
+  recording?: Pick<import('../recordings/RecordingControl').RecordingControl, 'start' | 'stop'>;
   /** How long a new session may wait for a device. */
   queueTimeoutMs?: number;
   /** Appium start-up plus the Node opening its tunnel. */
@@ -316,6 +350,8 @@ interface AutomationSession {
   vision: VisionSession;
   /** Its network profile (docs/adr/0032); every forwarded command waits its delay. */
   network: NetworkState;
+  /** Whether the device is in airplane mode by the session's asking (docs/adr/0032). */
+  airplane: boolean;
   /** Whether its traffic is captured (docs/adr/0034). */
   capturing: boolean;
   /** Its span (ADR-0040), ended with the session, and the context its commands start under. */
@@ -323,6 +359,10 @@ interface AutomationSession {
   spanContext?: Context;
   /** Screenshots after each command that changes the screen (`xenon:screenshotOnEveryCommand`). */
   stepShots: StepShots | null;
+  /** Its implicit wait (catalogue AUT-013): `xenon:autowait`, changed by the test's scripts. */
+  autowait: AutowaitProps;
+  /** Whether a failed command gets a screenshot (`xenon:failureScreenshots`, ADR-0026). */
+  failureScreenshots: boolean;
 }
 
 /**
@@ -430,6 +470,45 @@ const USE_REFUSALS: Record<UseRefusal, [number, string, (id: string) => string]>
 };
 
 /** WebDriver error body, as clients expect it. */
+/** What a command answers when its client hung up during an autowait: nothing more is sent. */
+function clientGone(): WebDriverReply {
+  return webdriverError(
+    500,
+    'unknown error',
+    'The client closed the connection; autowait stopped waiting',
+  );
+}
+
+/** A sleep that ends early when the client hangs up. */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+/** The device connection's own failure (`forward`): no answer from Appium at all. */
+function unreachable(reply: WebDriverReply): boolean {
+  return reply.status === 502 || reply.status === 504;
+}
+
+/** A `/elements` answer that found nothing: 200 with an empty list. */
+function isEmptyList(reply: WebDriverReply): boolean {
+  if (reply.status !== 200) return false;
+  try {
+    const value = JSON.parse(reply.body)?.value;
+    return Array.isArray(value) && value.length === 0;
+  } catch {
+    return false;
+  }
+}
+
 export function webdriverError(status: number, error: string, message: string): WebDriverReply {
   return { status, body: JSON.stringify({ value: { error, message, stacktrace: '' } }) };
 }
@@ -513,6 +592,9 @@ const STEP_SCREENSHOT_TIMEOUT_MS = 30_000;
  * over a tunnel the Node opens outbound, so the Hub never needs to reach the Node. The device's
  * lease lives as long as the client keeps sending commands.
  */
+/** How long a request the Hub stopped waiting for may still hold its caller's lock (3 min). */
+export const LATE_REPLY_CEILING_MS = 3 * 60_000;
+
 export class AutomationService {
   private readonly db: any;
   private readonly gateway: AutomationOptions['gateway'];
@@ -522,6 +604,7 @@ export class AutomationService {
   /** Bookmarks of `xenon: bookmark` (docs/adr/0037); without it they are not kept. */
   private readonly marks: AutomationOptions['marks'] | null;
   private readonly performance: AutomationOptions['performance'] | null;
+  private readonly recording: AutomationOptions['recording'] | null;
   private readonly queueTimeoutMs: number;
   private readonly startTimeoutMs: number;
   private readonly requestTimeoutMs: number;
@@ -575,6 +658,7 @@ export class AutomationService {
     this.leaseTtlMs = options.leaseTtlMs ?? 10 * 60_000;
     this.marks = options.marks ?? null;
     this.performance = options.performance ?? null;
+    this.recording = options.recording ?? null;
     this.queueTimeoutMs = options.queueTimeoutMs ?? 5 * 60_000;
     this.startTimeoutMs = options.startTimeoutMs ?? 120_000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10 * 60_000;
@@ -646,7 +730,8 @@ export class AutomationService {
     const began = Date.now();
     let reply: WebDriverReply;
     try {
-      reply = await this.createSession(principal, body, context);
+      // The Node's spans for Appium's start join the create's (docs/adr/0040).
+      reply = await this.createSession(principal, body, context, nodeTraceOf(create));
     } catch (err) {
       endWithReply(create, 500, 'session not created');
       throw err;
@@ -684,6 +769,7 @@ export class AutomationService {
     principal: Principal,
     body: any,
     context: CommandContext = {},
+    trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     const orgId = principal.orgId;
     const startedAt = new Date();
@@ -716,6 +802,26 @@ export class AutomationService {
           : [];
       requested['xenon:capabilities'] = [...new Set([...list, OFFLINE_CAPABILITY])];
     }
+    // Airplane mode (docs/adr/0032), checked before any device is leased.
+    const airplane = requestedAirplane(requested);
+    if (typeof airplane === 'object') {
+      return webdriverError(400, 'invalid argument', airplane.refusal);
+    }
+    if (airplane) {
+      const why = airplaneRefusal(
+        requested.platformName ?? requested['appium:platformName'],
+        requested['xenon:networkTunnel'],
+      );
+      if (why) return webdriverError(400, 'invalid argument', why);
+      // Only a device whose airplane mode can be switched, and put back, is chosen.
+      const listed = requested['xenon:capabilities'];
+      const list = Array.isArray(listed)
+        ? listed
+        : typeof listed === 'string'
+          ? listed.split(',').map((c) => c.trim())
+          : [];
+      requested['xenon:capabilities'] = [...new Set([...list, AIRPLANE_CAPABILITY])];
+    }
     // Network capture (docs/adr/0034), checked before any device is leased.
     const capture = requestedCapture(requested);
     if (capture && 'refusal' in capture) {
@@ -731,6 +837,11 @@ export class AutomationService {
           ? listed.split(',').map((c) => c.trim())
           : [];
       requested['xenon:capabilities'] = [...new Set([...list, CAPTURE_CAPABILITY])];
+    }
+    // Autowait (catalogue AUT-013), checked before any device is leased.
+    const autowait = parseAutowait(requested['xenon:autowait']);
+    if ('error' in autowait) {
+      return webdriverError(400, 'invalid argument', `xenon:autowait: ${autowait.error}`);
     }
     // Performance limits (docs/adr/0035), checked before any device is leased.
     const thresholds = requestedThresholds(requested);
@@ -905,11 +1016,20 @@ export class AutomationService {
       await this.timeline?.flush();
       return reply;
     }
+    // The organisation's healing default is read while Appium starts, so keeping the session
+    // below waits on nothing new (a tunnel close or shutdown in between would race it). Never
+    // rejects.
+    const orgHealingRead: Promise<boolean | null> =
+      this.healing?.settings && selfHealingWanted(requested) === undefined
+        ? this.healing.settings.enabledFor(orgId).catch(() => null)
+        : Promise.resolve(null);
     const appToStop = sessionAppPackage(requested, outcome.device.platform ?? '');
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
     const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
+    // Whether the Node put its capture CA in the device's trust store (XEN-136).
+    let captureAnswer: nodeProtocol.CaptureStartAnswer | undefined;
     try {
-      await this.gateway.sendCommand(outcome.device.nodeId, {
+      const startResult = await this.gateway.sendCommand(outcome.device.nodeId, {
         commandType: 'automation.start',
         deviceUdid: outcome.device.udid,
         fencingToken: BigInt(outcome.fencingToken),
@@ -937,8 +1057,11 @@ export class AutomationService {
                 },
               }
             : {}),
+          // Only to the Node, never to a client; an older Node ignores it.
+          ...(trace ? { trace } : {}),
         },
       });
+      captureAnswer = nodeProtocol.parseAutomationStartResult(startResult)?.capture;
       await withTimeout(
         appiumTunnel.connected,
         this.startTimeoutMs,
@@ -979,6 +1102,8 @@ export class AutomationService {
       JSON.stringify({
         capabilities: { alwaysMatch: caps, firstMatch: [{}] },
       }),
+      true,
+      trace,
     );
     const appiumId = sessionIdOf(reply);
     if (!appiumId) {
@@ -1000,6 +1125,15 @@ export class AutomationService {
       tunnelRequestId: requestId,
       appiumSessionId: appiumId,
     });
+    const visionSession = new VisionSession(
+      orgId,
+      outcome.sessionId,
+      appiumId,
+      outcome.device.platform ?? '',
+      requested['xenon:aiVision'] === false || requested['xenon:aiVision'] === 'false',
+    );
+    // Started before automation.start and long settled by now; healingFor is not async.
+    const orgHealing = await orgHealingRead;
     this.active.set(appiumId, {
       appiumId,
       leaseSession: outcome,
@@ -1010,17 +1144,22 @@ export class AutomationService {
       lastRenewedAt: Date.now(),
       timeline: cursor ?? { orgId, sessionId: outcome.sessionId, nextSeq: 1, truncated: false },
       declared: null,
-      healing: this.healingFor(orgId, appiumId, outcome, requested, reply.body),
-      vision: new VisionSession(
+      healing: this.healingFor(
         orgId,
-        outcome.sessionId,
         appiumId,
-        outcome.device.platform ?? '',
-        requested['xenon:aiVision'] === false || requested['xenon:aiVision'] === 'false',
+        outcome,
+        requested,
+        reply.body,
+        visionSession,
+        orgHealing,
       ),
+      vision: visionSession,
       network: NORMAL,
+      airplane: false,
       capturing: !!capture,
       stepShots: stepScreenshotsRequested(requested) ? new StepShots() : null,
+      autowait: mergeAutowait(AUTOWAIT_DEFAULTS, autowait.props),
+      failureScreenshots: evidenceFor(requested).failure_screenshots,
     });
     if (thresholds) {
       // Kept only once Appium has the session, so a start that failed gets no verdict.
@@ -1036,7 +1175,9 @@ export class AutomationService {
         );
       }
     }
-    if (capture) this.auditCapture(principal, outcome.sessionId, capture as CaptureParams);
+    if (capture) {
+      this.auditCapture(principal, outcome.sessionId, capture as CaptureParams, captureAnswer);
+    }
     if (profile && profile !== 'Normal') {
       const session = this.active.get(appiumId)!;
       try {
@@ -1049,6 +1190,21 @@ export class AutomationService {
           500,
           'session not created',
           `Xenon could not apply the network profile ${profile}: ${(err as Error).message}`,
+        );
+      }
+    }
+    if (airplane) {
+      const session = this.active.get(appiumId)!;
+      try {
+        session.airplane = await this.applyAirplane(session, true);
+        this.noteAirplane(session, new Date());
+      } catch (err) {
+        // A test that asked for airplane mode would pass for the wrong reason online.
+        await this.finish(session, 'airplane mode not applied', 'failed');
+        return webdriverError(
+          500,
+          'session not created',
+          `Xenon could not turn airplane mode on: ${(err as Error).message}`,
         );
       }
     }
@@ -1099,7 +1255,15 @@ export class AutomationService {
     span.setAttribute(ATTR.APPIUM_SESSION_ID, appiumId);
     const began = Date.now();
     try {
-      const reply = await this.runCommand(principal, method, appiumId, rest, body, context);
+      const reply = await this.runCommand(
+        principal,
+        method,
+        appiumId,
+        rest,
+        body,
+        context,
+        nodeTraceOf(span),
+      );
       endWithReply(span, reply.status, errorOf(reply.status, reply.body)?.error);
       countCommand(reply.status, Date.now() - began);
       return reply;
@@ -1116,6 +1280,7 @@ export class AutomationService {
     rest: string,
     body?: string,
     context: CommandContext = {},
+    trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     const session = this.active.get(appiumId);
     // Another organisation's session answers exactly like an unknown one.
@@ -1167,31 +1332,75 @@ export class AutomationService {
     }
     if (method === 'POST' && rest === '/execute/sync') {
       const script = xenonScript(body);
-      if (script) return this.mark(session, script, startedAt, correlation);
+      if (script) return this.mark(session, script, startedAt, correlation, principal, trace);
     }
     // The plugin's OCR and AI vision commands are the Hub's (docs/adr/0041), never Appium's.
     const vision = visionCommandOf(method, rest, body);
     if (vision) {
       // The profile's latency, as for a command that reaches the device.
       if (session.network.commandDelayMs > 0) await sleep(session.network.commandDelayMs);
-      return this.visionReply(session, method, rest, body, vision, startedAt, correlation);
+      return this.visionReply(session, method, rest, body, vision, startedAt, correlation, trace);
     }
     const path = `/session/${encodeURIComponent(appiumId)}${rest}`;
-    // The profile's latency, before the command reaches the device, as in the plugin.
+    // The profile's latency, before the command reaches the device, as in the plugin. Once per
+    // client command, however many times autowait asks the device.
     if (session.network.commandDelayMs > 0) await sleep(session.network.commandDelayMs);
-    let { reply, requestId } = await this.forward(
-      session.tunnel,
-      method,
-      path,
-      method === 'POST' ? (body ?? '{}') : undefined,
-    );
+    let reply: WebDriverReply;
+    let requestId: number | null;
+    const action = session.autowait.enabled ? enabledCheckedAction(method, rest) : null;
+    const notEnabled =
+      action && !session.autowait.excludeEnabledCheck.includes(action.command)
+        ? await this.waitUntilEnabled(session, action.elementId, context.signal)
+        : null;
+    // An element that stayed disabled never reaches the Node, so the Node takes no failure
+    // screenshot: the Hub asks for one, as the Node would before replying (docs/adr/0026).
+    const refusalShot =
+      notEnabled?.status === 400 && session.failureScreenshots
+        ? await this.stepScreenshot(session)
+        : null;
+    if (notEnabled) {
+      ({ reply, requestId } = { reply: notEnabled, requestId: null });
+    } else if (
+      session.autowait.enabled &&
+      method === 'POST' &&
+      (rest === '/element' || rest === '/elements')
+    ) {
+      ({ reply, requestId } = await this.findWithAutowait(
+        session,
+        path,
+        rest,
+        body ?? '{}',
+        context.signal,
+      ));
+    } else {
+      ({ reply, requestId } = await this.forward(
+        session.tunnel,
+        method,
+        path,
+        method === 'POST' ? (body ?? '{}') : undefined,
+        true,
+        trace,
+      ));
+    }
     // Self-healing of a root find (docs/adr/0031): a "no such element" may be answered with the
     // element that best fits what the same locator found before.
     const healing = session.healing;
     const locator = healing && method === 'POST' && rest === '/element' ? locatorOf(body) : null;
     let healed: Awaited<ReturnType<SelfHealing['heal']>> = null;
     if (healing && locator && isNoSuchElement(reply.status, reply.body)) {
-      healed = await this.healing!.engine.heal(healing, this.hubRequest(session), locator);
+      healed = await this.healing!.engine.heal(
+        healing,
+        this.hubRequest(session, trace),
+        locator,
+        context.signal,
+        // Counted only when the tiers ran: a wait polling a locator never learnt is not a heal.
+        (found, ms, failed) =>
+          recordHealAttempt(
+            found ? 'healed' : failed ? 'error' : 'none',
+            found ? found.tier : 'none',
+            ms,
+          ),
+      );
       if (healed)
         ({ reply, requestId } = {
           reply: { ...reply, ...healed.reply },
@@ -1209,8 +1418,10 @@ export class AutomationService {
       detail,
       status: reply.status,
       error: failure?.error,
-      // What was typed could come back in the message; the error code is enough there.
-      message: typing ? null : failure?.message,
+      // What was typed could come back in the message; the error code is enough there. The
+      // Hub's own refusal holds no typed text, and the failure categories read it.
+      message: typing && !notEnabled ? null : failure?.message,
+      ...(refusalShot?.artifactId ? { screenshotArtifactId: refusalShot.artifactId } : {}),
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),
       tunnelRequestId: requestId,
@@ -1219,9 +1430,9 @@ export class AutomationService {
     this.stepShotAfter(session, method, rest, reply.status, headers['X-Xenon-Command-Id']);
     if (healing && locator && healed) {
       this.recordHeal(session, healing, locator, healed, headers['X-Xenon-Command-Id'] ?? null);
-      headers['X-Xenon-Healed'] = 'Fuzzy XML';
+      headers['X-Xenon-Healed'] = healed.tier;
     } else if (healing && locator && reply.status === 200) {
-      this.healing!.engine.afterFind(healing, this.hubRequest(session), locator, reply.body);
+      this.healing!.engine.afterFind(healing, this.hubRequest(session, trace), locator, reply.body);
     }
     if (failure) {
       log.info(
@@ -1250,9 +1461,11 @@ export class AutomationService {
    */
   private async mark(
     session: AutomationSession,
-    script: { kind: XenonScriptKind; args: unknown[] },
+    script: { kind: XenonScriptKind; args: unknown[]; waitPlugin?: true },
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
+    principal: Principal,
+    trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     if (isCaptureScript(script.kind)) {
       return this.captureScript(session, script.kind, script.args, startedAt, correlation);
@@ -1268,13 +1481,23 @@ export class AutomationService {
         { kind: 'script', script: script.kind, args: script.args },
         startedAt,
         correlation,
+        trace,
       );
     }
     if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
       return this.networkScript(session, script.kind, script.args, startedAt, correlation);
     }
+    if (script.kind === 'setAutowaitProperties' || script.kind === 'getAutowaitProperties') {
+      return this.autowaitScript(session, { ...script, kind: script.kind }, startedAt, correlation);
+    }
+    if (script.kind === 'setAirplaneMode') {
+      return this.airplaneScript(session, script.args, startedAt, correlation);
+    }
     if (script.kind === 'bookmark') {
       return this.bookmarkScript(session, script.args, startedAt, correlation);
+    }
+    if (script.kind === 'startRecording' || script.kind === 'stopRecording') {
+      return this.recordingScript(session, script.kind, startedAt, correlation, principal);
     }
     if (script.kind === 'assertPerformance') {
       return this.assertPerformance(session, script.args, startedAt, correlation);
@@ -1381,6 +1604,89 @@ export class AutomationService {
   }
 
   /**
+   * `xenon: startRecording` / `xenon: stopRecording` (docs/adr/0048): record the session's device
+   * from now, or stop. As the caller, with devices:control, like the REST route. A refusal
+   * (the Node cannot, no storage) is a WebDriver error the test sees; repeating either is not.
+   */
+  private async recordingScript(
+    session: AutomationSession,
+    kind: 'startRecording' | 'stopRecording',
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+    principal: Principal,
+  ): Promise<WebDriverReply> {
+    const control = this.recording;
+    const name = kind === 'startRecording' ? 'recording start' : 'recording stop';
+    let value: Record<string, unknown> | null = null;
+    let failure: { status: number; code: string; message: string } | null = null;
+    if (!control) {
+      failure = { status: 501, code: 'recording_unavailable', message: 'not configured' };
+    } else {
+      try {
+        // The caller, never the session's creator: devices:control and who may act are checked
+        // for them, and the audit trail names them (an admin acting on another's session).
+        const caller = { principal };
+        const sessionId = session.leaseSession.sessionId;
+        const answer =
+          kind === 'startRecording'
+            ? await control.start(caller, sessionId, 'webdriver')
+            : await control.stop(caller, sessionId, 'webdriver');
+        value = { ...answer };
+      } catch (err: any) {
+        failure = {
+          status: typeof err?.status === 'number' ? err.status : 500,
+          code: typeof err?.code === 'string' ? err.code : 'internal_error',
+          message: err?.message ?? 'failed',
+        };
+      }
+    }
+    const headers = this.record(session.timeline, {
+      kind: 'note',
+      name,
+      detail: value ? String(value.state).replace('_', ' ') : null,
+      message: failure ? `${failure.code}: ${failure.message}` : null,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    if (failure) {
+      const unsupported =
+        failure.code === 'unsupported' || failure.code === 'storage_not_configured';
+      const reply = webdriverError(
+        unsupported || failure.status >= 500 ? 500 : 400,
+        unsupported
+          ? 'unsupported operation'
+          : failure.status >= 500
+            ? 'unknown error'
+            : 'invalid argument',
+        `xenon: ${kind}: ${failure.code}: ${failure.message}`,
+      );
+      return { ...reply, headers: { ...reply.headers, ...headers } };
+    }
+    return { status: 200, body: JSON.stringify({ value }), headers };
+  }
+
+  /**
+   * A note on the timeline of the Appium session running as lab session `sessionId`, if any:
+   * entries go through that session's own cursor, never a second one.
+   */
+  noteForSession(orgId: string, sessionId: string, name: string, detail: string | null): void {
+    for (const session of this.active.values()) {
+      if (session.orgId !== orgId || session.leaseSession.sessionId !== sessionId) continue;
+      const now = new Date();
+      this.record(session.timeline, {
+        kind: 'note',
+        name,
+        detail,
+        startedAt: now,
+        durationMs: 0,
+        appiumSessionId: session.appiumId,
+      });
+      return;
+    }
+  }
+
+  /**
    * `xenon: assertPerformance` (docs/adr/0035): the limits given (`{ appCpu: { max: 80 } }`), else
    * the session's `xenon:performanceThresholds`, against the samples stored so far. Over a limit it
    * answers an error, so the test fails there; no samples to judge by is answered, not an error
@@ -1439,7 +1745,10 @@ export class AutomationService {
       | 'status'
       | 'setNetworkProfile'
       | 'getNetworkProfile'
+      | 'setAirplaneMode'
       | 'assertPerformance'
+      | 'setAutowaitProperties'
+      | 'getAutowaitProperties'
       | CaptureScript
     >,
     args: unknown[],
@@ -1515,10 +1824,14 @@ export class AutomationService {
     outcome: AllocatedSession,
     requested: Record<string, unknown>,
     appiumAnswer: string,
+    vision: VisionSession,
+    /** The organisation's own default (`healing_settings`), null when it has none. */
+    orgDefault: boolean | null,
   ): HealingSession | null {
     const platform = platformOf(outcome.device.platform);
-    // The session's own choice wins over the Hub's default.
-    const wanted = selfHealingWanted(requested) ?? this.healing?.engine.enabled ?? false;
+    // The session's own choice wins over the organisation's, which wins over the Hub's.
+    const wanted =
+      selfHealingWanted(requested) ?? orgDefault ?? this.healing?.engine.enabled ?? false;
     if (!this.healing || !platform || !wanted) return null;
     let answered: Record<string, unknown> | null = null;
     try {
@@ -1535,6 +1848,11 @@ export class AutomationService {
         appId: appIdOf(answered, requested),
         deviceUdid: outcome.device.udid,
         enabled: true,
+        tiers: sessionTiers(requested),
+        aiWithheld: vision.aiWithheld,
+        // Tiers 3 and 4 answer virtual elements only when this Hub runs the vision commands
+        // that act on them.
+        vision: this.vision ? vision : null,
       },
       startsInWeb(requested),
     );
@@ -1552,6 +1870,7 @@ export class AutomationService {
     command: VisionCommand,
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
+    trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     let reply: WebDriverReply;
     if (!this.vision) {
@@ -1565,7 +1884,7 @@ export class AutomationService {
         const value = await runVision(
           this.vision,
           session.vision,
-          this.hubRequest(session),
+          this.hubRequest(session, trace),
           command,
         );
         reply = { status: 200, body: JSON.stringify({ value: value ?? null }) };
@@ -1594,8 +1913,156 @@ export class AutomationService {
     return { ...reply, headers: { ...reply.headers, ...headers } };
   }
 
-  /** Requests the Hub makes on a session's tunnel for itself: never a failure screenshot. */
-  private hubRequest(session: AutomationSession): HubRequest {
+  /**
+   * The plugin's `setAutowaitProperties` and `getAutowaitProperties` (catalogue AUT-013), also as
+   * `plugin: setWaitPluginProperties` and `getWaitPluginProperties`. Set changes only the fields
+   * it names and answers the session's settings, as get does. A field of the wrong type is a
+   * WebDriver error and changes nothing. The appium-wait-plugin waits whenever it is loaded, so
+   * its `setWaitPluginProperties` turns autowait on unless it says `enabled: false`.
+   */
+  private autowaitScript(
+    session: AutomationSession,
+    script: {
+      kind: 'setAutowaitProperties' | 'getAutowaitProperties';
+      args: unknown[];
+      waitPlugin?: boolean;
+    },
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): WebDriverReply {
+    if (script.kind === 'getAutowaitProperties') {
+      return { status: 200, body: JSON.stringify({ value: autowaitAnswer(session.autowait) }) };
+    }
+    const parsed = parseAutowait(script.args[0] ?? {});
+    if ('error' in parsed) {
+      const refused = webdriverError(
+        400,
+        'invalid argument',
+        `xenon: setAutowaitProperties: ${parsed.error}`,
+      );
+      const headers = this.record(session.timeline, {
+        kind: 'note',
+        name: 'autowait',
+        status: 400,
+        error: 'invalid argument',
+        message: `refused, nothing changed: ${parsed.error}`,
+        startedAt,
+        durationMs: 0,
+        ...correlation,
+      });
+      return { ...refused, headers };
+    }
+    const change =
+      script.waitPlugin && parsed.props.enabled === undefined
+        ? { ...parsed.props, enabled: true }
+        : parsed.props;
+    session.autowait = mergeAutowait(session.autowait, change);
+    const a = session.autowait;
+    const headers = this.record(session.timeline, {
+      kind: 'note',
+      name: 'autowait',
+      message: a.enabled
+        ? `on: up to ${a.timeoutMs} ms, every ${a.intervalMs} ms` +
+          (a.excludeEnabledCheck.length
+            ? `; no enabled check before ${a.excludeEnabledCheck.join(', ')}`
+            : '')
+        : 'off',
+      startedAt,
+      durationMs: 0,
+      ...correlation,
+    });
+    return { status: 200, body: JSON.stringify({ value: autowaitAnswer(a) }), headers };
+  }
+
+  /**
+   * A root find under autowait: asked again while it finds nothing (`no such element`, or `[]`
+   * for `/elements`) until the timeout. Every attempt but the last is the Hub's own request, so
+   * the Node takes no failure screenshot for a miss the test never sees; the last, the one after
+   * which no other fits before the deadline, is the client's and keeps its evidence. Any other
+   * answer ends the wait at once. `/elements` that finds nothing answers `[]`, as without
+   * autowait; self-healing comes after, on the last answer. A client that hung up stops it.
+   */
+  private async findWithAutowait(
+    session: AutomationSession,
+    path: string,
+    rest: '/element' | '/elements',
+    body: string,
+    signal?: AbortSignal,
+  ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
+    const { timeoutMs, intervalMs } = session.autowait;
+    const deadline = Date.now() + timeoutMs;
+    const own = this.hubRequest(session);
+    const missed = (reply: WebDriverReply) =>
+      rest === '/elements' ? isEmptyList(reply) : isNoSuchElement(reply.status, reply.body);
+    for (;;) {
+      if (signal?.aborted) return { reply: clientGone(), requestId: null };
+      const last =
+        Date.now() + intervalMs >= deadline || this.active.get(session.appiumId) !== session;
+      if (last) return this.forward(session.tunnel, 'POST', path, body);
+      const answer = await own('POST', path, body);
+      if (!missed(answer.reply)) {
+        // Found, or the device did not answer (asking again would wait as long once more).
+        if (answer.reply.status < 400 || unreachable(answer.reply)) return answer;
+        // Not a miss: the client's own request gets the real answer, with its evidence. A find
+        // changes nothing on the device, so asking once more is safe.
+        if (signal?.aborted) return { reply: clientGone(), requestId: null };
+        return this.forward(session.tunnel, 'POST', path, body);
+      }
+      await pause(intervalMs, signal);
+    }
+  }
+
+  /**
+   * Before a click, value or clear under autowait: wait while the element says it is disabled.
+   * Null when it is enabled, or when Appium answers anything but `false` (an error, or a value
+   * it should not give), so the action goes on and Appium answers it; the error the client gets
+   * when it stayed disabled until the timeout, when the device stopped answering, or when the
+   * client hung up. The polls are the Hub's own.
+   */
+  private async waitUntilEnabled(
+    session: AutomationSession,
+    elementId: string,
+    signal?: AbortSignal,
+  ): Promise<WebDriverReply | null> {
+    const { timeoutMs, intervalMs } = session.autowait;
+    const deadline = Date.now() + timeoutMs;
+    const own = this.hubRequest(session);
+    const path =
+      `/session/${encodeURIComponent(session.appiumId)}` +
+      `/element/${encodeURIComponent(elementId)}/enabled`;
+    for (;;) {
+      if (signal?.aborted) return clientGone();
+      if (this.active.get(session.appiumId) !== session) return null;
+      const { reply } = await own('GET', path);
+      // The device did not answer: the action would wait as long again.
+      if (unreachable(reply)) return reply;
+      // A stale or unknown element: Appium's own answer to the action says so better than a wait.
+      if (reply.status >= 400) return null;
+      let enabled: unknown;
+      try {
+        enabled = JSON.parse(reply.body)?.value;
+      } catch {
+        return null;
+      }
+      if (enabled !== false) return null;
+      if (Date.now() >= deadline) break;
+      await pause(Math.min(intervalMs, Math.max(0, deadline - Date.now())), signal);
+    }
+    return webdriverError(
+      400,
+      'element not interactable',
+      enabledTimeoutMessage(timeoutMs, elementId),
+    );
+  }
+
+  /**
+   * Requests the Hub makes on a session's tunnel for itself: never a failure screenshot. They
+   * carry the context of the command span that caused them, so the Node's spans sit under it.
+   */
+  private hubRequest(
+    session: AutomationSession,
+    trace: NodeTraceContext | null = null,
+  ): HubRequest {
     return (method, path, body) =>
       this.forward(
         session.tunnel,
@@ -1603,7 +2070,68 @@ export class AutomationService {
         path,
         method === 'POST' ? (body ?? '{}') : undefined,
         false,
+        trace,
       );
+  }
+
+  /**
+   * The running Appium session of v1 session `sessionId`, for the live inspector attached to it
+   * (ADR-0042, amended 2026-11-29), or null when none runs on this Hub. Its `request` goes down
+   * the session's tunnel with `evidence: false` and a short timeout of its own, and bypasses
+   * everything a test's command does: no lease renewal, no timeline entry, no network-profile
+   * delay, no healing, no step screenshot. The caller decides who may use it.
+   */
+  inspectTarget(
+    orgId: string,
+    sessionId: string,
+    timeoutMs: number,
+  ): {
+    appiumId: string;
+    platform: string | null;
+    device: { id: string; udid: string };
+    request: HubRequest;
+    /**
+     * Calls `done` once every request sent through `request` has had its reply from the device,
+     * including one that came after its timeout (at most `LATE_REPLY_CEILING_MS` later): Appium
+     * is still running a read the Hub stopped waiting for.
+     */
+    whenSettled(done: () => void): void;
+  } | null {
+    for (const session of this.active.values()) {
+      if (session.orgId !== orgId || session.leaseSession.sessionId !== sessionId) continue;
+      let outstanding = 0;
+      let waiting: (() => void)[] = [];
+      const settled = () => {
+        outstanding -= 1;
+        if (outstanding > 0) return;
+        const callbacks = waiting;
+        waiting = [];
+        for (const done of callbacks) done();
+      };
+      return {
+        appiumId: session.appiumId,
+        platform: session.leaseSession.device.platform,
+        device: { id: session.leaseSession.device.id, udid: session.leaseSession.device.udid },
+        request: (method, path, body) => {
+          outstanding += 1;
+          return this.forward(
+            session.tunnel,
+            method,
+            path,
+            method === 'POST' ? (body ?? '{}') : undefined,
+            false,
+            null,
+            timeoutMs,
+            settled,
+          );
+        },
+        whenSettled: (done) => {
+          if (outstanding <= 0) done();
+          else waiting.push(done);
+        },
+      };
+    }
+    return null;
   }
 
   /** A heal on the timeline, then stored with its webhook, off the reply path. */
@@ -1614,16 +2142,17 @@ export class AutomationService {
     healed: NonNullable<Awaited<ReturnType<SelfHealing['heal']>>>,
     commandId: string | null,
   ): void {
-    countHeal('xpath');
+    countHeal(healed.healedStrategy);
     session.span?.addEvent('xenon.heal', {
       [ATTR.HEALED]: true,
-      [ATTR.HEALING_STRATEGY]: 'xpath',
+      [ATTR.HEALING_STRATEGY]: healed.healedStrategy,
+      [ATTR.HEALING_TIER]: healed.tier,
     });
     this.record(session.timeline, {
       kind: 'heal',
       name: 'healed',
-      detail: `xpath ${healed.healedSelector}`,
-      message: `Fuzzy XML, confidence ${healed.confidence}, for ${locator.strategy} ${locator.selector}`,
+      detail: `${healed.healedStrategy} ${healed.healedSelector}`,
+      message: `${healed.tier}, confidence ${healed.confidence}, for ${locator.strategy} ${locator.selector}`,
       startedAt: new Date(),
       durationMs: healed.durationMs,
       appiumSessionId: session.appiumId,
@@ -1640,10 +2169,11 @@ export class AutomationService {
       command: 'findElement',
       strategy: locator.strategy,
       selector: locator.selector,
-      healedStrategy: 'xpath',
+      healedStrategy: healed.healedStrategy,
       healedSelector: healed.healedSelector,
       confidence: healed.confidence,
       durationMs: healed.durationMs,
+      tier: healed.tier,
     }).catch((err) => log.warn(`Heal not stored: ${(err as Error).message}`));
   }
 
@@ -1679,6 +2209,18 @@ export class AutomationService {
           );
       if (why) return webdriverError(400, 'invalid argument', why);
     }
+    // Under airplane mode the session turned on, the Node leaves the radios alone (it refuses
+    // these too, `airplane_on`): Offline would change nothing now, and leaving it would answer
+    // online while its radios stay off once airplane mode ends (docs/adr/0032). Airplane mode
+    // that was on at the grant is the device's own, not `session.airplane`, and the Node puts
+    // the radios back under it as usual.
+    if (session.airplane && (asked === 'Offline') !== (session.network.profile === 'Offline')) {
+      return webdriverError(
+        400,
+        'invalid argument',
+        `xenon: setNetworkProfile cannot ${asked === 'Offline' ? 'enter' : 'leave'} Offline in airplane mode: turn airplane mode off first`,
+      );
+    }
     try {
       session.network = await this.applyNetwork(session, asked);
     } catch (err) {
@@ -1692,8 +2234,109 @@ export class AutomationService {
     return { status: 200, body: JSON.stringify({ value: session.network }), headers };
   }
 
-  /** A capture start, in the audit trail of the session's creator (docs/adr/0034). */
-  private auditCapture(principal: Principal, sessionId: string, capture: CaptureParams): void {
+  /**
+   * `xenon: setAirplaneMode` (`{ enabled }` or a bare boolean, docs/adr/0032), Xenon's own. A
+   * change the device cannot take is a WebDriver error and changes nothing; answers `{ enabled }`.
+   */
+  private async airplaneScript(
+    session: AutomationSession,
+    args: unknown[],
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    const enabled = airplaneArgument(args);
+    if (enabled === null) {
+      return webdriverError(
+        400,
+        'invalid argument',
+        'xenon: setAirplaneMode needs { enabled: true | false }',
+      );
+    }
+    if (enabled) {
+      const why = session.capturing
+        ? 'Airplane mode cannot be used while the session captures its traffic'
+        : airplaneRefusal(
+            session.leaseSession.device.platform,
+            session.networkChannelId ?? undefined,
+          );
+      if (why) return webdriverError(400, 'invalid argument', why);
+    }
+    try {
+      session.airplane = await this.applyAirplane(session, enabled);
+    } catch (err) {
+      return webdriverError(
+        500,
+        'unknown error',
+        `xenon: setAirplaneMode ${enabled} was not applied: ${(err as Error).message}`,
+      );
+    }
+    const headers = this.noteAirplane(session, startedAt, correlation);
+    return { status: 200, body: JSON.stringify({ value: { enabled: session.airplane } }), headers };
+  }
+
+  /**
+   * Airplane mode on the device, through its Node (`device.network` with `airplane`), under the
+   * session's lease. Only the Node's read-back counts: an older Node, which knows profiles only,
+   * answers `invalid_params` rather than a value.
+   */
+  private async applyAirplane(session: AutomationSession, enabled: boolean): Promise<boolean> {
+    const { device, fencingToken } = session.leaseSession;
+    if (this.gateway.supports && !this.gateway.supports(device.nodeId, NETWORK_COMMAND)) {
+      throw new NetworkProfileError("the device's Node cannot switch airplane mode");
+    }
+    let result: any;
+    try {
+      result = await this.gateway.sendCommand(device.nodeId, {
+        commandType: NETWORK_COMMAND,
+        deviceUdid: device.udid,
+        fencingToken: BigInt(fencingToken),
+        // The Node bounds the whole switch, rollback included, at 40 s (AIRPLANE_BUDGET).
+        timeoutMs: 60_000,
+        params: { airplane: enabled },
+      });
+    } catch (err) {
+      throw new NetworkProfileError((err as Error).message.slice(0, 300));
+    }
+    if (result?.airplane !== enabled) {
+      throw new NetworkProfileError(
+        `the device's Node did not report airplane mode ${enabled ? 'on' : 'off'}`,
+      );
+    }
+    return enabled;
+  }
+
+  /** Airplane mode as the session left it, on the timeline. */
+  private noteAirplane(
+    session: AutomationSession,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry> = {},
+  ): Record<string, string> {
+    return this.record(session.timeline, {
+      kind: 'note',
+      name: 'airplane mode',
+      detail: session.airplane ? 'on' : 'off',
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      appiumSessionId: session.appiumId,
+      tunnelId: session.tunnel.id,
+      ...correlation,
+    });
+  }
+
+  /**
+   * A capture start, in the audit trail of the session's creator (docs/adr/0034), with whether
+   * the Node put its CA in the device's trust store (an older Node says nothing: not installed).
+   */
+  private auditCapture(
+    principal: Principal,
+    sessionId: string,
+    capture: CaptureParams,
+    answer: nodeProtocol.CaptureStartAnswer | undefined,
+  ): void {
+    const caInstalled = answer?.ca === 'installed';
+    // The schema already limits the reason; the audit trail takes nothing else either way.
+    const caReason =
+      !caInstalled && answer?.reason && CA_REASONS.has(answer.reason) ? answer.reason : undefined;
     void this.audit
       ?.record({
         orgId: principal.orgId,
@@ -1704,6 +2347,8 @@ export class AutomationService {
           includeHosts: capture.include_hosts.length,
           excludeHosts: capture.exclude_hosts.length,
           captureBodies: capture.capture_bodies,
+          caInstalled,
+          ...(caReason ? { caReason } : {}),
         },
       })
       .catch(() => undefined);
@@ -1976,9 +2621,18 @@ export class AutomationService {
     body?: string,
     /** False for the Hub's own requests: the Node takes no failure screenshot for them. */
     evidence = true,
+    /** The command span's trace context, so the Node's span joins it (docs/adr/0040). */
+    trace: NodeTraceContext | null = null,
+    timeoutMs = this.requestTimeoutMs,
+    /**
+     * Called once the device has answered, even after the timeout answered the caller (kept
+     * waiting up to `LATE_REPLY_CEILING_MS`), or the tunnel closed, or nothing was sent.
+     */
+    onSettled?: () => void,
   ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
     const socket = tunnel.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
+      onSettled?.();
       return Promise.resolve({
         reply: webdriverError(502, 'unknown error', 'The device connection is not open'),
         requestId: null,
@@ -1987,16 +2641,26 @@ export class AutomationService {
     const id = tunnel.nextId++;
     const answered = new Promise<WebDriverReply>((resolve) => {
       const timer = setTimeout(() => {
-        tunnel.pending.delete(id);
-        resolve(
-          webdriverError(
-            504,
-            'timeout',
-            `No answer from the device within ${this.requestTimeoutMs} ms`,
-          ),
-        );
-      }, this.requestTimeoutMs);
-      tunnel.pending.set(id, { resolve, timer });
+        resolve(webdriverError(504, 'timeout', `No answer from the device within ${timeoutMs} ms`));
+        if (!onSettled) {
+          tunnel.pending.delete(id);
+          return;
+        }
+        // The device may still be running it: its late reply, or the ceiling, settles it.
+        const ceiling = setTimeout(() => {
+          tunnel.pending.delete(id);
+          onSettled();
+        }, LATE_REPLY_CEILING_MS);
+        ceiling.unref?.();
+        tunnel.pending.set(id, { resolve: () => onSettled(), timer: ceiling });
+      }, timeoutMs);
+      tunnel.pending.set(id, {
+        resolve: (reply) => {
+          resolve(reply);
+          onSettled?.();
+        },
+        timer,
+      });
       const request: nodeProtocol.TunnelRequest = {
         type: 'http.request',
         id,
@@ -2005,6 +2669,7 @@ export class AutomationService {
       };
       if (body !== undefined) request.body = body;
       if (!evidence) request.evidence = false;
+      if (trace) request.trace = trace;
       socket.send(JSON.stringify(request));
     });
     return answered.then((reply) => ({ reply, requestId: id }));

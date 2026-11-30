@@ -28,9 +28,13 @@ RUN pnpm --filter @xenon/hub  run build
 # ── Runtime stage ─────────────────────────────────────────────
 FROM node:20-slim AS runtime
 
+# ffmpeg (overlay, concat, png, libx264) and a font burn recording marks into a copy (ADR-0048);
+# without them that route answers 501.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     openssl \
     curl \
+    ffmpeg \
+    fonts-dejavu-core \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

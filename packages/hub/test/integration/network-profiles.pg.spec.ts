@@ -213,6 +213,110 @@ const WITH_NETWORK = [...BASE, 'device.network'];
     expect(session.status).to.equal('failed');
   });
 
+  it('turns airplane mode on at the start and switches it mid-session, under the lease', async () => {
+    await start([{ udid: 'pixel', capabilities: ['automation.start', 'network.airplane'] }]);
+    const id = (await open({ 'xenon:airplaneMode': true }).expect(200)).body.value.sessionId;
+    const [applied] = networkCommands();
+    expect(applied.params).to.deep.equal({ airplane: true });
+    const [grant] = node.commands.filter((c) => c.command_type === 'lease.grant');
+    expect(applied.fencing_token).to.equal(grant.fencing_token);
+
+    const off = await script(id, 'setAirplaneMode', [{ enabled: false }]).expect(200);
+    expect(off.body.value).to.deep.equal({ enabled: false });
+    const on = await script(id, 'setAirplaneMode', [true]).expect(200);
+    expect(on.body.value).to.deep.equal({ enabled: true });
+    await script(id, 'setAirplaneMode', [{ enabled: 'yes' }]).expect(400);
+    // The capability's string spellings are taken here too.
+    expect((await script(id, 'setAirplaneMode', ['false']).expect(200)).body.value).to.deep.equal({
+      enabled: false,
+    });
+    await script(id, 'setAirplaneMode', [{ enabled: 'true' }]).expect(200);
+    await script(id, 'setAirplaneMode').expect(400);
+    expect(networkCommands().map((c) => c.params.airplane)).to.deep.equal([
+      true,
+      false,
+      true,
+      false,
+      true,
+    ]);
+    // Profiles are their own command, never mixed with airplane mode; under airplane mode the
+    // session turned on, Offline is refused (the Node refuses it too).
+    const offline = await script(id, 'setNetworkProfile', ['Offline']).expect(400);
+    expect(offline.body.value.message).to.contain('cannot enter Offline in airplane mode');
+    await script(id, 'setNetworkProfile', ['Normal']).expect(200);
+    expect(networkCommands()[5].params).to.deep.equal({ profile: 'Normal' });
+    await quit(id).expect(200);
+    const notes = await db.sessionCommand.findMany({
+      where: { name: 'airplane mode' },
+      orderBy: { seq: 'asc' },
+    });
+    expect(notes.map((n: any) => n.detail)).to.deep.equal(['on', 'off', 'on', 'off', 'on']);
+  });
+
+  it('does not leave Offline under airplane mode, where the radios would stay off', async () => {
+    await start([
+      {
+        udid: 'pixel',
+        capabilities: ['automation.start', 'network.offline', 'network.airplane'],
+      },
+    ]);
+    const id = (await open({ 'xe:networkProfile': 'Offline' }).expect(200)).body.value.sessionId;
+    await script(id, 'setAirplaneMode', [true]).expect(200);
+    const refused = await script(id, 'setNetworkProfile', ['Normal']).expect(400);
+    expect(refused.body.value.message).to.contain('turn airplane mode off first');
+    const still = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(still.profile).to.equal('Offline');
+    await script(id, 'setAirplaneMode', [false]).expect(200);
+    await script(id, 'setNetworkProfile', ['Normal']).expect(200);
+    expect(
+      networkCommands().map((c) => c.params.profile ?? `airplane ${c.params.airplane}`),
+    ).to.deep.equal(['Offline', 'airplane true', 'airplane false', 'Normal']);
+    await quit(id);
+  });
+
+  it('only picks a device whose airplane mode can be switched, and refuses what cannot be had', async () => {
+    await start([{ udid: 'pixel', capabilities: ['automation.start', 'network.offline'] }]);
+    const none = await open({ 'xenon:airplaneMode': true }).expect(500);
+    expect(none.body.value.message).to.contain('could not allocate a device');
+    expect(networkCommands()).to.have.length(0);
+
+    const bad = await open({ 'xenon:airplaneMode': 'on' }).expect(400);
+    expect(bad.body.value.message).to.contain('true or false');
+    const ios = await open({ platformName: 'iOS', 'xenon:airplaneMode': true }).expect(400);
+    expect(ios.body.value.message).to.contain('iPhone');
+    const tunnel = await open({
+      'xenon:airplaneMode': true,
+      'xenon:networkTunnel': 't1',
+    }).expect(400);
+    expect(tunnel.body.value.message).to.contain('xenon:networkTunnel');
+    expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
+    // false asks for nothing.
+    const id = (await open({ 'xenon:airplaneMode': false }).expect(200)).body.value.sessionId;
+    expect(networkCommands()).to.have.length(0);
+    await quit(id);
+  });
+
+  it('starts no session when the Node refuses airplane mode or does not report it', async () => {
+    await start([{ udid: 'pixel', capabilities: ['automation.start', 'network.airplane'] }]);
+    const available = async () => {
+      for (let i = 0; i < 50 && (await stateOf('pixel')) !== DeviceState.AVAILABLE; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    };
+    node.airplaneAnswer = () => 'no_record';
+    const refused = await open({ 'xenon:airplaneMode': true }).expect(500);
+    expect(refused.body.value.error).to.equal('session not created');
+    expect(refused.body.value.message).to.contain('no_record');
+    await available();
+    // A Node that knows profiles only answers ok without a read-back: never taken as done.
+    node.airplaneAnswer = () => ({ profile: 'Normal', app_traffic: 'none' });
+    const silent = await open({ 'xenon:airplaneMode': true }).expect(500);
+    expect(silent.body.value.message).to.contain('did not report airplane mode on');
+    await available();
+    const sessions = await db.session.findMany({ where: { deviceUdid: 'pixel' } });
+    expect(sessions.map((s: any) => s.status)).to.deep.equal(['failed', 'failed']);
+  });
+
   it('on a Node without device.network: Offline is refused, 4G only delays', async () => {
     await start([{ udid: 'pixel', capabilities: ['automation.start', 'network.offline'] }], BASE);
     const refused = await open({ 'xe:networkProfile': 'Offline' }).expect(500);

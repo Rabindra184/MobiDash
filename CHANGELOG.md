@@ -7,6 +7,26 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **OAuth sign-in for agents on `/xenon/mcp`** (XEN-185, INT-018, ADR-0045): MCP clients sign in
+  without an API key. A 401 names the protected-resource metadata (RFC 9728); the Hub publishes
+  its authorization-server metadata (RFC 8414), takes dynamic client registration (RFC 7591, https
+  or loopback redirect URIs only), and asks for consent on the dashboard
+  (`#/oauth/consent/<id>`). PKCE S256, single-use codes, `xoa_` access tokens good only on
+  `/xenon/mcp`, rotating `xor_` refresh tokens (reuse revokes the sign-in). An agent gets the
+  person's role, read on every call, within the scopes they allowed (`devices:read`,
+  `reservations:own`, `sessions:create`). Account lists and signs out agent sign-ins; signing one
+  out ends its tokens, its WebDriver URLs and the devices it leased. New routes under
+  `/xenon/api/v1/oauth`, new settings `XENON_MCP_REFRESH_IDLE_DAYS` (30) and
+  `XENON_MCP_REFRESH_MAX_DAYS` (90), and a migration (`oauth_*` tables, `sdk_leases.grant_id`).
+
+- **Inspector attached to a running test** (AUT-005, ADR-0042 amended): "Inspect (read only)" on
+  a running session opens the live inspector on the test's device without stopping the test. It
+  reads the test's element tree and window and checks locators through
+  `GET|POST /xenon/api/v1/sessions/:id/inspect/source|window|find`, on the test's own Appium
+  session with `evidence: false`; nothing is written to the test's timeline, its lease is not
+  renewed, and nothing acts on the device. For the session's creator or an admin with
+  `devices:control`; audited as `session.inspector_attach`; one read per session at a time and
+  1 source, 1 window, 4 finds a second per viewer.
 - **Performance thresholds** (PERF-011, ADR-0035): `xenon:performanceThresholds` sets limits on
   `appCpu`, `appMemMb`, `deviceCpu` and `deviceMemMb` (`max`, `avg` or `p95` over the session). A
   session over its limits is flagged (`performance` on each session, `overLimit` counts and filter
@@ -28,6 +48,138 @@ version, set from the release tag (`.github/workflows/release.yml`).
   group waiting on its team's limit keeps that capacity against later requests of the team. The Organisation page's Teams panel sets the limit and shows what is in use.
   Migrations `20261129220000_team_device_limits` and `20261129230000_team_quota_holds` add
   `teams.max_devices`, `device_leases.team_id` and `session_requests.held_team_id`; leases granted before it are not counted.
+- **Autowait** (AUT-013, ADR-0027): the plugin's implicit wait at `/wd/hub`. `xenon:autowait`
+  `{ enabled, timeoutMs, intervalMs, excludeEnabledCheck }` (off by default; 10 s, 500 ms; at most
+  60 s) asks a root find again until it finds the element (`[]` for `/elements` after the
+  timeout; self-healing after the wait) and waits for an element to be enabled before a click,
+  value or clear. `xe: setAutowaitProperties` and `getAutowaitProperties`, and the
+  appium-wait-plugin's `plugin: setWaitPluginProperties` and `getWaitPluginProperties`, are now
+  answered by the Hub instead of reaching Appium; `xenon_execute_script` accepts the first two.
+- **Healing tiers 3 to 5** (AUT-031, ADR-0047): after Fuzzy XML, a failed root find on `/wd/hub`
+  is tried by OCR (the learnt words, or the text a locator names), then Visual AI, then an LLM.
+  OCR and Visual AI answer the real element under what they found, else a virtual
+  `omni_heal_*` element that click, rect, text and send keys act on. The LLM's XPath is used only
+  when it selects exactly one element of the type the locator learnt or names. A heal takes 40 s
+  at most, its own device requests included. `X-Xenon-Healed` and the heal's `tier` name the tier;
+  `aiHeals` counts Visual AI and LLM heals.
+- **`xenon:healingTiers`**: the plugin's `xe:options.healingTiers` is no longer ignored past tier
+  2. A list of tier numbers runs exactly those; an unreadable value runs only `[1, 2, 3]`; none
+  runs 1 to 4.
+- **Self-healing per organisation** (ADR-0031): org admins turn self-healing on or off for their
+  organisation's sessions on Selector Health (`GET|PUT /xenon/api/v1/healing/settings`, new
+  permission `healing:manage`, audited `healing.settings_update`). A session's
+  `xenon:selfHealing` still wins, and with nothing saved `XENON_SELF_HEALING` applies. Migration
+  `20261130030000_healing_settings`.
+- **Heal and recording metrics** (ADR-0040): OpenTelemetry `xenon.healing.attempts` and
+  `xenon.healing.duration_ms` (by outcome and tier, for heals whose tiers ran), and
+  `xenon.recordings.parts` and `xenon.recordings.bytes` (by outcome and exact or approximate start
+  timing, for recording parts a Node completed). Prometheus `/xenon/api/v1/metrics` is unchanged.
+- **"Send page source"** AI setting (`sendPageSource`, dashboard AI settings, or
+  `XENON_AI_PAGE_SOURCE=send`): off by default. LLM healing runs only with it on and only for a
+  session that lists tier 5. The page source sent never holds `value` or typed text.
+
+- **Node spans** (XEN-188, ADR-0040): with `OTEL_EXPORTER_OTLP_ENDPOINT` set, the Rust Node exports
+  OpenTelemetry spans over OTLP HTTP/protobuf for an Appium session's start, each WebDriver
+  command, the session's end, cleanups and artifact uploads. They join the Hub's traces through a
+  new optional `trace` on `automation.start` and on tunnel requests, which older Nodes and Hubs
+  ignore. Unset, nothing is exported. New Rust crates: `opentelemetry` and `opentelemetry_sdk`
+  0.31, `opentelemetry-otlp` 0.31.1 and `tracing-opentelemetry` 0.32.1.
+- The Node's `RUST_LOG` now filters only its log output, not what it traces.
+- **On-demand recording** (STR-019, ADR-0048): start and stop recording a running session's
+  device mid-session with `POST /xenon/api/v1/sessions/:id/recording/start|stop`,
+  `xenon: startRecording` / `xenon: stopRecording`, or the MCP tools `xenon_start_recording` /
+  `xenon_stop_recording`, which now work for the caller's own session instead of answering
+  `unsupported`. They need `devices:control` (they needed `sessions:create` when they only
+  refused). The Node gets the optional commands `recording.start` and `recording.stop`; with an
+  older Node the Hub answers `409 unsupported`. The dashboard's session panel has Start and Stop
+  recording.
+- **Marks burned into a copy** (STR-019, ADR-0048): `GET
+  /xenon/api/v1/sessions/:id/recording/burned?part=N` and the player's "Download with marks" give a
+  part as MP4 with its marks and bookmark labels drawn on. Needs ffmpeg on the Hub (`XENON_FFMPEG`,
+  else on PATH; otherwise `501 burn_in_unavailable`). The Hub image now installs `ffmpeg` and
+  `fonts-dejavu-core`.
+- **Airplane mode** (CFG-008, ADR-0032): `xenon:airplaneMode: true` and
+  `xenon: setAirplaneMode {enabled}` switch an Android 11+ device over USB into and out of airplane
+  mode; cleanup puts it back. Refused on iOS, wireless adb, and with a network tunnel or capture.
+  The Node reports the new device capability `network.airplane` and takes `device.network`
+  `{airplane}`; an older Node refuses it, so the Hub never reports it applied.
+
+### Fixed
+
+- Cleanup no longer fails on an Android device without Appium Settings: `pm path` exiting 1 for a
+  missing package was taken as an error (seen on an API 33 emulator).
+- **Bug reports cut the recording** (XEN-137, ADR-0036): a `slice` report carries each recording
+  part the window touches cut to it in the Hub, from the keyframe at or before the window, without
+  ffmpeg; the manifest adds `artifacts.recording.parts[]` (where each cut starts, its lead-in and
+  duration) and the audit record `recordingCut`. A part the Hub cannot cut is named with a warning.
+
+### Fixed
+
+- A `full` bug report carried only the newest part of a recording that rotated into several; it
+  now carries every part, in clock order, as `recording/partN.mp4`.
+- A bug report's `windowOffsetSec` was measured from the session's start; it is measured from the
+  first frame of the part the window starts in (ADR-0037's clock).
+- **OTLP logs** (OPS-003, ADR-0040): with `otlp` in `OTEL_LOGS_EXPORTER` and
+  `OTEL_EXPORTER_OTLP_ENDPOINT` both set, the Hub also sends its log lines to the collector, after
+  the logger's redaction and with URL query strings removed, carrying severity, logger scope, the
+  active trace and span id and the same resource as traces. Off by default; the `admin` CLI never
+  exports.
+
+### Changed
+
+- **Log redaction** covers more shapes, on the console too: bare `Authorization` values, `Bearer`
+  and `Basic` credentials, JWTs, `xk_`/`xne_`/`xwd1.`/`xst1.` tokens, secret-named `key=value`,
+  `key: value` and JSON pairs (`leaseToken`, `x-xenon-access-key`, ...), URL userinfo and
+  fragments, emails, phone and card numbers.
+- The Hub arms its 10 s exit fallback before it flushes telemetry on shutdown, and flushes
+  telemetry (at most 5 s) before exiting when it refuses to start.
+- **Live network view** (DBG-009, ADR-0034): a capturing session's traffic appears in its
+  "Network traffic" panel while it runs, polled every 2 s, with bodies read on demand;
+  `GET /xenon/api/v1/sessions/:id/network/requests?since=&limit=` and
+  `.../network/requests/:requestId` (`devices:control`, the session's creator, while the lease is
+  held). The Node gets two `network.capture` actions, `list_since` and `get_entry`; an older Node
+  answers 409 `live_unsupported` and its capture is shown when the session ends. A new audit
+  action, `session.network_live_view`.
+- **Capture CA on emulators** (DBG-009, ADR-0034 amendment): a capturing session on an Android
+  emulator below API 34 with root that needs no adbd restart (adbd already root, or `su`, as on
+  `google_apis` images) gets the Node's capture CA in its system trust store before Appium starts,
+  so apps that trust only the system store are decrypted too. It is a tmpfs over
+  `/system/etc/security/cacerts`, recorded in the tunnel's records and taken down with the phone's
+  proxy. Never on a real phone, never with `adb root`. `automation.start` answers
+  `capture {ca, reason?}` (`AutomationStartResult`; an older Node's answer reads as not installed),
+  `session.network_capture` audits `caInstalled` (and `caReason`), and such emulators list the
+  device capability `network.capture.ca`. With the CA installed and no `includeHosts`, Google
+  and Android system endpoints are passed through undecrypted.
+- **Request timings** (DBG-011): HAR `timings` now carry `dns`, `connect`, `ssl`, `send`, `wait`
+  and `receive` as measured on the Node (-1 for a phase that did not happen), and HAR entries
+  carry `_id` and `_open`; the network panel shows the breakdown per request.
+- **Live inspector** (ADR-0042): copy and record code in Java, Python or WebdriverIO (the choice is
+  kept in the browser); find on the screen by text (OCR) or by description (the organisation's AI
+  provider), with the matches outlined and a tap for each, and the Hub's reason shown when it
+  refuses; install and open library apps under the inspector's session.
+- **Heals in the live event stream** (ADR-0040, XEN-188): `GET /xenon/api/v1/events` also sends
+  `healing.healed` (session, udid, platform, command, both locators and the confidence), filtered
+  by team pools like device and session events; the dashboard's activity feed shows them.
+- **Selector Health hotspots, CI gate and digest** (AUT-034, ADR-0031):
+  `GET /xenon/api/v1/healing/hotspots` and `/hotspots/violations` (`devices:read`) rank the
+  selectors that keep healing, per build for a CI job; `POST /xenon/api/v1/healing/digest/send`
+  (`webhooks:manage`, audited) sends the selectors to fix to the webhooks that subscribe to the
+  plugin's `selector_health_digest`, which a webhook may now subscribe to (it was refused 400
+  `unsupported_event`). The Selector Health page has a "Send digest now" button for admins. The
+  plugin's path `/xenon/api/healing` also answers its older `GET /selector`, `/state/muted` and
+  `/state/:strategy/:value`.
+
+### Fixed
+
+- `xenon_lab_info` (MCP) reported `selfHealing: false` on every Hub; it now reports the Hub's
+  default (`XENON_SELF_HEALING`). `xenon_execute_script`'s description and the MCP instructions
+  name the OCR and AI vision commands and `assertPerformance`, which it has run since they were
+  built.
+
+### Changed
+
+- A plugin `healingTiers` list that names only tiers 3 to 5 now turns self-healing on (it turned
+  it off). A text locator that was never learnt may now be healed by OCR (ADR-0047).
 
 ## 0.2.0 (2026-11-29)
 

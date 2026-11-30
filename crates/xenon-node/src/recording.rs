@@ -2,6 +2,10 @@
 //! the device with a source of its own, independent of any viewer stream, writes MP4 files into a
 //! spool directory and uploads them as `video` artifacts of the session.
 //!
+//! A recording may also be started and stopped mid-lease (`recording.start`, `recording.stop`,
+//! docs/adr/0048). Each such take has its own segment id, so its files and upload ids never meet
+//! those of another take of the same lease.
+//!
 //! Two rules shape this module:
 //! - capture stops before cleanup touches the device and before the next lease is answered, so a
 //!   recording never shows another session (`stop` returns only once the source is gone);
@@ -82,6 +86,7 @@ struct Pending {
 type Part = (Mp4Writer, u64, Option<u64>);
 
 struct Active {
+    id: u64,
     lease_id: String,
     stop: watch::Sender<bool>,
     /// Resolves when the capture source has been dropped.
@@ -94,6 +99,65 @@ struct Active {
 enum Source {
     Android(scrcpy::Session),
     Ios(ios::Capture),
+    #[cfg(test)]
+    Fake,
+}
+
+/// What a mid-lease `recording.start` did (docs/adr/0048).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Started {
+    Started,
+    /// A recording of the same lease already runs; nothing changed.
+    AlreadyRecording,
+}
+
+/// Why a mid-lease `recording.start` was refused: a protocol error code and a message.
+pub type Refusal = (&'static str, String);
+
+/// Where one recording's files go and what they are called. A recording started at the grant has
+/// no segment (the names older Nodes used); one started mid-lease is named after its command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Take {
+    session_id: String,
+    lease_id: String,
+    segment: Option<String>,
+}
+
+impl Take {
+    /// File name stem in the spool, without the part.
+    fn base(&self) -> String {
+        match &self.segment {
+            None => format!("{}-{}", safe(&self.session_id), safe(&self.lease_id)),
+            Some(seg) => format!(
+                "{}-{}-{}",
+                safe(&self.session_id),
+                safe(&self.lease_id),
+                safe(seg)
+            ),
+        }
+    }
+
+    /// Stable across retries and Node restarts, distinct per lease, take and part.
+    fn request_id(&self, part: usize) -> String {
+        match &self.segment {
+            None => format!("recording:{}:{part}", self.lease_id),
+            Some(seg) => format!("recording:{}:{}:{part}", self.lease_id, safe(seg)),
+        }
+    }
+
+    /// The artifact's name, as people see it.
+    fn name(&self, part: usize) -> String {
+        let take = self
+            .segment
+            .as_deref()
+            .map(|s| format!("-{}", safe(s).chars().take(8).collect::<String>()))
+            .unwrap_or_default();
+        if part == 1 {
+            format!("session-{}{take}.mp4", safe(&self.session_id))
+        } else {
+            format!("session-{}{take}-part{part}.mp4", safe(&self.session_id))
+        }
+    }
 }
 
 pub struct Recorder {
@@ -108,6 +172,13 @@ pub struct Recorder {
     finishing: Arc<RwLock<()>>,
     /// One pass over the spool at a time.
     uploading: tokio::sync::Mutex<()>,
+    /// Starts and stops one at a time per device, so a check of the lease and the start it allows
+    /// cannot be split by a stop (docs/adr/0048), while a slow stop holds up no other device.
+    starting: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    takes: std::sync::atomic::AtomicU64,
+    /// Streams `source` hands out instead of a device's, for tests.
+    #[cfg(test)]
+    fake_sources: Mutex<std::collections::VecDeque<tokio::io::DuplexStream>>,
 }
 
 /// Where a Node with this state file keeps recordings until they are uploaded. Named after the
@@ -157,7 +228,72 @@ impl Recorder {
             active: Mutex::new(HashMap::new()),
             finishing: Arc::default(),
             uploading: tokio::sync::Mutex::new(()),
+            starting: Mutex::default(),
+            takes: Default::default(),
+            #[cfg(test)]
+            fake_sources: Mutex::default(),
         }
+    }
+
+    /// A recorder with its spool in `spool`, recording from streams the test hands it.
+    #[cfg(test)]
+    fn for_test(
+        spool: PathBuf,
+        inventory: watch::Receiver<Vec<ReportedDevice>>,
+        features: Features,
+    ) -> Self {
+        Recorder {
+            adb: "adb".into(),
+            ios_capture_app: None,
+            spool,
+            uploads: Arc::new(Uploads::new().unwrap()),
+            inventory,
+            features,
+            active: Mutex::new(HashMap::new()),
+            finishing: Arc::default(),
+            uploading: tokio::sync::Mutex::new(()),
+            starting: Mutex::default(),
+            takes: Default::default(),
+            fake_sources: Mutex::default(),
+        }
+    }
+
+    /// Held while a recording of the device is started or stopped.
+    async fn starting_lock(&self, udid: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .starting
+            .lock()
+            .unwrap()
+            .entry(udid.to_string())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
+    }
+
+    /// Whether a recording of this lease runs on the device now.
+    pub fn records(&self, udid: &str, lease_id: &str) -> bool {
+        self.active
+            .lock()
+            .unwrap()
+            .get(udid)
+            .is_some_and(|a| a.lease_id == lease_id)
+    }
+
+    fn device(&self, udid: &str) -> Option<ReportedDevice> {
+        self.inventory
+            .borrow()
+            .iter()
+            .find(|d| d.udid == udid)
+            .cloned()
+    }
+
+    fn can_record(&self, device: &ReportedDevice) -> bool {
+        capabilities::supports_on(
+            device.platform,
+            &device.udid,
+            self.features,
+            capabilities::RECORDING,
+        )
     }
 
     /// Start recording the lease a granted `lease.grant` describes, if it asks for one. Returns at
@@ -181,23 +317,13 @@ impl Recorder {
             return;
         };
         let udid = command.device_udid.clone();
-        let Some(device) = self
-            .inventory
-            .borrow()
-            .iter()
-            .find(|d| d.udid == udid)
-            .cloned()
-        else {
+        let Some(device) = self.device(&udid) else {
             return;
         };
+        let _one = self.starting_lock(&udid).await;
         // A recording still running for this device belongs to a lease that is over.
-        self.stop(&udid, None, "a newer lease").await;
-        if !capabilities::supports_on(
-            device.platform,
-            &device.udid,
-            self.features,
-            capabilities::RECORDING,
-        ) {
+        self.stop_inner(&udid, None, "a newer lease").await;
+        if !self.can_record(&device) {
             // The Hub does not ask for one when the inventory says so; an older Hub might.
             warn!(
                 device = udid,
@@ -205,11 +331,83 @@ impl Recorder {
             );
             return;
         }
+        let take = Take {
+            session_id,
+            lease_id,
+            segment: None,
+        };
+        self.begin(device, take, limits).await;
+    }
 
+    /// `recording.start` (docs/adr/0048): record the lease the command names from now, unless a
+    /// recording of it already runs. `current` says whether the lease still holds the device; it
+    /// is asked once nothing else can start or stop a recording, so a lease that ends meanwhile
+    /// is never recorded into its cleanup.
+    pub async fn start_on_demand(
+        self: &Arc<Self>,
+        command: &Command,
+        current: impl Fn() -> bool,
+    ) -> Result<Started, Refusal> {
+        let Some(limits) = Limits::from_params(&command.params) else {
+            return Err((
+                "invalid_params",
+                "recording {max_size, max_bytes, max_seconds} is required".into(),
+            ));
+        };
+        let text = |key: &str| {
+            command
+                .params
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .map(String::from)
+        };
+        let (Some(lease_id), Some(session_id)) = (text("lease_id"), text("owner_id")) else {
+            return Err((
+                "invalid_params",
+                "lease_id and owner_id are required".into(),
+            ));
+        };
+        let udid = command.device_udid.clone();
+        let Some(device) = self.device(&udid) else {
+            return Err((
+                "unknown_device",
+                "the device is not attached to this Node".into(),
+            ));
+        };
+        if !self.can_record(&device) {
+            return Err(("unsupported", "this Node cannot record this device".into()));
+        }
+        let _one = self.starting_lock(&udid).await;
+        if !current() {
+            return Err(("lease_not_current", "the lease has ended".into()));
+        }
+        if self.records(&udid, &lease_id) {
+            return Ok(Started::AlreadyRecording);
+        }
+        // One of another lease cannot be running: its end stopped it. Never into this one.
+        self.stop_inner(&udid, None, "a newer lease").await;
+        let take = Take {
+            session_id,
+            lease_id,
+            segment: Some(command.command_id.clone()),
+        };
+        self.begin(device, take, limits).await;
+        Ok(Started::Started)
+    }
+
+    /// Start capturing `take` on the device; the caller holds `starting`.
+    async fn begin(self: &Arc<Self>, device: ReportedDevice, take: Take, limits: Limits) {
+        let udid = device.udid.clone();
+        let lease_id = take.lease_id.clone();
         let (stop_tx, stop_rx) = watch::channel(false);
         let (stopped_tx, stopped_rx) = oneshot::channel();
         let this = self.clone();
-        let lease = lease_id.clone();
+        // Which take this is: an earlier take of the same lease, finishing late, must not remove
+        // this one's entry.
+        let id = self
+            .takes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let guard = self.finishing.clone().read_owned().await;
         // The task waits until it is registered below, so it can never finish first and leave a
         // stale entry behind.
@@ -218,27 +416,17 @@ impl Recorder {
             let _ = registered_rx.await;
             let finished = if crate::simulator::is_simulator(&device.udid) {
                 // simctl writes a finished movie itself (docs/adr/0039).
-                this.record_simulator(
-                    &device.udid,
-                    &session_id,
-                    &lease,
-                    limits,
-                    stop_rx,
-                    stopped_tx,
-                )
-                .await
+                this.record_simulator(&device.udid, &take, limits, stop_rx, stopped_tx)
+                    .await
             } else {
                 let files = this
-                    .capture(&device, &session_id, &lease, limits, stop_rx, stopped_tx)
+                    .capture(&device, &take, limits, stop_rx, stopped_tx)
                     .await;
-                this.finish(&device.udid, &session_id, &lease, files).await
+                this.finish(&device.udid, &take, files).await
             };
             {
                 let mut active = this.active.lock().unwrap();
-                if active
-                    .get(&device.udid)
-                    .is_some_and(|a| a.lease_id == lease)
-                {
+                if active.get(&device.udid).is_some_and(|a| a.id == id) {
                     active.remove(&device.udid);
                 }
             }
@@ -250,6 +438,7 @@ impl Recorder {
         self.active.lock().unwrap().insert(
             udid,
             Active {
+                id,
                 lease_id,
                 stop: stop_tx,
                 stopped: stopped_rx,
@@ -261,7 +450,13 @@ impl Recorder {
 
     /// Stop the device's recording and return once its capture source is gone. With `lease_id`,
     /// only a recording of that lease is stopped. Finalising and uploading continue afterwards.
-    pub async fn stop(&self, udid: &str, lease_id: Option<&str>, reason: &str) {
+    /// True when a recording was stopped.
+    pub async fn stop(&self, udid: &str, lease_id: Option<&str>, reason: &str) -> bool {
+        let _one = self.starting_lock(udid).await;
+        self.stop_inner(udid, lease_id, reason).await
+    }
+
+    async fn stop_inner(&self, udid: &str, lease_id: Option<&str>, reason: &str) -> bool {
         let active = {
             let mut all = self.active.lock().unwrap();
             match all.get(udid) {
@@ -269,7 +464,7 @@ impl Recorder {
                 _ => None,
             }
         };
-        let Some(active) = active else { return };
+        let Some(active) = active else { return false };
         info!(
             device = udid,
             lease = active.lease_id,
@@ -285,6 +480,7 @@ impl Recorder {
             );
             active.task.abort();
         }
+        true
     }
 
     /// Stop every recording and wait, within reason, for the files to be finished, so they are in
@@ -302,8 +498,7 @@ impl Recorder {
     async fn capture(
         &self,
         device: &ReportedDevice,
-        session_id: &str,
-        lease_id: &str,
+        take: &Take,
         limits: Limits,
         mut stop: watch::Receiver<bool>,
         stopped: oneshot::Sender<()>,
@@ -319,14 +514,12 @@ impl Recorder {
         let (source, mut video, size) = started;
         info!(
             device = device.udid,
-            session = session_id,
+            session = take.session_id,
             width = size.0,
             height = size.1,
             "recording started"
         );
-        let base = self
-            .spool
-            .join(format!("{}-{}", safe(session_id), safe(lease_id)));
+        let base = self.spool.join(take.base());
         let layout = match device.platform {
             Platform::Android => Layout::Scrcpy5,
             Platform::Ios => Layout::CaptureHelper,
@@ -339,7 +532,7 @@ impl Recorder {
         let _ = stopped.send(());
         info!(
             device = device.udid,
-            session = session_id,
+            session = take.session_id,
             reason,
             parts = parts.len(),
             "recording stopped"
@@ -356,6 +549,10 @@ impl Recorder {
         tokio::fs::create_dir_all(&self.spool)
             .await
             .with_context(|| format!("creating {}", self.spool.display()))?;
+        #[cfg(test)]
+        if let Some(video) = self.fake_sources.lock().unwrap().pop_front() {
+            return Ok((Source::Fake, Box::new(video), (576, 1280)));
+        }
         match device.platform {
             Platform::Android => {
                 let mut session = scrcpy::start(&self.adb, &device.udid, max_size).await?;
@@ -390,14 +587,14 @@ impl Recorder {
     async fn record_simulator(
         &self,
         udid: &str,
-        session_id: &str,
-        lease_id: &str,
+        take: &Take,
         limits: Limits,
         mut stop: watch::Receiver<bool>,
         stopped: oneshot::Sender<()>,
     ) -> usize {
         use tokio::io::AsyncBufReadExt;
-        let file = format!("{}-{}.p1.mp4", safe(session_id), safe(lease_id));
+        let session_id = take.session_id.as_str();
+        let file = format!("{}.p1.mp4", take.base());
         let out = self.spool.join(&file);
         let started = async {
             crate::simulator::boot(udid).await?;
@@ -487,10 +684,10 @@ impl Recorder {
             return 0;
         }
         let pending = Pending {
-            request_id: format!("recording:{lease_id}:1"),
+            request_id: take.request_id(1),
             device_udid: udid.to_string(),
             session_id: session_id.to_string(),
-            name: format!("session-{}.mp4", safe(session_id)),
+            name: take.name(1),
             file,
             created_at_ms: now_ms(),
             media_started_at_ms: Some(media_started),
@@ -508,17 +705,12 @@ impl Recorder {
         1
     }
 
-    async fn finish(
-        &self,
-        udid: &str,
-        session_id: &str,
-        lease_id: &str,
-        parts: Vec<Part>,
-    ) -> usize {
+    async fn finish(&self, udid: &str, take: &Take, parts: Vec<Part>) -> usize {
+        let session_id = take.session_id.as_str();
         let mut ready = 0;
         for (index, (writer, tail_ms, started)) in parts.into_iter().enumerate() {
             let part = index + 1;
-            let file = format!("{}-{}.p{part}.mp4", safe(session_id), safe(lease_id));
+            let file = format!("{}.p{part}.mp4", take.base());
             let out = self.spool.join(&file);
             let target = out.clone();
             let result = tokio::task::spawn_blocking(move || writer.finish(tail_ms, &target)).await;
@@ -535,15 +727,10 @@ impl Recorder {
                 }
             };
             let pending = Pending {
-                // Stable across retries and Node restarts, distinct per lease and part.
-                request_id: format!("recording:{lease_id}:{part}"),
+                request_id: take.request_id(part),
                 device_udid: udid.to_string(),
                 session_id: session_id.to_string(),
-                name: if part == 1 {
-                    format!("session-{}.mp4", safe(session_id))
-                } else {
-                    format!("session-{}-part{part}.mp4", safe(session_id))
-                },
+                name: take.name(part),
                 file,
                 created_at_ms: now_ms(),
                 media_started_at_ms: started,
@@ -807,6 +994,227 @@ mod tests {
         // Never more than a 32-bit MP4 can address.
         let huge = Limits::from_params(&params(json!({ "recording": { "max_bytes": u64::MAX } })));
         assert_eq!(huge.unwrap().max_bytes, 3_500 << 20);
+    }
+
+    #[test]
+    fn a_take_started_mid_lease_never_shares_names_with_another() {
+        let grant = Take {
+            session_id: "s1".into(),
+            lease_id: "l1".into(),
+            segment: None,
+        };
+        // A recording asked for at the grant keeps the names older Nodes used.
+        assert_eq!(grant.base(), "s1-l1");
+        assert_eq!(grant.request_id(2), "recording:l1:2");
+        assert_eq!(grant.name(1), "session-s1.mp4");
+        let take = Take {
+            segment: Some("cmd-9f86d081/..".into()),
+            ..grant.clone()
+        };
+        assert_eq!(take.base(), "s1-l1-cmd-9f86d081");
+        assert_eq!(take.request_id(1), "recording:l1:cmd-9f86d081:1");
+        assert_eq!(take.name(1), "session-s1-cmd-9f86.mp4");
+        assert_eq!(take.name(2), "session-s1-cmd-9f86-part2.mp4");
+        assert_ne!(take.request_id(1), grant.request_id(1));
+    }
+
+    const UDID: &str = "00008110-ON-DEMAND";
+    const LEASE: &str = "lease-1";
+
+    fn on_demand_recorder(dir: &Path) -> Arc<Recorder> {
+        let device = ReportedDevice {
+            udid: UDID.into(),
+            platform: Platform::Ios,
+            os_version: "18.0".into(),
+            model: None,
+            manufacturer: None,
+            name: None,
+            device_type: None,
+            ready: true,
+            audio: None,
+            capabilities: None,
+        };
+        let (_tx, inventory) = watch::channel(vec![device]);
+        let features = Features {
+            ios_capture: true,
+            ..Features::default()
+        };
+        Arc::new(Recorder::for_test(dir.join("spool"), inventory, features))
+    }
+
+    /// A device stream the recorder will capture from next; the returned end writes into it.
+    fn give_source(recorder: &Recorder) -> tokio::io::DuplexStream {
+        let (theirs, ours) = tokio::io::duplex(64);
+        recorder.fake_sources.lock().unwrap().push_back(theirs);
+        ours
+    }
+
+    fn start_command(id: &str, recording: Value) -> Command {
+        Command {
+            command_id: id.into(),
+            command_type: xenon_proto::CommandType::RecordingStart,
+            device_udid: UDID.into(),
+            fencing_token: "7".into(),
+            deadline: "2099-01-01T00:00:00Z".into(),
+            params: params(json!({
+                "lease_id": LEASE,
+                "owner_id": "session-1",
+                "recording": recording,
+            })),
+        }
+    }
+
+    async fn send_frames(device: &mut tokio::io::DuplexStream) {
+        use tokio::io::AsyncWriteExt;
+        let frames = [
+            packet(true, false, 0, &[SPS_A, PPS]),
+            packet(false, true, 0, &[&[0x65, 1]]),
+            packet(false, false, 100_000, &[&[0x41, 2]]),
+            // Padding: with a 64-byte pipe, the write below returns only once the capture has
+            // read every frame before it, so a stop that follows never races them.
+            packet(false, false, 200_000, &[&[0x41; 512]]),
+        ]
+        .concat();
+        device.write_all(&frames).await.unwrap();
+        device.flush().await.unwrap();
+    }
+
+    /// The descriptions of the parts queued for upload in the spool, waiting up to 5 s for `n`.
+    async fn queued(spool: &Path, n: usize) -> Vec<Pending> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let found: Vec<Pending> = std::fs::read_dir(spool)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter(|e| e.file_name().to_string_lossy().ends_with(".mp4.json"))
+                        .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if found.len() >= n || Instant::now() > until {
+                return found;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recording_starts_mid_lease_and_its_stop_queues_the_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = on_demand_recorder(dir.path());
+        let mut device = give_source(&recorder);
+        let started = recorder
+            .start_on_demand(&start_command("cmd-a", json!({})), || true)
+            .await;
+        assert_eq!(started, Ok(Started::Started));
+        assert!(recorder.records(UDID, LEASE));
+        send_frames(&mut device).await;
+
+        assert!(recorder.stop(UDID, Some(LEASE), "stopped on request").await);
+        assert!(!recorder.records(UDID, LEASE));
+        let parts = queued(&dir.path().join("spool"), 1).await;
+        assert_eq!(parts.len(), 1, "the stop leaves the part queued for upload");
+        assert_eq!(parts[0].request_id, "recording:lease-1:cmd-a:1");
+        assert_eq!(parts[0].session_id, "session-1");
+        assert!(parts[0].media_started_at_ms.is_some());
+        assert!(dir.path().join("spool").join(&parts[0].file).exists());
+        // Nothing runs any more: a second stop is answered, changing nothing.
+        assert!(!recorder.stop(UDID, Some(LEASE), "stopped on request").await);
+    }
+
+    #[tokio::test]
+    async fn starting_while_recording_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = on_demand_recorder(dir.path());
+        let _device = give_source(&recorder);
+        let spare = give_source(&recorder);
+        let first = recorder
+            .start_on_demand(&start_command("cmd-a", json!({})), || true)
+            .await;
+        let again = recorder
+            .start_on_demand(&start_command("cmd-b", json!({})), || true)
+            .await;
+        assert_eq!(first, Ok(Started::Started));
+        assert_eq!(again, Ok(Started::AlreadyRecording));
+        // The first opens its source on its own task; the second never opens one.
+        let until = Instant::now() + Duration::from_secs(5);
+        while recorder.fake_sources.lock().unwrap().len() > 1 && Instant::now() < until {
+            sleep(Duration::from_millis(20)).await;
+        }
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!(recorder.fake_sources.lock().unwrap().len(), 1);
+        drop(spare);
+        recorder.stop(UDID, None, "test over").await;
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_lease_still_stops_a_recording_started_mid_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = on_demand_recorder(dir.path());
+        let mut device = give_source(&recorder);
+        recorder
+            .start_on_demand(&start_command("cmd-a", json!({})), || true)
+            .await
+            .unwrap();
+        send_frames(&mut device).await;
+        // Another lease's end leaves it alone; its own lease's end (hub.rs) stops it.
+        assert!(
+            !recorder
+                .stop(UDID, Some("lease-2"), "the lease ended")
+                .await
+        );
+        assert!(recorder.records(UDID, LEASE));
+        assert!(recorder.stop(UDID, Some(LEASE), "the lease ended").await);
+        assert!(!recorder.records(UDID, LEASE));
+        assert_eq!(queued(&dir.path().join("spool"), 1).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_take_of_a_lease_gets_its_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = on_demand_recorder(dir.path());
+        for take in ["cmd-a", "cmd-b"] {
+            let mut device = give_source(&recorder);
+            let started = recorder
+                .start_on_demand(&start_command(take, json!({})), || true)
+                .await;
+            assert_eq!(started, Ok(Started::Started));
+            send_frames(&mut device).await;
+            assert!(recorder.stop(UDID, Some(LEASE), "stopped on request").await);
+        }
+        let mut ids: Vec<String> = queued(&dir.path().join("spool"), 2)
+            .await
+            .into_iter()
+            .map(|p| p.request_id)
+            .collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            vec!["recording:lease-1:cmd-a:1", "recording:lease-1:cmd-b:1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_is_refused_once_the_lease_has_ended_or_without_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = on_demand_recorder(dir.path());
+        let _device = give_source(&recorder);
+        let ended = recorder
+            .start_on_demand(&start_command("cmd-a", json!({})), || false)
+            .await;
+        assert_eq!(ended.unwrap_err().0, "lease_not_current");
+        let mut bare = start_command("cmd-b", json!({}));
+        bare.params.remove("recording");
+        assert_eq!(
+            recorder
+                .start_on_demand(&bare, || true)
+                .await
+                .unwrap_err()
+                .0,
+            "invalid_params"
+        );
+        assert!(!recorder.records(UDID, LEASE));
     }
 
     #[test]

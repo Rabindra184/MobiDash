@@ -33,6 +33,10 @@ const OPEN = [
   'GET /xenon/api/v1/auth/sso/options',
   'GET /xenon/api/v1/auth/sso/start',
   'GET /xenon/api/v1/auth/sso/callback',
+  'POST /xenon/api/v1/oauth/register',
+  'GET /xenon/api/v1/oauth/authorize',
+  'POST /xenon/api/v1/oauth/token',
+  'POST /xenon/api/v1/oauth/revoke',
 ];
 
 const config: HubConfig = {

@@ -30,6 +30,7 @@ interface Form {
   apiKey: string;
   diagnosis: boolean;
   sendScreenshots: boolean;
+  sendPageSource: boolean;
 }
 
 const formOf = (v: AiSettingsView): Form => ({
@@ -39,6 +40,7 @@ const formOf = (v: AiSettingsView): Form => ({
   apiKey: '',
   diagnosis: v.diagnosis,
   sendScreenshots: v.sendScreenshots,
+  sendPageSource: v.sendPageSource,
 });
 
 export function AiSettingsScreen() {
@@ -122,6 +124,7 @@ export function AiSettingsScreen() {
         ...payload(true),
         diagnosis: form.diagnosis,
         sendScreenshots: form.sendScreenshots,
+        sendPageSource: form.sendPageSource,
       });
       setView(next);
       setForm(formOf(next));
@@ -168,7 +171,9 @@ export function AiSettingsScreen() {
     providerChanged && 'Provider',
     (form.model !== base.model || form.baseUrl !== base.baseUrl) && 'Model',
     form.apiKey !== '' && 'API key',
-    (form.diagnosis !== base.diagnosis || form.sendScreenshots !== base.sendScreenshots) &&
+    (form.diagnosis !== base.diagnosis ||
+      form.sendScreenshots !== base.sendScreenshots ||
+      form.sendPageSource !== base.sendPageSource) &&
       'Data sharing',
   ].filter(Boolean) as string[];
   const dirty = dirtyParts.length > 0;
@@ -529,14 +534,32 @@ export function AiSettingsScreen() {
               <Permission
                 on={form.sendScreenshots}
                 onChange={(v) => set({ sendScreenshots: v })}
-                label="Send screenshots for visual checks"
-                note={`Powers visual taps, text and icon finds, screen analysis and visual assertions.${
+                label="Send screenshots for visual checks and healing"
+                note={`Powers visual taps, icon finds, screen analysis, visual assertions and Visual AI healing (tier 4). Text finds and OCR healing read the screen on the Hub and need no provider.${
                   form.provider === 'ollama'
                     ? ' Use a vision model such as llama3.2-vision or llava.'
                     : ''
                 }`}
-                sent={['A phone screenshot for each visual check']}
+                sent={[
+                  'A phone screenshot for each visual check or Visual AI heal',
+                  'With page source on, the screenshot beside the page for an LLM heal, when the session also runs tier 4',
+                ]}
                 never={['Sessions that set xenon:aiVision to false']}
+              />
+              <Permission
+                on={form.sendPageSource}
+                onChange={(v) => set({ sendPageSource: v })}
+                label="Send page source for LLM healing"
+                note="A session that lists healing tier 5 may have the provider suggest a new locator from the app's page source when one breaks. Only an element of the same type is used."
+                sent={[
+                  "The app's page source: element types, ids, labels and positions, masked",
+                  'The broken locator, masked',
+                ]}
+                never={[
+                  'Values, typed text, or the labels of fields people type into',
+                  'Sessions that do not list tier 5',
+                  'Sessions that set xenon:aiVision to false',
+                ]}
               />
             </div>
           </Block>
