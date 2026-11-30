@@ -38,6 +38,10 @@ echo "fake xenon-node started"
 env | sed -n 's/^\(XENON_[A-Z_]*\)=.*/\1/p' | sort
 NODE
 chmod 755 "$work/build/xenon-node"
+# Stand-in agent APKs in Gradle's output layout (the installer only copies them).
+mkdir -p "$work/build/apk/debug" "$work/build/apk/androidTest/debug"
+echo app >"$work/build/apk/debug/agent-debug.apk"
+echo test >"$work/build/apk/androidTest/debug/agent-debug-androidTest.apk"
 token="xtok-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')-leakcheck"
 (umask 077 && printf '%s\n' "$token" >"$work/token")
 # An existing credential, as a Node that already enrolled would have.
@@ -52,6 +56,7 @@ plist="$home/Library/LaunchAgents/$label.plist"
 config="$x/node.env"
 
 out="$(run --binary "$work/build/xenon-node" --capture-app "$work/build/XenonCapture.app" \
+  --android-agent "$work/build/apk" \
   --hub-url http://127.0.0.1:9 --enrollment-token-file "$work/token" --env RUST_LOG=info)" ||
   {
     printf '%s\n' "$out"
@@ -69,7 +74,10 @@ done
 [ "$(mode "$x/bin/xenon-node-service")" = 700 ] || fail "wrapper not 700"
 [ "$(mode "$x/bin/xenon-node")" = 755 ] || fail "binary not 755"
 [ "$(mode "$plist")" = 644 ] || fail "plist not 644"
-pass "files in place: config 0600, ~/.xenon 0700, wrapper 0700"
+for apk in agent-debug.apk agent-debug-androidTest.apk; do
+  [ "$(mode "$x/android-agent/$apk")" = 644 ] || fail "$apk missing or not 644"
+done
+pass "files in place: config 0600, ~/.xenon 0700, wrapper 0700, agent APKs 0644"
 
 plutil -lint "$plist" >/dev/null || fail "plutil rejects the plist"
 [ "$(plutil -extract Label raw "$plist")" = "$label" ] || fail "plist label"
@@ -81,6 +89,7 @@ pass "plist valid, starts the wrapper, restarts on failure"
 grep -qF "XENON_ENROLLMENT_TOKEN='$token'" "$config" || fail "token not in config"
 grep -qx "XENON_NODE_NAME='lab-01'" "$config" || fail "existing credential's name not adopted"
 grep -qx "XENON_IOS_CAPTURE_APP='$x/XenonCapture.app'" "$config" || fail "capture app not configured"
+grep -qx "XENON_ANDROID_AGENT='$x/android-agent'" "$config" || fail "android agent not configured"
 if grep -rlF "$token" "$plist" "$x/bin" "$x/XenonCapture.app" >/dev/null; then fail "token outside the config"; fi
 [ "$(shasum -a 256 "$home/.xenon/node-lab-01.json")" = "$state_sum" ] || fail "install changed the credential"
 pass "token only in the config, existing identity adopted, credential untouched"
@@ -89,14 +98,15 @@ pass "token only in the config, existing identity adopted, credential untouched"
 HOME="$home" "$x/bin/xenon-node-service" || fail "wrapper failed"
 log="$x/logs/node.log"
 grep -q "fake xenon-node started" "$log" || fail "wrapper did not start the Node"
-for key in XENON_HUB_URL XENON_NODE_NAME XENON_NODE_STATE XENON_ENROLLMENT_TOKEN XENON_IOS_CAPTURE_APP; do
+for key in XENON_HUB_URL XENON_NODE_NAME XENON_NODE_STATE XENON_ENROLLMENT_TOKEN XENON_IOS_CAPTURE_APP XENON_ANDROID_AGENT; do
   grep -qx "$key" "$log" || fail "Node started without $key"
 done
 if grep -qF "$token" "$log"; then fail "token in the log"; fi
 pass "wrapper starts the Node with the config exported, token not logged"
 
 cp "$config" "$work/config.1"
-out="$(run --binary "$work/build/xenon-node" --capture-app "$work/build/XenonCapture.app" --hub-url http://127.0.0.1:9)" ||
+out="$(run --binary "$work/build/xenon-node" --capture-app "$work/build/XenonCapture.app" \
+  --android-agent "$work/build/apk" --hub-url http://127.0.0.1:9)" ||
   {
     printf '%s\n' "$out"
     fail "second install"
@@ -118,7 +128,24 @@ grep -qx "RUST_LOG='info'" "$config" || fail "upgrade dropped an earlier --env"
 grep -qx "XENON_APPIUM_ARGS='--use-plugins x'" "$config" || fail "upgrade did not add the new --env"
 [ "$(grep -c '^XENON_HUB_URL=' "$config")" = 1 ] || fail "duplicate keys after upgrade"
 [ -d "$x/XenonCapture.app" ] || fail "upgrade removed the capture helper"
-pass "upgrade keeps the config, adds new settings, keeps the helper"
+[ -f "$x/android-agent/agent-debug.apk" ] || fail "upgrade removed the agent APKs"
+[ "$(grep -c "^XENON_ANDROID_AGENT='$x/android-agent'\$" "$config")" = 1 ] || fail "upgrade lost or duplicated XENON_ANDROID_AGENT"
+pass "upgrade keeps the config, adds new settings, keeps the helper and the agent"
+
+# An operator's own agent directory is a setting like any other: kept until they change it.
+run --upgrade --binary "$work/build/xenon-node" --env XENON_ANDROID_AGENT=/opt/own-agent >/dev/null || fail "upgrade with own agent"
+[ "$(grep -c '^XENON_ANDROID_AGENT=' "$config")" = 1 ] || fail "two XENON_ANDROID_AGENT lines"
+grep -qx "XENON_ANDROID_AGENT='/opt/own-agent'" "$config" || fail "--env XENON_ANDROID_AGENT not applied"
+out="$(run --upgrade --binary "$work/build/xenon-node" --android-agent "$work/build/apk")" || fail "upgrade after own agent"
+grep -qx "XENON_ANDROID_AGENT='/opt/own-agent'" "$config" || fail "upgrade replaced the operator's XENON_ANDROID_AGENT"
+printf '%s\n' "$out" | grep -q "keeping XENON_ANDROID_AGENT='/opt/own-agent'" || fail "no note that the operator's agent is kept"
+run --upgrade --binary "$work/build/xenon-node" --env XENON_ANDROID_AGENT="$x/android-agent" >/dev/null || fail "switch back to the installed agent"
+run --upgrade --binary "$work/build/xenon-node" >/dev/null || fail "upgrade after switching back"
+[ "$(grep -c "^XENON_ANDROID_AGENT='$x/android-agent'\$" "$config")" = 1 ] || fail "switching back to the installed agent did not stick"
+if run --upgrade --binary "$work/build/xenon-node" --android-agent "$work/build/XenonCapture.app" >/dev/null; then
+  fail "accepted an --android-agent directory without the APKs"
+fi
+pass "an operator's XENON_ANDROID_AGENT wins and is kept; a directory without both APKs is refused"
 
 # A certificate that is in no keychain: signing fails, which must not fail the install.
 nocert="0000000000000000000000000000000000000000"
@@ -141,7 +168,7 @@ out="$(run --uninstall)" || {
   printf '%s\n' "$out"
   fail "uninstall"
 }
-for f in "$plist" "$x/bin/xenon-node" "$x/bin/xenon-node-service" "$config" "$x/XenonCapture.app"; do
+for f in "$plist" "$x/bin/xenon-node" "$x/bin/xenon-node-service" "$config" "$x/XenonCapture.app" "$x/android-agent"; do
   [ ! -e "$f" ] || fail "uninstall left $f"
 done
 [ "$(shasum -a 256 "$home/.xenon/node-lab-01.json")" = "$state_sum" ] || fail "uninstall touched the credential"
@@ -154,6 +181,7 @@ out="$(run --binary "$work/build/xenon-node" --hub-url http://127.0.0.1:9)" || {
 }
 grep -q '^XENON_ENROLLMENT_TOKEN=' "$config" && fail "token appeared from nowhere"
 grep -q '^XENON_IOS_CAPTURE_APP=' "$config" && fail "capture app configured without one"
+grep -q '^XENON_ANDROID_AGENT=' "$config" && fail "android agent configured without one"
 pass "reinstall reuses the kept credential without a token"
 
 run --uninstall --purge >/dev/null || fail "purge"

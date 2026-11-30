@@ -211,7 +211,8 @@ These are not part of `pnpm test` or the pre-push hook.
 
 `device.network` with `4G`, `3G` or `Edge` shapes a real Android phone's app traffic (Android
 10+, over USB) through the agent's VPN, scoped to the session's `app_package`. The Node finds the
-agent APKs under `XENON_ANDROID_AGENT` (default: the repository's build output), advertises
+agent APKs under `XENON_ANDROID_AGENT` (default: the repository's build output; an installed
+Node's points at the APKs its release archive carried, `docs/node-install.md`), advertises
 `network.shaping` only for phones whose ABI the APK carries `libxenon_shaper.so` for, installs
 the agent at the first shaping command on a device (by digest, 30 s at most; accept a Play
 Protect prompt on the phone or preinstall it), and refuses with a reason rather than touch another

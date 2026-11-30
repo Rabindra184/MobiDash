@@ -523,7 +523,9 @@ departures.
   connection abort"), neither migrated nor left direct. Set the profile at session start.
 - **Lazy install:** the Node installs the agent at the first shaping `device.network` on a
   device (both APKs, by digest), bounded at 30 s; an install signed by another machine's key is
-  replaced (measured on the emulator: 3.1 s to `shaped` including the reinstall).
+  replaced (measured on the emulator: 3.1 s to `shaped` including the reinstall). Node release
+  archives carry the APKs and the installer sets `XENON_ANDROID_AGENT` (ADR-0021, amended
+  2026-11-30).
 - **`run-test` and shaping force-stop each other:** `run-test` force-stops the agent at start and
   end, and `install -r` kills a running VPN. `run-test` is not Hub-driven and never shares a
   device with a session.

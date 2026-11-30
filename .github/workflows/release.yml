@@ -101,7 +101,8 @@ jobs:
           prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
 
   # Node archives for scripts/install-node.sh (docs/node-install.md). The asset names are the
-  # installer's contract: xenon-node-<platform>.tar.gz plus SHA256SUMS. They go straight onto the
+  # installer's contract: xenon-node-<platform>.tar.gz plus SHA256SUMS, each archive holding the
+  # layout of ADR-0021 (android-agent/ included). They go straight onto the
   # release (no workflow artifacts, which count against the account's Actions storage quota), so
   # they ship whether or not the npm side succeeds.
   node-release:
@@ -122,9 +123,102 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Release $TAG" --generate-notes "${flags[@]}"
 
+  # The Xenon Android agent (native/android-agent, with the on-phone shaper of ADR-0049), built
+  # once so every Node archive carries the same two APKs, and attached to the release so the
+  # archive jobs can fetch them (no workflow artifacts, as above). Signed with the stable key in
+  # the ANDROID_AGENT_KEYSTORE secret (base64 of a keystore) when there is one; without it the
+  # runner's throwaway debug key signs, which differs on every release, and a Node uninstalls the
+  # older agent from each phone before installing the new one (docs/node-install.md).
+  android-agent:
+    name: Android agent APKs
+    needs: node-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_AGENT_KEYSTORE != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Rust with the Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-agent
+
+      - name: Install NDK 27.1 and cargo-ndk
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.1.12297006" > /dev/null
+          cargo install cargo-ndk --locked --version =4.1.2
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14'
+
+      - name: Stable signing key
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_AGENT_KEYSTORE }}
+        run: |
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/agent.keystore"
+          echo "XENON_AGENT_KEYSTORE=$RUNNER_TEMP/agent.keystore" >> "$GITHUB_ENV"
+
+      - name: Build the agent APKs
+        env:
+          XENON_AGENT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_AGENT_KEYSTORE_PASSWORD }}
+          XENON_AGENT_KEY_ALIAS: ${{ secrets.ANDROID_AGENT_KEY_ALIAS }}
+          XENON_AGENT_KEY_PASSWORD: ${{ secrets.ANDROID_AGENT_KEY_PASSWORD }}
+        run: |
+          gradle -p native/android-agent assembleDebug assembleDebugAndroidTest
+          rm -f "$RUNNER_TEMP/agent.keystore"
+
+      - name: Both ABIs carry the shaper; the APKs are signed as intended
+        run: |
+          out=native/android-agent/agent/build/outputs/apk
+          unzip -l "$out/debug/agent-debug.apk" > /tmp/apk.txt
+          for abi in arm64-v8a x86_64; do
+            grep -q " lib/$abi/libxenon_shaper.so\$" /tmp/apk.txt || { echo "missing lib/$abi/libxenon_shaper.so"; exit 1; }
+          done
+          apksigner="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          for apk in "$out/debug/agent-debug.apk" "$out/androidTest/debug/agent-debug-androidTest.apk"; do
+            "$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate DN: //p' | tee -a /tmp/signers.txt
+          done
+          # One signer for both, or am instrument refuses to run the test APK against the app.
+          test "$(sort -u /tmp/signers.txt | wc -l)" -eq 1
+          if [ "$HAS_KEYSTORE" != true ] && ! grep -q 'CN=Android Debug' /tmp/signers.txt; then
+            echo "no stable key configured, yet not signed with the debug key"; exit 1
+          fi
+          if [ "$HAS_KEYSTORE" = true ] && grep -q 'CN=Android Debug' /tmp/signers.txt; then
+            echo "ANDROID_AGENT_KEYSTORE is set, yet the APKs carry the debug key"; exit 1
+          fi
+          mkdir -p dist
+          cp "$out/debug/agent-debug.apk" dist/xenon-android-agent.apk
+          cp "$out/androidTest/debug/agent-debug-androidTest.apk" dist/xenon-android-agent-test.apk
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "$TAG" dist/xenon-android-agent.apk dist/xenon-android-agent-test.apk \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
   node-archives:
     name: Node archive (${{ matrix.platform }})
-    needs: node-release
+    needs: [node-release, android-agent]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -160,9 +254,22 @@ jobs:
         if: startsWith(matrix.platform, 'linux-')
         run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools gcc-aarch64-linux-gnu
 
+      - name: Fetch the Android agent APKs built for this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p agent-apks
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir agent-apks \
+            --pattern xenon-android-agent.apk --pattern xenon-android-agent-test.apk
+          # The names the Node looks for (crates/xenon-node/src/android_agent.rs).
+          mv agent-apks/xenon-android-agent.apk agent-apks/agent-debug.apk
+          mv agent-apks/xenon-android-agent-test.apk agent-apks/agent-debug-androidTest.apk
+
       - name: Package
         env:
           XENON_VERSION: ${{ github.ref_name }}
+          XENON_ANDROID_AGENT_APKS: agent-apks
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
         run: scripts/package-node.sh "${{ matrix.platform }}" dist
 
@@ -173,7 +280,7 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: gh release upload "$TAG" "dist/xenon-node-$PLATFORM.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
 
-  # Only once every archive is attached, so the installer never sees a partial SHA256SUMS.
+  # Only once every archive is attached (the APKs are in by then: the archives need them), so the installer never sees a partial SHA256SUMS.
   node-checksums:
     name: Attach SHA256SUMS
     needs: node-archives
@@ -185,9 +292,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           mkdir dist
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'xenon-node-*.tar.gz' --dir dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern 'xenon-node-*.tar.gz' --pattern 'xenon-android-agent*.apk'
           cd dist
-          sha256sum xenon-node-*.tar.gz > SHA256SUMS
+          sha256sum xenon-node-*.tar.gz xenon-android-agent*.apk > SHA256SUMS
           cat SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 3
+          test "$(wc -l < SHA256SUMS)" -eq 5
           gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber

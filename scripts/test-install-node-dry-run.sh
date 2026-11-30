@@ -76,10 +76,53 @@ for os in linux macos; do
   printf '%s\n' "$config" | grep -qx "RUST_LOG='info'" || fail "$os config: --env setting"
   pass "$os: config holds the Hub URL and --env setting, token redacted"
 
+  if [ "$os" = linux ]; then agent_dir=/usr/local/share/xenon/android-agent; else agent_dir="$home/.xenon/android-agent"; fi
+  printf '%s\n' "$config" | grep -qx "XENON_ANDROID_AGENT='$agent_dir'" || fail "$os config: no XENON_ANDROID_AGENT for a release install"
+  case "$out" in *"android   $agent_dir, if the release carries the agent APKs"*) ;; *) fail "$os dry run does not say where the agent goes" ;; esac
+  pass "$os: a release install puts the agent APKs in $agent_dir and points XENON_ANDROID_AGENT there"
+
+  # A local archive: the dry run lists its contents (without unpacking) and says what it holds.
+  if [ "$os" = linux ]; then platform=linux-x86_64; else platform=macos-universal; fi
+  for with in yes no; do
+    pkg="$work/pkg-$with/xenon-node-$platform"
+    mkdir -p "$pkg"
+    printf 'stand-in\n' >"$pkg/xenon-node"
+    if [ "$with" = yes ]; then
+      mkdir -p "$pkg/android-agent"
+      printf 'apk\n' >"$pkg/android-agent/agent-debug.apk"
+      printf 'apk\n' >"$pkg/android-agent/agent-debug-androidTest.apk"
+    fi
+    tar -czf "$work/archive-$with.tar.gz" -C "$work/pkg-$with" "xenon-node-$platform"
+    out="$(XENON_INSTALL_OS="$os" HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 \
+      --enrollment-token-file "$work/token" --archive "$work/archive-$with.tar.gz" 2>&1 </dev/null)" || fail "$os dry run of an archive"
+    if [ "$with" = yes ]; then
+      case "$out" in *"android   $agent_dir (agent-debug.apk, agent-debug-androidTest.apk)"*) ;; *) fail "$os archive dry run does not list the agent" ;; esac
+      printf '%s\n' "$out" | grep -qx "XENON_ANDROID_AGENT='$agent_dir'" || fail "$os archive dry run: no XENON_ANDROID_AGENT"
+    else
+      case "$out" in *"no agent APKs: real Android phones get no on-phone network shaping"*) ;; *) fail "$os archive without the agent: no warning" ;; esac
+      printf '%s\n' "$out" | grep -q '^XENON_ANDROID_AGENT=' && fail "$os archive without the agent still sets XENON_ANDROID_AGENT"
+    fi
+  done
+  pass "$os: a dry run of a local archive shows whether it carries the agent, and sets XENON_ANDROID_AGENT only if so"
+
+  out="$(XENON_INSTALL_OS="$os" HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 \
+    --enrollment-token-file "$work/token" --binary "$work/archive-yes.tar.gz" 2>&1 </dev/null)" || fail "$os dry run of a bare binary"
+  printf '%s\n' "$out" | grep -q '^XENON_ANDROID_AGENT=' && fail "$os: a bare --binary claims an agent"
+  out="$(XENON_INSTALL_OS="$os" HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 \
+    --enrollment-token-file "$work/token" --binary "$work/archive-yes.tar.gz" --android-agent "$work/pkg-yes/xenon-node-$platform/android-agent" 2>&1 </dev/null)" ||
+    fail "$os dry run with --android-agent"
+  printf '%s\n' "$out" | grep -qx "XENON_ANDROID_AGENT='$agent_dir'" || fail "$os: --android-agent not configured"
+  if XENON_INSTALL_OS="$os" HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 \
+    --binary "$work/archive-yes.tar.gz" --android-agent "$work/pkg-no" >/dev/null 2>&1 </dev/null; then
+    fail "$os: --android-agent without the APKs accepted"
+  fi
+  pass "$os: a bare --binary has an agent only with --android-agent, which must hold both APKs"
+
   out="$(XENON_INSTALL_OS="$os" HOME="$home" bash "$installer" --dry-run --uninstall --purge 2>&1 </dev/null)" ||
     fail "$os dry-run uninstall"
   case "$out" in *"Would stop and remove"*) ;; *) fail "$os dry-run uninstall says nothing" ;; esac
-  pass "$os: dry-run uninstall lists what it would delete"
+  printf '%s\n' "$out" | grep -qxF "  $agent_dir" || fail "$os dry-run uninstall does not list the agent APKs"
+  pass "$os: dry-run uninstall lists what it would delete, the agent APKs too"
 done
 
 # No token, no terminal, no credential: the dry run reports what a real run would refuse.

@@ -7,6 +7,9 @@
 // cargo-ndk, NDK 27.1.12297006 and the Rust targets aarch64-linux-android and
 // x86_64-linux-android (`-PxenonShaperAbis=arm64-v8a` builds one). `-PxenonShaper=none` builds an
 // APK without it; the Node then advertises no shaping for real phones.
+//
+// Node releases carry both APKs (ADR-0021): release.yml builds them once, signed with the key in
+// XENON_AGENT_KEYSTORE when the release has one.
 import org.gradle.api.GradleException
 
 plugins {
@@ -39,6 +42,22 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    // Releases sign with one stable key (XENON_AGENT_KEYSTORE and its passwords, from a CI
+    // secret), so an upgraded agent installs over the old one. Still the debug build type: the
+    // Node looks for agent-debug*.apk, and the androidTest APK is built against debug only.
+    // Without the key each machine signs with its own debug key, and the Node uninstalls an
+    // agent signed differently before installing its own (android_agent.rs).
+    val keystore = System.getenv("XENON_AGENT_KEYSTORE")?.takeIf { it.isNotBlank() }
+    if (keystore != null) {
+        val stable = signingConfigs.create("xenonStable") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("XENON_AGENT_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("XENON_AGENT_KEY_ALIAS")
+            keyPassword = System.getenv("XENON_AGENT_KEY_PASSWORD")
+                ?: System.getenv("XENON_AGENT_KEYSTORE_PASSWORD")
+        }
+        buildTypes.getByName("debug").signingConfig = stable
     }
     // Only with the shaper on: a .so left from an earlier build must not ship without it.
     if (!shaperOff) sourceSets["main"].jniLibs.srcDir(shaperOut)

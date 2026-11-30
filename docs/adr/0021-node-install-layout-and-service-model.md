@@ -1,6 +1,6 @@
 # ADR-0021: Node install layout and service model
 
-- Status: Accepted (2026-11-23)
+- Status: Accepted (2026-11-23); amended 2026-11-30 (the Android agent in the archive, XEN-133)
 - Task: XEN-035 (NOD-001)
 - Relates to: ADR-0006 (iOS capture needs a logged-in session), ADR-0007 (input runner),
   ADR-0013 (cleanup needs `ideviceinstaller`), ADR-0016 (Node key and certificate beside the state)
@@ -95,6 +95,42 @@ Constraints:
 - Assets are named `xenon-node-<platform>.tar.gz` (`linux-x86_64`, `linux-aarch64`,
   `macos-universal`) with a `SHA256SUMS` beside them, built by `scripts/package-node.sh` in
   `release.yml`. The installer checks the checksum before it changes anything.
+- Inside, everything is under `xenon-node-<platform>/`: `xenon-node`, `install-node.sh`,
+  `VERSION`, `XenonCapture.app` (macOS) and `android-agent/agent-debug.apk` with
+  `android-agent/agent-debug-androidTest.apk` (below). The installer reads these paths, so they
+  are part of the contract too.
+
+### Amendment (2026-11-30): the Android agent ships with the Node
+
+On-phone network shaping (ADR-0049) runs in the Xenon Android agent, which the Node installs on a
+phone at first use from `XENON_ANDROID_AGENT`. A Node with no agent APKs advertises no shaping
+for real phones, so without them in the archive the feature cannot be used from a release.
+
+- `release.yml` builds the agent **once per release** (its own job: JDK 17, NDK 27.1.12297006,
+  the Rust Android targets, `cargo-ndk` pinned) and attaches the two APKs to the release as
+  `xenon-android-agent.apk` and `xenon-android-agent-test.apk`, checksummed in `SHA256SUMS`. Every
+  platform's archive job downloads those same two files, so all archives carry one build with one
+  signer. Before attaching them the job checks both ABIs carry `libxenon_shaper.so` and both APKs
+  have the same signer.
+- They stay the **debug build type**, under the names the Node looks for
+  (`agent-debug*.apk`): the androidTest APK is built against debug only, and a renamed release
+  variant would leave the Node finding nothing.
+- **Signing.** With the `ANDROID_AGENT_KEYSTORE` secret (a base64 keystore, with
+  `ANDROID_AGENT_KEYSTORE_PASSWORD`, `ANDROID_AGENT_KEY_ALIAS` and optionally
+  `ANDROID_AGENT_KEY_PASSWORD`), both APKs are signed with that stable key
+  (`XENON_AGENT_KEYSTORE` in `agent/build.gradle.kts`), so an upgraded agent installs over the
+  old one. Without it the runner's throwaway debug key signs, which differs on every release; the
+  Node then meets `INSTALL_FAILED_UPDATE_INCOMPATIBLE` at the first use after an upgrade,
+  uninstalls Xenon's own two packages and installs again (`android_agent.rs`). Nothing is lost by
+  that: VPN consent is granted per use and taken back afterwards.
+- The installer puts them in **`~/.xenon/android-agent`** on macOS and
+  **`/usr/local/share/xenon/android-agent`** on Linux (`$PREFIX/share/xenon/android-agent`), the
+  directory created 0755 and the files 0644 so the `xenon` service user can read them (they hold
+  nothing secret), swapped in whole like the capture helper, and sets
+  `XENON_ANDROID_AGENT` to that directory. An operator's own `XENON_ANDROID_AGENT` (by `--env`,
+  or kept from an earlier one) wins and is kept on upgrades. `--android-agent DIR` supplies them
+  for a `--binary` install. An archive without `android-agent/` still installs; the dry run says
+  real phones get no shaping. Uninstall removes the directory.
 
 ## Alternatives considered
 

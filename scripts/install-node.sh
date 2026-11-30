@@ -49,6 +49,9 @@ Install or upgrade:
   --capture-app DIR             macOS: install this XenonCapture.app (native/ios-capture)
   --ios-input-xctestrun FILE    macOS: xctestrun of the iOS input runner (native/ios-input-runner);
                                 without it iOS streams are view-only
+  --android-agent DIR           install the Xenon Android agent APKs from DIR (agent-debug.apk and
+                                agent-debug-androidTest.apk) instead of the archive's; needed with
+                                --binary for on-phone network shaping of real Android phones
   --codesign-identity ID        macOS: sign the capture helper with this certificate, so an
                                 upgrade does not ask for camera permission again. "auto" takes
                                 the first Apple Development certificate in the keychain (a free
@@ -139,6 +142,7 @@ VERSION=""
 ARCHIVE=""
 BINARY=""
 CAPTURE_APP=""
+ANDROID_AGENT=""
 INPUT_XCTESTRUN=""
 CODESIGN=""
 EXTRA_ENV=()
@@ -166,6 +170,7 @@ parse_args() {
       --archive) ARCHIVE="${2:?--archive needs a file}"; shift 2 ;;
       --binary) BINARY="${2:?--binary needs a file}"; shift 2 ;;
       --capture-app) CAPTURE_APP="${2:?--capture-app needs a directory}"; shift 2 ;;
+      --android-agent) ANDROID_AGENT="${2:?--android-agent needs a directory}"; shift 2 ;;
       --ios-input-xctestrun) INPUT_XCTESTRUN="${2:?--ios-input-xctestrun needs a file}"; shift 2 ;;
       --codesign-identity) CODESIGN="${2:?--codesign-identity needs auto, a SHA-1 or -}"; shift 2 ;;
       --env) EXTRA_ENV+=("${2:?--env needs KEY=VALUE}"); shift 2 ;;
@@ -203,6 +208,7 @@ SERVICE_FILE=""
 STATE_DIR=""
 LOG_DIR=""
 CAPTURE_DEST=""
+AGENT_DEST=""
 WRAPPER=""
 
 detect_platform() {
@@ -251,6 +257,7 @@ set_layout() {
     STATE_DIR="$HOME/.xenon"
     LOG_DIR="$PREFIX/logs"
     CAPTURE_DEST="$PREFIX/XenonCapture.app"
+    AGENT_DEST="$PREFIX/android-agent"
     SERVICE_FILE="$HOME/Library/LaunchAgents/$LABEL.plist"
   else
     [ "$(id -u)" = 0 ] || must "on Linux run this as root (sudo): it installs a system service"
@@ -258,6 +265,8 @@ set_layout() {
     PREFIX="${PREFIX:-/usr/local}"
     BIN_DIR="$PREFIX/bin"
     BIN="$BIN_DIR/xenon-node"
+    # Read by the service user: created with umask 022, files 0644.
+    AGENT_DEST="$PREFIX/share/xenon/android-agent"
     CONFIG_DIR="/etc/xenon"
     CONFIG="$CONFIG_DIR/$LABEL.env"
     STATE_DIR="/var/lib/$LABEL"
@@ -316,6 +325,7 @@ fetch_payload() {
       [ -d "$CAPTURE_APP" ] || die "no app at $CAPTURE_APP"
       cp -R "$CAPTURE_APP" "$PAYLOAD/XenonCapture.app"
     fi
+    if [ -n "$ANDROID_AGENT" ]; then copy_agent "$ANDROID_AGENT" "$PAYLOAD/android-agent"; fi
     return
   fi
   local asset="xenon-node-$PLATFORM.tar.gz" archive
@@ -346,6 +356,46 @@ fetch_payload() {
     rm -rf "$PAYLOAD/XenonCapture.app"
     cp -R "$CAPTURE_APP" "$PAYLOAD/XenonCapture.app"
   fi
+  if [ -n "$ANDROID_AGENT" ]; then
+    rm -rf "$PAYLOAD/android-agent"
+    copy_agent "$ANDROID_AGENT" "$PAYLOAD/android-agent"
+  elif [ -d "$PAYLOAD/android-agent" ]; then
+    has_agent_apks "$PAYLOAD/android-agent" || die "$archive has an incomplete android-agent directory"
+  fi
+}
+
+AGENT_APKS="agent-debug.apk agent-debug-androidTest.apk"
+
+has_agent_apks() {
+  local apk
+  for apk in $AGENT_APKS; do [ -f "$1/$apk" ] || return 1; done
+}
+
+# Both APKs from DIR (or Gradle's output layout under it, as the Node itself searches).
+find_agent_apk() {
+  local f
+  for f in "$1/$2" "$1/debug/$2" "$1/androidTest/debug/$2"; do
+    if [ -f "$f" ]; then
+      printf '%s' "$f"
+      return 0
+    fi
+  done
+  return 1
+}
+
+check_agent_dir() {
+  local apk
+  [ -d "$1" ] || die "no directory at $1 (--android-agent)"
+  for apk in $AGENT_APKS; do
+    find_agent_apk "$1" "$apk" >/dev/null || die "no $apk under $1 (--android-agent)"
+  done
+}
+
+copy_agent() {
+  local apk
+  check_agent_dir "$1"
+  mkdir -p "$2"
+  for apk in $AGENT_APKS; do cp "$(find_agent_apk "$1" "$apk")" "$2/$apk"; done
 }
 
 # ── dependencies ─────────────────────────────────────────────
@@ -439,11 +489,25 @@ payload_has_capture() {
   fi
 }
 
+# Release archives carry android-agent/ (ADR-0021); a bare --binary only with --android-agent.
+# A dry run of an archive lists it without unpacking; a download can only be assumed to.
+payload_has_agent() {
+  if [ -n "$ANDROID_AGENT" ]; then return 0; fi
+  if [ -n "$PAYLOAD" ]; then
+    has_agent_apks "$PAYLOAD/android-agent"
+  elif [ -n "$ARCHIVE" ]; then
+    tar -tzf "$ARCHIVE" 2>/dev/null | grep -q "^xenon-node-$PLATFORM/android-agent/agent-debug.apk\$"
+  else
+    [ -z "$BINARY" ]
+  fi
+}
+
 # Works out every setting and checks it before anything on the host changes.
 STATE_PATH=""
 CAPTURE_SETTING=""
 XCTESTRUN_SETTING=""
 CODESIGN_SETTING=""
+AGENT_SETTING=""
 resolve_config() {
   local old_token="" existing_state
 
@@ -499,6 +563,19 @@ resolve_config() {
     if [ -n "$RUN_USER" ] && ! id "$RUN_USER" >/dev/null 2>&1; then die "no user $RUN_USER"; fi
   fi
 
+  # The installed APKs, unless the operator points XENON_ANDROID_AGENT elsewhere (--env now, or
+  # an earlier value other than ours, which is kept like any other setting).
+  local old_agent
+  old_agent="$(config_get XENON_ANDROID_AGENT "$CONFIG" || true)"
+  if extra_sets XENON_ANDROID_AGENT; then
+    AGENT_SETTING=""
+  elif [ -n "$old_agent" ] && [ "$old_agent" != "$AGENT_DEST" ]; then
+    AGENT_SETTING=""
+    log "keeping XENON_ANDROID_AGENT='$old_agent' set earlier; the agent APKs are still installed to $AGENT_DEST (--env XENON_ANDROID_AGENT=$AGENT_DEST switches to them)"
+  elif [ -d "$AGENT_DEST" ] || payload_has_agent; then
+    AGENT_SETTING="$AGENT_DEST"
+  fi
+
   local kv key
   for kv in ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"}; do
     key="${kv%%=*}"
@@ -530,10 +607,16 @@ render_config() {
   fi
   if [ -n "$CAPTURE_SETTING" ]; then printf "XENON_IOS_CAPTURE_APP='%s'\n" "$CAPTURE_SETTING"; fi
   if [ -n "$XCTESTRUN_SETTING" ]; then printf "XENON_IOS_INPUT_XCTESTRUN='%s'\n" "$XCTESTRUN_SETTING"; fi
+  if [ -n "$AGENT_SETTING" ]; then printf "XENON_ANDROID_AGENT='%s'\n" "$AGENT_SETTING"; fi
   # The installer's own bookkeeping for upgrades; the Node ignores it.
   if [ -n "$SVC_USER" ]; then printf "XENON_SERVICE_USER='%s'\n" "$SVC_USER"; fi
   if [ -n "$CODESIGN_SETTING" ]; then printf "XENON_CODESIGN_IDENTITY='%s'\n" "$CODESIGN_SETTING"; fi
   # Keep settings added earlier with --env (or by hand) unless this run sets them again.
+  # XENON_ANDROID_AGENT: ours is written above (or dropped with the APKs); someone else's is kept.
+  local drop_agent=0
+  if [ -n "$AGENT_SETTING" ] || [ "$(config_get XENON_ANDROID_AGENT "$CONFIG" || true)" = "$AGENT_DEST" ]; then
+    drop_agent=1
+  fi
   if [ -f "$CONFIG" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in
@@ -544,6 +627,7 @@ render_config() {
         XENON_HUB_URL | XENON_NODE_NAME | XENON_NODE_STATE | XENON_ENROLLMENT_TOKEN | XENON_IOS_CAPTURE_APP | XENON_IOS_INPUT_XCTESTRUN | XENON_SERVICE_USER | XENON_CODESIGN_IDENTITY) continue ;;
       esac
       if extra_sets "$lkey"; then continue; fi
+      if [ "$lkey" = XENON_ANDROID_AGENT ] && [ "$drop_agent" = 1 ]; then continue; fi
       printf '%s\n' "$line"
     done <"$CONFIG"
   fi
@@ -580,6 +664,22 @@ place() {
   mv -f "$dest.new.$$" "$dest"
 }
 
+# The Android agent's two APKs, swapped in whole beside the old ones (ADR-0049 shaping runs in
+# it). World-readable: on Linux the service user reads them, and they hold nothing secret.
+install_agent() {
+  [ -d "$PAYLOAD/android-agent" ] || return 0
+  local apk
+  (umask 022 && mkdir -p "$(dirname "$AGENT_DEST")")
+  rm -rf "$AGENT_DEST.new"
+  (umask 022 && mkdir "$AGENT_DEST.new")
+  for apk in $AGENT_APKS; do
+    cp "$PAYLOAD/android-agent/$apk" "$AGENT_DEST.new/$apk"
+    chmod 644 "$AGENT_DEST.new/$apk"
+  done
+  rm -rf "$AGENT_DEST"
+  mv "$AGENT_DEST.new" "$AGENT_DEST"
+}
+
 # ── macOS ────────────────────────────────────────────────────
 
 GUI_DOMAIN=""
@@ -606,6 +706,7 @@ macos_install_files() {
     rm -rf "$CAPTURE_DEST"
     mv "$CAPTURE_DEST.new" "$CAPTURE_DEST"
   fi
+  install_agent
 }
 
 # The release archive's helper is signed ad hoc, and macOS ties camera permission to the
@@ -737,7 +838,7 @@ macos_uninstall() {
   state="$(config_get XENON_NODE_STATE "$CONFIG" || true)"
   macos_stop
   rm -f "$SERVICE_FILE" "$WRAPPER" "$BIN" "$CONFIG"
-  rm -rf "$CAPTURE_DEST"
+  rm -rf "$CAPTURE_DEST" "$AGENT_DEST"
   rmdir "$BIN_DIR" 2>/dev/null || true
   purge_or_keep "$state"
   if [ "$PURGE" = 1 ]; then rm -rf "$LOG_DIR"; fi
@@ -777,6 +878,7 @@ linux_install_files() {
   (umask 022 && mkdir -p "$BIN_DIR")
   mkdir -p "$STATE_DIR"
   place "$PAYLOAD/xenon-node" "$BIN" 755
+  install_agent
   chown "$SVC_USER:$SVC_GROUP" "$STATE_DIR"
   chmod 700 "$STATE_DIR"
   if [ -f "$STATE_PATH" ]; then
@@ -891,6 +993,8 @@ linux_uninstall() {
     systemctl disable --now "$LABEL.service" >/dev/null 2>&1 || true
   fi
   rm -f "$SERVICE_FILE" "$BIN" "$CONFIG" "$UDEV_RULES"
+  rm -rf "$AGENT_DEST"
+  rmdir "$(dirname "$AGENT_DEST")" 2>/dev/null || true
   rmdir "$CONFIG_DIR" 2>/dev/null || true
   if has_systemd; then systemctl daemon-reload || true; fi
   purge_or_keep "$state"
@@ -929,6 +1033,7 @@ dry_run_install() {
     source="xenon-node-$PLATFORM.tar.gz (${VERSION:-latest}) from $RELEASE_BASE, checked against SHA256SUMS"
   fi
   if [ -n "$CAPTURE_APP" ] && [ ! -d "$CAPTURE_APP" ]; then die "no app at $CAPTURE_APP"; fi
+  if [ -n "$ANDROID_AGENT" ]; then check_agent_dir "$ANDROID_AGENT"; fi
   resolve_config
   if [ "$OS" = linux ]; then
     SVC_GROUP="$(id -gn "$SVC_USER" 2>/dev/null || printf '%s' "$SVC_USER")"
@@ -941,6 +1046,17 @@ dry_run_install() {
   printf '  service   %s (%s)\n' "$SERVICE_FILE" "$LABEL"
   printf '  credential %s%s\n' "$STATE_PATH" "$([ -f "$STATE_PATH" ] && printf ' (exists, kept)')"
   if [ "$TOKEN_PROMPTED" = 1 ]; then printf '  token     asked for on the terminal, input hidden\n'; fi
+  if payload_has_agent; then
+    if [ -n "$ANDROID_AGENT" ] || [ -n "$ARCHIVE" ]; then
+      printf '  android   %s (agent-debug.apk, agent-debug-androidTest.apk)\n' "$AGENT_DEST"
+    else
+      printf '  android   %s, if the release carries the agent APKs\n' "$AGENT_DEST"
+    fi
+  elif [ -d "$AGENT_DEST" ]; then
+    printf '  android   %s (installed earlier, kept)\n' "$AGENT_DEST"
+  else
+    printf '  android   no agent APKs: real Android phones get no on-phone network shaping\n'
+  fi
   if [ "$OS" = macos ]; then
     printf '  runs as   %s, in their login session (launchd agent)\n' "$(id -un)"
     printf '  wrapper   %s\n' "$WRAPPER"
@@ -981,9 +1097,9 @@ dry_run_uninstall() {
   printf 'Dry run: nothing is changed.\n'
   printf 'Would stop and remove %s, and delete:\n' "$LABEL"
   if [ "$OS" = macos ]; then
-    for f in "$SERVICE_FILE" "$WRAPPER" "$BIN" "$CONFIG" "$CAPTURE_DEST"; do printf '  %s\n' "$f"; done
+    for f in "$SERVICE_FILE" "$WRAPPER" "$BIN" "$CONFIG" "$CAPTURE_DEST" "$AGENT_DEST"; do printf '  %s\n' "$f"; done
   else
-    for f in "$SERVICE_FILE" "$BIN" "$CONFIG" "$UDEV_RULES"; do printf '  %s\n' "$f"; done
+    for f in "$SERVICE_FILE" "$BIN" "$CONFIG" "$UDEV_RULES" "$AGENT_DEST"; do printf '  %s\n' "$f"; done
   fi
   if [ "$PURGE" = 1 ]; then
     if [ -n "$state" ]; then
