@@ -396,6 +396,53 @@ export class ArtifactService {
   }
 
   /**
+   * `length` bytes of an artifact from `offset` (a recording's index, ADR-0036); null when the
+   * caller may not read it or there is none. The range must lie inside the object.
+   */
+  async readRange(
+    organizationId: string,
+    id: string,
+    hidden: readonly string[],
+    offset: number,
+    length: number,
+  ): Promise<Buffer | null> {
+    const row = await this.readable(organizationId, id, hidden, offset, length);
+    return row ? this.store!.readRange(row.objectKey, offset, length) : null;
+  }
+
+  /** As `readRange`, as a stream: a cut recording's samples, never buffered whole. */
+  async openRange(
+    organizationId: string,
+    id: string,
+    hidden: readonly string[],
+    offset: number,
+    length: number,
+  ): Promise<NodeJS.ReadableStream | null> {
+    const row = await this.readable(organizationId, id, hidden, offset, length);
+    return row ? this.store!.openRange(row.objectKey, offset, length) : null;
+  }
+
+  private async readable(
+    organizationId: string,
+    id: string,
+    hidden: readonly string[],
+    offset: number,
+    length: number,
+  ): Promise<any | null> {
+    const row = await this.find(organizationId, id);
+    if (!row || hidden.includes(row.kind)) return null;
+    if (!this.store) throw new ArtifactStorageUnavailable();
+    const ok =
+      Number.isSafeInteger(offset) &&
+      Number.isSafeInteger(length) &&
+      offset >= 0 &&
+      length > 0 &&
+      offset + length <= Number(row.sizeBytes);
+    if (!ok) throw new RangeError(`range ${offset}+${length} is outside artifact ${id}`);
+    return row;
+  }
+
+  /**
    * The last `maxBytes` of an artifact of `kind` (a device log's end is where a failure is), with
    * its whole size and where the returned bytes start; null when the caller may not read it, it
    * is another kind, or there is none.

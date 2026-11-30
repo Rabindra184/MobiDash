@@ -58,6 +58,7 @@ const ACTION_GROUPS: [string, [string, string][]][] = [
       ['control.release', 'Control released'],
       ['session.device_log_view', 'Device log followed'],
       ['session.clipboard_read', 'Clipboard read'],
+      ['session.network_live_view', 'Network traffic followed'],
       ['reservation.create', 'Reserved'],
       ['reservation.extend', 'Reservation extended'],
       ['reservation.release', 'Reservation released'],

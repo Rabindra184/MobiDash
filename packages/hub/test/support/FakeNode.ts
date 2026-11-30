@@ -84,7 +84,10 @@ export class FakeNode {
    * What device.network answers (docs/adr/0032): by default Offline takes the radios off, an
    * `emulator-` device is shaped, anything else delays only; or an error code to refuse with.
    */
-  /** What network.capture answers as `value` (docs/adr/0034), or an error code to refuse with. */
+  /**
+   * What network.capture answers as `value` (docs/adr/0034), or `error:<code>[:<message>]` to
+   * refuse with.
+   */
   captureAnswer: (params: Record<string, unknown>) => unknown = (params) =>
     params.action === 'add_mock' ? 'mock-1' : params.action === 'get_requests' ? [] : { ok: true };
   networkAnswer: (profile: string, udid: string) => Record<string, unknown> | string = (
@@ -102,11 +105,20 @@ export class FakeNode {
               app_traffic: 'none',
               not_applied: { reason: 'real-device', message: 'commands are delayed only' },
             };
+  /**
+   * What device.network with `airplane` (and no profile) answers (docs/adr/0032), or an error code
+   * to refuse with (`invalid_params` is how a Node that knows profiles only answers).
+   */
+  airplaneAnswer: (airplane: boolean, udid: string) => Record<string, unknown> | string = (
+    airplane,
+  ) => ({ airplane });
   readonly newestToken = new Map<string, bigint>();
   /** Streams opened by stream.open, by stream id. */
   readonly streams = new Map<string, FakeStream>();
   /** What automation.start does: run a fake Appium, fail, or start one that refuses sessions. */
   appiumBehaviour: 'ok' | 'fail-start' | 'refuse-session' = 'ok';
+  /** More fields of a successful automation.start's result, e.g. `capture` (XEN-136). */
+  automationStartExtra: Record<string, unknown> = {};
   /** Open fake Appium tunnels, by tunnel id; and every request they received. */
   readonly tunnels = new Map<string, WebSocket>();
   readonly tunnelRequests: nodeProtocol.TunnelRequest[] = [];
@@ -360,13 +372,16 @@ export class FakeNode {
     if (command.command_type === 'network.capture') {
       this.send('command.ack', { command_id: command.command_id, accepted: true });
       const value = this.captureAnswer(command.params ?? {});
+      // `error:<code>` or `error:<code>:<message>`, the message as the Rust Node words it.
+      const [code, ...words] =
+        typeof value === 'string' && value.startsWith('error:') ? value.slice(6).split(':') : [];
       this.send(
         'command.result',
-        typeof value === 'string' && value.startsWith('error:')
+        code !== undefined
           ? {
               command_id: command.command_id,
               status: 'error',
-              error: { code: value.slice(6), message: `simulated: ${value.slice(6)}` },
+              error: { code, message: words.length ? words.join(':') : `simulated: ${code}` },
             }
           : { command_id: command.command_id, status: 'ok', result: { value } },
       );
@@ -374,7 +389,11 @@ export class FakeNode {
     }
     if (command.command_type === 'device.network') {
       this.send('command.ack', { command_id: command.command_id, accepted: true });
-      const answer = this.networkAnswer(String(command.params?.profile), command.device_udid);
+      const airplane = command.params?.airplane;
+      const answer =
+        command.params?.profile === undefined && typeof airplane === 'boolean'
+          ? this.airplaneAnswer(airplane, command.device_udid)
+          : this.networkAnswer(String(command.params?.profile), command.device_udid);
       const result: nodeProtocol.CommandResultPayload =
         typeof answer === 'string'
           ? {
@@ -776,7 +795,7 @@ export class FakeNode {
     this.send('command.result', {
       command_id: command.command_id,
       status: 'ok',
-      result: { tunnel_id: tunnelId, appium_port: 4799 },
+      result: { tunnel_id: tunnelId, appium_port: 4799, ...this.automationStartExtra },
     });
   }
 }

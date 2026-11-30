@@ -1471,6 +1471,30 @@ export async function takeControl(udid: string): Promise<ControlOutcome> {
 export const readClipboard = (sessionId: string): Promise<{ text: string; truncated: boolean }> =>
   apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/clipboard`);
 
+/** Exchanges of a running session's capture changed after `since` (DBG-009, ADR-0034). */
+export interface LiveNetworkPage {
+  seq: number;
+  dropped: number;
+  more: boolean;
+  /** HAR entries without bodies, `_id` naming each. */
+  entries: unknown[];
+}
+
+/**
+ * The live network view. A refusal's message is the Hub's code: `not_capturing`,
+ * `live_unsupported` (an older Node) or `lease_not_held` (the session has ended).
+ */
+export const fetchLiveNetwork = (sessionId: string, since: number): Promise<LiveNetworkPage> =>
+  apiFetch(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/network/requests?since=${since}&limit=500`,
+  );
+
+/** One exchange of the live capture with its bodies. */
+export const fetchLiveNetworkEntry = (sessionId: string, requestId: string): Promise<unknown> =>
+  apiFetch<{ entry: unknown }>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/network/requests/${encodeURIComponent(requestId)}`,
+  ).then((r) => r.entry);
+
 /** One line of a live device log: a record as the Node read it. */
 export interface DeviceLogRecord {
   ts: number;

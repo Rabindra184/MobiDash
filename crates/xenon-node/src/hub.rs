@@ -612,11 +612,11 @@ impl Agent {
                                         "not_capturing",
                                         "no network capture runs on this device",
                                     ),
-                                    // Answers fit well inside a protocol message (ADR-0034).
+                                    // Answers fit inside one Hub message (ADR-0034).
                                     Some(capture) => match crate::capture::run_action(
                                         &capture,
                                         &command.params,
-                                        4 * 1024 * 1024,
+                                        crate::capture::ANSWER_BUDGET,
                                     ) {
                                         Ok(value) => {
                                             let mut result = serde_json::Map::new();

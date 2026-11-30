@@ -114,14 +114,19 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   the organisation's "send screenshots" (or `XENON_AI_SCREENSHOTS=send`); `xenon:aiVision: false` withholds a session. Each AI call is
   audited (`session.ai_vision`). The dashboard's live inspector (ADR-0042, Remote control,
   `web/src/screens/Inspector.tsx`) starts its own Appium session through `/wd/hub` with the
-  viewer's sign-in and checks locators with `verify-locator`.
+  viewer's sign-in, checks locators with `verify-locator`, finds by text or description with
+  `test-locator`, and installs library apps under that session's Xenon id.
 - **Network profiles** (ADR-0032, `automation/networkProfiles.ts`,
   `crates/xenon-node/src/network_profile.rs`): `xenon:networkProfile` (the plugin's
   `xe:networkProfile`) delays every forwarded `/wd/hub` command by the profile's latency;
   `device.network` takes an Android device over USB offline with `svc` (capability
-  `network.offline`) or throttles an emulator through its console (`network.shaping`). Radio state
-  is recorded at the grant with the other settings and put back by cleanup; nothing is switched
-  off that was not recorded. A real phone's app traffic is never routed through the lab.
+  `network.offline`) or throttles an emulator through its console (`network.shaping`).
+  `xenon:airplaneMode` and `xenon: setAirplaneMode {enabled}` switch airplane mode
+  (`device.network {airplane}`, `cmd connectivity airplane-mode`, Android 11+ over USB, capability
+  `network.airplane`; refused on iOS, wireless adb, with a tunnel or capture). Radio and airplane
+  state is recorded at the grant with the other settings and put back by cleanup, airplane mode
+  first; nothing is switched off that was not recorded, and while airplane mode the session
+  turned on is on, profiles leave the radios alone (`Offline` is refused). A real phone's app traffic is never routed through the lab.
 - **Session CPU and memory** (ADR-0035, `crates/xenon-node/src/metrics.rs`,
   `session/SessionMetricsService.ts`): `automation.start` carries `metrics {app_package?}` only to
   a Node listing `session.metrics`, unless `xenon:metrics: false`. The Node samples every 2 s
@@ -142,7 +147,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   A provider (ADR-0043) adds a likely cause (`ai_analysis`, plain text) from
   redacted reasons and command names only; a key alone turns nothing on. `GET .../failure` and
   `POST .../bug-report?mode=full|slice` (a ZIP, `artifacts:read`; the HAR needs
-  `devices:control`, via `hiddenKindsFor`; never capabilities).
+  `devices:control`, via `hiddenKindsFor`; never capabilities). Full carries every recording part
+  in clock order; a slice cuts each part the window touches in the Hub (`recordings/mp4Cut.ts`:
+  an index rewrite over the Node's `mp4.rs` layout from the keyframe at or before the window, read
+  by ranges, no ffmpeg); a part it cannot parse is named with a warning, never fails the report.
+  Its tests read `packages/hub/test/fixtures/recording/xenon-gops.mp4`, which `mp4.rs`'s own test
+  checks byte for byte (`XENON_REGEN_FIXTURES=1 cargo test -p xenon-node mp4` regenerates it).
 - **Recording marks and proof bundles** (ADR-0037, `packages/hub/src/recordings/`): everything
   on the Hub's clock. A recording part starts at its first frame (`artifact.upload_request`
   `media_started_at` + `sent_at`, stored as `artifacts.media_started_at`; an older Node's part is
@@ -161,15 +171,16 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   stored bytes); no ffmpeg, 501.
 - **Tracing and live events** (ADR-0040, `packages/hub/src/telemetry/tracing.ts`,
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
-  to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable
-  refuses a request); the session's trace id goes to `Session.trace_id`. Span and metric names are
-  in `ATTR`/`METRIC` only; metrics never carry an id. `GET /xenon/api/v1/events` streams NDJSON
-  device-state, session and Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
-  remembered state) events per organisation from Postgres (one 1 s poll per organisation
-  with viewers), re-checking the credential every 10 s (not as use, and ending the stream when what
-  it grants changed); `auth/Revocation.ts` ends a stream at once for every revocation made through
-  this Hub (in-process only: the CLI and other Hubs wait for the re-check). The dashboard's live
-  activity reads it.
+  to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable refuses
+  a request); the session's trace id goes to `Session.trace_id`. Span and metric names are in
+  `ATTR`/`METRIC` only; metrics never carry an id. `GET /xenon/api/v1/events` streams NDJSON
+  device-state, session, Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
+  remembered state) and heal (`healing.healed`, from `healing_events`, read 5 s behind the newest
+  heal, never later than now, so a commit up to 5 s late is not lost) events per organisation from
+  Postgres (one 1 s poll per organisation with viewers), re-checking the credential every 10 s (not
+  as use, and ending the stream when what it grants changed); `auth/Revocation.ts` ends a stream at
+  once for every revocation made through this Hub (in-process only: the CLI and other Hubs wait for
+  the re-check). The dashboard's live activity reads it.
 - **Lab operations** (ADR-0033, `packages/hub/src/lab/`): `/xenon/api/v1/lab/health`,
   `/utilisation`, `/alerts`, `/alert-settings` and Prometheus text at `/xenon/api/v1/metrics`,
   per organisation, from what Postgres already holds (`device_events`, `nodes`,
@@ -254,7 +265,14 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   is passed through untouched from then on. Upstreams go through the session's tunnel, or from
   the Node to public addresses only (the webhook guard, ported). Credential headers are redacted
   at capture. The HAR is a `network_capture` artifact readable with `devices:control` only; the
-  dashboard reads it through `/xenon/api/v1/artifacts/:id/har` (50 MiB at most). The only
+  dashboard reads it through `/xenon/api/v1/artifacts/:id/har` (50 MiB at most), and while the
+  session runs polls `/xenon/api/v1/sessions/:id/network/requests` (`NetworkLiveService`, the
+  clipboard's rule; a cursor of the Node's change sequence; never stored). On an Android
+  emulator below API 34 with root that costs nothing (adbd already root, or `su`; never
+  `adb root`), the Node mounts a tmpfs copy of the system trust store with its CA added before
+  Appium starts (`crates/xenon-node/src/emulator_ca.rs`), recorded as `ca_mount` in the tunnel's
+  records and taken down with the proxy; never on a real phone. The start answers
+  `capture {ca, reason?}` and the audit says `caInstalled`. The only
   other artifact route that serves bytes is `/log`: a `device_log`'s last 2 MiB as text, cut at a
   line, for the session page's log viewer (`web/src/screens/DeviceLogViewer.tsx`).
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
@@ -493,6 +511,9 @@ screenshots (ADR-0041). Organisations can choose their own on the dashboard (ADR
 store, and `XENON_AI_ALLOW_PRIVATE=1` lets the Hub call a local or private address (an Ollama on
 the LAN).
 `XENON_METRICS_RETENTION_DAYS` (session CPU and memory, default 30; 0 keeps forever).
+`OTEL_EXPORTER_OTLP_ENDPOINT` sends traces and metrics to a collector; with `otlp` in
+`OTEL_LOGS_EXPORTER` (a comma list) as well, the Hub's redacted log lines go there too (ADR-0040;
+off otherwise, never from `admin`; `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` is not read).
 `XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
 `xenon:selfHealing` true or false wins) and
 `XENON_HEALING_RETENTION_DAYS` keeps heals that long (90; 0 forever).

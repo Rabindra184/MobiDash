@@ -152,6 +152,10 @@ export function captureRefusal(caps: Record<string, unknown>): string | null {
   if (profile === 'Offline') {
     return 'Network capture cannot be used with the Offline network profile: the capture proxy would keep the phone online';
   }
+  const airplane = caps['xenon:airplaneMode'];
+  if (airplane === true || airplane === 'true') {
+    return 'Network capture cannot be used with xenon:airplaneMode: the capture proxy needs the phone online';
+  }
   return null;
 }
 

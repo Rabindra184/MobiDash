@@ -31,6 +31,68 @@ version, set from the release tag (`.github/workflows/release.yml`).
   part as MP4 with its marks and bookmark labels drawn on. Needs ffmpeg on the Hub (`XENON_FFMPEG`,
   else on PATH; otherwise `501 burn_in_unavailable`). The Hub image now installs `ffmpeg` and
   `fonts-dejavu-core`.
+- **Airplane mode** (CFG-008, ADR-0032): `xenon:airplaneMode: true` and
+  `xenon: setAirplaneMode {enabled}` switch an Android 11+ device over USB into and out of airplane
+  mode; cleanup puts it back. Refused on iOS, wireless adb, and with a network tunnel or capture.
+  The Node reports the new device capability `network.airplane` and takes `device.network`
+  `{airplane}`; an older Node refuses it, so the Hub never reports it applied.
+
+### Fixed
+
+- Cleanup no longer fails on an Android device without Appium Settings: `pm path` exiting 1 for a
+  missing package was taken as an error (seen on an API 33 emulator).
+- **Bug reports cut the recording** (XEN-137, ADR-0036): a `slice` report carries each recording
+  part the window touches cut to it in the Hub, from the keyframe at or before the window, without
+  ffmpeg; the manifest adds `artifacts.recording.parts[]` (where each cut starts, its lead-in and
+  duration) and the audit record `recordingCut`. A part the Hub cannot cut is named with a warning.
+
+### Fixed
+
+- A `full` bug report carried only the newest part of a recording that rotated into several; it
+  now carries every part, in clock order, as `recording/partN.mp4`.
+- A bug report's `windowOffsetSec` was measured from the session's start; it is measured from the
+  first frame of the part the window starts in (ADR-0037's clock).
+- **OTLP logs** (OPS-003, ADR-0040): with `otlp` in `OTEL_LOGS_EXPORTER` and
+  `OTEL_EXPORTER_OTLP_ENDPOINT` both set, the Hub also sends its log lines to the collector, after
+  the logger's redaction and with URL query strings removed, carrying severity, logger scope, the
+  active trace and span id and the same resource as traces. Off by default; the `admin` CLI never
+  exports.
+
+### Changed
+
+- **Log redaction** covers more shapes, on the console too: bare `Authorization` values, `Bearer`
+  and `Basic` credentials, JWTs, `xk_`/`xne_`/`xwd1.`/`xst1.` tokens, secret-named `key=value`,
+  `key: value` and JSON pairs (`leaseToken`, `x-xenon-access-key`, ...), URL userinfo and
+  fragments, emails, phone and card numbers.
+- The Hub arms its 10 s exit fallback before it flushes telemetry on shutdown, and flushes
+  telemetry (at most 5 s) before exiting when it refuses to start.
+- **Live network view** (DBG-009, ADR-0034): a capturing session's traffic appears in its
+  "Network traffic" panel while it runs, polled every 2 s, with bodies read on demand;
+  `GET /xenon/api/v1/sessions/:id/network/requests?since=&limit=` and
+  `.../network/requests/:requestId` (`devices:control`, the session's creator, while the lease is
+  held). The Node gets two `network.capture` actions, `list_since` and `get_entry`; an older Node
+  answers 409 `live_unsupported` and its capture is shown when the session ends. A new audit
+  action, `session.network_live_view`.
+- **Capture CA on emulators** (DBG-009, ADR-0034 amendment): a capturing session on an Android
+  emulator below API 34 with root that needs no adbd restart (adbd already root, or `su`, as on
+  `google_apis` images) gets the Node's capture CA in its system trust store before Appium starts,
+  so apps that trust only the system store are decrypted too. It is a tmpfs over
+  `/system/etc/security/cacerts`, recorded in the tunnel's records and taken down with the phone's
+  proxy. Never on a real phone, never with `adb root`. `automation.start` answers
+  `capture {ca, reason?}` (`AutomationStartResult`; an older Node's answer reads as not installed),
+  `session.network_capture` audits `caInstalled` (and `caReason`), and such emulators list the
+  device capability `network.capture.ca`. With the CA installed and no `includeHosts`, Google
+  and Android system endpoints are passed through undecrypted.
+- **Request timings** (DBG-011): HAR `timings` now carry `dns`, `connect`, `ssl`, `send`, `wait`
+  and `receive` as measured on the Node (-1 for a phase that did not happen), and HAR entries
+  carry `_id` and `_open`; the network panel shows the breakdown per request.
+- **Live inspector** (ADR-0042): copy and record code in Java, Python or WebdriverIO (the choice is
+  kept in the browser); find on the screen by text (OCR) or by description (the organisation's AI
+  provider), with the matches outlined and a tap for each, and the Hub's reason shown when it
+  refuses; install and open library apps under the inspector's session.
+- **Heals in the live event stream** (ADR-0040, XEN-188): `GET /xenon/api/v1/events` also sends
+  `healing.healed` (session, udid, platform, command, both locators and the confidence), filtered
+  by team pools like device and session events; the dashboard's activity feed shows them.
 
 ## 0.2.0 (2026-11-29)
 
