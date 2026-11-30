@@ -754,7 +754,9 @@ impl Agent {
 /// is the device's fault and counts toward quarantine on the Hub.
 /// How long a session start or cleanup waits for a simulator's grant work: its first baseline
 /// (130 s at most: a boot and the wait for its app list) and the settings read (20 s), with a
-/// little to spare (`cleanup.rs`).
+/// little to spare (`cleanup.rs`). The Hub gives a simulator's `automation.start` this much more
+/// than a real device's, with a margin (`SIMULATOR_SETTLE_ALLOWANCE_MS`, 180 s, in
+/// `packages/hub/src/automation/AutomationService.ts`): keep this below it.
 const SETTLE_WAIT: Duration = Duration::from_secs(160);
 
 /// Wait until a simulator's grant has booted it and recorded its baseline and settings; at
@@ -914,6 +916,16 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn the_settle_wait_covers_the_grant_work_and_fits_in_the_hubs_allowance() {
+        use crate::cleanup::{SIMULATOR_BASELINE_TIMEOUT, SIMULATOR_SETTINGS_TIMEOUT};
+        // `SIMULATOR_SETTLE_ALLOWANCE_MS` in packages/hub/src/automation/AutomationService.ts:
+        // what the Hub adds to a simulator's automation.start timeout (docs/adr/0039).
+        const HUB_SIMULATOR_ALLOWANCE: Duration = Duration::from_secs(180);
+        assert!(SETTLE_WAIT >= SIMULATOR_BASELINE_TIMEOUT + SIMULATOR_SETTINGS_TIMEOUT);
+        assert!(SETTLE_WAIT < HUB_SIMULATOR_ALLOWANCE);
     }
 
     #[test]

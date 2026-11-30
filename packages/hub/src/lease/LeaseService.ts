@@ -73,7 +73,8 @@ export const MAX_GROUP_SIZE = 10;
  */
 const GROUP_CANDIDATES = 32;
 const DEVICE_JSON = `json_build_object('id', d.id, 'udid', d.udid, 'host', d.host,
-  'nodeId', d.node_id, 'platform', d.platform, 'sdk', d.sdk, 'name', d.name)`;
+  'nodeId', d.node_id, 'platform', d.platform, 'sdk', d.sdk, 'name', d.name,
+  'deviceType', d."deviceType")`;
 
 export interface LeaseTx {
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -111,6 +112,8 @@ export interface LeasedDevice {
   platform: string | null;
   sdk: string | null;
   name: string | null;
+  /** `real`, `emulator` or `simulator`, as the Node reported it (docs/adr/0039). */
+  deviceType?: string | null;
 }
 
 export interface LeaseOwner {
@@ -466,7 +469,7 @@ export class LeaseService {
     const capabilities = request.capabilities?.length ? JSON.stringify(request.capabilities) : null;
     return tx.$queryRawUnsafe<Candidate[]>(
       `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name,
-              d.lifecycle_state AS "lifecycleState"
+              d."deviceType", d.lifecycle_state AS "lifecycleState"
          FROM "Device" d
          -- Pool membership is by udid within the organisation (docs/adr/0020).
          LEFT JOIN device_pool_devices pd
@@ -671,7 +674,8 @@ export class LeaseService {
       return await this.db.$transaction(async (tx) => {
         await this.expireDueTx(tx);
         const candidates = await tx.$queryRawUnsafe<LeasedDevice[]>(
-          `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name
+          `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name,
+                  d."deviceType"
              FROM "Device" d
             WHERE d.udid = $1 AND d.lifecycle_state = $2 AND d.organization_id = $3
               AND d.connection_state = '${ConnectionState.CONNECTED}'

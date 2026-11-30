@@ -36,7 +36,15 @@ export interface AllocatedSession {
   /** Decimal string: a 64-bit value that must not pass through a JSON number. */
   fencingToken: string;
   expiresAt: string;
-  device: { id: string; udid: string; nodeId: string; platform: string | null; sdk: string | null };
+  device: {
+    id: string;
+    udid: string;
+    nodeId: string;
+    platform: string | null;
+    sdk: string | null;
+    /** `real`, `emulator` or `simulator`, as the Node reported it (docs/adr/0039). */
+    deviceType?: string;
+  };
   /** Present when the request asked to be recorded (`xenon:record`). */
   recording?: SessionRecording;
 }
@@ -1037,6 +1045,7 @@ function toAllocated(
       nodeId: held.device.nodeId!,
       platform: held.device.platform,
       sdk: held.device.sdk,
+      deviceType: held.device.deviceType ?? 'real',
     },
   };
 }

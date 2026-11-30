@@ -163,20 +163,30 @@ the boot finished.
 
 #### Time limits
 
-| What                                   | Limit                                              | Hub's limit                         |
-| -------------------------------------- | -------------------------------------------------- | ----------------------------------- |
-| Grant: boot (baseline already known)   | 60 s                                               | none: answered before               |
-| Grant: first baseline                  | 130 s (boot, up to 60 s for the app list, listing) | none                                |
-| Grant: settings read                   | 20 s                                               | none                                |
-| Session start or cleanup waiting on it | 160 s                                              | a simulator's session start: 10 min |
-| `device.configure` on a simulator      | 100 s in all                                       | 120 s                               |
-| Home-screen restart until apps launch  | 60 s                                               | within the command's                |
-| Cleanup round                          | its deadline less 3 s, as for every device         | `XENON_CLEANUP_TIMEOUT_MS`, 180 s   |
+| What                                  | Limit                                              | Hub's limit                                       |
+| ------------------------------------- | -------------------------------------------------- | ------------------------------------------------- |
+| Grant: boot (baseline already known)  | 60 s                                               | none: answered before                             |
+| Grant: first baseline                 | 130 s (boot, up to 60 s for the app list, listing) | none                                              |
+| Grant: settings read                  | 20 s                                               | none                                              |
+| Session start waiting on it           | 160 s, then Appium's start (90 s at most)          | `automation.start`: 120 s + 180 s for a simulator |
+| Cleanup waiting on it                 | 160 s, within the round's deadline                 | the cleanup round's (below)                       |
+| `device.configure` on a simulator     | 100 s in all                                       | 120 s                                             |
+| Home-screen restart until apps launch | 60 s                                               | within the command's                              |
+| Cleanup round                         | its deadline less 3 s, as for every device         | `XENON_CLEANUP_TIMEOUT_MS`, 180 s                 |
+
+The Hub sends a simulator's `automation.start` with its usual start timeout (120 s) plus
+`SIMULATOR_SETTLE_ALLOWANCE_MS` (180 s, `AutomationService.ts`), 300 s in all, so the Node's settle
+wait (160 s) and Appium's own start fit inside it; a real device and an emulator keep 120 s. The
+Hub knows a simulator from the device's `deviceType`, as the Node reported it. An older Node does
+not wait for the grant, and only a slow start is waited on longer. Building WebDriverAgent is not
+part of this: XCUITest does it in the forwarded `POST /session`, under the Hub's 10-minute limit
+for one WebDriver command.
 
 A restart cut short by any of these is owed (below) and done by the next `device.configure` or
 cleanup. A cleanup that has to wait for a grant still settling, then boot cold and wait for the app
-list, can run out of its 180 s; it then fails with `cleanup_timeout` and is retried, as for any
-device.
+list, can run out of its 180 s. A cleanup that times out is not retried: as for any device,
+`DeviceCleanupService` counts it as failed and the device goes to `QUARANTINED` (`cleanup_id`
+stays set), and an admin's unquarantine sends it back through `CLEANUP`.
 
 ### Locale (XEN-188)
 

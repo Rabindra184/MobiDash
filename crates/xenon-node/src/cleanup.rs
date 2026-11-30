@@ -45,9 +45,9 @@ const BASELINE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const SIMULATOR_GRANT_BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 /// A simulator's first baseline: that boot, then up to 60 s until its user apps are listed
 /// (`simulator::user_apps_booting`), then the listing.
-const SIMULATOR_BASELINE_TIMEOUT: Duration = Duration::from_secs(130);
+pub(crate) const SIMULATOR_BASELINE_TIMEOUT: Duration = Duration::from_secs(130);
 /// Reading a booted simulator's appearance and locale: a handful of simctl calls.
-const SIMULATOR_SETTINGS_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const SIMULATOR_SETTINGS_TIMEOUT: Duration = Duration::from_secs(20);
 /// An input runner cleanup starts itself is usually ready in 5–10 s; past this the phone is
 /// locked or the runner's profile has expired.
 const RUNNER_START_TIMEOUT: Duration = Duration::from_secs(75);

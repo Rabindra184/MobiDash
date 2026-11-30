@@ -225,6 +225,16 @@ function runVision(
 
 /** Listed by a Node that samples sessions' CPU and memory (docs/adr/0035). */
 const SESSION_METRICS_CAPABILITY = 'session.metrics';
+
+/**
+ * The Node holds a simulator's `automation.start` until its grant has recorded the simulator's
+ * baseline and settings, up to `SETTLE_WAIT` (160 s, `crates/xenon-node/src/hub.rs`), and only
+ * then starts Appium (docs/adr/0039). The Hub waits that much longer for a simulator, with a
+ * margin, so a cold simulator's first session is not refused as `appium_start_failed`. Keep it
+ * above the Node's `SETTLE_WAIT`. A real device, an emulator and an older Node (which does not
+ * wait) are unaffected: only a slow start of a simulator is waited on longer.
+ */
+export const SIMULATOR_SETTLE_ALLOWANCE_MS = 180_000;
 import type { AuditSink } from '../audit/AuditService';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
 
@@ -276,7 +286,10 @@ export interface AutomationOptions {
   performance?: Pick<SessionPerformance, 'expect' | 'assert'>;
   /** How long a new session may wait for a device. */
   queueTimeoutMs?: number;
-  /** Appium start-up plus the Node opening its tunnel. */
+  /**
+   * Appium start-up plus the Node opening its tunnel. A simulator gets
+   * `SIMULATOR_SETTLE_ALLOWANCE_MS` more for `automation.start` (docs/adr/0039).
+   */
   startTimeoutMs?: number;
   /** One WebDriver command, end to end. Appium session creation can take minutes. */
   requestTimeoutMs?: number;
@@ -913,7 +926,10 @@ export class AutomationService {
         commandType: 'automation.start',
         deviceUdid: outcome.device.udid,
         fencingToken: BigInt(outcome.fencingToken),
-        timeoutMs: this.startTimeoutMs,
+        timeoutMs:
+          outcome.device.deviceType === 'simulator'
+            ? this.startTimeoutMs + SIMULATOR_SETTLE_ALLOWANCE_MS
+            : this.startTimeoutMs,
         params: {
           tunnel_id: appiumTunnel.id,
           platform: outcome.device.platform,
