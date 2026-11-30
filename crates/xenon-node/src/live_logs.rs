@@ -1023,17 +1023,14 @@ mod tests {
 
     /// A fake `adb` that records its arguments and exits with `code`.
     fn fake_adb(dir: &std::path::Path, code: i32) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(format!("adb-{code}"));
-        std::fs::write(
+        crate::test_support::write_script(
             &path,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$@\" >> {}/calls\nexit {code}\n",
                 dir.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         path.display().to_string()
     }
 

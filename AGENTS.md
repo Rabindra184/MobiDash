@@ -114,7 +114,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   the organisation's "send screenshots" (or `XENON_AI_SCREENSHOTS=send`); `xenon:aiVision: false` withholds a session. Each AI call is
   audited (`session.ai_vision`). The dashboard's live inspector (ADR-0042, Remote control,
   `web/src/screens/Inspector.tsx`) starts its own Appium session through `/wd/hub` with the
-  viewer's sign-in and checks locators with `verify-locator`.
+  viewer's sign-in, checks locators with `verify-locator`, finds by text or description with
+  `test-locator`, and installs library apps under that session's Xenon id.
 - **Network profiles** (ADR-0032, `automation/networkProfiles.ts`,
   `crates/xenon-node/src/network_profile.rs`): `xenon:networkProfile` (the plugin's
   `xe:networkProfile`) delays every forwarded `/wd/hub` command by the profile's latency;
@@ -152,15 +153,16 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   bug reports). Nothing is burned into video.
 - **Tracing and live events** (ADR-0040, `packages/hub/src/telemetry/tracing.ts`,
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
-  to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable
-  refuses a request); the session's trace id goes to `Session.trace_id`. Span and metric names are
-  in `ATTR`/`METRIC` only; metrics never carry an id. `GET /xenon/api/v1/events` streams NDJSON
-  device-state, session and Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
-  remembered state) events per organisation from Postgres (one 1 s poll per organisation
-  with viewers), re-checking the credential every 10 s (not as use, and ending the stream when what
-  it grants changed); `auth/Revocation.ts` ends a stream at once for every revocation made through
-  this Hub (in-process only: the CLI and other Hubs wait for the re-check). The dashboard's live
-  activity reads it.
+  to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable refuses
+  a request); the session's trace id goes to `Session.trace_id`. Span and metric names are in
+  `ATTR`/`METRIC` only; metrics never carry an id. `GET /xenon/api/v1/events` streams NDJSON
+  device-state, session, Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
+  remembered state) and heal (`healing.healed`, from `healing_events`, read 5 s behind the newest
+  heal, never later than now, so a commit up to 5 s late is not lost) events per organisation from
+  Postgres (one 1 s poll per organisation with viewers), re-checking the credential every 10 s (not
+  as use, and ending the stream when what it grants changed); `auth/Revocation.ts` ends a stream at
+  once for every revocation made through this Hub (in-process only: the CLI and other Hubs wait for
+  the re-check). The dashboard's live activity reads it.
 - **Lab operations** (ADR-0033, `packages/hub/src/lab/`): `/xenon/api/v1/lab/health`,
   `/utilisation`, `/alerts`, `/alert-settings` and Prometheus text at `/xenon/api/v1/metrics`,
   per organisation, from what Postgres already holds (`device_events`, `nodes`,
@@ -245,7 +247,14 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   is passed through untouched from then on. Upstreams go through the session's tunnel, or from
   the Node to public addresses only (the webhook guard, ported). Credential headers are redacted
   at capture. The HAR is a `network_capture` artifact readable with `devices:control` only; the
-  dashboard reads it through `/xenon/api/v1/artifacts/:id/har` (50 MiB at most). The only
+  dashboard reads it through `/xenon/api/v1/artifacts/:id/har` (50 MiB at most), and while the
+  session runs polls `/xenon/api/v1/sessions/:id/network/requests` (`NetworkLiveService`, the
+  clipboard's rule; a cursor of the Node's change sequence; never stored). On an Android
+  emulator below API 34 with root that costs nothing (adbd already root, or `su`; never
+  `adb root`), the Node mounts a tmpfs copy of the system trust store with its CA added before
+  Appium starts (`crates/xenon-node/src/emulator_ca.rs`), recorded as `ca_mount` in the tunnel's
+  records and taken down with the proxy; never on a real phone. The start answers
+  `capture {ca, reason?}` and the audit says `caInstalled`. The only
   other artifact route that serves bytes is `/log`: a `device_log`'s last 2 MiB as text, cut at a
   line, for the session page's log viewer (`web/src/screens/DeviceLogViewer.tsx`).
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;

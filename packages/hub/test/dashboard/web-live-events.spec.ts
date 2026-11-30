@@ -1,5 +1,7 @@
 import { expect } from 'chai';
 import {
+  dashboardEventOf,
+  DashboardEvents,
   followLiveEvents,
   type LiveEventsDeps,
   type LiveState,
@@ -311,5 +313,40 @@ describe('Live events connection state (liveEvents.ts)', () => {
     s.bytes(bytes.slice(cut));
     await flush();
     expect(h.events).to.deep.equal([{ type: 'node.online', node: { name: 'café' } }]);
+  });
+});
+
+describe('dashboard event mapping', () => {
+  it('maps healing.healed onto session_healed with its locators and score only', () => {
+    expect(
+      dashboardEventOf({
+        type: 'healing.healed',
+        at: '2026-11-29T12:00:00.000Z',
+        sessionId: 's-1',
+        udid: 'pixel',
+        platform: 'android',
+        command: 'findElement',
+        strategy: 'id',
+        selector: 'login',
+        healedStrategy: 'xpath',
+        healedSelector: '//Button',
+        confidence: 0.9,
+      }),
+    ).to.deep.equal({
+      event: DashboardEvents.SESSION_HEALED,
+      payload: {
+        id: 's-1',
+        deviceUdid: 'pixel',
+        strategy: 'id',
+        selector: 'login',
+        healedStrategy: 'xpath',
+        healedSelector: '//Button',
+        confidence: 0.9,
+      },
+    });
+  });
+
+  it('ignores an event type the views do not read', () => {
+    expect(dashboardEventOf({ type: 'something.new' })).to.equal(null);
   });
 });

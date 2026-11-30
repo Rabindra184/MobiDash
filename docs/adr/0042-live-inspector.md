@@ -60,28 +60,70 @@ runs no Appium, so it has no element tree.
   stream's keys already provide.
 - **After each action:** the tree is read again. So is it after touches or keys sent through
   the live stream, once the screen has settled.
-- **Copy as code:** each locator as a line of Java (`driver.findElement(AppiumBy...)`).
-- **Recorder:** while it runs, each action in the panel that succeeds becomes a step, written as
-  Java for the Appium client (`web/src/inspector/recorder.ts`).
+- **Code language:** the panel's "Code" select chooses Java (java-client), Python
+  (Appium-Python-Client) or WebdriverIO for both copy and the recorder. The choice is kept in this
+  browser (`xenon.inspector.language`); anything unreadable there means Java.
+- **Copy as code:** each locator as a find in the chosen client (`locatorCode` in
+  `web/src/inspector/source.ts`, shared with Selector Health).
+- **Recorder:** while it runs, each action in the panel that succeeds becomes a step, written in
+  the chosen language (`web/src/inspector/recorder.ts`, `codeFor`). Switching the language
+  rewrites the steps already recorded.
   - Element steps go through the locator the action used, which matched that element alone.
-  - Long press and swipe call small W3C `PointerInput` helpers, added once each.
+    WebdriverIO uses its `$` selector prefixes; a strategy with none (class name, name) goes
+    through the protocol find, whose reference `$` takes.
+  - Typing is `sendKeys` / `send_keys` / `addValue`: keys sent as the inspector sent them, without
+    clearing first.
+  - Long press and swipe call small W3C pointer-action helpers, added once each: `PointerInput`
+    in Java, Selenium's `ActionBuilder` in Python (its pause is in seconds), `driver.action` in
+    WebdriverIO (8 or later). A swipe moves as soon as the finger is down, in every language.
   - Their coordinates are in the driver's units (points on iOS).
   - Touches on the live screen are not recorded: they name no element.
+
+### Find by text or description (OCR and AI, ADR-0041)
+
+- **A field above the tree**, beside "Text" or "Description":
+  - Text is `-custom:ai-text`, OCR on the Hub; it never needs an AI provider.
+  - Description is `-custom:ai-icon`: the organisation's AI provider locates it in a screenshot.
+- **Sent only on Find**, never as the person types: a description find sends a screenshot to the
+  provider and is audited (`session.ai_vision`).
+- **Through the plugin's `test-locator`** (`POST /wd/hub/session/:id/xenon/test-locator`), which
+  answers each match's rect in the driver's units, so it is drawn like the tree's rects.
+- **The matches** are listed and outlined on the live screen, each with its number in both
+  places. A Tap on one is a short W3C pointer tap at its centre, through the inspector's session.
+  Matches are dropped whenever the tree is read again, since the screen may have moved.
+- **Refusals:** the Hub's own message is shown as it is, for example no AI provider, or the
+  organisation (or the session) withholding screenshots. No match is a plain "nothing matches".
+- **Words on screen** (Text only) asks `xe:uiInventory` for the words OCR reads; a click on one
+  finds it.
+- **Not recorded:** a tap on a match is a tap at a point, like a touch on the live screen. A Java
+  client has no `By` for `-custom:*`, so a step through it would be a comment.
+
+### Starting an app from the library
+
+- **Apps** in the inspector's header opens the same dialog as Remote control's Apps, under the
+  inspector's own Xenon session (`X-Xenon-Session-Id` from the create): install, open, close or
+  remove a library build with `POST /xenon/api/v1/apps/:appId/{action}` `{sessionId}`.
+- The tree is read again once the screen settles after each.
 
 ### Not built
 
 - Attaching to a running test. It was decided against, because the test owns the device.
-- Starting an app from the library: launch it before inspecting, or use the Apps page.
-- Recording touches made on the live screen, or other languages than Java.
-- OCR or AI finds from the inspector.
+- Recording touches made on the live screen, or taps on OCR and AI matches.
 - Webviews: the tree shows the native context only.
 
 ## Consequences
 
 - Inspecting is a real Appium session: it takes 10 to 90 seconds to start, as a test's first
   session does, and the device is cleaned after it.
-- Nothing new on the Hub or the Node: `/wd/hub`, `verify-locator` (ADR-0041) and the stream already
-  carry everything. The work is in the dashboard.
+- Nothing new on the Hub or the Node: `/wd/hub`, `verify-locator`, `test-locator` and
+  `ui-inventory` (ADR-0041), the app library's actions and the stream already carry everything.
+  The work is in the dashboard.
+- **Tested without a device:** the WebDriver calls for finds go through
+  `web/src/inspector/wire.ts`, with the transport passed in, so the request shape and the Hub's
+  refusals are tested in Node; the recorder's three languages are tested as text.
+- **Not checked on a device or against the real clients:** finds by text and description, Tap on
+  a match, Apps under the inspector's session, and the Python and WebdriverIO output (not run
+  against Appium-Python-Client or WebdriverIO).
 - **Ending on unload:** the session's DELETE is sent with `keepalive`. A plain fetch from
   `pagehide` is cancelled with the page, and the device stayed leased.
 - **Checked** in the browser against a Samsung (Android 10) through a local Hub:
