@@ -4,16 +4,34 @@
  * fixed, waiting for three clean builds), fixed and muted.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronRight, Copy, Search, X } from 'lucide-react';
-import { Btn, EmptyState, FieldError, Skeleton, Status, useEscapeToClose } from '../primitives';
-import { locatorCode } from '../inspector/source';
+import { ChevronRight, Copy, Search, Send, X } from 'lucide-react';
+import {
+  Btn,
+  EmptyState,
+  FieldError,
+  Skeleton,
+  Status,
+  Switch,
+  useEscapeToClose,
+} from '../primitives';
+import { CODE_LANGUAGES, locatorCode } from '../inspector/source';
 import type { CodeLanguage } from '../inspector/source';
-import { copyWithToast } from '../toast';
+import { copyWithToast, toast } from '../toast';
+import { useMe } from '../LoginGate';
 import type { StateTone } from '../primitives';
 import { Page, compactFieldStyle, errText, sectionStyle } from './Account';
 import { relTime } from '../format';
-import { actOnSelector, fetchHealingSummary, fetchSelectorDetail, fetchSelectors } from '../api';
+import {
+  actOnSelector,
+  fetchHealingSettings,
+  fetchHealingSummary,
+  fetchSelectorDetail,
+  fetchSelectors,
+  saveHealingSettings,
+  sendSelectorDigest,
+} from '../api';
 import type {
+  HealingSettings,
   HealingSummary,
   SelectorAction,
   SelectorDetail,
@@ -109,7 +127,129 @@ function WindowSwitch({ days, onChange }: { days: number; onChange: (d: number) 
   );
 }
 
+/**
+ * Whether sessions that do not send `xenon:selfHealing` heal: the organisation's own default,
+ * else the Hub's. Everyone sees what applies; only `healing:manage` (org admins) changes it.
+ */
+function HealingDefault() {
+  const { can } = useMe();
+  const allowed = can('healing:manage');
+  const [view, setView] = useState<HealingSettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    fetchHealingSettings()
+      .then((v) => live && setView(v))
+      .catch((err) => live && setError(errText(err)));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const save = async (enabled: boolean | null) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setView(await saveHealingSettings(enabled));
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!view && !error) return <Skeleton height={56} />;
+  const source = !view
+    ? ''
+    : view.enabled === null
+      ? `the Hub's default (${view.hubDefault ? 'on' : 'off'})`
+      : `set for this organisation; the Hub's default is ${view.hubDefault ? 'on' : 'off'}`;
+  return (
+    <section
+      aria-label="Self-healing default"
+      className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-card border border-line bg-raised px-5 py-3.5"
+      style={sectionStyle}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-medium text-ink">
+          Self-healing for new sessions
+          {view && (
+            <Status tone={view.effective ? 'ok' : 'off'} size="sm">
+              {view.effective ? 'On' : 'Off'}
+            </Status>
+          )}
+        </div>
+        <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-text-muted">
+          {view && (
+            <>
+              Applies to sessions that do not send <span className="mono">xenon:selfHealing</span>:{' '}
+              {source}.{' '}
+            </>
+          )}
+          A session&apos;s own choice always wins.
+        </p>
+        {error && <FieldError>{error}</FieldError>}
+      </div>
+      {allowed && view && (
+        <div className="flex flex-none items-center gap-3">
+          {view.enabled !== null && (
+            <Btn size="sm" disabled={busy} onClick={() => void save(null)}>
+              Use Hub default
+            </Btn>
+          )}
+          <Switch
+            on={view.effective}
+            onChange={(v) => void save(v)}
+            label="Self-healing for new sessions"
+            disabled={busy}
+          />
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Sends the digest of selectors still to fix, over the page's window, to the organisation's
+ * webhooks that subscribe to `selector_health_digest`. Only for who manages webhooks.
+ */
+function SendDigest({ days, onError }: { days: number; onError: (e: string | null) => void }) {
+  const [sending, setSending] = useState(false);
+  const send = async () => {
+    setSending(true);
+    onError(null);
+    try {
+      const r = await sendSelectorDigest(days);
+      toast(
+        r.sent === 0
+          ? 'Nothing was queued: no webhook subscribes to the digest, or its backlog is full.'
+          : `Digest of ${r.hotspotsIncluded} ${r.hotspotsIncluded === 1 ? 'selector' : 'selectors'} sent to ${r.sent} ${r.sent === 1 ? 'webhook' : 'webhooks'}`,
+      );
+    } catch (err) {
+      onError(errText(err));
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <Btn
+      type="button"
+      variant="outline"
+      icon={<Send size={14} aria-hidden="true" />}
+      disabled={sending}
+      onClick={() => void send()}
+      title={`Send the selectors to fix over the last ${days} days to the webhooks that subscribe to the digest`}
+    >
+      {sending ? 'Sending…' : 'Send digest now'}
+    </Btn>
+  );
+}
+
 export const SelectorHealthScreen = () => {
+  const { can } = useMe();
+  const [digestError, setDigestError] = useState<string | null>(null);
   const [tab, setTab] = useState<SelectorTab>('fix');
   const [days, setDays] = useState(30);
   const [q, setQ] = useState('');
@@ -159,15 +299,20 @@ export const SelectorHealthScreen = () => {
       title="Selector health"
       subtitle="Locators that self-healing had to rescue on /wd/hub. A healed find is a test about to break: fix the locator in the test, then let three clean builds confirm it."
       right={
-        <WindowSwitch
-          days={days}
-          onChange={(d) => {
-            setDays(d);
-            setPage(1);
-          }}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          {can('webhooks:manage') && <SendDigest days={days} onError={setDigestError} />}
+          <WindowSwitch
+            days={days}
+            onChange={(d) => {
+              setDays(d);
+              setPage(1);
+            }}
+          />
+        </div>
       }
     >
+      <HealingDefault />
+      {digestError && <FieldError>The digest was not sent: {digestError}</FieldError>}
       <section
         aria-label="Overview"
         className="grid overflow-hidden rounded-card border border-line bg-raised lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
@@ -514,11 +659,7 @@ function DailyBars({ trend, days }: { trend: { t: string; heals: number }[]; day
 }
 
 /** The client languages a healed-to locator can be copied in. */
-const COPY_AS: [CodeLanguage, string][] = [
-  ['java', 'Java'],
-  ['python', 'Python'],
-  ['javascript', 'WebdriverIO'],
-];
+const COPY_AS: [CodeLanguage, string][] = CODE_LANGUAGES;
 
 function SelectorDrawer({
   item,

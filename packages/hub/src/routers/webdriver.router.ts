@@ -92,6 +92,11 @@ export function makeWebDriverRouter(
       return send(res, webdriverError(405, 'unknown method', `${method} is not supported`));
     }
     const [, id, rest = ''] = /^\/session\/([^/]+)(\/.*)?$/.exec(req.path)!;
+    // A client that hangs up before its answer stops an autowait from asking the device again.
+    const hungUp = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) hungUp.abort();
+    });
     try {
       const body = method === 'POST' ? JSON.stringify(req.body ?? {}) : undefined;
       send(
@@ -100,6 +105,7 @@ export function makeWebDriverRouter(
           clientRequestId: clientRequestIdOf(req.headers),
           traceparent: req.headers.traceparent,
           tracestate: req.headers.tracestate,
+          signal: hungUp.signal,
         }),
       );
     } catch (err: any) {

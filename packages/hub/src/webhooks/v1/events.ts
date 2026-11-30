@@ -14,10 +14,8 @@ export type WebhookEvent =
   | 'session_stopped'
   | 'session_failed'
   | 'healing_event'
-  | 'lab_alert';
-
-/** The plugin's events that need what this Hub does not have yet (ADR-0027). */
-export const NOT_YET_EVENTS = new Set(['selector_health_digest']);
+  | 'lab_alert'
+  | 'selector_health_digest';
 
 interface EventDef {
   when: string;
@@ -77,6 +75,8 @@ const HEAL_FIELDS = [
   'time',
   'appId',
 ];
+/** The plugin's digest payload; each hotspot is `GET /healing/hotspots`' row. */
+const DIGEST_FIELDS = ['windowDays', 'totalHeals', 'distinctSelectors', 'hotspots'];
 
 const sampleDevice = () => ({
   udid: 'test-device-udid',
@@ -161,7 +161,10 @@ export const WEBHOOK_EVENTS: Record<WebhookEvent, EventDef> = {
     }),
   },
   healing_event: {
-    when: 'A find on /wd/hub was answered by self-healing (docs/adr/0031), once per heal.',
+    when:
+      'A find on /wd/hub was answered by self-healing (docs/adr/0031, 0047), once per heal. ' +
+      '`tier` is Fuzzy XML, OCR, Visual AI or LLM; `healedStrategy` is xpath, or xenon:visual ' +
+      'for a place on the screen with no element under it.',
     fields: HEAL_FIELDS,
     sample: () => ({
       sessionId: 'test-session-id',
@@ -178,6 +181,39 @@ export const WEBHOOK_EVENTS: Record<WebhookEvent, EventDef> = {
       time: new Date().toISOString(),
       appId: 'com.example',
     }),
+  },
+  selector_health_digest: {
+    when:
+      'Someone sends the Selector Health digest (POST /healing/digest/send, docs/adr/0031). ' +
+      '`hotspots` lists the most healed selectors still to fix, each with `healCount`, ' +
+      '`originalSelector` and, when there is one, `suggestedRewrite`; a template reaches into ' +
+      'it with `{{hotspots.0.originalSelector}}`.',
+    fields: DIGEST_FIELDS,
+    sample: () => {
+      const now = new Date().toISOString();
+      return {
+        windowDays: 7,
+        totalHeals: 12,
+        distinctSelectors: 3,
+        hotspots: [
+          {
+            appId: 'com.example',
+            originalStrategy: 'id',
+            originalSelector: 'com.example:id/login',
+            healCount: 7,
+            sessionCount: 4,
+            topTier: 'Fuzzy XML',
+            suggestedRewrite: '//android.widget.Button[@resource-id="com.example:id/sign_in"]',
+            suggestedStrategy: 'xpath',
+            suggestedRewriteShare: 1,
+            averageConfidence: 0.86,
+            firstHealedAt: now,
+            lastHealedAt: now,
+            state: null,
+          },
+        ],
+      };
+    },
   },
 };
 
@@ -248,6 +284,17 @@ const GREY = '#6b7280';
 
 const str = (value: unknown) => (value === undefined || value === null ? '' : String(value));
 
+/**
+ * Selector text as Slack shows it: `&`, `<` and `>` escaped as Slack asks (else `<...>` is read as
+ * a link or mention), and a backtick, which would end the code span it sits in, replaced by `ˋ`.
+ */
+export const slackCode = (value: unknown) =>
+  str(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/`/g, '\u02cb');
+
 /** A Slack incoming-webhook message: one attachment, headline first, every field listed. */
 export function slackMessage(event: string, payload: Record<string, unknown>): unknown {
   const device = str(payload.deviceName) || str(payload.name) || str(payload.udid);
@@ -299,9 +346,12 @@ export function slackMessage(event: string, payload: Record<string, unknown>): u
     }
     case 'healing_event':
       text =
-        `*Locator healed*: ${str(payload.originalStrategy)} ${str(payload.originalSelector)}` +
-        `\nUsed: ${str(payload.healedSelector)}\nDevice: ${device} (${str(payload.udid)})`;
+        `*Locator healed*: ${slackCode(payload.originalStrategy)} ` +
+        `${slackCode(payload.originalSelector)}` +
+        `\nUsed: ${slackCode(payload.healedSelector)}\nDevice: ${device} (${str(payload.udid)})`;
       break;
+    case 'selector_health_digest':
+      return slackDigest(payload);
     default:
       text = `*${event}*`;
   }
@@ -317,6 +367,37 @@ export function slackMessage(event: string, payload: Record<string, unknown>): u
           short: true,
         })),
         footer: 'Xenon',
+        ts: Math.floor(Date.now() / 1000),
+      },
+    ],
+  };
+}
+
+/**
+ * The digest as the plugin renders it: a headline, then the five most healed selectors with their
+ * suggested rewrite, instead of every field (`hotspots` would be one JSON blob).
+ */
+function slackDigest(payload: Record<string, unknown>): unknown {
+  const hotspots = Array.isArray(payload.hotspots) ? (payload.hotspots as any[]) : [];
+  const lines = hotspots
+    .slice(0, 5)
+    .map(
+      (h, i) =>
+        `${i + 1}. *${str(h?.healCount)} heals*: \`${slackCode(h?.originalSelector)}\`` +
+        (h?.suggestedRewrite ? `\n   Rewrite: \`${slackCode(h.suggestedRewrite)}\`` : ''),
+    );
+  const headline =
+    `Selector Health digest, last ${str(payload.windowDays) || '7'} days: ` +
+    `${str(payload.totalHeals) || '0'} heals across ${str(payload.distinctSelectors) || '0'} selectors`;
+  return {
+    text: headline,
+    attachments: [
+      {
+        color: hotspots.length ? RED : GREEN,
+        text: hotspots.length
+          ? `*To fix*\n${lines.join('\n')}`
+          : '*Nothing to fix*: no selector healed often enough to list.',
+        footer: 'Xenon · Selector Health',
         ts: Math.floor(Date.now() / 1000),
       },
     ],

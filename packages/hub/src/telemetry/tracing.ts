@@ -8,6 +8,7 @@ import {
   type Context,
   type Span,
   type TextMapGetter,
+  type TextMapSetter,
 } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { platformOf } from '../healing/locatorMatch';
@@ -40,6 +41,7 @@ export const ATTR = {
   REQUEST_OUTCOME: 'xenon.session.request_outcome',
   /** `lease` (POST /xenon/api/v1/sessions) or `webdriver` (/wd/hub). Also a metric attribute. */
   PATH: 'xenon.session.path',
+  HEALING_TIER: 'xenon.healing.tier',
 } as const;
 
 /** The way a session came in: a metric attribute, never an id. */
@@ -52,6 +54,10 @@ export const METRIC = {
   COMMANDS: 'xenon.commands',
   COMMAND_MS: 'xenon.command.duration_ms',
   HEALS: 'xenon.healing.heals',
+  HEAL_ATTEMPTS: 'xenon.healing.attempts',
+  HEAL_MS: 'xenon.healing.duration_ms',
+  RECORDING_PARTS: 'xenon.recordings.parts',
+  RECORDING_BYTES: 'xenon.recordings.bytes',
   STREAM_STARTS: 'xenon.streams.starts',
   STREAM_START_MS: 'xenon.stream.start_ms',
   STREAMS_DROPPED: 'xenon.streams.dropped',
@@ -84,6 +90,20 @@ function makeInstruments() {
       unit: 'ms',
     }),
     heals: m.createCounter(METRIC.HEALS, { description: 'Finds answered by self-healing' }),
+    healAttempts: m.createCounter(METRIC.HEAL_ATTEMPTS, {
+      description: 'Heals a tier ran, by outcome and the tier that healed (none when none did)',
+    }),
+    healMs: m.createHistogram(METRIC.HEAL_MS, {
+      description: 'Time a heal took, all its tiers together',
+      unit: 'ms',
+    }),
+    recordingParts: m.createCounter(METRIC.RECORDING_PARTS, {
+      description: 'Session recording parts a Node finished uploading, by outcome and start timing',
+    }),
+    recordingBytes: m.createCounter(METRIC.RECORDING_BYTES, {
+      description: 'Bytes of session recordings stored',
+      unit: 'By',
+    }),
     streamStarts: m.createCounter(METRIC.STREAM_STARTS, {
       description: 'Device screen streams asked of a Node, by outcome',
     }),
@@ -253,6 +273,34 @@ export function startSessionSpan(
   return { span, context: trace.setSpan(parent, span) };
 }
 
+/** A span's W3C trace context, as the Node protocol carries it (`trace`). */
+// A type, not an interface, so it fits the protocol's open object types.
+export type NodeTraceContext = {
+  traceparent: string;
+  tracestate?: string;
+};
+
+const setter: TextMapSetter<Partial<NodeTraceContext>> = {
+  set: (carrier, key, value) => {
+    if (key === 'traceparent' || key === 'tracestate') carrier[key] = value;
+  },
+};
+
+/**
+ * The trace context to hand a Node with `automation.start` or a tunnel request, so the Node's
+ * spans join the same trace (docs/adr/0040). Only to Nodes, never to a client. Null when the span
+ * has no valid context (no SDK and no inbound `traceparent`): the Node then starts its own.
+ */
+export function nodeTraceOf(span: Span): NodeTraceContext | null {
+  if (!isSpanContextValid(span.spanContext())) return null;
+  const carrier: Partial<NodeTraceContext> = {};
+  propagator.inject(trace.setSpan(ROOT_CONTEXT, span), carrier, setter);
+  if (!carrier.traceparent) return null;
+  return carrier.tracestate
+    ? { traceparent: carrier.traceparent, tracestate: carrier.tracestate }
+    : { traceparent: carrier.traceparent };
+}
+
 export function traceIdOf(span: Span): string | null {
   const sc = span.spanContext();
   return isSpanContextValid(sc) ? sc.traceId : null;
@@ -287,6 +335,8 @@ export function endWithReply(span: Span, status: number, error?: string | null):
  * The WebDriver route of a path, without ids: `/session/:id/element/:id/click`. Span names and
  * metrics never carry an id.
  */
+const MAX_ROUTE_SEGMENT = 64;
+
 export function routeOf(rest: string): string {
   const path = rest.split('?')[0] || '/';
   return (
@@ -294,12 +344,16 @@ export function routeOf(rest: string): string {
       .split('/')
       .map((part, i, all) => {
         if (!part) return part;
+        const before = all[i - 1] ?? '';
+        // A cookie's, attribute's, property's or CSS property's name is the test's own.
+        if (['cookie', 'attribute', 'property', 'css'].includes(before)) return ':name';
         // An id follows these words in WebDriver routes.
-        const before = all[i - 1];
-        if (['element', 'elements', 'shadow', 'frame', 'window'].includes(before ?? '')) {
-          return /^[A-Za-z0-9._-]{8,}$/.test(part) ? ':id' : part;
-        }
-        return /^[0-9a-fA-F-]{16,}$/.test(part) ? ':id' : part;
+        const id = ['element', 'elements', 'shadow', 'frame', 'window'].includes(before)
+          ? /^[A-Za-z0-9._-]{8,}$/.test(part)
+          : /^[0-9a-fA-F-]{16,}$/.test(part);
+        if (id) return ':id';
+        // Anything this long is not a route word.
+        return part.length > MAX_ROUTE_SEGMENT ? ':seg' : part;
       })
       .join('/') || '/'
   );
@@ -337,6 +391,29 @@ export function countCommand(status: number, ms: number) {
 
 export function countHeal(strategy: string) {
   meters().heals.add(1, { strategy });
+}
+
+/**
+ * A heal a tier ran: `healed` with the tier that found it; `none` when the tiers found nothing;
+ * `error` when it broke, ran out of time or the client left (tier `none` for both). A find no
+ * tier reached (a locator never learnt, a cooldown, nothing allowed) is not counted.
+ */
+export function recordHealAttempt(outcome: 'healed' | 'none' | 'error', tier: string, ms: number) {
+  meters().healAttempts.add(1, { outcome, tier });
+  meters().healMs.record(ms, { outcome, tier });
+}
+
+/**
+ * A recording part a Node said it uploaded: `stored` (verified, its bytes counted) or `rejected`.
+ * `exact` when the Node sent when its first frame was (ADR-0037), else `approximate`.
+ */
+export function recordRecordingPart(
+  outcome: 'stored' | 'rejected',
+  timing: 'exact' | 'approximate',
+  bytes: number,
+) {
+  meters().recordingParts.add(1, { outcome, timing });
+  if (outcome === 'stored' && bytes > 0) meters().recordingBytes.add(bytes, { timing });
 }
 
 /** A screen stream's start (STR-012): `started` with its time to the first picture, or why not. */

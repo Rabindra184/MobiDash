@@ -95,6 +95,11 @@ export interface CreateLeaseInput {
 /** How the lease was taken: an agent's (`/xenon/mcp`) needs no heartbeats. Never from a body. */
 export interface CreateLeaseContext {
   agent?: boolean;
+  /**
+   * The agent's OAuth grant (ADR-0045), for an agent's lease only: revoking the grant ends the
+   * lease (`grant_revoked`).
+   */
+  grantId?: string;
 }
 
 type LeasePrincipal = Pick<Principal, 'orgId' | 'actor'> &
@@ -346,6 +351,13 @@ export class SdkLeaseService {
     this.dispatchQueue = dispatch;
   }
 
+  /** Whether an agent's OAuth grant still stands (ADR-0045); the sweep ends leases of one that does not. */
+  private grantLive: ((grantId: string) => Promise<boolean>) | null = null;
+
+  setGrantCheck(check: ((grantId: string) => Promise<boolean>) | null): void {
+    this.grantLive = check;
+  }
+
   /**
    * Take a lease: granted now, waiting in line (`waitMs` > 0), or refused with the plugin's
    * codes: 404 `no_matching_device`, 409 `all_matching_busy` (with `retryAfterMs`).
@@ -395,6 +407,7 @@ export class SdkLeaseService {
           durationMs,
           heartbeatSeconds,
           agent,
+          grantId: agent ? (context.grantId ?? null) : null,
           reason,
           buildId,
         }),
@@ -465,6 +478,7 @@ export class SdkLeaseService {
       durationMs: number;
       heartbeatSeconds: number;
       agent: boolean;
+      grantId: string | null;
       reason: string | null;
       buildId: string | null;
     },
@@ -473,9 +487,9 @@ export class SdkLeaseService {
     await this.db.$queryRawUnsafe(
       `INSERT INTO sdk_leases (id, organization_id, token_hash, created_by_type, created_by_id,
                                members, heartbeat_seconds, heartbeat_free, duration_ms, reason,
-                               build_id, state, wait_until)
+                               build_id, state, wait_until, grant_id)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, 'WAITING',
-               ${NOW} + ($12::double precision * interval '1 millisecond'))`,
+               ${NOW} + ($12::double precision * interval '1 millisecond'), $13)`,
       l.id,
       orgId,
       sha256Hex(l.token),
@@ -488,6 +502,7 @@ export class SdkLeaseService {
       l.reason,
       l.buildId,
       l.waitMs,
+      l.grantId,
     );
     let row = (await this.load(orgId, l.id))!;
     // Asked now, it comes after everyone already waiting: it takes no device one of them holds.
@@ -1054,16 +1069,68 @@ export class SdkLeaseService {
   }
 
   /**
+   * Ends every lease taken under the agent sign-in `grantId` (ADR-0045), once it is revoked.
+   * Answers how many ended now.
+   */
+  async endLeasesOfGrant(grantId: string, reason: string): Promise<number> {
+    const rows: Row[] = await this.db.$queryRawUnsafe(
+      `SELECT ${ROW} FROM sdk_leases WHERE grant_id = $1 AND state <> 'ENDED'`,
+      grantId,
+    );
+    return this.endAll(rows, reason);
+  }
+
+  /**
+   * Ends the agent leases (heartbeat-free, taken through `/xenon/mcp`, under a grant or a key) of
+   * user `userId` in every organisation but `keepOrgIds`: a user who left an organisation, or every
+   * one, holds no phone there through an agent. Answers how many ended now.
+   */
+  async endAgentLeasesOf(userId: string, keepOrgIds: string[], reason: string): Promise<number> {
+    const rows: Row[] = await this.db.$queryRawUnsafe(
+      `SELECT ${ROW} FROM sdk_leases
+        WHERE created_by_type = 'user' AND created_by_id = $1 AND heartbeat_free
+          AND state <> 'ENDED' AND NOT (organization_id = ANY($2::text[]))`,
+      userId,
+      keepOrgIds,
+    );
+    return this.endAll(rows, reason);
+  }
+
+  private async endAll(rows: Row[], reason: string): Promise<number> {
+    let ended = 0;
+    for (const row of rows) {
+      const after = await this.end(row, reason);
+      if (after.endReason === reason) ended++;
+    }
+    return ended;
+  }
+
+  /**
    * End what the clock or a lost device ended, without waiting for a client to ask: a wait that
    * ran out or missed its heartbeats, a granted lease whose reservations are gone, and a lease of
    * several devices one of which has been unplugged for LOST_AFTER_MS, or blocked or quarantined.
+   * Also an agent's lease whose OAuth grant no longer stands (ADR-0045): revoking the grant ends
+   * its leases at once, and this catches one that revocation missed (an acquire racing the
+   * revoke, or a failure to end it then).
    */
   async sweep(): Promise<number> {
-    const rows: Row[] = await this.db.$queryRawUnsafe(
-      `SELECT ${ROW} FROM sdk_leases WHERE state <> 'ENDED' ORDER BY created_at LIMIT 1000`,
+    const rows: (Row & { grantId: string | null })[] = await this.db.$queryRawUnsafe(
+      `SELECT ${ROW}, grant_id AS "grantId" FROM sdk_leases WHERE state <> 'ENDED'
+        ORDER BY created_at LIMIT 1000`,
     );
+    const grantStands = new Map<string, boolean>();
     let ended = 0;
     for (const row of rows) {
+      if (row.grantId && this.grantLive) {
+        if (!grantStands.has(row.grantId)) {
+          grantStands.set(row.grantId, await this.grantLive(row.grantId).catch(() => true));
+        }
+        if (!grantStands.get(row.grantId)) {
+          await this.end(row, 'grant_revoked');
+          ended++;
+          continue;
+        }
+      }
       let current = await this.settle(row);
       if (current.state === 'GRANTED' && current.members.length > 1) {
         const lost = await this.lostMember(current);

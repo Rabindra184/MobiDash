@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { createLogger, type nodeProtocol } from '@xenon/core';
 import type { ArtifactStore, UploadTarget } from './ArtifactStore';
 import { hexToBase64 } from './checksum';
+import { recordRecordingPart } from '../telemetry/tracing';
 import { can, type Principal } from '../auth/principal';
 import type { ArtifactStorageConfig } from './config';
 
@@ -184,6 +185,15 @@ export class ArtifactService {
     if (verified.status === 'not_uploaded') {
       return refuse('not_uploaded', 'the object is not in storage yet');
     }
+    // Counted only by the call that settled the row: a repeated or concurrent upload_complete
+    // finds it settled already.
+    if (row.kind === 'video' && verified.settled) {
+      recordRecordingPart(
+        verified.status === 'available' ? 'stored' : 'rejected',
+        row.mediaStartedAt ? 'exact' : 'approximate',
+        Number(row.sizeBytes),
+      );
+    }
     if (verified.status === 'failed') return refuse('verification_failed', verified.problem);
     return this.answer(done.request_id, verified.row);
   }
@@ -192,12 +202,11 @@ export class ArtifactService {
    * Check a PENDING row's object against what was declared and mark it AVAILABLE, or delete the
    * object and mark it FAILED. Rows already settled are returned as they are.
    */
-  async verify(
-    row: any,
-  ): Promise<
-    | { status: 'available'; row: any }
+  async verify(row: any): Promise<
+    /** `settled`: this call moved the row out of PENDING (false when another call did). */
+    | { status: 'available'; row: any; settled?: boolean }
     | { status: 'not_uploaded' }
-    | { status: 'failed'; problem: string }
+    | { status: 'failed'; problem: string; settled?: boolean }
   > {
     if (!this.store || !this.config) throw new ArtifactStorageUnavailable();
     if (row.status === 'AVAILABLE') return { status: 'available', row };
@@ -216,10 +225,10 @@ export class ArtifactService {
             : null;
     if (problem) {
       // Never serve an object that does not match its row; the producer may start a new upload.
-      await this.fail(row, problem);
-      return { status: 'failed', problem };
+      const settled = await this.fail(row, problem);
+      return { status: 'failed', problem, settled };
     }
-    await this.db.artifact.updateMany({
+    const moved = await this.db.artifact.updateMany({
       where: { id: row.id, status: 'PENDING' },
       data: { status: 'AVAILABLE', completedAt: new Date() },
     });
@@ -229,19 +238,21 @@ export class ArtifactService {
     return {
       status: 'available',
       row: await this.db.artifact.findUnique({ where: { id: row.id } }),
+      settled: (moved?.count ?? 0) > 0,
     };
   }
 
   /** Delete a row's object and mark the row FAILED, e.g. when its content is not acceptable. */
-  async fail(row: any, problem: string): Promise<void> {
+  async fail(row: any, problem: string): Promise<boolean> {
     await this.store?.delete(row.objectKey).catch((err) => {
       log.warn(`could not delete rejected artifact ${row.id}: ${err?.message ?? err}`);
     });
-    await this.db.artifact.updateMany({
+    const moved = await this.db.artifact.updateMany({
       where: { id: row.id, status: { in: ['PENDING', 'AVAILABLE'] } },
       data: { status: 'FAILED', failureReason: problem, completedAt: new Date() },
     });
     log.warn(`artifact ${row.id} rejected: ${problem}`);
+    return (moved?.count ?? 0) > 0;
   }
 
   // ── Uploads by people and service accounts (the app library, XEN-111) ───
@@ -393,6 +404,53 @@ export class ArtifactService {
     if (!row || hidden.includes(row.kind)) return null;
     if (!this.store) throw new ArtifactStorageUnavailable();
     return this.store.open(row.objectKey);
+  }
+
+  /**
+   * `length` bytes of an artifact from `offset` (a recording's index, ADR-0036); null when the
+   * caller may not read it or there is none. The range must lie inside the object.
+   */
+  async readRange(
+    organizationId: string,
+    id: string,
+    hidden: readonly string[],
+    offset: number,
+    length: number,
+  ): Promise<Buffer | null> {
+    const row = await this.readable(organizationId, id, hidden, offset, length);
+    return row ? this.store!.readRange(row.objectKey, offset, length) : null;
+  }
+
+  /** As `readRange`, as a stream: a cut recording's samples, never buffered whole. */
+  async openRange(
+    organizationId: string,
+    id: string,
+    hidden: readonly string[],
+    offset: number,
+    length: number,
+  ): Promise<NodeJS.ReadableStream | null> {
+    const row = await this.readable(organizationId, id, hidden, offset, length);
+    return row ? this.store!.openRange(row.objectKey, offset, length) : null;
+  }
+
+  private async readable(
+    organizationId: string,
+    id: string,
+    hidden: readonly string[],
+    offset: number,
+    length: number,
+  ): Promise<any | null> {
+    const row = await this.find(organizationId, id);
+    if (!row || hidden.includes(row.kind)) return null;
+    if (!this.store) throw new ArtifactStorageUnavailable();
+    const ok =
+      Number.isSafeInteger(offset) &&
+      Number.isSafeInteger(length) &&
+      offset >= 0 &&
+      length > 0 &&
+      offset + length <= Number(row.sizeBytes);
+    if (!ok) throw new RangeError(`range ${offset}+${length} is outside artifact ${id}`);
+    return row;
   }
 
   /**

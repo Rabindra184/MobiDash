@@ -16,6 +16,7 @@ import {
   inboundContext,
   resetInstrumentsForTest,
   traceparentOf,
+  nodeTraceOf,
   routeOf,
   startCommandSpan,
   startSessionSpan,
@@ -58,6 +59,17 @@ describe('tracing on the v1 path', () => {
     expect(routeOf('')).to.equal('/');
     expect(routeOf('/execute/sync?x=1')).to.equal('/execute/sync');
     expect(routeOf('/window/CDwindow-1234567890')).to.equal('/window/:id');
+    // Names the test chose, and anything too long to be a route word.
+    expect(routeOf('/cookie/my-session-cookie')).to.equal('/cookie/:name');
+    expect(routeOf('/element/0D4C2B3A-ffff/attribute/content-desc')).to.equal(
+      '/element/:id/attribute/:name',
+    );
+    expect(routeOf('/element/0D4C2B3A-ffff/property/value')).to.equal(
+      '/element/:id/property/:name',
+    );
+    expect(routeOf('/element/0D4C2B3A-ffff/css/color')).to.equal('/element/:id/css/:name');
+    expect(routeOf(`/appium/${'x'.repeat(65)}`)).to.equal('/appium/:seg');
+    expect(routeOf(`/appium/${'x'.repeat(64)}`)).to.equal(`/appium/${'x'.repeat(64)}`);
   });
 
   it("puts a session in the test's trace and its commands under it", () => {
@@ -133,5 +145,22 @@ describe('tracing on the v1 path', () => {
         attributes: { platform: 'other', result: 'success', path: 'webdriver' },
       },
     ]);
+  });
+
+  it("hands a Node the span's own context, and nothing without one (ADR-0040)", () => {
+    const command = startCommandSpan(inboundContext(TP, 'vendor=opaque'), 'GET', '/source');
+    const sent = nodeTraceOf(command);
+    expect(sent).to.deep.equal({
+      traceparent: `00-${TRACE}-${command.spanContext().spanId}-01`,
+      tracestate: 'vendor=opaque',
+    });
+    command.end();
+    // A root span of no SDK (no traceparent came in) has no context to hand on.
+    trace.disable();
+    try {
+      expect(nodeTraceOf(startCommandSpan(ROOT_CONTEXT, 'GET', '/source'))).to.equal(null);
+    } finally {
+      trace.setGlobalTracerProvider(provider);
+    }
   });
 });

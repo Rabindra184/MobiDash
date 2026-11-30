@@ -541,8 +541,8 @@ export class LeaseService {
             );
           }
           const assigned = assignDevices(candidates.map((list) => list.map((d) => d.id)));
-          // What each member would be charged: its free device's, or, for a member with none
-          // free, the device it would get once the busy ones come back.
+          // What each member would be charged: its free device's when every member has one, or
+          // else its device in one any-state assignment, once the busy ones come back.
           const charges: Charge[] = request.members.map(
             (_, i) => candidates[i].find((d) => d.id === assigned[i])!,
           );
@@ -566,11 +566,23 @@ export class LeaseService {
               if (onlyAmbiguous(any)) throw new TeamRequiredError();
               possible.push(any.filter((d) => !d.ambiguous));
             }
-            const ideal = assignDevices(possible.map((list) => list.map((d) => d.id)));
+            // One assignment of distinct devices for every member: charging the free matching's
+            // devices and a separate any-state matching's could name one device twice, and the
+            // team would count it twice (groupQuota assumes distinct devices). Each member's free
+            // device comes first, so the charge follows what it would be granted where it can.
+            const ideal = assignDevices(
+              possible.map((list, i) => {
+                const ids = list.map((d) => d.id);
+                const free = assigned[i];
+                return free !== null && ids.includes(free)
+                  ? [free, ...ids.filter((id) => id !== free)]
+                  : ids;
+              }),
+            );
             feasible = ideal.every((id) => id !== null);
             if (!feasible) return { granted: null, feasible, partial: assigned.map(() => null) };
-            for (const [i, id] of assigned.entries()) {
-              if (id === null) charges[i] = possible[i].find((d) => d.id === ideal[i])!;
+            for (const [i, id] of ideal.entries()) {
+              charges[i] = possible[i].find((d) => d.id === id)!;
             }
           }
           // All or none, within every charged team's limit, the whole group at once. A group over

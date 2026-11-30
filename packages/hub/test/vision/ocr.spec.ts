@@ -3,7 +3,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
-import { OCR_DATA_DIR, TesseractOcr, wordsFromHocr, wordsFromTsv } from '../../src/vision/ocr';
+import {
+  OCR_DATA_DIR,
+  OCR_MAX_WAITING,
+  TesseractOcr,
+  wordsFromHocr,
+  wordsFromTsv,
+} from '../../src/vision/ocr';
 import { findText } from '../../src/vision/ocrTextMatch';
 
 /** A white screen with dark text on it, as a phone's button would be. */
@@ -65,5 +71,31 @@ describe('Local OCR (ADR-0041)', function () {
     expect(wordsFromTsv(tsv)).to.deep.equal([
       { x0: 10, y0: 20, x1: 50, y1: 40, text: 'Taco', confidence: 88.5 },
     ]);
+  });
+
+  it('keeps at most OCR_MAX_WAITING reads queued, and drops one its caller gave up on', async () => {
+    const reader = new TesseractOcr();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let ran = 0;
+    (reader as any).readNow = async () => {
+      ran++;
+      await gate;
+      return { text: '', words: [] };
+    };
+    const png = Buffer.from('x');
+    const giveUp = new AbortController();
+    const reads = [reader.read(png), reader.read(png, { signal: giveUp.signal })];
+    for (let i = 2; i < OCR_MAX_WAITING; i++) reads.push(reader.read(png));
+    expect(reader.waiting).to.equal(OCR_MAX_WAITING);
+    const refused = await reader.read(png).catch((e) => e);
+    expect(refused.message).to.contain('busy');
+    giveUp.abort();
+    release();
+    const settled = await Promise.allSettled(reads);
+    expect(settled[1].status).to.equal('rejected');
+    expect(settled.filter((r) => r.status === 'fulfilled')).to.have.length(OCR_MAX_WAITING - 1);
+    expect(ran).to.equal(OCR_MAX_WAITING - 1);
+    expect(reader.waiting).to.equal(0);
   });
 });

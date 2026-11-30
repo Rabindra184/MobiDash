@@ -123,8 +123,30 @@ line), `organization_id` (cascade), `token_hash` (SHA-256 hex; the token is show
 once granted), `heartbeat_seconds`, `heartbeat_free` (an agent's lease, set only through
 `/xenon/mcp`), `duration_ms`, `reason`, `build_id`, `state` (`WAITING`, `GRANTED`, `ENDED`),
 `end_reason`, `created_at`, `heartbeat_at`, `wait_until`, `granted_at`, `ends_at` (never more than
-24 h after the grant), `ended_at`. Indexes: `organization_id`, `state`. Its devices' reservations
-expire at the nearer of `ends_at` and the last heartbeat plus three intervals.
+24 h after the grant), `ended_at`, `grant_id` (the agent's OAuth grant it was taken under, ADR-0045;
+revoking the grant ends the lease). Indexes: `organization_id`, `state`, `grant_id`. Its devices'
+reservations expire at the nearer of `ends_at` and the last heartbeat plus three intervals.
+
+### Agent sign-in (ADR-0045)
+
+- `oauth_clients` (`OAuthClient`): `id`, `name`, `redirect_uris` (text[]), `created_at`,
+  `last_used_at`. **Global, no `organization_id`** (like `users`): registered anonymously before
+  any organisation consents; holds no organisation's data. At most 500; forgotten after 30 days
+  unused.
+- `oauth_authorizations` (`OAuthAuthorization`): a pending sign-in. `client_id`, `redirect_uri`,
+  `code_challenge` (S256), `scopes`, `state`, `resource`, `expires_at` (10 minutes);
+  `organization_id` (nullable, cascade) and `user_id`, null until a signed-in person opens the
+  consent page; `decision`, `decided_at`, `granted_scopes`, `code_hash` (unique, SHA-256),
+  `code_expires_at` (60 s), `used_at`, `grant_id`. Indexes: `expires_at`, `organization_id`.
+- `oauth_grants` (`OAuthGrant`): `id`, `organization_id` (cascade), `user_id`, `client_id`,
+  `scopes`, `refresh_hash` (unique, SHA-256 of the current refresh token), `rotated_from` (null
+  for the grant; a spent refresh token's row names its grant), `created_at`, `last_used_at` (last
+  refresh), `expires_at`, `revoked_at`, `revoke_reason`. Indexes: `(organization_id, user_id)`,
+  `rotated_from`.
+- `oauth_access_tokens` (`OAuthAccessToken`): `token_hash` (primary key, SHA-256), `grant_id`,
+  `organization_id` (cascade), `scopes` (the grant's, or fewer after a narrowing refresh),
+  `created_at`, `expires_at` (an hour at most). Indexes: `grant_id`,
+  `expires_at`.
 
 ### Self-healing (ADR-0031)
 
@@ -140,6 +162,9 @@ strategy, selector)`; `node_name`, `attributes` (JSONB: identity attributes and 
 - `selector_events` (`SelectorEvent`): a state's changes, cascade.
 - `selector_finds` (`SelectorFind`): `(state_id, build_id)`, a build that found a `pending`
   selector with no heal.
+- `healing_settings` (`HealingSettings`): one row per organisation (`organization_id` primary key,
+  cascade), `enabled`, `updated_by`, `updated_at`. This is the organisation's self-healing
+  default. With no row, `XENON_SELF_HEALING` applies.
 
 ### Lab alerts (ADR-0033)
 
@@ -358,6 +383,7 @@ to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); th
 | `20261129220000_team_device_limits`      | `teams.max_devices`; `device_leases.team_id` and its partial index (ADR-0046)               |
 | `20261129230000_team_quota_holds`        | `session_requests.held_team_id` (ADR-0046)                                                  |
 | `20261130020000_session_trace_parent`    | `session_requests.traced`, `trace_parent`; `Session.trace_parent` (ADR-0040)                |
+| `20261130030000_healing_settings`        | `healing_settings` (an organisation's self-healing default, ADR-0031)                       |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

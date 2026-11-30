@@ -31,9 +31,19 @@ export interface OcrResult {
   words: OcrWordBox[];
 }
 
+/** At most this many reads wait for the one worker; another is refused at once. */
+export const OCR_MAX_WAITING = 8;
+
+export interface OcrReadOptions {
+  /** Aborted by a caller that gave up: a read still waiting is dropped, never run. */
+  signal?: AbortSignal;
+}
+
 /** What reads text off a screenshot; tests give a fake. */
 export interface OcrReader {
-  read(png: Buffer): Promise<OcrResult>;
+  read(png: Buffer, options?: OcrReadOptions): Promise<OcrResult>;
+  /** Reads queued or running; a caller that can do without OCR skips it when this is high. */
+  readonly waiting?: number;
 }
 
 const HOCR_WORD =
@@ -123,8 +133,23 @@ export class TesseractOcr implements OcrReader {
     this.timeoutMs = timeoutMs;
   }
 
-  read(png: Buffer): Promise<OcrResult> {
-    const run = this.queue.then(() => this.readNow(png));
+  private queued = 0;
+
+  get waiting(): number {
+    return this.queued;
+  }
+
+  read(png: Buffer, options: OcrReadOptions = {}): Promise<OcrResult> {
+    if (this.queued >= OCR_MAX_WAITING) {
+      return Promise.reject(new OcrError('OCR is busy; try again shortly'));
+    }
+    this.queued++;
+    const run = this.queue
+      .then(() => {
+        if (options.signal?.aborted) throw new OcrError('the OCR read was given up');
+        return this.readNow(png);
+      })
+      .finally(() => this.queued--);
     this.queue = run.catch(() => undefined);
     return run;
   }
