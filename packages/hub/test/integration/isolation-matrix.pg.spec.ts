@@ -1377,6 +1377,31 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/network/requests`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/network/requests`, id);
+          // The fake Node does not capture: A reaches the Node check, B never does.
+          const own = await call('get', `${V1}/sessions/${id}/network/requests`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/network/requests/:requestId`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/network/requests/${x}-1`, id);
+          const own = await call('get', `${V1}/sessions/${id}/network/requests/${id}-1`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      },
+      {
         method: 'delete',
         path: `${V1}/sessions/:sessionId`,
         kind: 'by-id',

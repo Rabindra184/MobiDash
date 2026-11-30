@@ -4,49 +4,26 @@
  */
 import { wdFetch } from '../api';
 import type { Locator, Platform, Rect } from './source';
+import {
+  testLocatorWith,
+  uiInventoryWith,
+  wdCall,
+  WebDriverError,
+  type InventoryWord,
+  type VisionMatch,
+  type VisionStrategy,
+  type WireFetch,
+} from './wire';
+
+export { WebDriverError };
+export type { InventoryWord, VisionMatch, VisionStrategy };
 
 const W3C_ELEMENT = 'element-6066-11e4-a52e-4f735466cecf';
 
-export class WebDriverError extends Error {
-  readonly status: number;
-  readonly error: string;
-  constructor(status: number, error: string, message: string) {
-    super(message);
-    this.status = status;
-    this.error = error;
-  }
-}
+const fetcher: WireFetch = (path, init) => wdFetch(path, init);
 
-async function call<T = any>(
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ value: T; headers: Headers }> {
-  const res = await wdFetch(path, {
-    method,
-    ...(body !== undefined
-      ? { body: JSON.stringify(body) }
-      : method === 'POST'
-        ? { body: '{}' }
-        : {}),
-  });
-  const raw = await res.text();
-  let parsed: any = null;
-  try {
-    parsed = raw ? JSON.parse(raw) : null;
-  } catch {
-    parsed = null;
-  }
-  if (!res.ok) {
-    const v = parsed?.value ?? {};
-    throw new WebDriverError(
-      res.status,
-      String(v.error ?? 'unknown error'),
-      String(v.message ?? `The Hub answered ${res.status}`),
-    );
-  }
-  return { value: parsed?.value as T, headers: res.headers };
-}
+const call = <T = any>(method: string, path: string, body?: unknown) =>
+  wdCall<T>(fetcher, method, path, body);
 
 export interface InspectorSession {
   /** Appium's id, in every WebDriver path. */
@@ -164,6 +141,24 @@ export async function pointer(
 
 export async function back(s: InspectorSession): Promise<void> {
   await call('POST', `/session/${s.appiumId}/back`);
+}
+
+/**
+ * What an OCR (`-custom:ai-text`) or AI (`-custom:ai-icon`) find returns on the screen now, with
+ * rects in the driver's units (ADR-0041). Refused with the Hub's reason when the organisation has
+ * no AI provider or withholds screenshots (an icon find only).
+ */
+export function testLocator(
+  s: InspectorSession,
+  strategy: VisionStrategy,
+  selector: string,
+): Promise<VisionMatch[]> {
+  return testLocatorWith(fetcher, s.appiumId, strategy, selector);
+}
+
+/** The words OCR reads on the screen now, most confident first. */
+export function uiInventory(s: InspectorSession, maxItems?: number): Promise<InventoryWord[]> {
+  return uiInventoryWith(fetcher, s.appiumId, maxItems);
 }
 
 /** A cheap command that keeps the session and its lease alive while the inspector is open. */
