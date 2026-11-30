@@ -36,6 +36,9 @@ pub const CAPABILITY: &str = "session.recording";
 
 /// How long `stop` waits for the capture source to go away before killing the task.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a mid-lease `recording.start` waits for its capture to run: an iPhone's took 3.6 to
+/// 5.3 s on a real device (2026-12-01). Under the Hub's 30 s wait for the answer.
+const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// A finished file nobody could upload is dropped after this long.
 const SPOOL_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 /// Refusals that will not change by trying again.
@@ -179,6 +182,9 @@ pub struct Recorder {
     /// Streams `source` hands out instead of a device's, for tests.
     #[cfg(test)]
     fake_sources: Mutex<std::collections::VecDeque<tokio::io::DuplexStream>>,
+    /// How long a fake source takes to open, as an iPhone's capture does, for tests.
+    #[cfg(test)]
+    fake_source_delay: Mutex<Option<Duration>>,
 }
 
 /// Where a Node with this state file keeps recordings until they are uploaded. Named after the
@@ -232,6 +238,8 @@ impl Recorder {
             takes: Default::default(),
             #[cfg(test)]
             fake_sources: Mutex::default(),
+            #[cfg(test)]
+            fake_source_delay: Mutex::default(),
         }
     }
 
@@ -255,6 +263,8 @@ impl Recorder {
             starting: Mutex::default(),
             takes: Default::default(),
             fake_sources: Mutex::default(),
+            #[cfg(test)]
+            fake_source_delay: Mutex::default(),
         }
     }
 
@@ -336,7 +346,8 @@ impl Recorder {
             lease_id,
             segment: None,
         };
-        self.begin(device, take, limits).await;
+        // A grant is not held up by its recording: one that cannot start is logged.
+        drop(self.begin(device, take, limits).await);
     }
 
     /// `recording.start` (docs/adr/0048): record the lease the command names from now, unless a
@@ -392,12 +403,37 @@ impl Recorder {
             lease_id,
             segment: Some(command.command_id.clone()),
         };
-        self.begin(device, take, limits).await;
-        Ok(Started::Started)
+        // Answered once the capture runs, still holding `starting`: an iPhone's takes seconds to
+        // come up, and a stop that landed meanwhile used to end a take with nothing in it while
+        // every answer said it was recording. A stop now waits here and finds the capture running.
+        let up = self.begin(device, take, limits).await;
+        match timeout(START_TIMEOUT, up).await {
+            Ok(Ok(Ok(()))) => Ok(Started::Started),
+            Ok(Ok(Err(e))) => Err(("capture_failed", e)),
+            Ok(Err(_)) => Err(("capture_failed", "the capture ended as it started".into())),
+            Err(_) => {
+                self.stop_inner(&udid, None, "the capture did not start in time")
+                    .await;
+                Err((
+                    "capture_failed",
+                    format!(
+                        "the capture did not start within {} s",
+                        START_TIMEOUT.as_secs()
+                    ),
+                ))
+            }
+        }
     }
 
-    /// Start capturing `take` on the device; the caller holds `starting`.
-    async fn begin(self: &Arc<Self>, device: ReportedDevice, take: Take, limits: Limits) {
+    /// Start capturing `take` on the device; the caller holds `starting`. The receiver answers
+    /// once the capture runs, or why it could not start.
+    async fn begin(
+        self: &Arc<Self>,
+        device: ReportedDevice,
+        take: Take,
+        limits: Limits,
+    ) -> oneshot::Receiver<Result<(), String>> {
+        let (up_tx, up_rx) = oneshot::channel();
         let udid = device.udid.clone();
         let lease_id = take.lease_id.clone();
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -416,11 +452,11 @@ impl Recorder {
             let _ = registered_rx.await;
             let finished = if crate::simulator::is_simulator(&device.udid) {
                 // simctl writes a finished movie itself (docs/adr/0039).
-                this.record_simulator(&device.udid, &take, limits, stop_rx, stopped_tx)
+                this.record_simulator(&device.udid, &take, limits, stop_rx, stopped_tx, up_tx)
                     .await
             } else {
                 let files = this
-                    .capture(&device, &take, limits, stop_rx, stopped_tx)
+                    .capture(&device, &take, limits, stop_rx, stopped_tx, up_tx)
                     .await;
                 this.finish(&device.udid, &take, files).await
             };
@@ -446,6 +482,7 @@ impl Recorder {
             },
         );
         let _ = registered_tx.send(());
+        up_rx
     }
 
     /// Stop the device's recording and return once its capture source is gone. With `lease_id`,
@@ -502,15 +539,18 @@ impl Recorder {
         limits: Limits,
         mut stop: watch::Receiver<bool>,
         stopped: oneshot::Sender<()>,
+        up: oneshot::Sender<Result<(), String>>,
     ) -> Vec<Part> {
         let started = match self.source(device, limits.max_size).await {
             Ok(started) => started,
             Err(e) => {
                 warn!(device = device.udid, error = %format!("{e:#}"), "recording could not start");
+                let _ = up.send(Err(format!("{e:#}")));
                 let _ = stopped.send(());
                 return Vec::new();
             }
         };
+        let _ = up.send(Ok(()));
         let (source, mut video, size) = started;
         info!(
             device = device.udid,
@@ -549,6 +589,13 @@ impl Recorder {
         tokio::fs::create_dir_all(&self.spool)
             .await
             .with_context(|| format!("creating {}", self.spool.display()))?;
+        #[cfg(test)]
+        {
+            let delay = *self.fake_source_delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+        }
         #[cfg(test)]
         if let Some(video) = self.fake_sources.lock().unwrap().pop_front() {
             return Ok((Source::Fake, Box::new(video), (576, 1280)));
@@ -591,6 +638,7 @@ impl Recorder {
         limits: Limits,
         mut stop: watch::Receiver<bool>,
         stopped: oneshot::Sender<()>,
+        up: oneshot::Sender<Result<(), String>>,
     ) -> usize {
         use tokio::io::AsyncBufReadExt;
         let session_id = take.session_id.as_str();
@@ -640,10 +688,12 @@ impl Recorder {
             Ok(started) => started,
             Err(e) => {
                 warn!(device = udid, error = %format!("{e:#}"), "recording could not start");
+                let _ = up.send(Err(format!("{e:#}")));
                 let _ = stopped.send(());
                 return 0;
             }
         };
+        let _ = up.send(Ok(()));
         info!(device = udid, session = session_id, "recording started");
         let began = std::time::Instant::now();
         let reason = loop {
@@ -1214,6 +1264,46 @@ mod tests {
                 .0,
             "invalid_params"
         );
+        assert!(!recorder.records(UDID, LEASE));
+    }
+
+    #[tokio::test]
+    async fn a_start_answers_only_once_the_capture_runs() {
+        // An iPhone's capture takes seconds to come up. A start answered before that let a stop
+        // land mid-start, and the take recorded nothing while every answer said it had.
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = on_demand_recorder(dir.path());
+        *recorder.fake_source_delay.lock().unwrap() = Some(Duration::from_millis(300));
+        let mut device = give_source(&recorder);
+        let asked = Instant::now();
+        let started = recorder
+            .start_on_demand(&start_command("cmd-a", json!({})), || true)
+            .await;
+        assert_eq!(started, Ok(Started::Started));
+        assert!(
+            asked.elapsed() >= Duration::from_millis(300),
+            "answered before the capture was up"
+        );
+        assert!(
+            recorder.fake_sources.lock().unwrap().is_empty(),
+            "the capture has its source"
+        );
+        send_frames(&mut device).await;
+        assert!(recorder.stop(UDID, Some(LEASE), "stopped on request").await);
+        assert_eq!(queued(&dir.path().join("spool"), 1).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_start_whose_capture_cannot_begin_is_refused() {
+        // No fake source and no capture app: the capture fails to open.
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = on_demand_recorder(dir.path());
+        let started = recorder
+            .start_on_demand(&start_command("cmd-a", json!({})), || true)
+            .await;
+        let (code, message) = started.unwrap_err();
+        assert_eq!(code, "capture_failed");
+        assert!(message.contains("XENON_IOS_CAPTURE_APP"), "{message}");
         assert!(!recorder.records(UDID, LEASE));
     }
 

@@ -207,6 +207,11 @@ export interface Ffmpeg {
   path: string;
   /** The H.264 encoder it has, best first. */
   encoder: string;
+  /**
+   * How this ffmpeg spells "encode in the input's time base" for `-enc_time_base`: `demux` from
+   * ffmpeg 6.1, `-1` before (Debian bookworm's 5.1); null when it takes neither.
+   */
+  inputTimeBase?: 'demux' | '-1' | null;
 }
 
 const ENCODERS = ['libx264', 'h264_videotoolbox', 'libopenh264'] as const;
@@ -232,14 +237,40 @@ export const INPUT_OVERLAYS = [
 /** Arguments for reading a file's picture size (ffmpeg prints it and exits). */
 export const PROBE_ARGS = ['-nostdin', '-hide_banner', ...INPUT_VIDEO];
 
-/** The arguments of one burn, all names relative to its temporary directory. */
-export function burnArgs(encoder: string, maxBytes = MAX_OUTPUT_BYTES): string[] {
+export interface BurnTiming {
+  /** `Ffmpeg.inputTimeBase`; null leaves `-enc_time_base` out. */
+  inputTimeBase?: Ffmpeg['inputTimeBase'];
+  /** How long the part lasts, when ffmpeg said; the copy is cut there. */
+  endMs?: number | null;
+}
+
+/**
+ * The arguments of a burn's encoding, all names relative to its temporary directory. It writes
+ * `burned.mp4`; `finishArgs` makes that `out.mp4`.
+ *
+ * Every frame of the part keeps its moment, and the copy ends where the part does. A phone writes
+ * a frame only when the screen changes, so a take that ends on a still screen holds its last frame
+ * for seconds; a real 4.29 s part came out 1.1 s long (2026-12-01). So:
+ * - `-fps_mode passthrough`: no frame is added or dropped for a frame rate;
+ * - the input's own time base (`-enc_time_base`), not one from the frame rate, which rounded every
+ *   moment to a tenth of a second;
+ * - no B-frames (`-bf 0`), so the packets are in the order they show and the last packet written
+ *   is the last frame;
+ * - cut at the part's end (`trim`): a mark that changes after the last frame made the overlay
+ *   add frames there.
+ */
+export function burnArgs(
+  encoder: string,
+  maxBytes = MAX_OUTPUT_BYTES,
+  { inputTimeBase = 'demux', endMs = null }: BurnTiming = {},
+): string[] {
   const quality =
     encoder === 'libx264'
       ? ['-preset', 'veryfast', '-crf', '20']
       : encoder === 'h264_videotoolbox'
         ? ['-b:v', '8M']
         : [];
+  const end = endMs === null ? '' : `,trim=end=${seconds(endMs)}`;
   return [
     '-nostdin',
     '-hide_banner',
@@ -250,15 +281,41 @@ export function burnArgs(encoder: string, maxBytes = MAX_OUTPUT_BYTES): string[]
     ...INPUT_OVERLAYS,
     '-filter_complex',
     '[1:v]format=rgba[o];[0:v][o]overlay=eof_action=repeat:format=auto,' +
-      'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[v]',
+      `scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p${end}[v]`,
     '-map',
     '[v]',
     '-fps_mode',
     'passthrough',
+    ...(inputTimeBase ? ['-enc_time_base:v', inputTimeBase] : []),
     '-c:v',
     encoder,
+    '-bf',
+    '0',
     ...quality,
     '-an',
+    '-fs',
+    String(maxBytes),
+    'burned.mp4',
+  ];
+}
+
+/**
+ * The arguments that make `burned.mp4` into `out.mp4` without encoding again: the last frame lasts
+ * until the part's end. MP4 keeps a sample's length as the gap to the next one, except the last
+ * sample's, which is the packet's own; the encoder gives that a frame's length (libx264 when an
+ * overlay change put a frame inside a held one, VideoToolbox always), so it is set here for every
+ * packet, the last being the one it counts for.
+ */
+export function finishArgs(endMs: number | null, maxBytes = MAX_OUTPUT_BYTES): string[] {
+  return [
+    '-nostdin',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    ...['-protocol_whitelist', 'file', '-f', 'mov', '-i', 'burned.mp4'],
+    ...['-map', '0:v', '-c', 'copy'],
+    ...(endMs === null ? [] : ['-bsf:v', `setts=duration=${seconds(endMs)}/TB-PTS`]),
     '-movflags',
     '+faststart',
     '-fs',
@@ -267,6 +324,29 @@ export function burnArgs(encoder: string, maxBytes = MAX_OUTPUT_BYTES): string[]
   ];
 }
 
+/** Arguments listing every packet of the stored part (ffmpeg's `framecrc`), copied, not decoded. */
+export const PACKET_ARGS = [
+  ...['-nostdin', '-hide_banner', '-loglevel', 'error', ...INPUT_VIDEO],
+  ...['-map', '0:v:0', '-c', 'copy', '-f', 'framecrc', '-'],
+];
+
+/** Where the part ends, in ms: its last frame's start and length, from `framecrc` output. */
+export function parsePartEndMs(framecrc: string): number | null {
+  const tb = /^#tb 0: (\d+)\/(\d+)$/m.exec(framecrc);
+  if (!tb || Number(tb[2]) === 0) return null;
+  const unit = (Number(tb[1]) / Number(tb[2])) * 1000;
+  let end: number | null = null;
+  for (const line of framecrc.split('\n')) {
+    const f = line.split(',').map((x) => x.trim());
+    if (f[0] !== '0' || f.length < 4) continue;
+    const at = Number(f[2]) + Number(f[3]);
+    if (Number.isFinite(at)) end = Math.max(end ?? 0, at * unit);
+  }
+  return end !== null && end > 0 ? end : null;
+}
+
+const seconds = (ms: number) => (ms / 1000).toFixed(6);
+
 /** The picture size in ffmpeg's description of a file. */
 export function parseDimensions(stderr: string): { width: number; height: number } | null {
   const match = /Stream #\d+:\d+[^\n]*: Video: [^\n]*?(\d{2,5})x(\d{2,5})/.exec(stderr);
@@ -274,6 +354,16 @@ export function parseDimensions(stderr: string): { width: number; height: number
   const width = Number(match[1]);
   const height = Number(match[2]);
   return width > 0 && height > 0 && width <= 8192 && height <= 8192 ? { width, height } : null;
+}
+
+/** How long the file lasts, in ms, from ffmpeg's description of it; null when it does not say. */
+export function parseDurationMs(stderr: string): number | null {
+  const match = /Duration: (\d+):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(stderr);
+  if (!match) return null;
+  const ms = Math.round(
+    (Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3])) * 1000,
+  );
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
 }
 
 /** Where ffmpeg is: `XENON_FFMPEG` (an absolute path), else the first `ffmpeg` on PATH. */
@@ -364,10 +454,28 @@ export async function probeFfmpeg(ffmpeg: string): Promise<Ffmpeg | null> {
       return null;
     }
     const encoder = ENCODERS.find((e) => listed(encoders!, e));
-    return encoder ? { path: ffmpeg, encoder } : null;
+    if (!encoder) return null;
+    return { path: ffmpeg, encoder, inputTimeBase: await inputTimeBaseOf(ffmpeg) };
   } catch {
     return null;
   }
+}
+
+/** Which spelling of "the input's time base" this ffmpeg takes, tried on a tiny clip. */
+async function inputTimeBaseOf(ffmpeg: string): Promise<Ffmpeg['inputTimeBase']> {
+  for (const spelling of ['demux', '-1'] as const) {
+    const ran = await runFfmpeg(
+      ffmpeg,
+      [
+        ...['-nostdin', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi'],
+        ...['-i', 'color=c=black:s=16x16:r=10:d=0.2', '-enc_time_base:v', spelling],
+        ...['-f', 'null', '-'],
+      ],
+      { timeoutMs: 15_000 },
+    ).catch(() => null);
+    if (ran?.code === 0) return spelling;
+  }
+  return null;
 }
 
 /** Copy `source` into `file`, refusing more than `maxBytes`; stopped by `signal`. */
@@ -409,7 +517,16 @@ export async function burn(
       `marks are burned into pictures of at most ${MAX_PICTURE} pixels a side`,
     );
   }
-  const moments = timeline(overlays);
+  // Where the part ends, exactly when ffmpeg lists its packets, else from its rounded length.
+  const listed = await runFfmpeg(ffmpeg.path, PACKET_ARGS, { cwd: dir, timeoutMs: 60_000, signal });
+  const lasts =
+    (listed.code === 0 ? parsePartEndMs(listed.stdout) : null) ?? parseDurationMs(probe.stderr);
+  // A mark is clipped to the next part's start, not to this part's last frame. A change of what
+  // shows after that frame made ffmpeg add frames there, past the part (a real 0.3 s part became
+  // 13 s, 2026-12-01). What shows at the end stays on until the copy ends.
+  const moments = timeline(overlays).filter(
+    (m, i) => i === 0 || lasts === null || m.startMs < lasts,
+  );
   if (moments.length > MAX_OVERLAYS) {
     throw new BurnInError(
       422,
@@ -430,22 +547,27 @@ export async function burn(
     frames.push({ file, startMs: moment.startMs });
   }
   await fs.writeFile(path.join(dir, 'overlays.txt'), concatList(frames), { mode: 0o600 });
-  const ran = await runFfmpeg(ffmpeg.path, burnArgs(ffmpeg.encoder, maxOutputBytes), {
-    cwd: dir,
-    signal,
-  });
-  if (signal?.aborted) throw new BurnInError(499, 'aborted', 'the client went away');
-  const written = await fs
-    .stat(path.join(dir, 'out.mp4'))
-    .then((s) => s.size)
-    .catch(() => 0);
-  // `-fs` ends the output at the limit with a success: a copy that reached it is cut short.
-  if (written >= maxOutputBytes - Math.min(FS_MARGIN, Math.floor(maxOutputBytes / 10))) {
-    throw new BurnInError(413, 'too_large', 'the burned copy would be too large');
-  }
-  if (ran.code !== 0) {
-    log.warn(`ffmpeg failed (${ran.code}): ${ran.stderr.slice(0, 2000)}`);
-    throw new BurnInError(502, 'burn_in_failed', 'ffmpeg could not burn the marks in');
+  const timing = { inputTimeBase: ffmpeg.inputTimeBase ?? null, endMs: lasts };
+  const passes: [string[], string][] = [
+    [burnArgs(ffmpeg.encoder, maxOutputBytes, timing), 'burned.mp4'],
+    [finishArgs(lasts, maxOutputBytes), 'out.mp4'],
+  ];
+  let written = 0;
+  for (const [args, file] of passes) {
+    const ran = await runFfmpeg(ffmpeg.path, args, { cwd: dir, signal });
+    if (signal?.aborted) throw new BurnInError(499, 'aborted', 'the client went away');
+    written = await fs
+      .stat(path.join(dir, file))
+      .then((s) => s.size)
+      .catch(() => 0);
+    // `-fs` ends the output at the limit with a success: a copy that reached it is cut short.
+    if (written >= maxOutputBytes - Math.min(FS_MARGIN, Math.floor(maxOutputBytes / 10))) {
+      throw new BurnInError(413, 'too_large', 'the burned copy would be too large');
+    }
+    if (ran.code !== 0) {
+      log.warn(`ffmpeg failed (${ran.code}): ${ran.stderr.slice(0, 2000)}`);
+      throw new BurnInError(502, 'burn_in_failed', 'ffmpeg could not burn the marks in');
+    }
   }
   return written;
 }

@@ -23,7 +23,9 @@ plugin's MCP recording tools only to refuse them.
 **Protocol.** Two new optional Node commands (`docs/spec/node-protocol.md`):
 
 - `recording.start {lease_id, owner_id, recording {max_size, max_bytes, max_seconds}}` answers
-  `state: started`, or `already_recording` (nothing changes) while that lease is recorded;
+  `state: started` once the capture runs, or `already_recording` (nothing changes) while that
+  lease is recorded. A capture that does not start within 20 s is refused `capture_failed`
+  (amended 2026-12-01, see Verification);
 - `recording.stop {lease_id}` answers `stopped` or `not_recording`.
 
 Both carry the token of the device's current lease and never move it. The Hub sends them only to a
@@ -105,6 +107,13 @@ answers an MP4 copy of one part, with the marks showing at each moment and each 
 - It cuts the part's time at every change of what shows. For each moment it renders a transparent
   PNG the picture's size: SVG through sharp, drawn as the dashboard player draws it.
 - ffmpeg overlays that PNG sequence (a concat list) on the video and encodes H.264.
+- Every frame of the part keeps its moment, and the copy ends where the part does (amended
+  2026-12-01, see Verification):
+  - the part's end is read from its packets (a `framecrc` copy, nothing decoded);
+  - the encode uses the input's time base (`-enc_time_base`, spelled `demux` or `-1` by ffmpeg
+    version, found at the probe), with no B-frames, `-fps_mode passthrough`, and a `trim` at the
+    part's end;
+  - a stream copy then sets the last frame's length, so it lasts until the part's end.
 
 **ffmpeg is optional.** It is found through `XENON_FFMPEG` (an absolute path), else on PATH. The
 Hub probes it at first use for `overlay`, `scale`, the `concat` demuxer, the PNG decoder and an
@@ -159,6 +168,51 @@ The overlay is drawn by the Hub, not by ffmpeg's `ass` or `drawtext`, for two re
   - recording a phone outside any session (the plugin's recording groups);
   - a composite of several phones in one video;
   - burning a whole session's parts into one file (one part per request).
-- Not verified on a real device. The Node side is tested against an in-memory capture stream, and
-  the Hub side against a fake Node and a real ffmpeg on a generated clip. The Docker image was not
-  rebuilt here.
+- The Docker image was not rebuilt, so Debian bookworm's ffmpeg 5.1 (the `-1` spelling) has not
+  burned a part.
+
+## Verification on real devices (2026-12-01)
+
+The devices were a Galaxy S9 (SM-G965F, Android 10) and an iPhone (iPhone18,2, iOS 27.2.1), both
+in Settings. The run went through `/wd/hub` with a real Hub, Node, MinIO and Homebrew ffmpeg 9.0.2
+(libx264). Each phone recorded three takes in one session:
+
+- one by `xenon: startRecording` / `stopRecording`;
+- two by the REST routes, the first about 1 s long.
+
+Marks, a text mark and a bookmark were added during the first take.
+
+**What held from the start:**
+
+- The answers: `started`, `already_recording`, `stopped`, `not_recording`, and `429 too_soon`
+  for a start within 5 s.
+- Android stored three parts with exact start times and segment names.
+- Marks, escaped text and the bookmark label were drawn where they were placed.
+
+**What the run found, and the fixes:**
+
+- **iPhone takes were lost.** The iPhone's capture takes 3.6 to 5.3 s to come up, and
+  `recording.start` answered `started` at once. A stop during that time ended the take with
+  nothing in it, while every answer said it had recorded: two of three takes were missing.
+  - Fix: `recording.start` now answers once the capture runs, holding the device's start lock,
+    so a stop waits for it. A first iPhone start now takes about 6.5 s; Android about 0.8 s.
+  - Afterwards all three iPhone takes were stored, a 1 s take included.
+- **Burned copies had the wrong length.** A phone writes a frame only when the screen changes,
+  so a take ending on a still screen holds its last frame.
+  - The copy of a 4.29 s part was 1.1 s long. B-frames left the held frame's length with no
+    packet to carry it, and a frame-rate time base rounded every moment to 0.1 s.
+  - Keeping the input's time base then showed a second fault: marks that change after the part's
+    last frame (they are clipped to the next part's start) made ffmpeg add frames past its end,
+    so a 0.3 s part became 13 s.
+  - A label going away inside a held last frame gave the frame ffmpeg added there the whole hold,
+    0.115 s past the part.
+  - After the fixes, nine real parts (six Android, three iPhone) burn with every frame at its
+    moment and the same end to the millisecond.
+
+**Still not verified:**
+
+- Debian's ffmpeg;
+- VideoToolbox or OpenH264 on a real part (VideoToolbox was tried on one: exact after the stream
+  copy);
+- the dashboard's buttons;
+- the MCP recording tools on a device.
