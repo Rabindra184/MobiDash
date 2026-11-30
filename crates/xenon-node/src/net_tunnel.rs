@@ -12,7 +12,9 @@
 //!
 //! What the Node changes on a phone is written to `<state>.net.json` before it is changed and put
 //! back when the session ends, at the next Android `automation.start` and at Node start, so a
-//! crash cannot leave a phone pointed at a listener that is not its session's.
+//! crash cannot leave a phone pointed at a listener that is not its session's. The capture CA's
+//! mount over an emulator's trust store (`crate::emulator_ca`) is recorded and put back the same
+//! way.
 
 use crate::tls::HubSocket;
 use anyhow::{anyhow, bail, Context, Result};
@@ -702,6 +704,10 @@ struct DeviceRecord {
     /// Device ports with an `adb reverse` the Node made.
     #[serde(default)]
     reverses: Vec<u16>,
+    /// The capture CA's tmpfs over an emulator's trust store (docs/adr/0034), recorded before
+    /// it is mounted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ca_mount: Option<crate::emulator_ca::CaMount>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -709,6 +715,11 @@ struct Records {
     #[serde(default)]
     devices: HashMap<String, DeviceRecord>,
 }
+
+/// The whole of a CA install, so `automation.start` stays well within the Hub's 120 s.
+const CA_INSTALL_BUDGET: Duration = Duration::from_secs(45);
+/// Taking a failed install's mount down, before the session goes on without it.
+const CA_TAKE_DOWN_BUDGET: Duration = Duration::from_secs(25);
 
 /// The value that turns Android's global proxy off; deleting the setting does not.
 const NO_PROXY: &str = ":0";
@@ -809,33 +820,74 @@ impl Network {
         }
     }
 
-    /// Undo what the Node changed on this phone, and a proxy that still names the Node's own
-    /// device port with no record (a lost state file). Safe to call any time.
+    /// Undo what the Node changed on this phone, and what it may have left with no record (a lost
+    /// state file): a proxy that still names the Node's own device port, and a `xenon-ca` mount on
+    /// an emulator's trust store. Safe to call any time. The Node-wide records lock is never held
+    /// across an adb call.
     pub async fn restore_device(&self, serial: &str) -> Result<()> {
-        let mut records = self.records.lock().await;
-        if let Some(record) = records.devices.get(serial).cloned() {
+        let record = self.records.lock().await.devices.get(serial).cloned();
+        let mut failed = None;
+        if let Some(record) = &record {
             for port in &record.reverses {
                 let spec = format!("tcp:{port}");
                 // Already gone after an adb restart or a reboot: not an error.
                 let _ = self.adb(serial, &["reverse", "--remove", &spec]).await;
             }
+            let mut proxy_back = true;
             if let Some(previous) = &record.previous_proxy {
                 let value = if previous.is_empty() || previous == "null" {
                     NO_PROXY
                 } else {
                     previous.as_str()
                 };
-                self.adb(
-                    serial,
-                    &["shell", "settings", "put", "global", "http_proxy", value],
-                )
-                .await?;
+                if let Err(e) = self
+                    .adb(
+                        serial,
+                        &["shell", "settings", "put", "global", "http_proxy", value],
+                    )
+                    .await
+                {
+                    proxy_back = false;
+                    failed = Some(e);
+                }
             }
-            records.devices.remove(serial);
+            // Each undo is kept until it succeeds, and neither waits for the other.
+            let mut ca_back = true;
+            if let Some(mount) = &record.ca_mount {
+                if let Err(e) = crate::emulator_ca::uninstall(&self.adb, serial, mount).await {
+                    ca_back = false;
+                    failed.get_or_insert(e);
+                }
+            }
+            let mut records = self.records.lock().await;
+            if let Some(left) = records.devices.get_mut(serial) {
+                // Only what was read and put back is forgotten.
+                if proxy_back && left.previous_proxy == record.previous_proxy {
+                    left.previous_proxy = None;
+                    left.reverses.retain(|p| !record.reverses.contains(p));
+                }
+                if ca_back && left.ca_mount == record.ca_mount {
+                    left.ca_mount = None;
+                }
+                if left.previous_proxy.is_none()
+                    && left.reverses.is_empty()
+                    && left.ca_mount.is_none()
+                {
+                    records.devices.remove(serial);
+                    info!(device = serial, "phone's network put back");
+                }
+            }
             self.save(&records)?;
-            info!(device = serial, "phone's network put back");
         }
-        drop(records);
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        // A CA mount nobody recorded (only on an emulator; a phone is never asked).
+        if record.as_ref().is_none_or(|r| r.ca_mount.is_none()) {
+            crate::emulator_ca::take_down(&self.adb, serial)
+                .await
+                .context("taking down an unrecorded CA mount")?;
+        }
         let current = self
             .adb(
                 serial,
@@ -862,6 +914,74 @@ impl Network {
         let mut records = self.records.lock().await;
         change(records.devices.entry(serial.to_string()).or_default());
         self.save(&records)
+    }
+
+    /// Put the capture CA in an emulator's system trust store, for a capturing session, before
+    /// Appium starts (docs/adr/0034). Never fails the session: the capture runs either way, and
+    /// the answer says whether the phone will trust it. Taken down with the phone's proxy. Bounded
+    /// by [`CA_INSTALL_BUDGET`], so `automation.start` stays well within the Hub's wait.
+    pub async fn install_ca(
+        &self,
+        serial: &str,
+        ca: &crate::capture::CaptureCa,
+    ) -> xenon_proto::CaptureStartAnswer {
+        use crate::emulator_ca::{self, NotInstalled};
+        use xenon_proto::{CaptureCaStatus, CaptureStartAnswer};
+        let not_installed = |why: NotInstalled| CaptureStartAnswer {
+            ca: CaptureCaStatus::NotInstalled,
+            reason: Some(why.reason()),
+        };
+        // Err(Err(why)): refused before anything changed; Err(Ok(e)): the install failed.
+        type Attempt = std::result::Result<(), std::result::Result<anyhow::Error, NotInstalled>>;
+        let attempt = async {
+            let root = match emulator_ca::probe(&self.adb, serial).await {
+                Ok(root) => root,
+                Err(why) => return Attempt::Err(Err(why)),
+            };
+            emulator_ca::install(
+                &self.adb,
+                serial,
+                root,
+                &ca.cert_pem,
+                ca.cert_der(),
+                |mount| async move { self.record(serial, move |r| r.ca_mount = Some(mount)).await },
+            )
+            .await
+            .map(|_| ())
+            .map_err(Ok)
+        };
+        let failure = match timeout(CA_INSTALL_BUDGET, attempt).await {
+            Ok(Ok(())) => {
+                return CaptureStartAnswer {
+                    ca: CaptureCaStatus::Installed,
+                    reason: None,
+                }
+            }
+            // Refused before anything was changed.
+            Ok(Err(Err(why))) => return not_installed(why),
+            Ok(Err(Ok(e))) => e,
+            Err(_) => anyhow!("the install took longer than {CA_INSTALL_BUDGET:?}"),
+        };
+        warn!(device = serial, error = %failure, "capture CA not installed; capturing without it");
+        // A failed install may have left a mount: take it down now. The record stays until the
+        // session's own restore, because a timed-out script can still be running on the device
+        // and mount after this check.
+        match timeout(
+            CA_TAKE_DOWN_BUDGET,
+            emulator_ca::take_down(&self.adb, serial),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                warn!(device = serial, error = %e, "could not take the CA mount down yet")
+            }
+            Err(_) => warn!(
+                device = serial,
+                "taking the CA mount down timed out; will retry"
+            ),
+        }
+        not_installed(NotInstalled::Failed)
     }
 
     /// Bind the session's listeners, point the phone at them and relay over `socket`.
@@ -1138,6 +1258,7 @@ mod tests {
             DeviceRecord {
                 previous_proxy: Some(":0".into()),
                 reverses: vec![18765, 3000],
+                ca_mount: None,
             },
         );
         network.save(&records).unwrap();
@@ -1148,6 +1269,159 @@ mod tests {
             loaded.devices["serial"].previous_proxy.as_deref(),
             Some(":0")
         );
+    }
+
+    fn capture_ca(dir: &std::path::Path) -> Arc<crate::capture::CaptureCa> {
+        crate::capture::CaptureCa::load_or_create(&dir.join("node.json")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn puts_the_ca_on_a_rooted_emulator_records_it_and_takes_it_down() {
+        use crate::emulator_ca::tests::{FakeAdb, Install};
+        use xenon_proto::CaptureCaStatus;
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.net.json");
+        let network = Arc::new(Network::new(
+            fake.adb(),
+            path.clone(),
+            DEFAULT_DEVICE_PROXY_PORT,
+        ));
+        let ca = capture_ca(dir.path());
+        let answer = network.install_ca("emulator-5554", &ca).await;
+        assert_eq!(answer.ca, CaptureCaStatus::Installed, "{answer:?}");
+        assert!(fake.is_mounted());
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let file = format!(
+            "{}.0",
+            crate::emulator_ca::subject_hash_old(ca.cert_der()).unwrap()
+        );
+        assert!(saved.contains(&file), "{saved}");
+
+        // A Node that restarts finds the record and takes the mount down.
+        let again = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
+        again.restore_all().await;
+        assert!(!fake.is_mounted());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("ca_mount"));
+        assert!(!fake.touched_adbd(), "{}", fake.calls());
+    }
+
+    #[tokio::test]
+    async fn answers_why_the_ca_was_not_installed_and_leaves_nothing() {
+        use crate::emulator_ca::tests::{FakeAdb, Install};
+        let dir = tempfile::tempdir().unwrap();
+        let ca = capture_ca(dir.path());
+        for (fake, serial, reason) in [
+            (
+                FakeAdb::new(33, true, false, Install::Ok),
+                "381103b720057ece",
+                "real_device",
+            ),
+            (
+                FakeAdb::new(34, true, false, Install::Ok),
+                "emulator-5554",
+                "android_14_or_later",
+            ),
+            (
+                FakeAdb::new(33, false, false, Install::Ok),
+                "emulator-5554",
+                "no_root",
+            ),
+        ] {
+            let path = fake.dir.path().join("node.net.json");
+            let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
+            let answer = network.install_ca(serial, &ca).await;
+            assert_eq!(
+                answer.reason.map(|r| serde_json::to_value(r).unwrap()),
+                Some(serde_json::json!(reason))
+            );
+            assert!(!fake.is_mounted(), "{reason}");
+            let saved = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(!saved.contains("ca_mount"), "{reason}: {saved}");
+            if serial.starts_with("emulator-") {
+                continue;
+            }
+            assert_eq!(fake.calls(), "", "a real phone is never asked anything");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_install_leaves_nothing_mounted_and_the_session_drops_its_record() {
+        use crate::emulator_ca::tests::{FakeAdb, Install};
+        let dir = tempfile::tempdir().unwrap();
+        let ca = capture_ca(dir.path());
+        for install in [Install::Fails, Install::LeavesAMount] {
+            let fake = FakeAdb::new(33, true, false, install);
+            let path = fake.dir.path().join("node.net.json");
+            let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
+            let answer = network.install_ca("emulator-5554", &ca).await;
+            assert_eq!(
+                answer.reason,
+                Some(xenon_proto::CaptureCaReason::InstallFailed)
+            );
+            // Taken down at once, whatever the script left.
+            assert!(!fake.is_mounted());
+            // Kept for the session's restore: a timed-out script may still mount after this.
+            assert!(std::fs::read_to_string(&path).unwrap().contains("ca_mount"));
+            network.restore_device("emulator-5554").await.unwrap();
+            assert!(!std::fs::read_to_string(&path).unwrap().contains("ca_mount"));
+            assert!(!fake.is_mounted());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_takes_down_a_ca_mount_nobody_recorded() {
+        use crate::emulator_ca::tests::{FakeAdb, Install};
+        // A lost state file: our tmpfs is there, no record says so.
+        let fake = FakeAdb::new(33, true, false, Install::Ok);
+        fake.mount();
+        let path = fake.dir.path().join("node.net.json");
+        let network = Network::new(fake.adb(), path, DEFAULT_DEVICE_PROXY_PORT);
+        network.restore_device("emulator-5554").await.unwrap();
+        assert!(!fake.is_mounted());
+        // Someone else's mount is left alone, and a phone is not even asked.
+        let other = FakeAdb::new(33, true, false, Install::Ok);
+        other.stack(&["tmpfs"]);
+        let network = Network::new(
+            other.adb(),
+            other.dir.path().join("node.net.json"),
+            DEFAULT_DEVICE_PROXY_PORT,
+        );
+        network.restore_device("emulator-5554").await.unwrap();
+        assert_eq!(other.mounts(), vec!["tmpfs"]);
+        network.restore_device("381103b720057ece").await.unwrap();
+        assert!(!other.calls().contains("381103b720057ece shell cat"));
+    }
+
+    #[tokio::test]
+    async fn a_ca_that_cannot_come_down_yet_keeps_its_record_but_not_the_proxys() {
+        use crate::emulator_ca::tests::{FakeAdb, Install};
+        // Mounted, but root is gone (no su): the proxy goes back, the mount waits.
+        let fake = FakeAdb::new(33, false, false, Install::Ok);
+        fake.mount();
+        let path = fake.dir.path().join("node.net.json");
+        let network = Network::new(fake.adb(), path.clone(), DEFAULT_DEVICE_PROXY_PORT);
+        let mut records = Records::default();
+        records.devices.insert(
+            "emulator-5554".into(),
+            DeviceRecord {
+                previous_proxy: Some(":0".into()),
+                reverses: vec![18765],
+                ca_mount: Some(crate::emulator_ca::CaMount {
+                    path: crate::emulator_ca::SYSTEM_STORE.into(),
+                    file: "409489f0.0".into(),
+                }),
+            },
+        );
+        network.save(&records).unwrap();
+        let network = Network::new(fake.adb(), path, DEFAULT_DEVICE_PROXY_PORT);
+        let err = network.restore_device("emulator-5554").await.unwrap_err();
+        assert!(format!("{err:#}").contains("no_root"), "{err:#}");
+        assert!(fake.calls().contains("settings put global http_proxy :0"));
+        let left = network.records.lock().await.devices["emulator-5554"].clone();
+        assert_eq!(left.previous_proxy, None);
+        assert!(left.reverses.is_empty());
+        assert!(left.ca_mount.is_some());
     }
 
     /// The relay end to end over a real WebSocket: a fake Hub plays the tester's client.

@@ -62,8 +62,54 @@ Prometheus at `/xenon/api/v1/metrics` (ADR-0033) is unchanged.
 **Not traced:**
 
 - `POST /v1/sessions` leases without Appium;
-- recordings;
-- OTLP log export.
+- recordings.
+
+### OTLP logs (`packages/core/src/telemetry`, XEN-188, 2026-11-29)
+
+The Hub's log lines can go to the same collector as its spans, but only when asked for twice:
+`otlp` in `OTEL_LOGS_EXPORTER` (a comma-separated list) and an OTLP endpoint. The endpoint is
+`OTEL_EXPORTER_OTLP_ENDPOINT` only; `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` is not read. An endpoint
+alone still exports traces and metrics only. Log lines leave the machine, so this is off by
+default.
+
+- **Redaction (console and export alike):** `redactSecrets` in `logger.ts` replaces what it
+  recognises, by pattern: `Authorization` values with or without a scheme, `Bearer`/`Basic`
+  credentials, JWTs, the lab's own `xk_`, `xne_`, `xwd1.` and `xst1.` tokens, values of
+  `key: value`, `key=value` and JSON pairs whose key names a secret (`token`, `leaseToken`,
+  `password`, `x-xenon-access-key`, ...), URL userinfo, URL fragments (the `/xenon/#/watch/...`
+  share link), emails, phone numbers and card numbers. It is linear in a line's length.
+- **Export only, on top:** every URL query string is replaced: from a `?` whose query has a `=`
+  to the next whitespace, any other `?k=v` or `&k=v` pair, and their percent-encoded forms
+  (`%3F`, `%26`, `%3D`). The console keeps its query strings.
+- **What is not guaranteed:** redaction is pattern-based. A secret in a shape none of these
+  patterns knows (a bare random string, a header the lab does not name) is exported as it is
+  logged.
+- **What is sent:** that text, without the timestamp and level prefix, cut to 8 KiB; severity
+  (`DEBUG`, `INFO`, `WARN`, `ERROR`); the logger's scope as the instrumentation scope; the active
+  span's trace and span id; the same resource as traces (service name and version, then
+  `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, process and host, detected once). The logger's
+  arguments are never sent as attributes.
+- **Who can write:** the Hub's own `LoggerProvider`, not the global one, fed only by the logger's
+  sink; a library emitting through the OpenTelemetry logs API reaches nothing. OpenTelemetry's
+  own diagnostics are not bridged to the logger, so an export failure never reaches the sink.
+- **Bounded:** a batch processor with 2048 queued records at most (512 per export, every 1 s,
+  3 s timeout); past that, records are dropped and counted, and the console says how many at
+  most once a minute and at shutdown (never exported). A failing export never breaks a log line.
+- **Shutdown:** the log provider and the SDK shut down side by side and never reject. The Hub
+  arms its 10 s exit fallback before it waits, and waits at most 5 s for telemetry, also when it
+  refuses to start or startup fails.
+- **Off switch:** `OTEL_SDK_DISABLED=true` stops log export as it stops the SDK's traces and
+  metrics.
+- **Where it starts:** `initTelemetry` only, called by the Hub's `main`; the `admin` CLI never
+  calls it, so it exports nothing whatever the environment says.
+
+A line carries a trace and span id only when it is logged while a span is the active context.
+The Hub's session and command spans are started with explicit parents and never made active
+(`telemetry/tracing.ts`), so today's Hub lines mostly carry none; making those spans active is
+left for later.
+
+Checked with an in-memory exporter (`packages/core/test/telemetry/logs.spec.ts`), not against a
+real collector.
 
 ### Node spans (`crates/xenon-node/src/telemetry.rs`)
 
@@ -145,19 +191,28 @@ than a WebSocket, so it goes through the normal authentication.
   - `node.online` and `node.offline` (`node: {id, name}`): a Node's up or down by `nodeIsUp`
     (row `ONLINE` and a heartbeat within 2 minutes, the lab's rule, ADR-0033). A stale heartbeat
     changes no row, so these come from state, not a cursor: each organisation's poll remembers
-    every Node's up or down, from a baseline taken when the poll starts, and sends only flips.
+    every Node's up or down, from a baseline taken when the poll starts, and sends only flips;
+  - `healing.healed`: a `healing_events` row (ADR-0031) with its session, udid, platform, command,
+    both locators and the confidence; never a fingerprint or a typed value. Read from `created_at`
+    inclusive, `HEAL_LAG_MS` (5 s) behind the newest heal read, skipping ids already said: a heal is
+    stamped inside its transaction but visible only at its commit, so another heal committing in
+    between must not move the cursor past it. The newest heal moves the window no later than the
+    read that saw it, so a heal stamped in the future (another Hub's clock ahead, a clock stepped
+    back) does not skip the heals stamped before it. A heal stamped before the poll began is not
+    announced; one that commits more than 5 s after its stamp can be missed, when other heals moved
+    the window past it meanwhile.
 - **Source:** read from Postgres, so a viewer sees what every Hub process did. There is one poll per
   organisation with viewers, every second, and none without.
 - **Who sees what:**
   - Each viewer gets only its organisation's events.
-  - Through `HiddenDevices`, it gets only what it may see: team pools (ADR-0038) through `TeamVisibility`,
-    and a viewer's own sessions always show. Node events are not filtered: team pools hide
-    devices, not Nodes, as `GET /v1/nodes` lists them all.
+  - Through `HiddenDevices`, it gets only what it may see: team pools (ADR-0038) through
+    `TeamVisibility`, and a viewer's own sessions (and their heals) always show. Node events are
+    not filtered: team pools hide devices, not Nodes, as `GET /v1/nodes` lists them all.
 - **Ending:** the credential is resolved again every 10 s, so a revoked key, an ended sign-in or a
   lost permission ends the stream. A viewer that cannot keep up (1 MiB queued) is dropped.
 - **Dashboard:** follows the stream and shows its events in the live activity feed, under the
   event names the feed already reads (device online and offline, state changes, sessions started
-  and ended, Nodes connected and disconnected).
+  and ended, Nodes connected and disconnected), and heals (`session_healed`) with their locators.
 
 ## Consequences
 
@@ -169,8 +224,7 @@ than a WebSocket, so it goes through the normal authentication.
 - Not built:
   - spans of the native agents and the `run-test` runtime;
   - spans on lease-only sessions;
-  - heal and recording metrics beyond the heal counter;
-  - OTLP logs;
-  - healing events in the live stream.
+  - heal and recording metrics beyond the heal counter.
 - The session poll reads from its cursor inclusive and remembers what it already said about each
-  session, so an update written in the cursor's millisecond is neither lost nor repeated.
+  session, so an update written in the cursor's millisecond is neither lost nor repeated. The heal
+  poll does the same for heals, by id, over its 5 s window.

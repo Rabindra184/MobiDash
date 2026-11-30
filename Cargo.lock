@@ -2495,6 +2495,7 @@ dependencies = [
  "hyper-util",
  "idevice",
  "libc",
+ "md-5",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",

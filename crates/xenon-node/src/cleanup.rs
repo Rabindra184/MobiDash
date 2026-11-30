@@ -110,6 +110,18 @@ pub fn parse_pm_packages(output: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Whether `pm list packages <SETTINGS_APP>` lists the app itself (the filter is a substring
+/// match); an `Exception` or `Failure` in the output is the package manager failing, not absence.
+fn settings_app_listed(output: &str) -> Result<bool, Failure> {
+    if output.contains("Exception") || output.contains("Failure") {
+        return Err(failed(format!(
+            "pm list packages failed: {}",
+            output.lines().next().unwrap_or_default()
+        )));
+    }
+    Ok(parse_pm_packages(output).contains(SETTINGS_APP))
+}
+
 /// `adb forward --list` output (`<serial> <local> <remote>` per line): the forwards of one device.
 pub fn parse_forwards(output: &str, serial: &str) -> Vec<(String, String)> {
     output
@@ -201,8 +213,8 @@ pub fn parse_ios_app_info(output: &str) -> Result<BTreeMap<String, IosApp>, Stri
 /// Android settings put back at cleanup to what they were at the grant (CFG-020): ones a test or
 /// a person at the dashboard changes, and that `settings put` applies at once. The locale, time
 /// zone, clock, density and dark mode are recorded too, but `settings put` does not apply them:
-/// see `ANDROID_STATE`. Wi-Fi and mobile data are recorded there too (docs/adr/0032). Not covered:
-/// airplane mode, accounts.
+/// see `ANDROID_STATE`. Wi-Fi, mobile data and airplane mode are recorded there too (docs/adr/0032).
+/// Not covered: accounts.
 pub const ANDROID_SETTINGS: &[(&str, &str)] = &[
     // Automatic time and zone: `device.configure` turns them off to set either (ADR-0024).
     ("global", "auto_time"),
@@ -252,11 +264,24 @@ pub const ANDROID_STATE: &[(&str, &str)] = &[
         RADIO_DATA,
         "case $(getprop gsm.sim.state) in (*READY*|*LOADED*) case $(settings get global mobile_data) in (1) echo on;; (0) echo off;; (*) echo;; esac;; (*) echo;; esac",
     ),
+    // `device.network` switches it for `xenon:airplaneMode` (docs/adr/0032), through
+    // `cmd connectivity airplane-mode`, which Android 11 (API 30) added. Below that it is not
+    // recorded (empty, never compared), so cleanup never tries a command the device lacks.
+    (
+        RADIO_AIRPLANE,
+        "s=$(getprop ro.build.version.sdk); if [ \"$s\" -ge 30 ] 2>/dev/null; then case $(settings get global airplane_mode_on) in (1) echo on;; (0) echo off;; (*) echo;; esac; else echo; fi",
+    ),
 ];
+/// Airplane mode, put back before Wi-Fi and data: turning it off brings the radios back by
+/// itself, and `svc` inside airplane mode would turn Wi-Fi on under it.
+pub const RADIO_AIRPLANE: &str = "radio/airplane";
 pub const RADIO_WIFI: &str = "radio/wifi";
 pub const RADIO_DATA: &str = "radio/data";
 /// How long a radio may take to report the state `svc` put it in.
 const RADIO_SETTLE: Duration = Duration::from_secs(10);
+/// How long Wi-Fi takes to follow airplane mode once its setting has changed (within 1 s on an
+/// API 33 emulator), before the radios are compared again.
+const AIRPLANE_RADIO_SETTLE: Duration = Duration::from_secs(2);
 pub const TIME_ZONE: &str = "prop/persist.sys.timezone";
 pub const LOCALE: &str = "prop/persist.sys.locale";
 pub const DENSITY: &str = "wm/density";
@@ -824,8 +849,11 @@ impl Cleaner {
             }
             let mut left = differing(&self.read_settings(platform, udid).await?);
             // A radio reports its new state a few seconds after `svc` asks for it.
-            let radios =
-                |names: &[String]| names.iter().all(|n| n == RADIO_WIFI || n == RADIO_DATA);
+            let radios = |names: &[String]| {
+                names
+                    .iter()
+                    .all(|n| n == RADIO_WIFI || n == RADIO_DATA || n == RADIO_AIRPLANE)
+            };
             let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
             while !left.is_empty() && radios(&left) && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -867,6 +895,48 @@ impl Cleaner {
         let shell = |script: String| async move {
             tool(adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await
         };
+        // Airplane mode first (docs/adr/0032): switching it moves Wi-Fi by itself (wifi_on 1 and
+        // 3), so the radios are compared again only after it, including one that matched before.
+        let airplane = changed.iter().any(|n| n == RADIO_AIRPLANE);
+        if airplane {
+            let want = value(RADIO_AIRPLANE);
+            let verb = match want.as_str() {
+                "on" => "enable",
+                "off" => "disable",
+                other => {
+                    return Err(failed(format!(
+                        "recorded {RADIO_AIRPLANE} is unusable: {other:?}"
+                    )))
+                }
+            };
+            shell(format!("cmd connectivity airplane-mode {verb}")).await?;
+            let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
+            while self.android_state(udid, RADIO_AIRPLANE).await?.as_deref() != Some(want.as_str())
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            // Wi-Fi follows airplane mode a moment after the setting does (measured within 1 s).
+            tokio::time::sleep(AIRPLANE_RADIO_SETTLE).await;
+        }
+        for name in [RADIO_WIFI, RADIO_DATA] {
+            if !airplane && !changed.iter().any(|n| n == name) {
+                continue;
+            }
+            let then = value(name);
+            let verb = match then.as_str() {
+                "on" => "enable",
+                "off" => "disable",
+                // Unknown at the grant: never compared, never touched.
+                "" if !changed.iter().any(|n| n == name) => continue,
+                other => return Err(failed(format!("recorded {name} is unusable: {other:?}"))),
+            };
+            if self.android_state(udid, name).await?.as_deref() == Some(then.as_str()) {
+                continue;
+            }
+            let radio = if name == RADIO_WIFI { "wifi" } else { "data" };
+            shell(format!("svc {radio} {verb}")).await?;
+        }
         for name in changed {
             match name.as_str() {
                 TIME_ZONE => {
@@ -904,17 +974,6 @@ impl Cleaner {
                         .await
                         .map_err(fail)?;
                 }
-                RADIO_WIFI | RADIO_DATA => {
-                    let radio = if name == RADIO_WIFI { "wifi" } else { "data" };
-                    let verb = match value(name).as_str() {
-                        "on" => "enable",
-                        "off" => "disable",
-                        other => {
-                            return Err(failed(format!("recorded {name} is unusable: {other:?}")))
-                        }
-                    };
-                    shell(format!("svc {radio} {verb}")).await?;
-                }
                 NIGHT => {
                     let night = value(NIGHT);
                     if !["yes", "no", "auto"].contains(&night.as_str()) {
@@ -932,6 +991,23 @@ impl Cleaner {
             shell(script).await?;
         }
         Ok(())
+    }
+
+    /// One `ANDROID_STATE` value now; `None` when the device does not say.
+    async fn android_state(&self, udid: &str, name: &str) -> Result<Option<String>, Failure> {
+        let Some((_, read)) = ANDROID_STATE.iter().find(|(n, _)| *n == name) else {
+            return Ok(None);
+        };
+        let out = tool(
+            &self.adb,
+            &["-s", udid, "shell", &format!("echo \"@@{name}=$({read})\"")],
+            STEP_TIMEOUT,
+        )
+        .await?;
+        Ok(parse_settings(&out)
+            .remove(name)
+            .flatten()
+            .filter(|v| !v.is_empty()))
     }
 
     /// The configuration part of a cleanup alone, in cleanup's order: the simulated location,
@@ -976,8 +1052,10 @@ impl Cleaner {
                 let shell = |script: String| async move {
                     tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await
                 };
-                let installed = shell(format!("pm path {SETTINGS_APP}")).await?;
-                if !installed.contains("package:") {
+                // Not `pm path`: it exits 1 for a package that is not there (measured on an API 33
+                // emulator). `pm list packages` exits 0 and its output says.
+                let listed = shell(format!("pm list packages {SETTINGS_APP}")).await?;
+                if !settings_app_listed(&listed)? {
                     return Ok(skipped("stop_location", "Appium Settings is not installed"));
                 }
                 device_config::android_stop_location(&self.adb, udid)
@@ -2029,6 +2107,19 @@ esac
         let path = dir.join("adb");
         crate::test_support::write_script(&path, &script);
         path
+    }
+
+    #[test]
+    fn reads_whether_appium_settings_is_listed() {
+        assert!(settings_app_listed("package:io.appium.settings\n").unwrap());
+        // The filter is a substring match: another package that contains the name is not it.
+        assert!(!settings_app_listed("package:io.appium.settings.extra\n").unwrap());
+        assert!(!settings_app_listed("").unwrap());
+        assert!(settings_app_listed(
+            "Exception occurred while executing 'list':\njava.lang.SecurityException"
+        )
+        .is_err());
+        assert!(settings_app_listed("Failure [not installed for 0]").is_err());
     }
 
     #[test]

@@ -17,6 +17,11 @@ import {
   type LiveLogEvent,
 } from '../session/DeviceLogService';
 import { ClipboardError, type ClipboardService } from '../session/ClipboardService';
+import {
+  MAX_LIVE_LIMIT,
+  NetworkLiveError,
+  type NetworkLiveService,
+} from '../session/NetworkLiveService';
 import type { SessionMetricsService } from '../session/SessionMetricsService';
 import { MAX_TREND_DAYS, type SessionPerformance } from '../session/SessionPerformance';
 import type { FailureAnalysis } from '../failures/FailureAnalysis';
@@ -29,6 +34,8 @@ import { hiddenKindsFor } from '../artifacts/ArtifactService';
 import { zipHeaders } from '../artifacts/zipStream';
 import { MarkError, type RecordingMarks } from '../recordings/RecordingMarks';
 import type { ProofBundleService } from '../recordings/ProofBundleService';
+import { RecordingControlError, type RecordingControl } from '../recordings/RecordingControl';
+import type { BurnInService } from '../recordings/BurnIn';
 import type { TeamVisibility } from '../teams/TeamVisibility';
 import { actsOnOthersSessions } from '../auth/sessionOwnership';
 import {
@@ -73,8 +80,15 @@ const optionalNumber = (value: unknown): number | undefined =>
  *                            device until the lease ends (ADR-0024)
  *   GET    /:sessionId/commands     the timeline of an Appium session (?after=<seq>&limit=)
  *   GET    /:sessionId/clipboard    the device's clipboard as text (ADR-0029)
+ *   GET    /:sessionId/network/requests  the capture's exchanges changed after a cursor, as HAR
+ *                            entries without bodies (?since=&limit=), while the lease is held
+ *   GET    /:sessionId/network/requests/:requestId  one exchange with its bodies (ADR-0034)
  *   GET    /:sessionId/device-log/live  the device's log as it is written, one JSON event a
  *                            line (?level=&process=&contains=), until the lease ends (ADR-0029)
+ *   POST   /:sessionId/recording/start|stop  record the session's device from now, or stop
+ *                            (devices:control, the session's creator, lease held; ADR-0048)
+ *   GET    /:sessionId/recording/burned?part=N  that part as MP4 with its marks burned in
+ *                            (artifacts:read; 501 without ffmpeg; ADR-0048)
  *   DELETE /:sessionId       cancel a queued request or end an allocated session
  *                            (?result=failed&reason=... records a failed run)
  *
@@ -91,6 +105,8 @@ export function makeV1SessionRouter(
   live?: {
     deviceLogs?: DeviceLogService;
     clipboard?: ClipboardService;
+    /** The live network view (DBG-009, ADR-0034). */
+    network?: NetworkLiveService;
     runs?: RunHistory;
     metrics?: SessionMetricsService;
     /** Thresholds and trends (docs/adr/0035). */
@@ -99,6 +115,10 @@ export function makeV1SessionRouter(
     bugReports?: BugReportService;
     marks?: RecordingMarks;
     proofBundles?: ProofBundleService;
+    /** Start and stop recording mid-session (docs/adr/0048). */
+    recordingControl?: RecordingControl;
+    /** A part with its marks burned in (docs/adr/0048). */
+    burnIn?: BurnInService;
     /** Team pools (ADR-0038): sessions on devices hidden from the caller, unless theirs, are 404. */
     visibility?: TeamVisibility;
   },
@@ -379,18 +399,20 @@ export function makeV1SessionRouter(
     }
     try {
       const { mode, windowSec } = parseBugReportQuery(req.query as Record<string, unknown>);
-      const report = await bugReports.prepare({
-        orgId: req.principal!.orgId,
-        sessionId: req.params.sessionId,
-        mode,
-        windowSec,
-        hidden: hiddenKindsFor(req.principal!),
-      });
+      // Taken before preparing: preparing reads and rebuilds recording indexes, which is the
+      // costly part, so it is bounded by the same two slots as the streaming.
       const release = bugReports.slots.take();
       if (!release) {
         return res.status(429).json({ error: 'busy', message: 'retry shortly' });
       }
       try {
+        const report = await bugReports.prepare({
+          orgId: req.principal!.orgId,
+          sessionId: req.params.sessionId,
+          mode,
+          windowSec,
+          hidden: hiddenKindsFor(req.principal!),
+        });
         zipHeaders(res, report.fileName);
         await report.write(res);
       } finally {
@@ -504,6 +526,36 @@ export function makeV1SessionRouter(
     await bundles.serve(req, res, { sessionIds: [req.params.sessionId] });
   });
 
+  // A part of the recording with its marks and bookmark labels burned in (docs/adr/0048).
+  router.get('/:sessionId/recording/burned', canWatch, async (req, res) => {
+    const burnIn = live?.burnIn;
+    if (!burnIn) {
+      return res
+        .status(501)
+        .json({ error: 'burn_in_unavailable', message: 'burn-in is not configured' });
+    }
+    await burnIn.serve(req, res, req.params.sessionId);
+  });
+
+  // Start or stop recording mid-session (docs/adr/0048): the session's creator, while it holds
+  // its device, like input.
+  for (const what of ['start', 'stop'] as const) {
+    router.post(`/:sessionId/recording/${what}`, canControl, async (req, res) => {
+      const control = live?.recordingControl;
+      if (!control) {
+        return res.status(503).json({ error: 'recording_unavailable', message: 'not configured' });
+      }
+      try {
+        res.json(await control[what]({ principal: req.principal! }, req.params.sessionId, 'api'));
+      } catch (err: any) {
+        if (err instanceof RecordingControlError) {
+          return res.status(err.status).json({ error: err.code, message: err.message });
+        }
+        res.status(500).json({ error: err.message });
+      }
+    });
+  }
+
   router.post('/:sessionId/renew', canCreate, async (req, res) => {
     try {
       const orgId = req.principal!.orgId;
@@ -568,6 +620,53 @@ export function makeV1SessionRouter(
         return res.status(err.status).json({ error: err.code, message: err.message });
       }
       res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  // The live network view (DBG-009, ADR-0034): polled, bound like the clipboard. The traffic goes
+  // to the caller only, never into a cache.
+  const networkFailure = (res: Response, err: unknown) => {
+    if (err instanceof NetworkLiveError) {
+      return res.status(err.status).json({ error: err.code, message: err.message });
+    }
+    res.status(500).json({ error: 'internal error' });
+  };
+  router.get('/:sessionId/network/requests', canControl, async (req, res) => {
+    const network = live?.network;
+    if (!network) {
+      return res.status(503).json({ error: 'network_live_unavailable', message: 'not configured' });
+    }
+    const since = req.query.since === undefined ? 0 : Number(req.query.since);
+    const limit = req.query.limit === undefined ? 200 : Number(req.query.limit);
+    if (
+      !Number.isSafeInteger(since) ||
+      since < 0 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > MAX_LIVE_LIMIT
+    ) {
+      return res.status(400).json({
+        error: 'invalid_cursor',
+        message: `since is a whole number of 0 or more, limit 1 to ${MAX_LIVE_LIMIT}`,
+      });
+    }
+    try {
+      const page = await network.list(req.principal!, req.params.sessionId, { since, limit });
+      res.set('Cache-Control', 'no-store').json(page);
+    } catch (err) {
+      networkFailure(res, err);
+    }
+  });
+  router.get('/:sessionId/network/requests/:requestId', canControl, async (req, res) => {
+    const network = live?.network;
+    if (!network) {
+      return res.status(503).json({ error: 'network_live_unavailable', message: 'not configured' });
+    }
+    try {
+      const entry = await network.entry(req.principal!, req.params.sessionId, req.params.requestId);
+      res.set('Cache-Control', 'no-store').json({ entry });
+    } catch (err) {
+      networkFailure(res, err);
     }
   });
 

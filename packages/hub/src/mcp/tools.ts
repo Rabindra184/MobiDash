@@ -8,6 +8,7 @@ import type { AutomationService } from '../automation/AutomationService';
 import { XENON_SCRIPT_KINDS, xenonScriptKind } from '../automation/pluginCompat';
 import { SESSION_OWNED_BY_ANOTHER } from '../auth/sessionOwnership';
 import { TeamVisibility } from '../teams/TeamVisibility';
+import { RecordingControlError, type RecordingControl } from '../recordings/RecordingControl';
 
 /**
  * The tools `/xenon/mcp` serves (docs/adr/0030), ported from the Xenon plugin with its names,
@@ -15,8 +16,8 @@ import { TeamVisibility } from '../teams/TeamVisibility';
  * calls the Hub's services as the caller (never this Hub over HTTP): the organisation, the
  * permissions and the audit trail are the caller's, exactly as on REST.
  *
- * `xenon_start_recording` and `xenon_stop_recording` are served and always refuse: the plugin
- * records phones on demand, the Hub records a session that asked for it at its start (ADR-0018).
+ * `xenon_start_recording` and `xenon_stop_recording` record the caller's own session on a phone
+ * mid-session (docs/adr/0048).
  */
 
 /** Who calls, and where they reached this Hub. */
@@ -37,6 +38,8 @@ export interface McpToolDeps {
    * answer are `/wd/hub`'s.
    */
   automation?: Pick<AutomationService, 'command'> | null;
+  /** On-demand recording (docs/adr/0048); without it the recording tools answer unsupported. */
+  recording?: Pick<RecordingControl, 'start' | 'stop'> | null;
   /** Signs the WebDriver token `xenon_session_capabilities` hands out. */
   tokens: StreamTokens;
   /** True when `XENON_API_KEY` is set: a bootstrap caller is then the key, else open dev mode. */
@@ -465,8 +468,7 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     extendDevice,
     sessionCapabilities,
     ...(deps.automation ? [executeScriptTool(deps.automation)] : []),
-    startRecording,
-    stopRecording,
+    ...recordingTools(db, deps.recording),
   ];
   const healing = deps.healing;
   if (!healing) return tools;
@@ -553,9 +555,10 @@ const EXECUTE_DESCRIPTION =
   'xe:debug "<msg>"|{message}; xe:captureEvidence "<reason>"|{reason?,label?}; ' +
   'xe:addTag "<tag>"|{tag}.\n' +
   '  Timeline and recording: xenon:step "<name>"|{name,screenshot?}; ' +
-  'xenon:status {status:"passed"|"failed",reason?}; xenon:bookmark "<label>"|{label,note?}.\n' +
+  'xenon:status {status:"passed"|"failed",reason?}; xenon:bookmark "<label>"|{label,note?}; xenon:startRecording; xenon:stopRecording.\n' +
   '  Network profile: xe:setNetworkProfile {profile:"Normal"|"4G"|"3G"|"Edge"|"Offline"}; ' +
-  'xe:getNetworkProfile (no args).\n' +
+  'xe:getNetworkProfile (no args); ' +
+  'xenon:setAirplaneMode {enabled:true|false} (Android 11 or later over USB).\n' +
   '  Network (the session must have asked for capture, xe:interceptor): ' +
   'xe:addMock {match:{url,method?},respondWith?...}; xe:removeMock {id}; xe:clearMocks; ' +
   'xe:getMocks; xe:getRequests; xe:exportHar.\n' +
@@ -639,61 +642,140 @@ function executeScriptTool(automation: Pick<AutomationService, 'command'>): McpT
 }
 
 /**
- * Why the recording tools refuse (docs/adr/0030): the Node starts a recording with the session's
- * lease and at no other time (ADR-0018), and no recording exists apart from a session (ADR-0037).
+ * The recording tools (docs/adr/0048), with the plugin's names, arguments and answers. The
+ * plugin records phones; here a recording belongs to a session (ADR-0037), so each udid names
+ * the caller's own Appium session running on that phone, and `groupId` lists those sessions.
+ * Starting and stopping go through `RecordingControl`, as the REST route does.
  */
-const NO_ON_DEMAND_RECORDING =
-  'This lab does not record phones on demand. It records an Appium session that asks for it ' +
-  'when it starts: pass "xenon:record": true in the capabilities you give ' +
-  'xenon_session_capabilities.';
+const MAX_RECORDED_SESSIONS = 16;
+const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-const startRecording: McpTool = {
-  name: 'xenon_start_recording',
-  // Recording here is asked for by the session, so the tool is shown to who may start one.
-  permission: 'sessions:create',
-  description:
-    'Not supported on this lab: always answers the error unsupported. A phone is not recorded ' +
-    'on demand here. To record, pass "xenon:record": true in the capabilities you give ' +
-    'xenon_session_capabilities; the session is then recorded from its start to its end. ' +
-    'Params (read and ignored): udids (non-empty array; each entry is a device UDID, or ' +
-    '{ udid, host }).',
-  params: z.object({
-    authToken: AUTH_TOKEN,
-    udids: z
-      .array(z.union([z.string(), z.object({ udid: z.string(), host: z.string() })]))
-      .min(1)
-      .describe('The phones to record: each a udid, or { udid, host }. Nothing is recorded.'),
-  }),
-  annotations: { readOnlyHint: true, destructiveHint: false },
-  async run() {
-    throw new ToolRefusal('unsupported', NO_ON_DEMAND_RECORDING);
-  },
-};
+function recordingRefusal(err: unknown): never {
+  if (err instanceof RecordingControlError) {
+    // Someone else's session reads as none, as for the other session tools.
+    if (err.code === 'forbidden' || err.code === 'unknown_session') {
+      throw new ToolRefusal('no_session', 'No session of yours runs on that phone.');
+    }
+    throw new ToolRefusal(err.code, err.message);
+  }
+  throw err;
+}
 
-const stopRecording: McpTool = {
-  name: 'xenon_stop_recording',
-  permission: 'sessions:create',
-  description:
-    'Not supported on this lab: always answers the error unsupported, since ' +
-    'xenon_start_recording starts nothing. A session recorded with "xenon:record": true stops ' +
-    'recording when the session ends; its proof bundle is then at ' +
-    "POST /xenon/api/v1/sessions/<the lab's session id>/proof-bundle with your API key. " +
-    'Params (read and ignored): groupId.',
-  params: z.object({
-    authToken: AUTH_TOKEN,
-    groupId: z.string().describe('A recording group id. This lab has none.'),
-  }),
-  annotations: { readOnlyHint: true, destructiveHint: false },
-  async run() {
-    throw new ToolRefusal(
-      'unsupported',
-      `${NO_ON_DEMAND_RECORDING} Such a recording stops when its session ends; the proof ` +
-        'bundle is then at POST /xenon/api/v1/sessions/<session id>/proof-bundle, where the ' +
-        "session id is the lab's, not Appium's: the id of the session in GET " +
-        '/xenon/api/v1/sessions (also the X-Xenon-Session-Id header), sent with your API key.',
-    );
-  },
-};
+function recordingTools(db: any, control: McpToolDeps['recording']): [McpTool, McpTool] {
+  const startRecording: McpTool = {
+    name: 'xenon_start_recording',
+    permission: 'devices:control',
+    description:
+      'Start recording one or more phones you are running an Appium session on (start one ' +
+      'with xenon_session_capabilities first). Params: udids (non-empty array; each entry is a ' +
+      'device UDID, or { udid, host } when two servers have a phone with that UDID). The ' +
+      'recording belongs to your session on each phone and stops at xenon_stop_recording or ' +
+      'when the session ends. Returns {groupId, sessions}. Starting a phone already being ' +
+      'recorded changes nothing. Errors: no_session (no session of yours runs on that phone), ' +
+      'ambiguous_phone, unknown_device, unsupported (its Node cannot record mid-session).',
+    params: z.object({
+      authToken: AUTH_TOKEN,
+      udids: z
+        .array(z.union([z.string(), z.object({ udid: z.string(), host: z.string() })]))
+        .min(1)
+        .max(MAX_RECORDED_SESSIONS)
+        .describe(
+          'The phones to record, at least one: each a udid, or { udid, host } when two servers have a phone with that udid.',
+        ),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    async run(args, { principal }) {
+      if (!control) throw new ToolRefusal('unsupported', 'This lab does not record on demand.');
+      const devices = await devicesOf(db, principal);
+      // Every phone is resolved before any starts, so a bad one starts nothing.
+      const targets: { udid: string; sessionId: string }[] = [];
+      for (const entry of args.udids as (string | { udid: string; host: string })[]) {
+        const udid = typeof entry === 'string' ? entry : entry.udid;
+        const host = typeof entry === 'string' ? null : entry.host;
+        const found = devices.filter((d) => d.udid === udid && (host === null || d.host === host));
+        if (found.length === 0) {
+          throw new ToolRefusal('unknown_device', `No phone ${udid} in this lab.`);
+        }
+        if (found.length > 1) {
+          throw new ToolRefusal(
+            'ambiguous_phone',
+            `Several servers have a phone ${udid}: ${found.map((d) => d.host).join(', ')}. ` +
+              'Pass { udid, host } with one of them.',
+          );
+        }
+        const sessionId = found[0]!.sessionId;
+        // The caller's own session only, as ADR-0048 says, even for an admin: the tool names a
+        // phone, and an agent must not start recording someone else's run by naming it.
+        const owner = sessionId
+          ? await db.sessionRequest.findFirst({
+              where: { id: sessionId, organizationId: principal.orgId },
+              select: { createdByType: true, createdById: true },
+            })
+          : null;
+        if (
+          !sessionId ||
+          owner?.createdByType !== principal.actor.type ||
+          owner?.createdById !== principal.actor.id
+        ) {
+          throw new ToolRefusal(
+            'no_session',
+            `No session of yours runs on ${udid}. Start an Appium session on it ` +
+              '(xenon_session_capabilities), then record it.',
+          );
+        }
+        targets.push({ udid, sessionId });
+      }
+      const sessions: { udid: string; sessionId: string; state: string }[] = [];
+      for (const { udid, sessionId } of targets) {
+        try {
+          const answer = await control.start({ principal }, sessionId, 'mcp');
+          sessions.push({ udid, sessionId, state: answer.state });
+        } catch (err) {
+          recordingRefusal(err);
+        }
+      }
+      return { groupId: sessions.map((s) => s.sessionId).join(','), sessions };
+    },
+  };
+
+  const stopRecording: McpTool = {
+    name: 'xenon_stop_recording',
+    permission: 'devices:control',
+    description:
+      'Stop recording for a group (identified by groupId, as xenon_start_recording answered) ' +
+      'and get where the proof bundle is. Params: groupId. Returns {proofBundleUrl, sessions}: ' +
+      "the first session's proof bundle ZIP (and each session's in sessions), fetched with " +
+      'POST and your own API key; the parts are uploaded within moments of the stop. Stopping ' +
+      'what is not recording changes nothing.',
+    params: z.object({
+      authToken: AUTH_TOKEN,
+      groupId: z.string().describe('The groupId xenon_start_recording answered.'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    async run(args, { principal, origin }) {
+      if (!control) throw new ToolRefusal('unsupported', 'This lab does not record on demand.');
+      const ids = String(args.groupId).split(',');
+      if (ids.length > MAX_RECORDED_SESSIONS || !ids.every((id) => SESSION_ID.test(id))) {
+        throw new ToolRefusal('bad_request', 'groupId is not one xenon_start_recording answered.');
+      }
+      const sessions: { sessionId: string; state: string; proofBundleUrl: string }[] = [];
+      for (const sessionId of ids) {
+        try {
+          const answer = await control.stop({ principal }, sessionId, 'mcp');
+          sessions.push({
+            sessionId,
+            state: answer.state,
+            proofBundleUrl: `${origin}/xenon/api/v1/sessions/${sessionId}/proof-bundle`,
+          });
+        } catch (err) {
+          recordingRefusal(err);
+        }
+      }
+      return { proofBundleUrl: sessions[0]!.proofBundleUrl, sessions };
+    },
+  };
+  return [startRecording, stopRecording];
+}
 
 /** The `capabilities` argument as an object; a JSON string of one is read as that object. */
 function flatCapabilities(given: unknown): Record<string, unknown> {
@@ -822,7 +904,7 @@ export function instructionsFor(tools: readonly McpTool[]): string {
   }
   if (has('xenon_start_recording')) {
     lines.push(
-      'To record a session, pass "xenon:record": true in the capabilities you give xenon_session_capabilities. xenon_start_recording and xenon_stop_recording are not supported here: the lab does not record on demand.',
+      'To record a whole session, pass "xenon:record": true in the capabilities you give xenon_session_capabilities. To record part of one, call xenon_start_recording with the phone your session runs on and xenon_stop_recording with the groupId it answered (or xe:startRecording / xe:stopRecording).',
     );
   }
   if (has('xenon_healing_events')) {

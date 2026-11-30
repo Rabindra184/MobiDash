@@ -82,13 +82,17 @@ import {
 import { platformOf } from '../healing/locatorMatch';
 import { claimUpgrade } from '../http/upgradeClaim';
 import {
+  AIRPLANE_CAPABILITY,
   NETWORK_COMMAND,
   NORMAL,
   OFFLINE_CAPABILITY,
   PROFILE_LIST,
+  airplaneArgument,
+  airplaneRefusal,
   delayOnly,
   isNetworkProfile,
   offlineRefusal,
+  requestedAirplane,
   requestedProfile,
   stateOf,
   type NetworkProfile,
@@ -227,6 +231,13 @@ function runVision(
 
 /** Listed by a Node that samples sessions' CPU and memory (docs/adr/0035). */
 const SESSION_METRICS_CAPABILITY = 'session.metrics';
+/** Why a Node did not put its capture CA in a device's trust store (XEN-136). */
+const CA_REASONS: ReadonlySet<string> = new Set([
+  'real_device',
+  'android_14_or_later',
+  'no_root',
+  'install_failed',
+]);
 import type { AuditSink } from '../audit/AuditService';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
 
@@ -276,6 +287,8 @@ export interface AutomationOptions {
   marks?: Pick<import('../recordings/RecordingMarks').RecordingMarks, 'addBookmark'>;
   /** `xenon:performanceThresholds` and `xenon: assertPerformance` (docs/adr/0035). */
   performance?: Pick<SessionPerformance, 'expect' | 'assert'>;
+  /** `xenon: startRecording` / `xenon: stopRecording` (docs/adr/0048). */
+  recording?: Pick<import('../recordings/RecordingControl').RecordingControl, 'start' | 'stop'>;
   /** How long a new session may wait for a device. */
   queueTimeoutMs?: number;
   /** Appium start-up plus the Node opening its tunnel. */
@@ -318,6 +331,8 @@ interface AutomationSession {
   vision: VisionSession;
   /** Its network profile (docs/adr/0032); every forwarded command waits its delay. */
   network: NetworkState;
+  /** Whether the device is in airplane mode by the session's asking (docs/adr/0032). */
+  airplane: boolean;
   /** Whether its traffic is captured (docs/adr/0034). */
   capturing: boolean;
   /** Its span (ADR-0040), ended with the session, and the context its commands start under. */
@@ -524,6 +539,7 @@ export class AutomationService {
   /** Bookmarks of `xenon: bookmark` (docs/adr/0037); without it they are not kept. */
   private readonly marks: AutomationOptions['marks'] | null;
   private readonly performance: AutomationOptions['performance'] | null;
+  private readonly recording: AutomationOptions['recording'] | null;
   private readonly queueTimeoutMs: number;
   private readonly startTimeoutMs: number;
   private readonly requestTimeoutMs: number;
@@ -577,6 +593,7 @@ export class AutomationService {
     this.leaseTtlMs = options.leaseTtlMs ?? 10 * 60_000;
     this.marks = options.marks ?? null;
     this.performance = options.performance ?? null;
+    this.recording = options.recording ?? null;
     this.queueTimeoutMs = options.queueTimeoutMs ?? 5 * 60_000;
     this.startTimeoutMs = options.startTimeoutMs ?? 120_000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10 * 60_000;
@@ -719,6 +736,26 @@ export class AutomationService {
           ? listed.split(',').map((c) => c.trim())
           : [];
       requested['xenon:capabilities'] = [...new Set([...list, OFFLINE_CAPABILITY])];
+    }
+    // Airplane mode (docs/adr/0032), checked before any device is leased.
+    const airplane = requestedAirplane(requested);
+    if (typeof airplane === 'object') {
+      return webdriverError(400, 'invalid argument', airplane.refusal);
+    }
+    if (airplane) {
+      const why = airplaneRefusal(
+        requested.platformName ?? requested['appium:platformName'],
+        requested['xenon:networkTunnel'],
+      );
+      if (why) return webdriverError(400, 'invalid argument', why);
+      // Only a device whose airplane mode can be switched, and put back, is chosen.
+      const listed = requested['xenon:capabilities'];
+      const list = Array.isArray(listed)
+        ? listed
+        : typeof listed === 'string'
+          ? listed.split(',').map((c) => c.trim())
+          : [];
+      requested['xenon:capabilities'] = [...new Set([...list, AIRPLANE_CAPABILITY])];
     }
     // Network capture (docs/adr/0034), checked before any device is leased.
     const capture = requestedCapture(requested);
@@ -912,8 +949,10 @@ export class AutomationService {
     const appToStop = sessionAppPackage(requested, outcome.device.platform ?? '');
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
     const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
+    // Whether the Node put its capture CA in the device's trust store (XEN-136).
+    let captureAnswer: nodeProtocol.CaptureStartAnswer | undefined;
     try {
-      await this.gateway.sendCommand(outcome.device.nodeId, {
+      const startResult = await this.gateway.sendCommand(outcome.device.nodeId, {
         commandType: 'automation.start',
         deviceUdid: outcome.device.udid,
         fencingToken: BigInt(outcome.fencingToken),
@@ -945,6 +984,7 @@ export class AutomationService {
           ...(trace ? { trace } : {}),
         },
       });
+      captureAnswer = nodeProtocol.parseAutomationStartResult(startResult)?.capture;
       await withTimeout(
         appiumTunnel.connected,
         this.startTimeoutMs,
@@ -1027,6 +1067,7 @@ export class AutomationService {
         requested['xenon:aiVision'] === false || requested['xenon:aiVision'] === 'false',
       ),
       network: NORMAL,
+      airplane: false,
       capturing: !!capture,
       stepShots: stepScreenshotsRequested(requested) ? new StepShots() : null,
     });
@@ -1044,7 +1085,9 @@ export class AutomationService {
         );
       }
     }
-    if (capture) this.auditCapture(principal, outcome.sessionId, capture as CaptureParams);
+    if (capture) {
+      this.auditCapture(principal, outcome.sessionId, capture as CaptureParams, captureAnswer);
+    }
     if (profile && profile !== 'Normal') {
       const session = this.active.get(appiumId)!;
       try {
@@ -1057,6 +1100,21 @@ export class AutomationService {
           500,
           'session not created',
           `Xenon could not apply the network profile ${profile}: ${(err as Error).message}`,
+        );
+      }
+    }
+    if (airplane) {
+      const session = this.active.get(appiumId)!;
+      try {
+        session.airplane = await this.applyAirplane(session, true);
+        this.noteAirplane(session, new Date());
+      } catch (err) {
+        // A test that asked for airplane mode would pass for the wrong reason online.
+        await this.finish(session, 'airplane mode not applied', 'failed');
+        return webdriverError(
+          500,
+          'session not created',
+          `Xenon could not turn airplane mode on: ${(err as Error).message}`,
         );
       }
     }
@@ -1184,7 +1242,7 @@ export class AutomationService {
     }
     if (method === 'POST' && rest === '/execute/sync') {
       const script = xenonScript(body);
-      if (script) return this.mark(session, script, startedAt, correlation, trace);
+      if (script) return this.mark(session, script, startedAt, correlation, principal, trace);
     }
     // The plugin's OCR and AI vision commands are the Hub's (docs/adr/0041), never Appium's.
     const vision = visionCommandOf(method, rest, body);
@@ -1272,6 +1330,7 @@ export class AutomationService {
     script: { kind: XenonScriptKind; args: unknown[] },
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
+    principal: Principal,
     trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     if (isCaptureScript(script.kind)) {
@@ -1294,8 +1353,14 @@ export class AutomationService {
     if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
       return this.networkScript(session, script.kind, script.args, startedAt, correlation);
     }
+    if (script.kind === 'setAirplaneMode') {
+      return this.airplaneScript(session, script.args, startedAt, correlation);
+    }
     if (script.kind === 'bookmark') {
       return this.bookmarkScript(session, script.args, startedAt, correlation);
+    }
+    if (script.kind === 'startRecording' || script.kind === 'stopRecording') {
+      return this.recordingScript(session, script.kind, startedAt, correlation, principal);
     }
     if (script.kind === 'assertPerformance') {
       return this.assertPerformance(session, script.args, startedAt, correlation);
@@ -1402,6 +1467,89 @@ export class AutomationService {
   }
 
   /**
+   * `xenon: startRecording` / `xenon: stopRecording` (docs/adr/0048): record the session's device
+   * from now, or stop. As the caller, with devices:control, like the REST route. A refusal
+   * (the Node cannot, no storage) is a WebDriver error the test sees; repeating either is not.
+   */
+  private async recordingScript(
+    session: AutomationSession,
+    kind: 'startRecording' | 'stopRecording',
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+    principal: Principal,
+  ): Promise<WebDriverReply> {
+    const control = this.recording;
+    const name = kind === 'startRecording' ? 'recording start' : 'recording stop';
+    let value: Record<string, unknown> | null = null;
+    let failure: { status: number; code: string; message: string } | null = null;
+    if (!control) {
+      failure = { status: 501, code: 'recording_unavailable', message: 'not configured' };
+    } else {
+      try {
+        // The caller, never the session's creator: devices:control and who may act are checked
+        // for them, and the audit trail names them (an admin acting on another's session).
+        const caller = { principal };
+        const sessionId = session.leaseSession.sessionId;
+        const answer =
+          kind === 'startRecording'
+            ? await control.start(caller, sessionId, 'webdriver')
+            : await control.stop(caller, sessionId, 'webdriver');
+        value = { ...answer };
+      } catch (err: any) {
+        failure = {
+          status: typeof err?.status === 'number' ? err.status : 500,
+          code: typeof err?.code === 'string' ? err.code : 'internal_error',
+          message: err?.message ?? 'failed',
+        };
+      }
+    }
+    const headers = this.record(session.timeline, {
+      kind: 'note',
+      name,
+      detail: value ? String(value.state).replace('_', ' ') : null,
+      message: failure ? `${failure.code}: ${failure.message}` : null,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    if (failure) {
+      const unsupported =
+        failure.code === 'unsupported' || failure.code === 'storage_not_configured';
+      const reply = webdriverError(
+        unsupported || failure.status >= 500 ? 500 : 400,
+        unsupported
+          ? 'unsupported operation'
+          : failure.status >= 500
+            ? 'unknown error'
+            : 'invalid argument',
+        `xenon: ${kind}: ${failure.code}: ${failure.message}`,
+      );
+      return { ...reply, headers: { ...reply.headers, ...headers } };
+    }
+    return { status: 200, body: JSON.stringify({ value }), headers };
+  }
+
+  /**
+   * A note on the timeline of the Appium session running as lab session `sessionId`, if any:
+   * entries go through that session's own cursor, never a second one.
+   */
+  noteForSession(orgId: string, sessionId: string, name: string, detail: string | null): void {
+    for (const session of this.active.values()) {
+      if (session.orgId !== orgId || session.leaseSession.sessionId !== sessionId) continue;
+      const now = new Date();
+      this.record(session.timeline, {
+        kind: 'note',
+        name,
+        detail,
+        startedAt: now,
+        durationMs: 0,
+        appiumSessionId: session.appiumId,
+      });
+      return;
+    }
+  }
+
+  /**
    * `xenon: assertPerformance` (docs/adr/0035): the limits given (`{ appCpu: { max: 80 } }`), else
    * the session's `xenon:performanceThresholds`, against the samples stored so far. Over a limit it
    * answers an error, so the test fails there; no samples to judge by is answered, not an error
@@ -1460,6 +1608,7 @@ export class AutomationService {
       | 'status'
       | 'setNetworkProfile'
       | 'getNetworkProfile'
+      | 'setAirplaneMode'
       | 'assertPerformance'
       | CaptureScript
     >,
@@ -1708,6 +1857,18 @@ export class AutomationService {
           );
       if (why) return webdriverError(400, 'invalid argument', why);
     }
+    // Under airplane mode the session turned on, the Node leaves the radios alone (it refuses
+    // these too, `airplane_on`): Offline would change nothing now, and leaving it would answer
+    // online while its radios stay off once airplane mode ends (docs/adr/0032). Airplane mode
+    // that was on at the grant is the device's own, not `session.airplane`, and the Node puts
+    // the radios back under it as usual.
+    if (session.airplane && (asked === 'Offline') !== (session.network.profile === 'Offline')) {
+      return webdriverError(
+        400,
+        'invalid argument',
+        `xenon: setNetworkProfile cannot ${asked === 'Offline' ? 'enter' : 'leave'} Offline in airplane mode: turn airplane mode off first`,
+      );
+    }
     try {
       session.network = await this.applyNetwork(session, asked);
     } catch (err) {
@@ -1721,8 +1882,109 @@ export class AutomationService {
     return { status: 200, body: JSON.stringify({ value: session.network }), headers };
   }
 
-  /** A capture start, in the audit trail of the session's creator (docs/adr/0034). */
-  private auditCapture(principal: Principal, sessionId: string, capture: CaptureParams): void {
+  /**
+   * `xenon: setAirplaneMode` (`{ enabled }` or a bare boolean, docs/adr/0032), Xenon's own. A
+   * change the device cannot take is a WebDriver error and changes nothing; answers `{ enabled }`.
+   */
+  private async airplaneScript(
+    session: AutomationSession,
+    args: unknown[],
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    const enabled = airplaneArgument(args);
+    if (enabled === null) {
+      return webdriverError(
+        400,
+        'invalid argument',
+        'xenon: setAirplaneMode needs { enabled: true | false }',
+      );
+    }
+    if (enabled) {
+      const why = session.capturing
+        ? 'Airplane mode cannot be used while the session captures its traffic'
+        : airplaneRefusal(
+            session.leaseSession.device.platform,
+            session.networkChannelId ?? undefined,
+          );
+      if (why) return webdriverError(400, 'invalid argument', why);
+    }
+    try {
+      session.airplane = await this.applyAirplane(session, enabled);
+    } catch (err) {
+      return webdriverError(
+        500,
+        'unknown error',
+        `xenon: setAirplaneMode ${enabled} was not applied: ${(err as Error).message}`,
+      );
+    }
+    const headers = this.noteAirplane(session, startedAt, correlation);
+    return { status: 200, body: JSON.stringify({ value: { enabled: session.airplane } }), headers };
+  }
+
+  /**
+   * Airplane mode on the device, through its Node (`device.network` with `airplane`), under the
+   * session's lease. Only the Node's read-back counts: an older Node, which knows profiles only,
+   * answers `invalid_params` rather than a value.
+   */
+  private async applyAirplane(session: AutomationSession, enabled: boolean): Promise<boolean> {
+    const { device, fencingToken } = session.leaseSession;
+    if (this.gateway.supports && !this.gateway.supports(device.nodeId, NETWORK_COMMAND)) {
+      throw new NetworkProfileError("the device's Node cannot switch airplane mode");
+    }
+    let result: any;
+    try {
+      result = await this.gateway.sendCommand(device.nodeId, {
+        commandType: NETWORK_COMMAND,
+        deviceUdid: device.udid,
+        fencingToken: BigInt(fencingToken),
+        // The Node bounds the whole switch, rollback included, at 40 s (AIRPLANE_BUDGET).
+        timeoutMs: 60_000,
+        params: { airplane: enabled },
+      });
+    } catch (err) {
+      throw new NetworkProfileError((err as Error).message.slice(0, 300));
+    }
+    if (result?.airplane !== enabled) {
+      throw new NetworkProfileError(
+        `the device's Node did not report airplane mode ${enabled ? 'on' : 'off'}`,
+      );
+    }
+    return enabled;
+  }
+
+  /** Airplane mode as the session left it, on the timeline. */
+  private noteAirplane(
+    session: AutomationSession,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry> = {},
+  ): Record<string, string> {
+    return this.record(session.timeline, {
+      kind: 'note',
+      name: 'airplane mode',
+      detail: session.airplane ? 'on' : 'off',
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      appiumSessionId: session.appiumId,
+      tunnelId: session.tunnel.id,
+      ...correlation,
+    });
+  }
+
+  /**
+   * A capture start, in the audit trail of the session's creator (docs/adr/0034), with whether
+   * the Node put its CA in the device's trust store (an older Node says nothing: not installed).
+   */
+  private auditCapture(
+    principal: Principal,
+    sessionId: string,
+    capture: CaptureParams,
+    answer: nodeProtocol.CaptureStartAnswer | undefined,
+  ): void {
+    const caInstalled = answer?.ca === 'installed';
+    // The schema already limits the reason; the audit trail takes nothing else either way.
+    const caReason =
+      !caInstalled && answer?.reason && CA_REASONS.has(answer.reason) ? answer.reason : undefined;
     void this.audit
       ?.record({
         orgId: principal.orgId,
@@ -1733,6 +1995,8 @@ export class AutomationService {
           includeHosts: capture.include_hosts.length,
           excludeHosts: capture.exclude_hosts.length,
           captureBodies: capture.capture_bodies,
+          caInstalled,
+          ...(caReason ? { caReason } : {}),
         },
       })
       .catch(() => undefined);

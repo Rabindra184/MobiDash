@@ -1518,9 +1518,13 @@ paths:
         One ZIP of what the Hub holds about the run (ADR-0036): `manifest.json`, `README.md`,
         `commands.json`, `commands.txt`, `metrics.json` (when there are samples in the window),
         `ai-summary.txt` (when there is an AI analysis), screenshots (at most 50), device logs,
-        network captures and, in `full` mode, the recording; at most 512 MiB of artifacts, the
-        rest named in the manifest's `warnings`. `slice` covers the last `windowSec` seconds of
-        the session; the recording is never cut, the manifest says where the window is in it.
+        network captures and the recording; at most 512 MiB of artifacts, the rest named in the
+        manifest's `warnings`. `full` carries every recording part whole, as
+        `recording/partN.mp4` in clock order. `slice` covers the last `windowSec` seconds of the
+        session and carries each part the window touches cut to it, from the keyframe at or
+        before the window (`artifacts.recording.parts[]` gives where each cut starts and its
+        lead-in); a part the Hub cannot cut is left out with a warning, and
+        `artifacts.recording.windowOffsetSec` says where the window starts in its part.
         Network captures (HAR) are included only when the caller also holds `devices:control`;
         otherwise they are left out with a warning. No capabilities, no command bodies. Audited.
 
@@ -1799,6 +1803,126 @@ paths:
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
 
+  /xenon/api/v1/sessions/{sessionId}/recording/start:
+    post:
+      operationId: startSessionRecording
+      tags: [Session evidence]
+      summary: Start recording a running session's device from now
+      description: |
+        Asks the device's Node to record the session from now (ADR-0048), under the session's
+        lease and the Hub's recording limits. Each part is uploaded as a `video` artifact of the
+        session when the recording stops, placed on the Hub's clock by its first frame, as for
+        `xenon:record`. Starting while that lease is recorded answers `already_recording` and
+        changes nothing. Bound to the session's creator (or a role that acts on others'
+        sessions). Marks the session as recorded. Audited (`session.recording_start`, naming the
+        caller) and noted on an Appium session's timeline.
+
+        `XENON_RECORDING_MAX_SECONDS` and `XENON_RECORDING_MAX_BYTES` hold per session, not per
+        take: each start asks the Node for what is left. A session has at most 20 takes and one
+        start every 5 s.
+
+        Errors: `404` unknown session, `403` someone else's session, `409 lease_not_held` (the
+        session holds no device), `409 unsupported` (the Node cannot record mid-session, or this
+        device), `409 recording_limit_reached`, `409 too_many_takes`, `429 too_soon`, `501
+        storage_not_configured`, `503 node_offline`.
+      x-xenon-permissions: ['devices:control']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Recording, or already recording
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordingControlAnswer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '501': { $ref: '#/components/responses/Unavailable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/sessions/{sessionId}/recording/stop:
+    post:
+      operationId: stopSessionRecording
+      tags: [Session evidence]
+      summary: Stop recording a running session's device
+      description: |
+        Stops a recording of the session's lease (ADR-0048); its parts are then uploaded.
+        `not_recording` when none runs, including after the session ended (its end stopped it).
+        Bound to the session's creator. Audited (`session.recording_stop`).
+
+        Errors: `404` unknown session, `403` someone else's session, `409 unsupported` (the
+        Node cannot stop mid-session), `503 node_offline`.
+      x-xenon-permissions: ['devices:control']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Stopped, or nothing was recording
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordingControlAnswer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/sessions/{sessionId}/recording/burned:
+    get:
+      operationId: getBurnedRecordingPart
+      tags: [Session evidence]
+      summary: Download a recording part with its marks burned in
+      description: |
+        A copy of one part of the session's recording as MP4 (H.264, no audio) with the marks
+        showing at each moment and each bookmark's label (for 4 s) drawn on (ADR-0048). The
+        stored part is never changed. Made with ffmpeg on the Hub (`XENON_FFMPEG`, else found on
+        PATH); without one able to, `501 burn_in_unavailable`. At most two at once (`429 busy`).
+        Audited (`session.recording_burn`).
+
+        The part is read only as MP4 from the local copy; one 15-minute deadline covers the
+        whole burn; pictures are at most 4096 pixels a side.
+
+        Errors: `400` a bad `part`, `404 not_found` (unknown session, or no such part), `413
+        too_large` (the part, or a copy that would pass the size limit), `422 too_many_marks`,
+        `unreadable_video` or `picture_too_large`, `429 busy`, `501 burn_in_unavailable`, `502
+        burn_in_failed`, `504 burn_in_timeout`.
+      x-xenon-permissions: ['artifacts:read']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+        - name: part
+          in: query
+          required: false
+          description: The part, from 1 (the default), in the order of `GET .../recording`.
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: The burned copy
+          headers:
+            Content-Disposition:
+              description: attachment; `session-<sessionId>-part<N>-marked.mp4`
+              schema: { type: string }
+          content:
+            video/mp4:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '501': { $ref: '#/components/responses/Unavailable' }
+        '502': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Unavailable' }
+
   /xenon/api/v1/sessions/{sessionId}/screenshots:
     post:
       operationId: takeSessionScreenshot
@@ -1969,6 +2093,106 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SessionCommandError' }
 
+  /xenon/api/v1/sessions/{sessionId}/network/requests:
+    get:
+      operationId: listSessionNetworkRequests
+      tags: [Session device]
+      summary: Follow the session's captured network traffic live
+      description: |
+        The exchanges of a capturing session (`xenon:networkCapture`, DBG-009, ADR-0034) recorded
+        or changed after the cursor `since`, as HAR 1.2 entries without bodies, oldest change
+        first, read from the capture on the session's Node while the session holds its device.
+        An exchange still open (a pass-through tunnel) comes back when it closes, under the same
+        `_id`: replace rows by `_id`. Poll with the answer's `seq`; read again at once while
+        `more`. `dropped` counts changes after the cursor the Node no longer holds (its buffer is
+        bounded). `timings` holds `dns`, `connect`, `ssl` (-1 when not applicable), `send`,
+        `wait` and `receive` in ms (DBG-011). `Cache-Control: no-store`. Nothing is stored,
+        logged or put on the timeline; the audit trail records `session.network_live_view` once
+        per viewer and session in ten minutes.
+
+        Bound to the session's creator like the clipboard: someone else's session answers
+        `403 forbidden` unless the caller acts on others' sessions.
+
+        Codes: `400 invalid_cursor`; `404 unknown_session`; `409 lease_not_held` (the session
+        holds no device: read the `network_capture` artifact instead), `not_capturing`,
+        `live_unsupported` (the device's Node predates the live view; the capture is shown when
+        the session ends), `rejected_by_node`; `502 capture_failed`; `503
+        network_live_unavailable` (not configured), `node_offline`; `504 not_acknowledged`,
+        `timeout`, `node_disconnected`.
+      x-xenon-permissions: ['devices:control']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+        - name: since
+          in: query
+          description: The `seq` of the previous answer; 0 (default) for everything held
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+      responses:
+        '200':
+          description: The changes after the cursor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionNetworkPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502':
+          description: The Node could not read its capture
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504':
+          description: The Node did not answer in time
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+
+  /xenon/api/v1/sessions/{sessionId}/network/requests/{requestId}:
+    get:
+      operationId: getSessionNetworkRequest
+      tags: [Session device]
+      summary: Read one captured exchange with its bodies
+      description: |
+        One exchange of the session's live capture (DBG-009, ADR-0034) as a HAR 1.2 entry with
+        its request and response bodies as captured (capped by the capture's body limit), or
+        with `_bodiesOmitted` when they would not fit in one Node answer (900 KiB). Credentials in
+        headers were redacted by the Node. Same rule, codes and caching as the list, plus
+        `404 unknown_request` once the Node no longer holds the exchange.
+      x-xenon-permissions: ['devices:control']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+        - { name: requestId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The exchange
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entry]
+                properties:
+                  entry: { $ref: '#/components/schemas/HarEntry' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502':
+          description: The Node could not read its capture
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504':
+          description: The Node did not answer in time
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+
   /xenon/api/v1/sessions/{sessionId}/device-log/live:
     get:
       operationId: streamSessionDeviceLog
@@ -2046,7 +2270,7 @@ paths:
     get:
       operationId: streamEvents
       tags: [Lab]
-      summary: Stream the organisation's device, session and Node events as they happen
+      summary: Stream the organisation's device, session, Node and heal events as they happen
       description: |
         A streamed response (ADR-0040), one JSON object a line: `{"type":"hello"}` first, then
         events as they happen, and `{"type":"ping"}` every 15 s. Events:
@@ -2059,7 +2283,15 @@ paths:
           row is `ONLINE` and it heartbeated within 2 minutes (the lab's rule), so a silent Node
           goes `node.offline` without its row changing, and a Node deleted while up gives
           `node.offline` too. Every Node of the organisation is included, whatever team pools
-          hide.
+          hide;
+        - `healing.healed`: a `find element` self-healing answered with another locator
+          (ADR-0031): `at`, `sessionId`, `udid`, `platform`, `command`, `strategy`, `selector`,
+          `healedStrategy`, `healedSelector`, `confidence` (0 to 1). Never a fingerprint or a
+          typed value.
+
+        Device, session and heal events on a device team pools hide from the caller are left
+        out, except for sessions the caller created. Events are ordered within a type, not
+        across types: a heal can arrive before the `session.started` of its session.
 
         Only the caller's organisation's events. No state is replayed; only changes after you
         subscribe are sent (a Node already up or down is not announced). Read from the
@@ -5949,6 +6181,15 @@ components:
         sizeBytes: { type: integer }
         sha256: { type: string }
 
+    RecordingControlAnswer:
+      type: object
+      required: [sessionId, state]
+      properties:
+        sessionId: { type: string }
+        state:
+          type: string
+          enum: [started, already_recording, stopped, not_recording]
+
     RecordingView:
       type: object
       description: A session's recording as one timeline (`RecordingView`)
@@ -6068,6 +6309,48 @@ components:
           description: >-
             The clipboard, at most 64 KiB. Sensitive: often a password or one-time code; never stored or logged by the Hub
         truncated: { type: boolean, description: True when the text was cut }
+
+    SessionNetworkPage:
+      type: object
+      required: [seq, dropped, more, entries]
+      properties:
+        seq: { type: integer, minimum: 0, description: The cursor for the next read (`since`) }
+        dropped:
+          type: integer
+          minimum: 0
+          description: Changes after the cursor the Node no longer holds
+        more: { type: boolean, description: More changes wait after `seq`; read again at once }
+        entries:
+          type: array
+          description: HAR entries without bodies, oldest change first
+          items: { $ref: '#/components/schemas/HarEntry' }
+
+    HarEntry:
+      type: object
+      description: >-
+        A HAR 1.2 entry as the Node's capture writes it (docs/adr/0034), with `_id`, `_open`,
+        `_passthrough`, `_mocked`, `_modified`, `_mockId` and `_failure`. Sensitive: the app's
+        own traffic, credentials in headers redacted
+      additionalProperties: true
+      properties:
+        _id: { type: string }
+        _open: { type: boolean, description: A pass-through tunnel not yet closed }
+        startedDateTime: { type: string, format: date-time }
+        time: { type: number, description: Total ms, the sum of the timings that apply }
+        request: { type: object, additionalProperties: true }
+        response: { type: object, additionalProperties: true }
+        timings:
+          type: object
+          description: Milliseconds; -1 for a phase that did not happen (DBG-011)
+          properties:
+            blocked: { type: number }
+            dns: { type: number }
+            connect: { type: number, description: Includes `ssl` }
+            ssl: { type: number }
+            send: { type: number }
+            wait: { type: number }
+            receive: { type: number }
+        _bodiesOmitted: { type: boolean }
 
     SessionDeviceLogRecord:
       type: object
@@ -8023,6 +8306,7 @@ components:
         - session.configure_device
         - session.device_log_view
         - session.clipboard_read
+        - session.network_live_view
         - pool.create
         - pool.update
         - pool.delete
@@ -8055,6 +8339,9 @@ components:
         - session.mark_remove
         - session.bookmark_remove
         - session.proof_bundle
+        - session.recording_start
+        - session.recording_stop
+        - session.recording_burn
 
     AuditRecord:
       type: object

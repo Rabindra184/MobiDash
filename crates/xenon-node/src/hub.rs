@@ -623,11 +623,11 @@ impl Agent {
                                             "not_capturing",
                                             "no network capture runs on this device",
                                         ),
-                                        // Answers fit well inside a protocol message (ADR-0034).
+                                        // Answers fit inside one Hub message (ADR-0034).
                                         Some(capture) => match crate::capture::run_action(
                                             &capture,
                                             &command.params,
-                                            4 * 1024 * 1024,
+                                            crate::capture::ANSWER_BUDGET,
                                         ) {
                                             Ok(value) => {
                                                 let mut result = serde_json::Map::new();
@@ -713,6 +713,60 @@ impl Agent {
                                 }
                                 result
                             }
+                            // Mid-lease recording (docs/adr/0048), fenced like input: a start that
+                            // runs after its lease ended must not record the cleanup or the next one.
+                            CommandType::RecordingStart => {
+                                let token = command.fencing_token();
+                                let current = || {
+                                    book.lock()
+                                        .unwrap()
+                                        .allows_input(&command.device_udid, token)
+                                };
+                                match recorder.start_on_demand(&command, current).await {
+                                    Ok(started) => CommandResult::ok(
+                                        &command.command_id,
+                                        object(json!({ "state": match started {
+                                        recording::Started::Started => "started",
+                                        recording::Started::AlreadyRecording => "already_recording",
+                                    } })),
+                                    ),
+                                    Err((code, message)) => {
+                                        CommandResult::error(&command.command_id, code, message)
+                                    }
+                                }
+                            }
+                            CommandType::RecordingStop => {
+                                let id = &command.command_id;
+                                let lease_id =
+                                    command.params.get("lease_id").and_then(|v| v.as_str());
+                                if !book
+                                    .lock()
+                                    .unwrap()
+                                    .allows_input(&command.device_udid, command.fencing_token())
+                                {
+                                    CommandResult::error(
+                                        id,
+                                        "lease_not_current",
+                                        "the lease has ended",
+                                    )
+                                } else if let Some(lease_id) = lease_id {
+                                    let stopped = recorder
+                                        .stop(
+                                            &command.device_udid,
+                                            Some(lease_id),
+                                            "stopped on request",
+                                        )
+                                        .await;
+                                    let state = if stopped { "stopped" } else { "not_recording" };
+                                    CommandResult::ok(id, object(json!({ "state": state })))
+                                } else {
+                                    CommandResult::error(
+                                        id,
+                                        "invalid_params",
+                                        "lease_id is required",
+                                    )
+                                }
+                            }
                             CommandType::LeaseEnd => {
                                 let lease_id =
                                     command.params.get("lease_id").and_then(|v| v.as_str());
@@ -792,7 +846,9 @@ async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) 
         | CommandType::DeviceLogsClose
         | CommandType::DeviceClipboard
         | CommandType::DeviceNetwork
-        | CommandType::NetworkCapture => CommandResult::error(
+        | CommandType::NetworkCapture
+        | CommandType::RecordingStart
+        | CommandType::RecordingStop => CommandResult::error(
             id,
             "internal_error",
             "only lease commands are carried out here; the others have their own handlers",

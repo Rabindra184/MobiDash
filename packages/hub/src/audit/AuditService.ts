@@ -60,6 +60,7 @@ export type AuditAction =
   | 'session.configure_device'
   | 'session.device_log_view'
   | 'session.clipboard_read'
+  | 'session.network_live_view'
   | 'pool.create'
   | 'pool.update'
   | 'pool.delete'
@@ -93,6 +94,9 @@ export type AuditAction =
   | 'session.mark_remove'
   | 'session.bookmark_remove'
   | 'session.proof_bundle'
+  | 'session.recording_start'
+  | 'session.recording_stop'
+  | 'session.recording_burn'
   | 'team.create'
   | 'team.update'
   | 'team.delete'
@@ -155,6 +159,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'session.configure_device',
   'session.device_log_view',
   'session.clipboard_read',
+  'session.network_live_view',
   'pool.create',
   'pool.update',
   'pool.delete',
@@ -188,6 +193,9 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'session.mark_remove',
   'session.bookmark_remove',
   'session.proof_bundle',
+  'session.recording_start',
+  'session.recording_stop',
+  'session.recording_burn',
   'team.create',
   'team.update',
   'team.delete',
