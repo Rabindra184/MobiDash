@@ -407,7 +407,10 @@ measured argues for it.
   revoked: `prepare()` by a pre-consented app does exactly that.
 
 - **Scope:** `addAllowedApplication(<app under test>)` only. The phone's other apps, the
-  tester's own on a personal phone included, are never inside it.
+  tester's own on a personal phone included, are never inside it. The VPN takes a whole uid, so
+  an app with a system uid (below 10000; Settings runs as system_server's 1000) or a
+  `sharedUserId` is refused `system_app`, by the Node before anything is installed and by the
+  agent again.
 - **Traffic stays on the phone:** every packet leaves by the phone's own network through
   protected sockets. ADR-0032's rule, "a real phone's app traffic is never routed through the
   lab", holds. The Node stays out of the data path.

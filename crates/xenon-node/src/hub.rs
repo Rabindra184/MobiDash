@@ -604,13 +604,19 @@ impl Agent {
                                 .await
                             }
                             CommandType::AutomationStop => {
-                                let result = automation.stop(&command).await;
+                                let (result, ended) = automation.stop(&command).await;
                                 // The session's shaping VPN ends with it (ADR-0049), after the
                                 // answer: the Hub is not kept waiting on the teardown, which
-                                // takes the device lock (cleanup after it finds it done).
-                                let profiles = profiles.clone();
-                                let udid = command.device_udid.clone();
-                                tokio::spawn(async move { profiles.session_ended(&udid).await });
+                                // takes the device lock (cleanup after it finds it done). Only
+                                // for a stop that ended a session: a duplicate or late one would
+                                // otherwise take down the next session's VPN.
+                                if ended {
+                                    let profiles = profiles.clone();
+                                    let udid = command.device_udid.clone();
+                                    tokio::spawn(
+                                        async move { profiles.session_ended(&udid).await },
+                                    );
+                                }
                                 result
                             }
                             CommandType::AppInstall

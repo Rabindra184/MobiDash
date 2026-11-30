@@ -74,7 +74,7 @@ class ShapingControlService : Service() {
             return Shaping.answer(req, "refused", "bad_request")
         }
         if (Shaping.service != null) return Shaping.answer(req, "refused", "already_running")
-        if (!installed(app!!)) return Shaping.answer(req, "refused", "app_not_installed")
+        appRefusal(app!!)?.let { return Shaping.answer(req, "refused", it) }
         // Measured (ADR-0049): prepare() by a consented app revokes another app's VPN. Look first,
         // and never call prepare() while any VPN exists.
         if (anyVpn(this)) return Shaping.answer(req, "refused", "vpn_present")
@@ -97,16 +97,29 @@ class ShapingControlService : Service() {
         startForegroundService(Intent(this, ShapingVpnService::class.java))
     }
 
-    private fun installed(app: String): Boolean = try {
-        packageManager.getApplicationInfo(app, 0)
-        true
-    } catch (_: PackageManager.NameNotFoundException) {
-        false
+    /**
+     * Why the app cannot be shaped, or null. The VPN routes by uid (addAllowedApplication), so it
+     * takes every process of the app's uid: a system uid (system_server is 1000) or one shared
+     * with other packages would pull their traffic through the shaper too.
+     */
+    @Suppress("DEPRECATION") // sharedUserId: deprecated for apps to declare, still reported.
+    private fun appRefusal(app: String): String? {
+        val info = try {
+            packageManager.getPackageInfo(app, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            return "app_not_installed"
+        }
+        val uid = info.applicationInfo?.uid ?: return "app_not_installed"
+        if (uid % PER_USER_RANGE < Process.FIRST_APPLICATION_UID) return "system_app"
+        if (info.sharedUserId != null) return "system_app"
+        return null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        /** UserHandle.PER_USER_RANGE (hidden): a uid is user * this + app id. */
+        private const val PER_USER_RANGE = 100_000
         const val CHANNEL = "xenon-shaping"
         const val NOTIFICATION_CONTROL = 7101
         const val NOTIFICATION_VPN = 7102
