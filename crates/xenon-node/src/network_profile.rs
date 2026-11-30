@@ -1187,6 +1187,61 @@ eval "$*"
         crate::vpn_shaping::forget_device(udid);
     }
 
+    /// ADR-0049 with airplane mode: the VPN goes before airplane mode goes on, and a shaping
+    /// profile under the session's airplane mode is refused `airplane_on`, with no VPN.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn airplane_mode_takes_the_vpn_down_and_refuses_shaping_while_on() {
+        let udid = "VPNAIR";
+        let phone = crate::vpn_shaping::tests::Phone::new();
+        phone.set("setting.airplane_mode_on", "0");
+        crate::vpn_shaping::note_device(udid, "13", "arm64-v8a");
+        crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
+        let state = phone.dir.path().join("node.json");
+        let cleaner = Arc::new(Cleaner::new(
+            phone.adb.clone(),
+            "x".into(),
+            Vec::new(),
+            Cleaner::baseline_path(&state),
+        ));
+        cleaner
+            .remember_settings(Some(Platform::Android), udid)
+            .await;
+        let profiles = NetworkProfiles::new(
+            phone.adb.clone(),
+            granted(udid),
+            Arc::default(),
+            cleaner,
+            &state,
+        )
+        .with_console(Box::new(FakeConsole::default()))
+        .with_vpn(phone.shaper());
+        let g3 = profiles
+            .run(&command(udid, "3G", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(g3.result.unwrap()["app_traffic"], "shaped");
+        let on = profiles
+            .run(&airplane(udid, true, 7), Some(Platform::Android))
+            .await;
+        assert_eq!(on.status, xenon_proto::CommandStatus::Ok, "{on:?}");
+        assert!(!phone.vpn_up(), "the VPN went first");
+        let log = phone.log();
+        assert!(
+            log.rfind("op stop").unwrap() < log.find("AIRPLANE-ON").unwrap(),
+            "{log}"
+        );
+        let refused = profiles
+            .run(&command(udid, "Edge", 7), Some(Platform::Android))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(refused["app_traffic"], "none");
+        assert_eq!(refused["not_applied"]["reason"], "airplane_on");
+        assert!(!phone.vpn_up());
+        crate::vpn_shaping::forget_session(udid);
+        crate::vpn_shaping::forget_device(udid);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn an_emulator_is_throttled_and_cleanup_restores_its_shape_even_after_a_restart() {

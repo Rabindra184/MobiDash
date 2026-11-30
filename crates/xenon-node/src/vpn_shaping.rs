@@ -32,6 +32,10 @@ const START_TIMEOUT: Duration = Duration::from_secs(15);
 pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Measured: tun0 gone 126-176 ms after the agent's process ended.
 const GONE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Everything `apply` does but the teardown of a failure; with `TEARDOWN_BUDGET` it stays inside
+/// the Hub's 60 s wait for `device.network`.
+const APPLY_BUDGET: Duration = Duration::from_secs(35);
+const TEARDOWN_BUDGET: Duration = Duration::from_secs(10);
 /// The oldest Android release measured (ADR-0049).
 const MIN_RELEASE: u32 = 10;
 
@@ -319,6 +323,8 @@ pub struct VpnShaper {
     adb: String,
     path: PathBuf,
     records: Mutex<BTreeMap<String, Record>>,
+    /// The record file was there but did not parse: nothing new is started.
+    unreadable: bool,
     /// The agent's APKs; None when the Node has none (then nothing is advertised either).
     apks: Option<(PathBuf, PathBuf)>,
     /// The ABIs its main APK carries the shaper for.
@@ -333,13 +339,22 @@ impl VpnShaper {
 
     pub fn with_apks(adb: String, state_path: &Path, apks: Option<(PathBuf, PathBuf)>) -> Self {
         let path = state_path.with_extension("vpn-shaping.json");
-        let records = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        // A file that is there but does not parse may hide a VPN that is ours: never start over
+        // it (cleanup still tears down by the agent's own status and consent).
+        let (records, unreadable) = match std::fs::read_to_string(&path) {
+            Err(_) => (BTreeMap::new(), false),
+            Ok(t) => match serde_json::from_str(&t) {
+                Ok(r) => (r, false),
+                Err(e) => {
+                    warn!(path = %path.display(), error = %e, "the shaping record is unreadable");
+                    (BTreeMap::new(), true)
+                }
+            },
+        };
         VpnShaper {
             adb,
             path,
+            unreadable,
             records: Mutex::new(records),
             abis: apks
                 .as_ref()
@@ -364,8 +379,10 @@ impl VpnShaper {
         self.records.lock().unwrap().get(udid).cloned()
     }
 
+    /// Written while the lock is held: two devices of one Node never interleave their writes.
     fn save(&self) -> Result<()> {
-        let text = serde_json::to_vec_pretty(&*self.records.lock().unwrap())?;
+        let records = self.records.lock().unwrap();
+        let text = serde_json::to_vec_pretty(&*records)?;
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, &self.path)
@@ -437,9 +454,45 @@ impl VpnShaper {
     }
 
     /// Shapes the app of the session on `udid`, or says why not. Never leaves a VPN up when the
-    /// answer is not `Shaped`.
+    /// answer is not `Shaped`. All of it, the teardown of a failure included, ends within
+    /// `APPLY_BUDGET` + `TEARDOWN_BUDGET`, inside the Hub's 60 s wait.
     pub async fn apply(&self, udid: &str, figures: Figures) -> Outcome {
+        if self.unreadable {
+            return not(
+                "state_unreadable",
+                "the Node's shaping record is unreadable, so nothing new is started; fix or remove it",
+            );
+        }
+        match timeout(APPLY_BUDGET, self.apply_inner(udid, figures)).await {
+            Ok(outcome) => outcome,
+            Err(_) => {
+                warn!(device = udid, "shaping took too long; tearing down");
+                let _ = timeout(TEARDOWN_BUDGET, self.teardown(udid)).await;
+                not(
+                    "timed_out",
+                    "shaping took too long and was abandoned; nothing is shaped",
+                )
+            }
+        }
+    }
+
+    async fn apply_inner(&self, udid: &str, figures: Figures) -> Outcome {
         let session = session_of(udid);
+        // A record that survived: new figures in place for the same app, else down first (a
+        // Node restarted mid-lease no longer knows the session's app, and must not answer
+        // "not shaped" over a phone that still is).
+        if let Some(rec) = self.record(udid) {
+            let same = !session.proxied && session.app.as_deref() == Some(rec.app.as_str());
+            if same && self.status(udid).await.is_some_and(|s| s.state == "shaped") {
+                return self.reshape(udid, figures).await;
+            }
+            if let Err(e) = self.teardown(udid).await {
+                return not(
+                    "device_error",
+                    format!("the previous VPN would not stop: {e:#}"),
+                );
+            }
+        }
         let Some(app) = session.app else {
             return not(
                 "no_app_package",
@@ -458,24 +511,14 @@ impl VpnShaper {
                 "this Node has no Android agent APK with the shaper",
             );
         };
-        // Already ours and running for this app: new figures in place.
-        if let Some(rec) = self.record(udid) {
-            if rec.app == app {
-                if let Some(s) = self.status(udid).await {
-                    if s.state == "shaped" {
-                        return self.reshape(udid, figures).await;
-                    }
-                }
-            }
-            if let Err(e) = self.teardown(udid).await {
-                return not(
-                    "device_error",
-                    format!("the previous VPN would not stop: {e:#}"),
-                );
-            }
-        }
-        // Never while a VPN is up: `install -r` kills the package. One bound for the whole of
-        // it (two installs, maybe an uninstall), so the answer beats the Hub's 60 s.
+        // The checks first: a phone that will be refused never gets an install (and its Play
+        // Protect prompt).
+        let tuns = match self.precheck(udid, &app).await {
+            Ok(Ok(tuns)) => tuns,
+            Ok(Err(refused)) => return refused,
+            Err(e) => return not("device_error", format!("{e:#}")),
+        };
+        // Never while a VPN is up: `install -r` kills the package.
         let install = timeout(
             INSTALL_TIMEOUT,
             android_agent::ensure_installed(&self.adb, udid, &apk, &test_apk, INSTALL_TIMEOUT),
@@ -497,7 +540,7 @@ impl VpnShaper {
                 );
             }
         }
-        match self.start(udid, &app, figures).await {
+        match self.start(udid, &app, figures, tuns).await {
             Ok(outcome) => outcome,
             Err(e) => {
                 warn!(device = udid, error = %e, "shaping failed");
@@ -507,13 +550,15 @@ impl VpnShaper {
         }
     }
 
-    async fn start(&self, udid: &str, app: &str, figures: Figures) -> Result<Outcome> {
+    /// No other VPN, no always-on VPN, the app installed for user 0. The tun interfaces present,
+    /// or the refusal.
+    async fn precheck(&self, udid: &str, app: &str) -> Result<Result<Vec<String>, Outcome>> {
         let (tuns, agents, always_on) = self.look(udid).await?;
         if !agents.is_empty() || !tuns.is_empty() {
-            return Ok(not(
+            return Ok(Err(not(
                 "vpn_present",
                 "another VPN is up on the phone; it is left alone and nothing is shaped",
-            ));
+            )));
         }
         let set = |key: &str| {
             always_on
@@ -522,20 +567,30 @@ impl VpnShaper {
                 .is_some_and(|v| !v.is_empty() && v != "null" && v != "0")
         };
         if set("aov=") || set("lock=") {
-            return Ok(not(
+            return Ok(Err(not(
                 "always_on_vpn",
                 "an always-on VPN is set on the phone; nothing is shaped",
-            ));
+            )));
         }
         let path = self
             .shell(udid, &format!("pm path --user 0 {app} 2>&1"))
             .await?;
         if !path.contains("package:") {
-            return Ok(not(
+            return Ok(Err(not(
                 "app_not_installed",
                 format!("{app} is not installed for user 0"),
-            ));
+            )));
         }
+        Ok(Ok(tuns))
+    }
+
+    async fn start(
+        &self,
+        udid: &str,
+        app: &str,
+        figures: Figures,
+        tuns: Vec<String>,
+    ) -> Result<Outcome> {
         let uids = self
             .shell(
                 udid,
@@ -579,6 +634,7 @@ impl VpnShaper {
             ),
         )
         .await?;
+        // Only a final state counts: `starting` and `probing` are this request still under way.
         let answer = self
             .answer(
                 udid,
@@ -769,6 +825,18 @@ impl VpnShaper {
         }
     }
 
+    /// Whether the agent holds VPN consent now.
+    async fn consent_left(&self, udid: &str) -> bool {
+        let out = self
+            .shell(
+                udid,
+                &format!("appops get {} ACTIVATE_VPN 2>&1", android_agent::PACKAGE),
+            )
+            .await
+            .unwrap_or_default();
+        parse_appop(&out).as_deref() == Some("allow")
+    }
+
     /// At cleanup and when the session ends: tear down when a record says the VPN is ours, or
     /// the agent reports one live (a record lost with the Node's state). True if it did.
     pub async fn restore(&self, udid: &str) -> Result<bool> {
@@ -778,7 +846,9 @@ impl VpnShaper {
             // An iPhone or a simulator: no agent to ask, and no adb call for it.
             false
         } else {
-            self.status(udid).await.is_some_and(|s| s.live())
+            // A record lost (or never written): the agent's own word, and its consent, which
+            // must never be left at allow.
+            self.status(udid).await.is_some_and(|s| s.live()) || self.consent_left(udid).await
         };
         if !live {
             return Ok(false);
@@ -797,6 +867,8 @@ fn reason_code(reason: &str) -> &'static str {
         "no_consent" => "no_consent",
         "app_not_installed" => "app_not_installed",
         "agent_unavailable" => "agent_unavailable",
+        "no_dns" => "no_dns",
+        "no_network" => "no_network",
         "revoked" => "revoked",
         _ => "probe_failed",
     }
@@ -809,6 +881,8 @@ fn refusal_message(reason: &str) -> String {
         }
         "no_consent" => "the agent has no VPN consent; nothing is shaped".into(),
         "revoked" => "the VPN was revoked as it started".into(),
+        "no_network" => "the phone has no validated network to shape (Wi-Fi and data off?)".into(),
+        "no_dns" => "the phone's network names no DNS server".into(),
         "" => "the agent did not confirm the VPN".into(),
         other => format!("the agent refused: {other}"),
     }

@@ -124,7 +124,9 @@ am() {{
       elif [ -f "$S/other_vpn" ]; then status refused vpn_present
       elif [ -f "$S/refuse" ]; then status refused "$(cat "$S/refuse")"
       else echo 10100 > "$S/vpn_owner"; status shaped; fi ;;
-    shape) if [ -f "$S/vpn_owner" ]; then status shaped; else status refused not_running; fi ;;
+    shape)
+      if [ -f "$S/reshape_stuck" ]; then status reshaping
+      elif [ -f "$S/vpn_owner" ]; then status shaped; else status refused not_running; fi ;;
     stop) [ -f "$S/sticky" ] || [ -f "$S/stuck" ] || rm -f "$S/vpn_owner"; status stopped ;;
   esac
 }}
@@ -156,6 +158,13 @@ dumpsys() {{
   esac
 }}
 settings() {{ f="$S/setting.$3"; if [ -f "$f" ]; then cat "$f"; else echo null; fi; }}
+getprop() {{ case "$1" in ro.build.version.sdk) echo 33 ;; *) echo ;; esac; }}
+cmd() {{
+  case "$1 $2 $3" in
+    "connectivity airplane-mode enable") echo 1 > "$S/setting.airplane_mode_on"; echo AIRPLANE-ON >> "$S/log" ;;
+    "connectivity airplane-mode disable") echo 0 > "$S/setting.airplane_mode_on" ;;
+  esac
+}}
 pm() {{ for a; do last="$a"; done; grep -qx "$last" "$S/apps" && echo "package:/data/app/$last/base.apk"; true; }}
 appops() {{
   case "$1" in
@@ -206,7 +215,7 @@ impl Phone {
             .map(|s| s.trim().to_string())
     }
 
-    fn set(&self, name: &str, value: &str) {
+    pub(crate) fn set(&self, name: &str, value: &str) {
         std::fs::write(self.dir.path().join("phone").join(name), value).unwrap();
     }
 
@@ -380,4 +389,87 @@ async fn a_vpn_that_is_not_ours_is_never_touched() {
     // With only theirs left, the next cleanup finds nothing of ours.
     assert!(!shaper.restore("R4").await.unwrap());
     forget_session("R4");
+}
+
+/// Finding 1: a reshape still under way (its request id with `reshaping`) is never read as
+/// shaped; the Node waits for the answer, and without one tears down.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reshape_is_shaped_only_when_the_agent_says_so_for_that_request() {
+    let phone = Phone::new();
+    note_session("R5", Some("com.example.app"), false);
+    let shaper = phone.shaper();
+    assert_eq!(shaper.apply("R5", G3).await, Outcome::Shaped);
+    phone.set("reshape_stuck", "");
+    let edge = Figures {
+        profile: "Edge",
+        up_kbps: 150,
+        down_kbps: 250,
+        latency_ms: 400,
+    };
+    assert!(matches!(
+        shaper.apply("R5", edge).await,
+        Outcome::NotApplied("probe_failed", _)
+    ));
+    assert!(!phone.vpn_up(), "never left up behind a refusal");
+    assert_eq!(phone.file("appop").as_deref(), Some("default"));
+    forget_session("R5");
+}
+
+/// Finding 2: an unreadable record starts nothing; consent left at allow without a record is
+/// taken back at cleanup.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_record_starts_nothing_and_stray_consent_is_taken_back() {
+    let phone = Phone::new();
+    std::fs::write(phone.dir.path().join("node.vpn-shaping.json"), "{not json").unwrap();
+    note_session("R6", Some("com.example.app"), false);
+    let shaper = phone.shaper();
+    assert!(matches!(
+        shaper.apply("R6", G3).await,
+        Outcome::NotApplied("state_unreadable", _)
+    ));
+    assert!(phone.log().is_empty(), "nothing ran on the phone");
+
+    let phone = Phone::new();
+    note_device("R6", "10", "arm64-v8a");
+    phone.set("appop", "allow");
+    phone.set("status", "Row: 0 req=x, state=stopped, reason=");
+    assert!(phone.shaper().restore("R6").await.unwrap());
+    assert_eq!(phone.file("appop").as_deref(), Some("default"));
+    forget_device("R6");
+    forget_session("R6");
+}
+
+/// Finding 4: a phone that will be refused never gets an install.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_checks_run_before_the_install() {
+    let phone = Phone::new();
+    note_session("R7", Some("com.example.app"), false);
+    phone.set("other_vpn", "");
+    assert!(matches!(
+        phone.shaper().apply("R7", G3).await,
+        Outcome::NotApplied("vpn_present", _)
+    ));
+    assert!(!phone.log().contains("install"), "{}", phone.log());
+    forget_session("R7");
+}
+
+/// Finding 6: after a Node restart mid-lease the session's app is unknown, but the record
+/// survived: the VPN goes down before the Node answers that nothing is shaped.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_surviving_record_is_torn_down_when_the_session_is_unknown() {
+    let phone = Phone::new();
+    note_session("R8", Some("com.example.app"), false);
+    assert_eq!(phone.shaper().apply("R8", G3).await, Outcome::Shaped);
+    forget_session("R8");
+    let restarted = phone.shaper();
+    assert!(matches!(
+        restarted.apply("R8", G3).await,
+        Outcome::NotApplied("no_app_package", _)
+    ));
+    assert!(!phone.vpn_up());
+    assert!(restarted.record("R8").is_none());
 }
