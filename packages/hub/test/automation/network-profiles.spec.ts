@@ -1,5 +1,10 @@
 import { expect } from 'chai';
-import { stateOf, delayOnly } from '../../src/automation/networkProfiles';
+import {
+  afterAirplaneOn,
+  delayOnly,
+  reshapesAfterAirplane,
+  stateOf,
+} from '../../src/automation/networkProfiles';
 import { viaNote } from '../../src/automation/AutomationService';
 
 describe('network profile answers (docs/adr/0032, docs/adr/0049)', () => {
@@ -43,5 +48,25 @@ describe('network profile answers (docs/adr/0032, docs/adr/0049)', () => {
     );
     expect(viaNote(stateOf('3G', { app_traffic: 'shaped' }))).to.equal('');
     expect(viaNote(delayOnly('3G', 'node', 'no'))).to.equal('');
+  });
+
+  it('stops calling app traffic shaped only when the Node says airplane mode took its VPN', () => {
+    const vpn = stateOf('3G', { app_traffic: 'shaped', via: 'vpn' });
+    const off = afterAirplaneOn(vpn, { airplane: true, shaping_stopped: true });
+    expect(off).to.include({ profile: '3G', appTraffic: 'none', commandDelayMs: 100 });
+    expect(off).to.not.have.property('via');
+    expect(off.notApplied?.reason).to.equal('airplane_on');
+    expect(off.notApplied?.message).to.contain('airplane mode is on');
+    // The Node did not say so: no guess.
+    expect(afterAirplaneOn(vpn, { airplane: true })).to.equal(vpn);
+    // An emulator's console throttling is not the VPN.
+    const console = stateOf('3G', { app_traffic: 'shaped', via: 'console' });
+    expect(afterAirplaneOn(console, { airplane: true, shaping_stopped: true })).to.equal(console);
+  });
+
+  it('asks for a shaping profile again after airplane mode, never Normal or Offline', () => {
+    expect(reshapesAfterAirplane(delayOnly('Edge', 'airplane_on', 'x'))).to.equal(true);
+    expect(reshapesAfterAirplane(delayOnly('Normal', 'x', 'x'))).to.equal(false);
+    expect(reshapesAfterAirplane(stateOf('Offline', { app_traffic: 'radios' }))).to.equal(false);
   });
 });

@@ -97,6 +97,30 @@ export function delayOnly(profile: NetworkProfile, reason: string, message: stri
   };
 }
 
+/**
+ * The session's network once airplane mode went on (docs/adr/0049): the Node stops the agent's
+ * VPN first and says so (`shaping_stopped`), and then app traffic is no longer shaped, whatever
+ * the profile. Only the Node's word changes it; console throttling is not affected.
+ */
+export function afterAirplaneOn(state: NetworkState, answer: any): NetworkState {
+  if (answer?.shaping_stopped !== true || state.appTraffic !== 'shaped' || state.via !== 'vpn') {
+    return state;
+  }
+  return delayOnly(
+    state.profile,
+    'airplane_on',
+    'airplane mode is on: the on-phone VPN that shaped app traffic was stopped, so commands are delayed only',
+  );
+}
+
+/**
+ * Whether the profile is asked of the device again once the session's airplane mode goes off:
+ * nothing on the phone shapes again by itself. Not Normal (nothing to shape) and not Offline,
+ * whose radios airplane mode leaves as they were.
+ */
+export const reshapesAfterAirplane = (state: NetworkState) =>
+  state.profile !== 'Normal' && state.profile !== 'Offline';
+
 /** The device capability airplane mode needs: Android 11 or later over USB (docs/adr/0032). */
 export const AIRPLANE_CAPABILITY = 'network.airplane';
 

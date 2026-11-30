@@ -193,7 +193,13 @@ Airplane mode is Xenon's own; the plugin has none.
   proxy on `127.0.0.1`, which the VPN cannot see: it answers `appTraffic: "none"`, reason
   `proxied`, and commands are only delayed.
 - Airplane mode: the VPN is stopped before it goes on, and a shaping profile is refused
-  (`airplane_on`) while the session's airplane mode is on.
+  (`airplane_on`) while the session's airplane mode is on. The Node's airplane answer says
+  `shaping_stopped: true` when it stopped the VPN, and the Hub then reports the profile as
+  `appTraffic: "none"`, reason `airplane_on` (commands still delayed), on the timeline too.
+  When the session turns airplane mode off again the Hub asks for the profile again (not
+  `Normal` or `Offline`) and reports what the Node answers; a failure there is `not_reapplied`,
+  never a failed session. A switch on that fails is switched back by the Node, and the Hub then
+  asks for a VPN-shaped profile again.
 - Order: `Offline` stops the VPN before the radios; leaving `Offline` brings the radios back
   before the VPN. Cleanup stops the VPN, checks it is gone and its consent is back to `default`,
   before the radios and the settings.

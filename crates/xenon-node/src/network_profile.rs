@@ -410,9 +410,13 @@ impl NetworkProfiles {
                 }
             };
             return match switched {
-                Ok(on) => {
+                Ok((on, shaping_stopped)) => {
                     let mut result = Map::new();
                     result.insert("airplane".into(), json!(on));
+                    // The Hub's account of the session's network follows this, not a guess.
+                    if shaping_stopped {
+                        result.insert("shaping_stopped".into(), json!(true));
+                    }
                     CommandResult::ok(id, result)
                 }
                 Err(Refusal { code, message }) => CommandResult::error(id, code, message),
@@ -613,7 +617,8 @@ impl NetworkProfiles {
     }
 
     /// Airplane mode on or off, from its state at the grant; the answer is what it reads now.
-    async fn airplane(&self, udid: &str, on: bool) -> Result<bool, Refusal> {
+    /// Airplane mode switched as asked, and whether the agent's shaping VPN was stopped for it.
+    async fn airplane(&self, udid: &str, on: bool) -> Result<(bool, bool), Refusal> {
         if is_wireless(udid) {
             return Err(refuse(
                 "unsupported",
@@ -648,13 +653,12 @@ impl NetworkProfiles {
         }
         let want = if on { "on" } else { "off" };
         if self.airplane_now(udid).await.map_err(io)?.as_deref() == Some(want) {
-            return Ok(on);
+            return Ok((on, false));
         }
         // The agent's VPN goes first (ADR-0049): it must not watch its network vanish. A later
         // shaping profile is refused (`airplane_on`) until airplane mode is off again.
-        if on && crate::vpn_shaping::uses_vpn(udid) {
-            self.vpn.restore(udid).await.map_err(io)?;
-        }
+        let shaping_stopped =
+            on && crate::vpn_shaping::uses_vpn(udid) && self.vpn.restore(udid).await.map_err(io)?;
         let verb = if on { "enable" } else { "disable" };
         self.shell(udid, &format!("cmd connectivity airplane-mode {verb}"))
             .await
@@ -668,7 +672,7 @@ impl NetworkProfiles {
             let wifi_off = !on || self.radios(udid).await.map_err(io)?.0.as_deref() != Some("on");
             if now.as_deref() == Some(want) && wifi_off {
                 info!(device = udid, airplane = on, "airplane mode switched");
-                return Ok(on);
+                return Ok((on, shaping_stopped));
             }
             if tokio::time::Instant::now() >= deadline {
                 if on {
@@ -1224,6 +1228,11 @@ eval "$*"
             .run(&airplane(udid, true, 7), Some(Platform::Android))
             .await;
         assert_eq!(on.status, xenon_proto::CommandStatus::Ok, "{on:?}");
+        assert_eq!(
+            on.result.as_ref().unwrap()["shaping_stopped"],
+            true,
+            "the answer says shaping ended"
+        );
         assert!(!phone.vpn_up(), "the VPN went first");
         let log = phone.log();
         assert!(

@@ -600,7 +600,12 @@ Both mean the default mode; the history entry stays until the package is uninsta
   `allow` even without a record; a record that survived a restart is torn down when the session's
   app is unknown.
 - **Airplane mode** (ADR-0032 amendment of 2026-11-29): the VPN is stopped before airplane mode
-  goes on, and a shaping profile under the session's airplane mode answers `airplane_on`.
+  goes on, and a shaping profile under the session's airplane mode answers `airplane_on`. The
+  airplane answer carries `shaping_stopped` then, so the Hub stops reporting app traffic shaped,
+  and it asks for the profile again once the session turns airplane mode off (ADR-0032).
+- **Stop:** only the first `automation.stop` of a session the Node ran, with no other session
+  live on the device, ends the device's shaping VPN, so a duplicate or late stop cannot end the
+  next session's.
 - **Engine:** TimeWait keeps no upstream and does not count against the connection cap, but
   at most 32 TimeWait connections are kept (each still holds smoltcp's two buffers), the oldest
   ended early beyond that; a DNS flow closes with its answer. A listener the app reset in
