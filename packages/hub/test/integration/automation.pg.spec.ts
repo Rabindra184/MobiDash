@@ -17,6 +17,7 @@ import {
 } from '@opentelemetry/sdk-trace-base';
 import {
   AutomationService,
+  SIMULATOR_SETTLE_ALLOWANCE_MS,
   capabilitiesForDevice,
   mergeCapabilities,
 } from '../../src/automation/AutomationService';
@@ -174,6 +175,56 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         'DELETE /session/appium-1',
       ]);
       await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(404);
+    });
+
+    it("waits longer for a simulator's automation.start than the Node's settle wait, and no longer for any other device", async () => {
+      // The Rust Node holds a simulator's automation.start for up to SETTLE_WAIT (160 s,
+      // crates/xenon-node/src/hub.rs) before it starts Appium (docs/adr/0039).
+      const NODE_SETTLE_WAIT_MS = 160_000;
+      await start();
+      const stored = once(gateway, 'inventory');
+      node.inventory([
+        { udid: 'pixel', os_version: '17' },
+        {
+          udid: '6F1C2B9E-0D4A-4E57-9B3C-1A2B3C4D5E6F',
+          platform: 'ios',
+          os_version: '18.2',
+          device_type: 'simulator',
+        },
+      ]);
+      await stored;
+      const allowedMs = (command: any) => Date.parse(command.deadline) - Date.now();
+
+      const real = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(200);
+      expect(allowedMs(commandsOf('automation.start')[0])).to.be.at.most(3_000);
+      await wd()
+        .delete(`/wd/hub/session/${real.body.value.sessionId}`)
+        .set('Authorization', BASIC)
+        .expect(200);
+
+      const simulator = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send({
+          capabilities: {
+            alwaysMatch: { platformName: 'iOS', 'xenon:deviceType': 'simulator' },
+            firstMatch: [{}],
+          },
+        })
+        .expect(200);
+      const [, simulatorStart] = commandsOf('automation.start');
+      expect(simulatorStart.device_udid).to.equal('6F1C2B9E-0D4A-4E57-9B3C-1A2B3C4D5E6F');
+      // The start's own budget (3 s here) on top of the whole of the Node's settle wait.
+      expect(allowedMs(simulatorStart)).to.be.greaterThan(NODE_SETTLE_WAIT_MS + 3_000);
+      expect(allowedMs(simulatorStart)).to.be.at.most(3_000 + SIMULATOR_SETTLE_ALLOWANCE_MS);
+      await wd()
+        .delete(`/wd/hub/session/${simulator.body.value.sessionId}`)
+        .set('Authorization', BASIC)
+        .expect(200);
     });
 
     it("traces a session and its commands in the test's own trace (ADR-0040)", async () => {

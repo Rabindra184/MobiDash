@@ -114,8 +114,9 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
 /// Every capability of an iOS simulator (docs/adr/0039), all through `xcrun simctl` or the
 /// session's own WebDriverAgent; the Node's iPhone runners and capture helper play no part.
 /// Not offered: app.install (the app library holds device-signed IPAs, which a simulator cannot
-/// run; Appium installs a simulator build named in `appium:app`), the clipboard, locale, and
-/// network shaping or capture.
+/// run; Appium installs a simulator build named in `appium:app`), the clipboard, and network
+/// shaping or capture. The locale restarts the simulator's home screen, so it is refused while
+/// an Appium session runs (`device_config.rs`).
 pub fn of_simulator() -> Vec<&'static str> {
     vec![
         STREAM,
@@ -129,6 +130,7 @@ pub fn of_simulator() -> Vec<&'static str> {
         CLEANUP,
         AUTOMATION,
         APPEARANCE,
+        LOCALE,
         LOCATION,
     ]
 }
@@ -252,8 +254,12 @@ mod tests {
         let sim = of_device(Platform::Ios, "SIM-1", none);
         assert!(sim.contains(&AUTOMATION) && sim.contains(&STREAM) && sim.contains(&APPEARANCE));
         // The app library holds device builds; nothing a simulator cannot do is offered.
-        assert!(!sim.contains(&APP_INSTALL) && !sim.contains(&CLIPBOARD) && !sim.contains(&LOCALE));
+        assert!(!sim.contains(&APP_INSTALL) && !sim.contains(&CLIPBOARD));
         assert!(supports_on(Platform::Ios, "SIM-1", none, LOCATION));
+        // Locale through simctl's preferences, whatever the Node's lockdown access.
+        assert!(supports_on(Platform::Ios, "SIM-1", none, LOCALE));
+        let configurable: Vec<_> = sim.iter().filter(|c| SETTINGS.contains(c)).collect();
+        assert_eq!(configurable, [&APPEARANCE, &LOCALE, &LOCATION]);
         // A real iPhone on the same Node still depends on what is configured.
         assert!(!supports_on(Platform::Ios, "REAL-1", none, AUTOMATION));
     }

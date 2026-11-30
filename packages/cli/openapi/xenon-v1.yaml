@@ -6292,6 +6292,10 @@ components:
             nodeId: { type: string }
             platform: { type: [string, 'null'] }
             sdk: { type: [string, 'null'], description: OS version }
+            deviceType:
+              type: string
+              enum: [real, emulator, simulator]
+              description: As the Node reported it (ADR-0039)
         recording:
           type: object
           description: Present when the request asked to be recorded (`xenon:record`)

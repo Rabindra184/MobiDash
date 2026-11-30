@@ -271,7 +271,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   runner (ADR-0007). Simulators (ADR-0039) only when `XENON_IOS_SIMULATORS` names them: every
   simulator path asks `simulator::is_simulator(udid)` and goes through `xcrun simctl`; sessions
   let XCUITest build WebDriverAgent on Node-chosen ports; the live picture is the session's
-  WebDriverAgent MJPEG sent as `codec: jpeg` frames, so there is none without a session.
+  WebDriverAgent MJPEG sent as `codec: jpeg` frames, so there is none without a session. A
+  simulator's locale is its global `defaults` plus a home-screen restart that kills every app,
+  so it is refused (`device_busy`) under a session. Its appearance and locale are recorded at the
+  grant in the Cleaner's settings file and put back by cleanup.
   `xenon:deviceType` selects real, emulator or simulator. Cloud-provider devices are never built.
 - **WebDriver**: `/wd/hub` (`AutomationService`, `routers/webdriver.router.ts`) leases a device, the
   Node starts Appium and tunnels traffic (ADR-0008). For iOS the Node also starts WebDriverAgent

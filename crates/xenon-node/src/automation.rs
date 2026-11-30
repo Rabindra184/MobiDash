@@ -283,10 +283,48 @@ pub struct Automation {
     tls: crate::tls::HubTls,
     identity: Mutex<Option<(String, String)>>,
     running: Mutex<Sessions>,
+    /// Sessions asked for and not yet running, per device.
+    starting: Starting,
     /// Where failure screenshots and device logs go; None collects nothing.
     evidence: Option<EvidenceConfig>,
     /// This Node's capture CA and upstream TLS (ADR-0034); None refuses capturing sessions.
     capture: Option<(Arc<crate::capture::CaptureCa>, Arc<rustls::ClientConfig>)>,
+}
+
+/// Appium sessions asked for and not yet answered, per device.
+#[derive(Clone, Default)]
+pub struct Starting(Arc<Mutex<HashMap<String, usize>>>);
+
+/// One session being started; it stops counting when dropped.
+pub struct StartingGuard {
+    starting: Starting,
+    udid: String,
+}
+
+impl Starting {
+    pub fn mark(&self, udid: &str) -> StartingGuard {
+        *self.0.lock().unwrap().entry(udid.to_string()).or_default() += 1;
+        StartingGuard {
+            starting: self.clone(),
+            udid: udid.to_string(),
+        }
+    }
+
+    pub fn on(&self, udid: &str) -> bool {
+        self.0.lock().unwrap().get(udid).is_some_and(|n| *n > 0)
+    }
+}
+
+impl Drop for StartingGuard {
+    fn drop(&mut self) {
+        let mut all = self.starting.0.lock().unwrap();
+        if let Some(n) = all.get_mut(&self.udid) {
+            *n -= 1;
+            if *n == 0 {
+                all.remove(&self.udid);
+            }
+        }
+    }
 }
 
 /// What the Node needs to keep a session's evidence (docs/adr/0026).
@@ -348,6 +386,7 @@ impl Automation {
             tls,
             identity: Mutex::new(None),
             running: Mutex::new(Sessions::default()),
+            starting: Starting::default(),
             evidence: None,
             capture: None,
         }
@@ -405,6 +444,18 @@ impl Automation {
     pub async fn close_all(&self) {
         let (_, gone) = self.running.lock().unwrap().stop_where(|_, _| true);
         gone.await;
+    }
+
+    /// The sessions being started, which a caller marks from the moment `automation.start`
+    /// arrives until it has been answered.
+    pub fn starting(&self) -> &Starting {
+        &self.starting
+    }
+
+    /// Whether an Appium session is running on the device or being started on it: what a
+    /// change that restarts the device's apps must not run under.
+    pub fn runs_or_starts_on(&self, udid: &str) -> bool {
+        self.starting.on(udid) || self.runs_on(udid)
     }
 
     /// Whether an Appium session is running on the device.

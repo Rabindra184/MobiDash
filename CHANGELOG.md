@@ -38,6 +38,20 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **iOS simulator locale** (XEN-188, ADR-0039): simulators now list `device.locale`. The Node
+  writes the language and region through `simctl` and restarts the simulator's home screen (5 to
+  10 s). It answers `device_busy` (409) while an Appium session runs on the simulator.
+- Cleanup puts back a simulator's locale as well as its appearance. Both are recorded at the grant
+  and kept in the Node's settings file, so a Node restart no longer loses them. The appearance used
+  to be held in memory only.
+- Cleanup's removal of apps a session installed on a simulator is now verified live, by an opt-in
+  test (`XENON_TEST_SIMULATOR`).
+- A grant now boots a shut-down simulator to record its settings, without holding the device.
+  Appium session starts and cleanup wait for that recording, for at most 160 s.
+- After a cold boot, a simulator's apps are listed only once its user apps show, for at most
+  60 s. Before, a list taken too early could be empty, and cleanup then removed apps that had been
+  there before the lease.
+- `device.locale` on a simulator also counts a session that is still starting as busy.
 - **Team device limits** (SCH-012, XEN-132, ADR-0046): `maxDevices` on
   `POST|PATCH /xenon/api/v1/teams[/:id]` caps how many devices a team holds at once, counting
   sessions, reservations and SDK leases charged to it (a device once); teams answer `maxDevices`
