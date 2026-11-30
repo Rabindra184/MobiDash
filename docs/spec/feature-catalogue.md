@@ -144,7 +144,7 @@ engine or WDA screenshots.
 | AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                                                |
 | AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                                     |
 | AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                                        |
-| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, picking, checked locators, Java recorder; copy as Java/Python/WebdriverIO                 |
+| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, checked locators, OCR/AI finds, library apps; code in Java/Python/WebdriverIO             |
 | AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                                         |
 | AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                                        |
 | AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                                      |
