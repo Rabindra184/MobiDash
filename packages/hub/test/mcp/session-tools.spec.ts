@@ -36,9 +36,22 @@ function toolsWith(reply?: (call: Call) => WebDriverReply) {
       calls.push(call);
       return reply(call);
     },
+    // Appium session `s` is the caller's Xenon session; `theirs` is a colleague's.
+    activeSessions: () => [
+      { appiumId: 's', udid: 'pixel', sessionId: 'xs-mine' },
+      { appiumId: 'theirs', udid: 'iphone', sessionId: 'xs-theirs' },
+    ],
+  };
+  const db = {
+    sessionRequest: {
+      findFirst: async ({ where }: any) =>
+        where.id === 'xs-mine'
+          ? { createdByType: 'bootstrap', createdById: 'bootstrap' }
+          : { createdByType: 'user', createdById: 'someone-else' },
+    },
   };
   const tools = makeMcpTools({
-    db: null,
+    db,
     sdkLeases: {} as any,
     tokens: {} as any,
     automation,
@@ -97,6 +110,19 @@ describe('MCP session tools', () => {
       expect(calls).to.have.length(XENON_SCRIPT_KINDS.length);
       // Each body is one the WebDriver path keeps for the Hub, never forwards to Appium.
       for (const call of calls) expect(xenonScript(call.body)).to.not.equal(null);
+    });
+
+    it("refuses the recording scripts on a colleague's session, even for an admin", async () => {
+      const { tool, calls } = toolsWith(() => ok(null));
+      for (const script of ['xe:startRecording', 'xenon: stopRecording']) {
+        const refused = await refusal(
+          tool('xenon_execute_script').run({ script, sessionId: 'theirs' }, caller),
+        );
+        expect(refused.error, script).to.equal('not_found');
+      }
+      // Other scripts on it are /wd/hub's to decide.
+      await tool('xenon_execute_script').run({ script: 'xe:addTag', sessionId: 'theirs' }, caller);
+      expect(calls.map((c) => c.sessionId)).to.deep.equal(['theirs']);
     });
 
     it('names every command it runs in its description, each after its prefix', () => {

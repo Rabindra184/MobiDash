@@ -40,9 +40,12 @@ export interface McpToolDeps {
   /**
    * Appium sessions through `/wd/hub`; without it `xenon_execute_script` is not served. The tool
    * sends its script as the session's own command, so ownership, the lease, the timeline and the
-   * answer are `/wd/hub`'s.
+   * answer are `/wd/hub`'s. `activeSessions` names the Xenon session of an Appium one, for the
+   * recording scripts' own-session rule; without it those two scripts are refused.
    */
-  automation?: Pick<AutomationService, 'command'> | null;
+  automation?:
+    | (Pick<AutomationService, 'command'> & Partial<Pick<AutomationService, 'activeSessions'>>)
+    | null;
   /** On-demand recording (docs/adr/0048); without it the recording tools answer unsupported. */
   recording?: Pick<RecordingControl, 'start' | 'stop'> | null;
   /** Signs the WebDriver token `xenon_session_capabilities` hands out. */
@@ -490,7 +493,7 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     releaseDevice,
     extendDevice,
     sessionCapabilities,
-    ...(deps.automation ? [executeScriptTool(deps.automation)] : []),
+    ...(deps.automation ? [executeScriptTool(db, deps.automation)] : []),
     ...recordingTools(db, deps.recording),
   ];
   const healing = deps.healing;
@@ -608,7 +611,7 @@ export const EXECUTE_DESCRIPTION =
  * `xe: document.title` in a webview is JavaScript, which this tool must never run. Any other
  * name is refused rather than forwarded.
  */
-function executeScriptTool(automation: Pick<AutomationService, 'command'>): McpTool {
+function executeScriptTool(db: any, automation: NonNullable<McpToolDeps['automation']>): McpTool {
   const unknownSession = (id: string) =>
     new ToolRefusal('not_found', `Session with id ${id} not found`);
   return {
@@ -640,13 +643,22 @@ function executeScriptTool(automation: Pick<AutomationService, 'command'>): McpT
           `script must start with "xe:" or "xenon:" (got: ${JSON.stringify(script).slice(0, 200)})`,
         );
       }
-      if (!xenonScriptKind(script)) {
+      const kind = xenonScriptKind(script);
+      if (!kind) {
         throw new ToolRefusal(
           'bad_request',
           `Unknown Xenon command "${script.trim().slice(0, 200)}". This lab's execute commands ` +
             `are: ${XENON_SCRIPT_KINDS.join(', ')}. Name one alone after its prefix, such as ` +
             'xe:setSessionName.',
         );
+      }
+      // Recording through MCP is the caller's own sessions only (ADR-0048), as for the two
+      // recording tools, though `/wd/hub` lets an admin record a colleague's session.
+      if (kind === 'startRecording' || kind === 'stopRecording') {
+        const active = automation.activeSessions?.().find((s) => s.appiumId === args.sessionId);
+        if (!active || !(await isOwnSession(db, principal, active.sessionId))) {
+          throw unknownSession(args.sessionId);
+        }
       }
       const reply = await automation.command(
         principal,

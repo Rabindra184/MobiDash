@@ -280,10 +280,18 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(
         (await call(outsider, 'xenon_start_recording', { udids: ['pixel'] })).body.error,
       ).to.equal('unknown_device');
-      // An admin, who may act on the session through the REST route, cannot stop it here.
+      // An admin, who may act on the session through the REST route and /wd/hub, cannot start
+      // or stop its recording here, by the tools or by script.
       expect(
         (await call(admin, 'xenon_stop_recording', { groupId: sessionId })).body.error,
       ).to.equal('no_session');
+      for (const script of ['xe:startRecording', 'xe:stopRecording']) {
+        expect((await execute(admin, script)).body.error, script).to.equal('not_found');
+      }
+      // The owner's own script reaches the recording, which says why it cannot here.
+      const own = await execute(owner, 'xe:startRecording');
+      expect(own.isError).to.equal(true);
+      expect(own.body.error).to.not.equal('not_found');
       // A stop on a session whose Node cannot stop mid-session says so.
       const stopped = await call(owner, 'xenon_stop_recording', { groupId: sessionId });
       expect(stopped.isError).to.equal(true);
@@ -293,7 +301,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const audited = await db.auditEvent.findMany({
         where: { action: 'session.recording_start' },
       });
-      expect(audited.map((a: any) => a.outcome)).to.deep.equal(['failure']);
+      // The owner's tool and script starts; nothing for the refused admin and colleague.
+      expect(audited.map((a: any) => a.outcome)).to.deep.equal(['failure', 'failure']);
     });
 
     it('keeps the verdict an agent set when the session ends, and then knows it no more', async () => {
