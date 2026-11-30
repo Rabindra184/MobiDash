@@ -2146,7 +2146,7 @@ paths:
     get:
       operationId: streamEvents
       tags: [Lab]
-      summary: Stream the organisation's device, session and Node events as they happen
+      summary: Stream the organisation's device, session, Node and heal events as they happen
       description: |
         A streamed response (ADR-0040), one JSON object a line: `{"type":"hello"}` first, then
         events as they happen, and `{"type":"ping"}` every 15 s. Events:
@@ -2159,7 +2159,15 @@ paths:
           row is `ONLINE` and it heartbeated within 2 minutes (the lab's rule), so a silent Node
           goes `node.offline` without its row changing, and a Node deleted while up gives
           `node.offline` too. Every Node of the organisation is included, whatever team pools
-          hide.
+          hide;
+        - `healing.healed`: a `find element` self-healing answered with another locator
+          (ADR-0031): `at`, `sessionId`, `udid`, `platform`, `command`, `strategy`, `selector`,
+          `healedStrategy`, `healedSelector`, `confidence` (0 to 1). Never a fingerprint or a
+          typed value.
+
+        Device, session and heal events on a device team pools hide from the caller are left
+        out, except for sessions the caller created. Events are ordered within a type, not
+        across types: a heal can arrive before the `session.started` of its session.
 
         Only the caller's organisation's events. No state is replayed; only changes after you
         subscribe are sent (a Node already up or down is not announced). Read from the

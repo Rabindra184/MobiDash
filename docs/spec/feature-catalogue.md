@@ -144,7 +144,7 @@ engine or WDA screenshots.
 | AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                                                |
 | AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                                     |
 | AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                                        |
-| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, picking, checked locators, Java recorder; copy as Java/Python/WebdriverIO                 |
+| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, checked locators, OCR/AI finds, library apps; code in Java/Python/WebdriverIO             |
 | AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                                         |
 | AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                                        |
 | AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                                      |
@@ -201,15 +201,15 @@ engine or WDA screenshots.
 ## 8. Device configuration and real-world conditions
 
 | Id      | Feature                               | Pri | Status |
-| ------- | ------------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------ |
+| ------- | ------------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------- |
 | CFG-001 | GPS location simulation               | P1  | ✅     |
 | CFG-002 | Language and locale                   | P1  | ✅     |
 | CFG-003 | Time zone                             | P1  | 🟡     |
 | CFG-004 | Orientation                           | P0  | ⬜     |
-| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start and mid-session (`xenon: setNetworkProfile`, ADR-0032)    |
-| CFG-006 | Network throttling                    | P1  | 🟡     | emulators, through their console (ADR-0032); real phones' app traffic ⬜ (on-device VPN planned) |
-| CFG-007 | Latency and packet loss               | P1  | 🟡     | per-command delay on every platform, emulator latency (ADR-0032); packet loss ⬜                 |
-| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi and data off on Android over USB, restored by cleanup (ADR-0032); airplane mode, iOS ⬜    |
+| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start and mid-session (`xenon: setNetworkProfile`, ADR-0032)     |
+| CFG-006 | Network throttling                    | P1  | 🟡     | emulators, through their console (ADR-0032); real phones ⬜: on-device VPN spike, ADR-0049        |
+| CFG-007 | Latency and packet loss               | P1  | 🟡     | per-command delay everywhere, emulator latency (ADR-0032); loss ⬜ (VPN relay measured, ADR-0049) |
+| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi and data off on Android over USB, restored by cleanup (ADR-0032); airplane mode, iOS ⬜     |
 | CFG-009 | Wi-Fi configuration                   | P1  | ⬜     |
 | CFG-010 | Cellular / SIM                        | P2  | ⬜     |
 | CFG-011 | Camera image injection                | P1  | ⬜     |
@@ -476,7 +476,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | ------- | --------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------- |
 | OPS-001 | Platform status dashboard   | P0  | 🟡     | the Lab page: Nodes, devices, queue, alerts (ADR-0033); the Hub's own dependencies ⬜               |
 | OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                     |
-| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); v1 session and command spans (ADR-0040)              |
+| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); v1 spans, live events with heals (ADR-0040)          |
 | OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜ |
 | OPS-005 | Automated backup            | P1  | ⬜     |                                                                                                     |
 | OPS-006 | Disaster recovery           | P1  | ⬜     |                                                                                                     |
@@ -538,7 +538,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | simulators: ADR-0039; cloud: won't build       |
 | EXE-019, ANA-003          | Sessions and builds pages: totals, build page, CSV export, copy failed tests  | `app/routers/build-export.ts`, `dashboard`       | built: XEN-184; no trend chart                 |
 | CTRL                      | Shell terminal on a controlled phone                                          | `app/routers/control.ts`                         | constitution 15: no shell                      |
-| OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | built: ADR-0040 (spans, `/v1/events`)          |
+| OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | built: ADR-0040 (spans, `/v1/events`, heals)   |
 | SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        |                                                |
 | IAM-012                   | Password-reset email                                                          | `services/EmailService`                          | built: SMTP, forgot-password (XEN-188)         |
 | —                         | Xenon Control, the macOS app that installs and runs a server                  | `mac-app`                                        | Node installer: ADR-0021                       |
