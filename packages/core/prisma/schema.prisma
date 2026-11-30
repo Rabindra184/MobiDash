@@ -47,6 +47,11 @@ model Session {
   aiAnalysis            String?   @map("ai_analysis")
   tags                  String?
   traceId               String?   @map("trace_id")
+  /// A lease-only session's (POST /xenon/api/v1/sessions) span parent, as a W3C `traceparent`:
+  /// the request's own, else its `xenon.session.create` span (ADR-0040). Its `xenon.session` span
+  /// is written from it when the session ends, by whichever Hub process ends it. Null on /wd/hub,
+  /// whose spans live in the process holding the Appium session.
+  traceParent           String?   @map("trace_parent")
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
@@ -243,6 +248,10 @@ model DeviceLease {
   /// Set on every lease of one atomic multi-device grant (ADR-0022): they start, renew and end
   /// together. Null for a single-device lease.
   groupId        String?      @map("group_id")
+  /// The team the device is charged to while the lease is live (ADR-0046): the team the request
+  /// named, or the one whose pool membership admitted the creator. Null when no team is charged.
+  /// A partial index on ACTIVE rows (raw SQL in its migration) keeps the count cheap.
+  teamId         String?      @map("team_id")
   device         Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
   organization   Organization @relation(fields: [organizationId], references: [id])
 
@@ -289,9 +298,18 @@ model SessionRequest {
   groupRole      String?      @map("group_role")
   /// The free device a waiting group would take for this member: refused to requests behind it.
   heldDeviceId   String?      @map("held_device_id")
+  /// The team this member of a group waiting on its team's device limit would be charged to
+  /// (ADR-0046): requests behind the group count it against that team, so they cannot starve it.
+  heldTeamId     String?      @map("held_team_id")
   /// `session`, or `sdk_lease`: a waiting SDK lease (ADR-0030), served by reserving its devices.
   /// Both wait in one line, so neither is passed over by the other.
   kind           String       @default("session")
+  /// The queue writes this request's spans (ADR-0040): a lease-only session, from
+  /// POST /xenon/api/v1/sessions or /session-groups. False on /wd/hub, which traces its own.
+  traced         Boolean      @default(false)
+  /// The request's inbound W3C `traceparent`, normalised, kept so its spans join the test's trace
+  /// after a wait in the queue or a Hub restart. Null when it sent none, or none readable.
+  traceParent    String?      @map("trace_parent")
   organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@unique([groupId, groupIndex])
@@ -641,6 +659,9 @@ model LibraryApp {
   /// Signature schemes (APK) or provisioning profile (IPA), read from the file (XEN-112); null for
   /// apps uploaded before it was recorded.
   signing        Json?
+  /// device (an APK or a device-signed IPA) or simulator (a zipped .app built for the iOS
+  /// simulator, docs/adr/0039); a CHECK in the migration allows only these.
+  buildTarget    String       @default("device") @map("build_target")
   sizeBytes      BigInt       @map("size_bytes")
   sha256         String
   createdByType  String       @map("created_by_type")
@@ -1195,6 +1216,9 @@ model Team {
   organizationId String       @map("organization_id")
   name           String
   description    String?
+  /// Most distinct devices the team may hold at once through live leases charged to it
+  /// (ADR-0046); null is unlimited.
+  maxDevices     Int?         @map("max_devices")
   createdAt      DateTime     @default(now()) @map("created_at")
   updatedAt      DateTime     @updatedAt @map("updated_at")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)

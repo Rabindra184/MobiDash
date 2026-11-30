@@ -213,7 +213,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Tracing and live events** (ADR-0040, `packages/hub/src/telemetry/tracing.ts`,
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
   to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable refuses
-  a request); the session's trace id goes to `Session.trace_id`. Span and metric names are in
+  a request); the session's trace id goes to `Session.trace_id`. Lease-only sessions (`POST /v1/sessions`, `/session-groups`) hold no span in memory: the request stores its normalised `traceparent` (`session_requests.traced`, `trace_parent`), `xenon.session.create` is written when it settles and `xenon.session` when its end commits (`SessionHistory`, from `Session.trace_parent`), by whichever Hub does it; `/wd/hub` passes no `trace` and traces its own. Session metrics carry `path` (`lease`, `webdriver`). Span and metric names are in
   `ATTR`/`METRIC` only; metrics never carry an id. Heals the tiers ran (`xenon.healing.attempts`, `.duration_ms`, by outcome and tier) and recording parts a Node completed (`xenon.recordings.parts`, `xenon.recordings.bytes`, by outcome and exact or approximate timing) are OTLP metrics only, not on Prometheus. The Hub hands the Node its create and command spans' context (`trace` on `automation.start` and tunnel requests, Nodes only); the Node (`crates/xenon-node/src/telemetry.rs`) exports its own spans under them over OTLP HTTP only when its `OTEL_EXPORTER_OTLP_ENDPOINT` is set, only spans of target `xenon_node::otel`, with attributes set one by one, never params, URLs or messages. `GET /xenon/api/v1/events` streams NDJSON
   device-state, session, Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
   remembered state) and heal (`healing.healed`, from `healing_events`, read 5 s behind the newest
@@ -248,7 +248,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   A session's creator always sees their own. `xenon:team` (the plugin's `xe:options.team`) and a
   key limited to a team (`api_keys.team_id`, `Principal.teamId`) make only that team count; the
   request is stored with the team's id. Library apps may belong to a team. A new surface that
-  names a device must ask `TeamVisibility` too.
+  names a device must ask `TeamVisibility` too. A team's `max_devices` (ADR-0046) caps the devices
+  charged to it (`device_leases.team_id`, rule `chargedTeam` beside `poolAllows`), checked inside
+  `LeaseService`'s grant under a per-team advisory lock, never by a count beforehand.
 - **Maintenance**: `POST /xenon/api/v1/devices/:id/block` (by `Device.id`; also `unblock`, `quarantine`,
   `unquarantine`, `GET|PUT .../tags`; `devices:maintain`) → `MAINTENANCE` (`DeviceAdminService`), 409
   while leased or reserved. Three failed grants in a row → `QUARANTINED`; Node failures don't count
@@ -276,7 +278,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   runner (ADR-0007). Simulators (ADR-0039) only when `XENON_IOS_SIMULATORS` names them: every
   simulator path asks `simulator::is_simulator(udid)` and goes through `xcrun simctl`; sessions
   let XCUITest build WebDriverAgent on Node-chosen ports; the live picture is the session's
-  WebDriverAgent MJPEG sent as `codec: jpeg` frames, so there is none without a session.
+  WebDriverAgent MJPEG sent as `codec: jpeg` frames, so there is none without a session. A
+  simulator's locale is its global `defaults` plus a home-screen restart that kills every app,
+  so it is refused (`device_busy`) under a session. Its appearance and locale are recorded at the
+  grant in the Cleaner's settings file and put back by cleanup.
   `xenon:deviceType` selects real, emulator or simulator. Cloud-provider devices are never built.
 - **WebDriver**: `/wd/hub` (`AutomationService`, `routers/webdriver.router.ts`) leases a device, the
   Node starts Appium and tunnels traffic (ADR-0008). For iOS the Node also starts WebDriverAgent
@@ -390,9 +395,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **App library** (XEN-111, `packages/hub/src/apps/AppLibraryService.ts`): `/xenon/api/v1/apps`.
   Uploads are `app` artifacts (presigned PUT, then `complete`); the Hub reads package/bundle id and
   version from the stored file with ranged reads (`apps/appIdentity.ts`), never from the name,
-  and refuses builds no test device can install (`apps/appSigning.ts`, XEN-112).
+  and refuses builds no test device can install (`apps/appSigning.ts`, XEN-112). A zipped
+  `X.app/` built for the simulator is a simulator build (`library_apps.build_target`, ADR-0039):
+  installed only on iOS simulators, and an IPA only on iPhones (409 `wrong_target`).
   `POST /:appId/install|uninstall|launch|terminate {sessionId}` sends the Node `app.*` commands with
-  the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs`. The legacy `App`
+  the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs` (on a simulator
+  `sim_install.rs` checks every entry and unpacks it itself, never through `ditto`, then runs `simctl install`; only with `XENON_SIMULATOR_APP_INSTALL=1`). Farm app ids are refused `protected_app` by both. The legacy `App`
   table and `/xenon/api/apps` were removed (XEN-070).
 - **Device configuration** (ADR-0024): `POST /xenon/api/v1/sessions/:id/device-config`
   (`DeviceConfigService`) sends the Node `device.configure` (`crates/xenon-node/src/device_config.rs`)
@@ -576,7 +584,9 @@ above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDIN
 `XENON_FFMPEG` (absolute path of the ffmpeg that burns marks into recordings, ADR-0048; else
 `ffmpeg` on PATH; without one with overlay, concat, png and H.264, burn-in answers 501).
 
-Node-side extras: `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
+Node-side extras: `XENON_SIMULATOR_APP_INSTALL=1` (library builds may be installed on this
+Node's iOS simulators; off by default: a simulator app runs as the Node's macOS user, so run
+such a Node under a dedicated user, ADR-0039); `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
 `XENON_ANDROID_SETTINGS_APK` (Appium Settings, for Android locale and mock location; default:
 the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on attach;

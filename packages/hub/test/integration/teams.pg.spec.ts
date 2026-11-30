@@ -19,6 +19,10 @@ import { RunHistory } from '../../src/session/RunHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { TeamError, TeamService } from '../../src/teams/TeamService';
 import { TeamVisibility } from '../../src/teams/TeamVisibility';
+import { makeV1TeamRouter } from '../../src/routers/v1-team.router';
+import express from 'express';
+import request from 'supertest';
+import { listenLocal } from '../support/listenLocal';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -331,6 +335,68 @@ function principal(id: string, extra: Partial<Principal> = {}): Principal {
     // Free of pools, it goes.
     const lonely = await teams.create(ORG, { name: 'lonely' });
     expect(await teams.delete(ORG, lonely.id)).to.equal(true);
+  });
+
+  it('sets a device limit over PATCH for members:manage only, says what is in use, and audits it', async () => {
+    const events: any[] = [];
+    const audited = new TeamService(db, { record: async (e: any) => void events.push(e) });
+    const appAs = (p: Principal) => {
+      const app = express();
+      app.use(express.json());
+      app.use((req, _res, next) => {
+        req.principal = p;
+        next();
+      });
+      app.use('/v1/teams', makeV1TeamRouter(audited));
+      return app;
+    };
+    const viewer = principal(bob.actor.id, { role: 'viewer' });
+    await request(await listenLocal(appAs(viewer)))
+      .patch(`/v1/teams/${payments}`)
+      .send({ maxDevices: 3 })
+      .expect(403);
+    // Another organisation's admin cannot reach it.
+    await request(await listenLocal(appAs({ ...admin, orgId: OTHER })))
+      .patch(`/v1/teams/${payments}`)
+      .send({ maxDevices: 3 })
+      .expect(404);
+    await request(await listenLocal(appAs(admin)))
+      .patch(`/v1/teams/${payments}`)
+      .send({ maxDevices: -1 })
+      .expect(400);
+    // alice holds a payments device: in use, by count only.
+    expect(await udidOf(alice, { 'appium:udid': 'pay-1' })).to.equal('pay-1');
+    const set = await request(await listenLocal(appAs(admin)))
+      .patch(`/v1/teams/${payments}`)
+      .send({ maxDevices: 3 })
+      .expect(200);
+    expect([set.body.maxDevices, set.body.inUse]).to.deep.equal([3, 1]);
+    const listed = await request(await listenLocal(appAs(alice)))
+      .get('/v1/teams')
+      .expect(200);
+    expect(listed.body.teams.find((t: any) => t.id === payments)).to.deep.include({
+      maxDevices: 3,
+      inUse: 1,
+    });
+    expect(JSON.stringify(listed.body)).not.to.contain('pay-1');
+    const cleared = await request(await listenLocal(appAs(admin)))
+      .patch(`/v1/teams/${payments}`)
+      .send({ maxDevices: null })
+      .expect(200);
+    expect(cleared.body.maxDevices).to.equal(null);
+    const updates = events.filter((e) => e.action === 'team.update' && e.outcome === 'success');
+    expect(updates.map((e) => [e.detail.maxDevicesBefore, e.detail.maxDevicesAfter])).to.deep.equal(
+      [
+        [null, 3],
+        [3, null],
+      ],
+    );
+    // Created with a limit.
+    const made = await request(await listenLocal(appAs(admin)))
+      .post('/v1/teams')
+      .send({ name: 'capped', maxDevices: 0 })
+      .expect(201);
+    expect([made.body.maxDevices, made.body.inUse]).to.deep.equal([0, 0]);
   });
 
   it('lists the teams a member is in, and every team to an org admin', async () => {

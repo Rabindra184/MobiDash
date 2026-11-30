@@ -560,6 +560,7 @@ const appText = (a: any) =>
     ['App', a?.id],
     ['Package', a?.packageId],
     ['Platform', a?.platform],
+    ['Target', a?.buildTarget],
     ['Version', a?.buildNumber ? `${clean(a.version)} (${clean(a.buildNumber)})` : a?.version],
     ['File', a?.name],
     ['Size', bytes(a?.sizeBytes)],
@@ -601,7 +602,7 @@ const appsList: Command = {
 
 const appsUpload: Command = {
   name: 'apps upload',
-  synopsis: '<file.apk|file.ipa>',
+  synopsis: '<file.apk|file.ipa|app.zip>',
   summary: 'Upload an app to the library',
   flags: {},
   async run(ctx) {

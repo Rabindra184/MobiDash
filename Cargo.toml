@@ -23,8 +23,10 @@ idevice = { version = "0.1.68", default-features = false, features = ["ring", "u
 libc = "0.2"
 # Portable non-blocking sockets for the on-phone shaper (ADR-0049); already in the lock.
 socket2 = { version = "0.6", features = ["all"] }
-# Property lists: lockdown values and `ideviceinstaller list --xml` (iOS cleanup).
-plist = "1"
+# Property lists: lockdown values and `ideviceinstaller list --xml` (iOS cleanup). Its event
+# stream reads an untrusted Info.plist with our own depth and size limits (sim_install.rs); the
+# crate gates that module behind a feature it may change in a minor release, hence the tilde.
+plist = { version = "~1.10", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 # Artifact uploads to S3/MinIO (docs/adr/0012). rustls with the OS trust store, so an on-premises
 # MinIO behind a private CA works once that CA is trusted by the host; no OpenSSL to link.
 # FFT cross-correlation for call-audio marker matching (ADR-0016).

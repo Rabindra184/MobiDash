@@ -92,6 +92,10 @@ Each setting is a capability of its own (ADR-0019), because support differs per 
 | `device.display_density` | yes                                       | no: not reachable                                                    |
 | `device.location`        | when the Node has the Appium Settings APK | when the Node has an input runner or WebDriverAgent (Developer Mode) |
 
+iOS simulators have a list of their own (ADR-0039): `device.locale`, `device.appearance` and
+`device.location`, through `xcrun simctl`. A simulator's locale change restarts its home screen,
+so, like an iPhone's language, it is refused with `device_busy` while an Appium session runs.
+
 A request naming a setting the device lacks is refused whole, `unsupported`, before anything is
 changed, by the Hub from the device's list and again by the Node. Settings are applied in a fixed
 order (time zone before clock); one that fails stops the rest and is reported with what was

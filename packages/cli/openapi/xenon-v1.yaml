@@ -608,7 +608,10 @@ paths:
         The owner is always the caller. A reserved device is granted only to its owner's
         sessions. 403 when the device is in a pool the caller is not on; 404 for an unknown
         device; 409 when someone else holds it or it is busy, disconnected or not ready.
-        Errors here are `{ success: false, error }`.
+        Errors here are `{ success: false, error }`. The device is charged to a team as a
+        session's is (ADR-0046): 409 `{ success: false, error: 'quota_exceeded', message }` when
+        that team already holds as many devices as its limit allows; 400 `team_required` when
+        several of the caller's teams could be charged, one with a limit, and `team` names none.
       x-xenon-permissions: ['reservations:own']
       parameters:
         - { name: udid, in: path, required: true, schema: { type: string } }
@@ -626,6 +629,13 @@ paths:
                     - { type: string, enum: ['1h', '2h', '4h', '8h'] }
                     - { type: number, exclusiveMinimum: 0 }
                 reason: { type: string, description: A note shown with the reservation }
+                team:
+                  type: string
+                  maxLength: 256
+                  description: |
+                    One of the caller's teams, by id or name (ADR-0046): only it counts on team
+                    pools, and the device is charged to it. 400 for an unknown team, 403 for one
+                    the caller is not in. Needed when the answer is `team_required`.
       responses:
         '200':
           description: Reserved or extended
@@ -879,9 +889,10 @@ paths:
     post:
       operationId: startAppUpload
       tags: [Apps]
-      summary: Start uploading an APK or IPA
+      summary: Start uploading an APK, IPA or zipped simulator .app
       description: |
-        Answers `200` with the app when these exact bytes are already in the library (nothing to
+        `fileName` ends in `.apk`, `.ipa` or `.zip` (a simulator `.app` zipped with
+        `ditto -c -k --keepParent`); what the file is comes from its bytes. Answers `200` with the app when these exact bytes are already in the library (nothing to
         upload), else `201` with a presigned PUT. Send the file to `upload.url` with exactly
         `upload.headers` and a `Content-Length` of `sizeBytes`, and no Xenon credential; then
         call complete. 413 `too_large` above the Hub's artifact limit; 503 when object storage
@@ -944,9 +955,12 @@ paths:
       summary: Verify an uploaded file and add it to the library
       description: |
         The Hub checks the stored object and reads the package or bundle id and version from the
-        file itself. 409 `not_uploaded` when the file is not there yet; 422
-        `verification_failed` when it is not an app the Hub can read or no test device could
-        install it (unsigned, expired profile, a simulator build).
+        file itself, and whether it is a device or a simulator build (`buildTarget`): a zipped
+        `X.app/` whose `CFBundleSupportedPlatforms` names `iPhoneSimulator` is a simulator build,
+        an APK or IPA a device build. 409 `not_uploaded` when the file is not there yet; 422
+        `verification_failed` when it is not an app the Hub can read, or a code naming why no
+        test device could install it (`unsigned`, `no_profile`, `profile_expired`,
+        `not_simulator_build` for a zipped `.app` not built for the simulator, ...).
       x-xenon-permissions: ['apps:manage']
       parameters:
         - { name: uploadId, in: path, required: true, schema: { type: string } }
@@ -1036,7 +1050,12 @@ paths:
         Runs on the device the session holds, fenced on its lease, and is bound to the session's
         creator (403 `forbidden` otherwise). 404 `not_found` (app) or `unknown_session`; 409
         `lease_not_held`, `app_unavailable`, `rejected_by_node`, `not_installed`,
-        `not_launchable` or `lease_not_current`; 422 `platform_mismatch`; 501 `unsupported` when
+        `not_launchable`, `lease_not_current` or, on install, `wrong_target` (an iOS simulator
+        build to an iPhone or a device IPA to a simulator; with `buildTarget` and
+        `deviceType`), `device_busy` (a simulator whose lease is still being set up) or
+        `baseline_app` (a simulator app that was there at the grant) or `baseline_unknown`; 403 `protected_app` (a
+        farm app id); 422
+        `platform_mismatch`; 501 `unsupported` when
         the device's Node cannot do it; 503 `devices_unavailable`, `node_offline` or
         `artifact_storage_unavailable`. Installing a large app can take minutes.
       x-xenon-permissions: ['devices:control']
@@ -1217,7 +1236,35 @@ paths:
         403 when the device is reserved by someone else or in a pool the caller is not on; 400
         `invalid_selector` for a selector that names nothing; a request naming an SDK lease
         (`xenon:lease`) answers that lease's own error code and status.
+
+        Team device limits (ADR-0046): a request whose team already holds as many devices as its
+        limit allows waits in the queue, passed by and holding nothing, until one is given back.
+        400 `team_required` when the named pool or device could be charged to several of the
+        caller's teams, one with a limit, and `xenon:team` names none (unless the caller holds a
+        reservation of that device, which decides). A device whose team is ambiguous is never
+        granted: a broader request waits for another one, and fails with `team_required` only
+        when no other could ever serve it.
+
+        Tracing (ADR-0040): a W3C `traceparent` header puts the session's spans in the caller's
+        trace, and its id is kept with the session's history; one that cannot be read is
+        ignored, never refused.
       x-xenon-permissions: ['sessions:create']
+      parameters:
+        - name: traceparent
+          in: header
+          required: false
+          description: |
+            W3C trace context (ADR-0040). Its trace id becomes the session's, and the Hub's
+            `xenon.session.create` and `xenon.session` spans join it. It is stored with the
+            request, so it holds through a wait in the queue or a Hub restart. Malformed, version
+            `ff` or all-zero values are no context; the request is still served.
+          schema:
+            { type: string, example: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' }
+        - name: tracestate
+          in: header
+          required: false
+          description: W3C `tracestate`; ignored on this path (ADR-0040), only `traceparent` is kept.
+          schema: { type: string }
       requestBody:
         required: true
         content:
@@ -2576,8 +2623,31 @@ paths:
         invalid_selector`, `400` for an unknown group or pool, `400 bad_request` (SDK lease
         member); `403` for a reservation of someone else (`xenon:reservedBy`), a pool the caller
         is not a member of, or `lease_not_held` (an SDK lease not the caller's or not granted);
-        `409 lease_waiting` for an SDK lease still waiting for its devices.
+        `409 lease_waiting` for an SDK lease still waiting for its devices. `400 invalid_group`
+        also when the members naming one team outnumber its device limit, and `400
+        team_required` as for one session (ADR-0046). A group over its team's limit waits,
+        holding no device; while it could fit, it keeps the team capacity it needs, so later
+        requests of the same team do not pass it.
+
+        Tracing (ADR-0040): a W3C `traceparent` header puts every member's spans in the caller's
+        trace, as for one session.
       x-xenon-permissions: ['sessions:create']
+      parameters:
+        - name: traceparent
+          in: header
+          required: false
+          description: |
+            W3C trace context (ADR-0040). Its trace id becomes the session's, and the Hub's
+            `xenon.session.create` and `xenon.session` spans join it. It is stored with the
+            request, so it holds through a wait in the queue or a Hub restart. Malformed, version
+            `ff` or all-zero values are no context; the request is still served.
+          schema:
+            { type: string, example: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' }
+        - name: tracestate
+          in: header
+          required: false
+          description: W3C `tracestate`; ignored on this path (ADR-0040), only `traceparent` is kept.
+          schema: { type: string }
       requestBody:
         required: true
         content:
@@ -2811,7 +2881,12 @@ paths:
         with sessions and answers 202. With `waitMs` 0 and every matching device busy the answer
         is 409 `all_matching_busy`; when no device the caller may use could ever serve it, 404
         `no_matching_device`. A waiting lease that ends before the answer is built (a very short
-        `waitMs`) is 410 `gone`. A lease taken here always needs heartbeats (three missed end it);
+        `waitMs`) is 410 `gone`. Devices are charged to a team as sessions' are (ADR-0046): over
+        the team's device limit the lease waits in line with `waitMs` > 0, holding nothing, and
+        is 409 `quota_exceeded` otherwise; 400 `team_required` when several of the caller's
+        teams could be charged, one with a limit, and neither `team` nor the key names one. A
+        lease that waits keeps the team capacity it needs, as a session group does. A lease taken here
+        always needs heartbeats (three missed end it);
         only `/xenon/mcp` takes heartbeat-free leases. The answer's `leaseToken` is shown only in
         lease answers and stored as a hash.
       x-xenon-permissions: ['reservations:own']
@@ -2844,10 +2919,17 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SdkLeaseRefusal' }
         '409':
-          description: '`all_matching_busy`: every matching device is in use and `waitMs` was 0'
+          description: |
+            `all_matching_busy`: every matching device is in use and `waitMs` was 0.
+            `quota_exceeded` (ADR-0046): the caller's team already holds as many devices as its
+            limit allows and `waitMs` was 0 (with `retryAfterMs`), or the lease needs more of the
+            team's devices than its limit, whatever `waitMs` (without).
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SdkLeaseBusy' }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/SdkLeaseBusy' }
+                  - { $ref: '#/components/schemas/SdkLeaseQuota' }
         '410':
           description: The lease ended before it was answered (for example its wait ran out)
           content:
@@ -3660,8 +3742,9 @@ paths:
       summary: Create a team
       description: |
         A team restricts nothing by itself: a pool that lists it grants its devices to the team's
-        members and hides them from everyone else below org admin. 400 `invalid_request` or
-        `unknown_member` (with `members`); 409 `name_taken`. Audited.
+        members and hides them from everyone else below org admin. `maxDevices` caps the
+        devices it holds at once (ADR-0046). 400 `invalid_request` or `unknown_member` (with
+        `members`); 409 `name_taken`. Audited.
       x-xenon-permissions: ['members:manage']
       requestBody:
         required: true
@@ -6218,6 +6301,10 @@ components:
             nodeId: { type: string }
             platform: { type: [string, 'null'] }
             sdk: { type: [string, 'null'], description: OS version }
+            deviceType:
+              type: string
+              enum: [real, emulator, simulator]
+              description: As the Node reported it (ADR-0039)
         recording:
           type: object
           description: Present when the request asked to be recorded (`xenon:record`)
@@ -6355,7 +6442,19 @@ components:
         expiresAt: { type: string, format: date-time }
     App:
       type: object
-      required: [id, platform, packageId, name, sizeBytes, sha256, artifactId, createdBy, createdAt]
+      required:
+        [
+          id,
+          platform,
+          packageId,
+          name,
+          sizeBytes,
+          sha256,
+          artifactId,
+          buildTarget,
+          createdBy,
+          createdAt,
+        ]
       properties:
         id: { type: string }
         platform: { type: string, enum: [android, ios] }
@@ -6370,9 +6469,16 @@ components:
           type: [object, 'null']
           description: |
             How the file is signed: `{ platform: android, schemes }` or
-            `{ platform: ios, profile: { name, uuid, teamId, kind, expiresAt, ... } }` (the
+            `{ platform: ios, profile: { name, uuid, teamId, kind, expiresAt, ... } }` or, for a
+            simulator build, `{ platform: ios, target: simulator, codeSigned }` (the
             `AppSigning` type); null for apps uploaded before it was recorded
           additionalProperties: true
+        buildTarget:
+          type: string
+          enum: [device, simulator]
+          description: >-
+            `simulator`: a zipped `.app` built for the iOS simulator, installed only on
+            simulators; `device`: an APK or an IPA for iPhones (docs/adr/0039)
         createdBy:
           type: object
           required: [type, id]
@@ -7325,6 +7431,13 @@ components:
           description: How long the lease may wait in line (default 0, refuse when busy)
         reason: { type: string, maxLength: 256 }
         buildId: { type: string, maxLength: 256 }
+        team:
+          type: string
+          maxLength: 256
+          description: |
+            One of the caller's teams, by id or name (ADR-0046): only it counts on team pools, and
+            the devices are charged to it. 400 for an unknown team, 403 for one the caller is not
+            in or another than a team-limited key's. Needed when the answer is `team_required`.
     SdkLeaseDevice:
       type: object
       required: [udid, host, screen]
@@ -7466,6 +7579,15 @@ components:
         error: { type: string, enum: [all_matching_busy] }
         message: { type: string }
         retryAfterMs: { type: integer, description: Always 2000 }
+    SdkLeaseQuota:
+      type: object
+      required: [error, message]
+      properties:
+        error: { type: string, enum: [quota_exceeded] }
+        message: { type: string }
+        retryAfterMs:
+          type: integer
+          description: Always 2000; absent when the lease needs more devices than the limit
     SdkLeaseGone:
       type: object
       required: [error, message]
@@ -8101,7 +8223,7 @@ components:
         id: { type: string, minLength: 1 }
     Team:
       type: object
-      required: [id, name, description, members, pools, createdAt, updatedAt]
+      required: [id, name, description, members, pools, maxDevices, inUse, createdAt, updatedAt]
       properties:
         id: { type: string }
         name: { type: string }
@@ -8113,8 +8235,27 @@ components:
           type: array
           items: { type: string }
           description: Names of the pools that list the team
+        maxDevices:
+          type: [integer, 'null']
+          minimum: 0
+          description: Most distinct devices the team may hold at once (ADR-0046); null is unlimited
+        inUse:
+          type: integer
+          minimum: 0
+          description: |
+            Distinct devices the team holds now through live leases charged to it (sessions,
+            reservations, SDK leases); names none of them. Can exceed `maxDevices` after the limit
+            is lowered: nothing is ended, new grants wait.
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    TeamMaxDevices:
+      type: [integer, 'null']
+      minimum: 0
+      maximum: 100000
+      description: |
+        Most distinct devices the team may hold at once (ADR-0046); null is unlimited, 0 lets it
+        hold none. Charged to a team is every device a request naming it gets (`xenon:team`, or a
+        key limited to it), and a team pool's device its membership granted.
     TeamList:
       type: object
       required: [teams]
@@ -8132,11 +8273,13 @@ components:
           type: array
           maxItems: 500
           items: { $ref: '#/components/schemas/TeamMember' }
+        maxDevices: { $ref: '#/components/schemas/TeamMaxDevices' }
     TeamUpdate:
       type: object
       properties:
         name: { $ref: '#/components/schemas/DeviceSetName' }
         description: { $ref: '#/components/schemas/DeviceSetDescription' }
+        maxDevices: { $ref: '#/components/schemas/TeamMaxDevices' }
     DeviceSetName:
       type: string
       pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'

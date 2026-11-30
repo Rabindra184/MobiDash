@@ -43,6 +43,7 @@ import {
 } from '../api';
 import type { AuditRecord } from '../api';
 import type { AppRecord, DashboardDevice } from '../types';
+import { buildFitsDevice } from '../buildTarget';
 import { relTime } from '../format';
 import { toast } from '../toast';
 
@@ -64,7 +65,7 @@ const PROFILE_KIND: Record<string, string> = {
 };
 
 type SigningState = {
-  kind: 'valid' | 'expiring' | 'expired' | 'android' | 'unknown';
+  kind: 'valid' | 'expiring' | 'expired' | 'android' | 'simulator' | 'unknown';
   text: string;
   detail: string;
 };
@@ -77,6 +78,13 @@ function signingOf(a: AppRecord, now = Date.now()): SigningState {
   if (s.platform === 'android') {
     const text = `APK ${s.schemes.join(', ')}`;
     return { kind: 'android', text, detail: `APK Signature Scheme ${s.schemes.join(', ')}` };
+  }
+  if (!('profile' in s)) {
+    return {
+      kind: 'simulator',
+      text: 'Simulator build',
+      detail: 'Built for the iOS simulator: installs on simulators only, never on an iPhone.',
+    };
   }
   const { profile } = s;
   const left = Date.parse(profile.expiresAt) - now;
@@ -106,6 +114,7 @@ const SIGNING_TONE = {
   expiring: 'warn',
   expired: 'error',
   android: 'off',
+  simulator: 'off',
   unknown: 'off',
 } as const;
 
@@ -136,7 +145,7 @@ interface AppGroup {
   builds: AppRecord[];
 }
 
-const stripExt = (name: string) => name.replace(/\.(apk|ipa)$/i, '');
+const stripExt = (name: string) => name.replace(/\.(apk|ipa|zip)$/i, '').replace(/\.app$/i, '');
 
 function groupApps(apps: AppRecord[]): AppGroup[] {
   const groups = new Map<string, AppGroup>();
@@ -847,8 +856,8 @@ function UploadDialog({
 
   const pick = (f: File | undefined) => {
     if (!f) return;
-    if (!/\.(apk|ipa)$/i.test(f.name)) {
-      setErr('Choose an .apk or .ipa file.');
+    if (!/\.(apk|ipa|zip)$/i.test(f.name)) {
+      setErr('Choose an .apk, an .ipa or a zipped simulator .app.');
       return;
     }
     setErr(null);
@@ -888,12 +897,14 @@ function UploadDialog({
       }
     >
       <p className="m-0 text-sm text-text-secondary">
-        An APK or IPA. The package, version and signing are read from the file.
+        An APK, an IPA, or a simulator .app zipped with{' '}
+        <span className="mono">ditto -c -k --keepParent</span>. The package, version, signing and
+        build target are read from the file.
       </p>
       <input
         ref={input}
         type="file"
-        accept=".apk,.ipa"
+        accept=".apk,.ipa,.zip"
         style={{ display: 'none' }}
         onChange={(e) => pick(e.target.files?.[0])}
       />
@@ -926,7 +937,9 @@ function UploadDialog({
           </>
         ) : (
           <>
-            <div className="mt-3 text-sm font-medium text-ink">Drop an .apk or .ipa here</div>
+            <div className="mt-3 text-sm font-medium text-ink">
+              Drop an .apk, .ipa or zipped .app here
+            </div>
             <div className="text-xs text-text-muted">
               or{' '}
               <button
@@ -1048,10 +1061,15 @@ function InstallDialog({
         ? 'Reserved by you: release it to install here'
         : `Reserved by ${d.reserved_by ?? 'someone'}`;
     if (d.status === 'blocked') return 'In maintenance';
+    if (build && !buildFitsDevice(build.platform, build.buildTarget, d.device_type))
+      return build.buildTarget === 'simulator'
+        ? 'Simulator build: installs on simulators only'
+        : 'iPhone build: a simulator needs a simulator build';
     const s = build?.signing;
     if (
       s &&
       s.platform === 'ios' &&
+      'profile' in s &&
       s.profile.devices !== 'all' &&
       !s.profile.devices.includes(d.udid)
     )

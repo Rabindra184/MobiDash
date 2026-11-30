@@ -8,6 +8,8 @@ import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { ClaimedRequest, SessionQueue } from '../session/SessionQueue';
 import type { AcquireResult, GroupMember, LeaseService, LeasedDevice } from './LeaseService';
 import { LeaseNotHeldError, SDK_LEASE_OWNER } from './LeaseService';
+import { PoolAccessError, SelectorError, TeamRequiredError } from '../device/selection';
+import { DeviceSetService } from '../device/DeviceSetService';
 
 const log = createLogger('SdkLeaseService');
 
@@ -83,6 +85,11 @@ export interface CreateLeaseInput {
   waitMs?: unknown;
   reason?: unknown;
   buildId?: unknown;
+  /**
+   * The team the lease is charged to, by id or name (ADR-0046); only it counts on team pools.
+   * Needed when several of the caller's teams could be charged and one has a device limit.
+   */
+  team?: unknown;
 }
 
 /** How the lease was taken: an agent's (`/xenon/mcp`) needs no heartbeats. Never from a body. */
@@ -360,7 +367,7 @@ export class SdkLeaseService {
     input: CreateLeaseInput,
     context: CreateLeaseContext = {},
   ): Promise<LeaseAnswer> {
-    const keyTeam = principal.teamId;
+    const keyTeam = await this.teamOf(principal, input.team);
     const members = this.readMembers(input).map((f) => (keyTeam ? { ...f, team: keyTeam } : f));
     const waitMs = integer(input.waitMs, 'waitMs', 0);
     if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > MAX_WAIT_MS) {
@@ -420,6 +427,30 @@ export class SdkLeaseService {
     );
   }
 
+  /**
+   * The team the lease counts and is charged to: the one it names, checked as `xenon:team` is
+   * (the caller must be in it; a key limited to a team may name only that one), else the key's.
+   */
+  private async teamOf(principal: LeasePrincipal, named: unknown): Promise<string | undefined> {
+    if (named === undefined || named === null) return principal.teamId ?? undefined;
+    if (typeof named !== 'string' || named === '' || named.length > MAX_TEXT) {
+      throw bad('team must be a team id or name');
+    }
+    try {
+      const checked = await new DeviceSetService(this.db).check(
+        principal.orgId,
+        principal.actor,
+        { team: named },
+        principal.teamId ?? null,
+      );
+      return checked.teamId;
+    } catch (err) {
+      if (err instanceof PoolAccessError) throw new SdkLeaseError(403, 'forbidden', err.message);
+      if (err instanceof SelectorError) throw bad(err.message);
+      throw err;
+    }
+  }
+
   private readMembers(input: CreateLeaseInput): LeaseFilters[] {
     if (input.members !== undefined) {
       if (input.filters !== undefined) throw bad('send filters or members, not both');
@@ -475,12 +506,35 @@ export class SdkLeaseService {
     );
     let row = (await this.load(orgId, l.id))!;
     // Asked now, it comes after everyone already waiting: it takes no device one of them holds.
-    const result = await this.reserve(row, await this.queue.heldInOrg(orgId));
+    let result;
+    try {
+      result = await this.reserve(
+        row,
+        await this.queue.heldInOrg(orgId),
+        await this.queue.heldTeamsInOrg(orgId),
+      );
+    } catch (err) {
+      if (!(err instanceof TeamRequiredError)) throw err;
+      await this.end(row, 'team_required');
+      throw new SdkLeaseError(400, 'team_required', err.message);
+    }
     if (result.granted) {
       row = (await this.markGranted(row, result.granted)) ?? row;
       if (row.state === 'GRANTED') {
         return { status: 'granted', body: await this.grantedNow(row, l.token) };
       }
+    } else if (result.quota && (!result.feasible || l.waitMs === 0)) {
+      // Its team already holds what its device limit allows (ADR-0046); with no wait asked for,
+      // or more devices than the limit, it is refused rather than queued.
+      await this.end(row, 'quota_exceeded');
+      throw new SdkLeaseError(
+        409,
+        'quota_exceeded',
+        result.feasible
+          ? 'Your team already holds as many devices as its limit allows'
+          : "The lease needs more of your team's devices than its device limit",
+        result.feasible ? { retryAfterMs: 2_000 } : {},
+      );
     } else if (!result.feasible) {
       await this.end(row, 'no_matching_device');
       throw new SdkLeaseError(
@@ -516,7 +570,11 @@ export class SdkLeaseService {
   }
 
   /** The lease's devices, all or none. Ends any half-grant a crashed process left first. */
-  private async reserve(row: Row, excludeDeviceIds: string[]) {
+  private async reserve(
+    row: Row,
+    excludeDeviceIds: string[],
+    heldTeams: Record<string, number> = {},
+  ) {
     for (const held of await this.leases.listGroup(row.organizationId, row.id)) {
       await this.leases
         .release(held.lease.id, held.lease.fencingToken, 'abandoned', { cleanup: false })
@@ -528,6 +586,7 @@ export class SdkLeaseService {
       ttlMs: this.reservationTtlMs(row, row.durationMs),
       members: row.members.map((m) => criteriaOf(m.filters, creator)),
       excludeDeviceIds,
+      heldTeams,
       sdkLease: row.id,
     });
   }
@@ -576,12 +635,26 @@ export class SdkLeaseService {
       await this.queue.finish(request.id, ['DISPATCHING'], 'CANCELLED', 'sdk lease ended');
       return;
     }
-    const result = await this.reserve(row, await this.queue.heldAhead(request.id));
+    let result;
+    try {
+      result = await this.reserve(
+        row,
+        await this.queue.heldAhead(request.id),
+        await this.queue.heldTeamsAhead(request.id),
+      );
+    } catch (err) {
+      // A team limit set since it was queued makes its team ambiguous (ADR-0046).
+      if (!(err instanceof TeamRequiredError)) throw err;
+      await this.end(row, 'team_required');
+      return;
+    }
     if (!result.granted) {
-      // A lease whose devices are all gone keeps waiting (the plugin's rule), holding nothing.
+      // A lease whose devices are all gone keeps waiting (the plugin's rule), holding nothing;
+      // so does one over its team's device limit (ADR-0046), whose `partial` is empty.
       await this.queue.hold(
         row.id,
         result.feasible ? result.partial : result.partial.map(() => null),
+        result.teams,
       );
       await this.queue.unclaim(request.id);
       return;

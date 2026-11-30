@@ -46,6 +46,8 @@ import { PoolAccessError, SelectorError } from '../device/selection';
 import { SdkLeaseError } from '../lease/SdkLeaseService';
 import type { SessionHistory } from '../session/SessionHistory';
 import {
+  asksAppInstall,
+  installsApp,
   pluginText,
   pluginVerdict,
   translatePluginCapabilities,
@@ -129,6 +131,7 @@ import {
   type Thresholds,
 } from '../session/SessionPerformance';
 import { validPackageId } from '../apps/appIdentity';
+import { parseCapabilities } from '../device/capabilities';
 
 /**
  * The app the Node stops when the session ends: `appium:appPackage` on Android when it is a plain
@@ -249,6 +252,16 @@ const CA_REASONS: ReadonlySet<string> = new Set([
   'no_root',
   'install_failed',
 ]);
+
+/**
+ * The Node holds a simulator's `automation.start` until its grant has recorded the simulator's
+ * baseline and settings, up to `SETTLE_WAIT` (160 s, `crates/xenon-node/src/hub.rs`), and only
+ * then starts Appium (docs/adr/0039). The Hub waits that much longer for a simulator, with a
+ * margin, so a cold simulator's first session is not refused as `appium_start_failed`. Keep it
+ * above the Node's `SETTLE_WAIT`. A real device, an emulator and an older Node (which does not
+ * wait) are unaffected: only a slow start of a simulator is waited on longer.
+ */
+export const SIMULATOR_SETTLE_ALLOWANCE_MS = 180_000;
 import type { AuditSink } from '../audit/AuditService';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
 import type { HealingDefaults } from '../healing/HealingSettings';
@@ -310,7 +323,10 @@ export interface AutomationOptions {
   recording?: Pick<import('../recordings/RecordingControl').RecordingControl, 'start' | 'stop'>;
   /** How long a new session may wait for a device. */
   queueTimeoutMs?: number;
-  /** Appium start-up plus the Node opening its tunnel. */
+  /**
+   * Appium start-up plus the Node opening its tunnel. A simulator gets
+   * `SIMULATOR_SETTLE_ALLOWANCE_MS` more for `automation.start` (docs/adr/0039).
+   */
   startTimeoutMs?: number;
   /** One WebDriver command, end to end. Appium session creation can take minutes. */
   requestTimeoutMs?: number;
@@ -359,6 +375,11 @@ interface AutomationSession {
   spanContext?: Context;
   /** Screenshots after each command that changes the screen (`xenon:screenshotOnEveryCommand`). */
   stepShots: StepShots | null;
+  /**
+   * False on a simulator whose Node did not opt in to app installs (docs/adr/0039): an app it
+   * installs runs as the Node's macOS user, so `mobile: installApp` is refused.
+   */
+  appInstalls: boolean;
   /** Its implicit wait (catalogue AUT-013): `xenon:autowait`, changed by the test's scripts. */
   autowait: AutowaitProps;
   /** Whether a failed command gets a screenshot (`xenon:failureScreenshots`, ADR-0026). */
@@ -767,7 +788,7 @@ export class AutomationService {
       }
     }
     endWithReply(create, reply.status, errorOf(reply.status, reply.body)?.error);
-    countSessionStart(platform, session ? 'started' : 'failed', Date.now() - began);
+    countSessionStart(platform, session ? 'started' : 'failed', Date.now() - began, 'webdriver');
     return reply;
   }
 
@@ -980,6 +1001,22 @@ export class AutomationService {
       });
     }
 
+    // A simulator app runs as its Node's macOS user: Appium installs one only on a Node that
+    // opted in, which its device then lists as `app.install` (docs/adr/0039).
+    const appInstalls = await this.appInstallsAllowed(outcome.device.id);
+    if (!appInstalls && asksAppInstall(requested)) {
+      if (channel) this.networkTunnels!.closeChannel(channel.channelId, 'session not started');
+      await this.sessions.end(outcome.sessionId, orgId, 'app_install_not_allowed', 'failed');
+      const reply = started(
+        webdriverError(
+          500,
+          'session not created',
+          "Xenon could not install appium:app or appium:otherApps: this simulator's Node does not install apps (XENON_SIMULATOR_APP_INSTALL)",
+        ),
+      );
+      await this.timeline?.flush();
+      return reply;
+    }
     // A Node that cannot capture never runs the session uncaptured.
     if (
       capture &&
@@ -1039,7 +1076,10 @@ export class AutomationService {
         commandType: 'automation.start',
         deviceUdid: outcome.device.udid,
         fencingToken: BigInt(outcome.fencingToken),
-        timeoutMs: this.startTimeoutMs,
+        timeoutMs:
+          outcome.device.deviceType === 'simulator'
+            ? this.startTimeoutMs + SIMULATOR_SETTLE_ALLOWANCE_MS
+            : this.startTimeoutMs,
         params: {
           tunnel_id: appiumTunnel.id,
           platform: outcome.device.platform,
@@ -1164,6 +1204,7 @@ export class AutomationService {
       airplane: false,
       capturing: !!capture,
       stepShots: stepScreenshotsRequested(requested) ? new StepShots() : null,
+      appInstalls,
       autowait: mergeAutowait(AUTOWAIT_DEFAULTS, autowait.props),
       failureScreenshots: evidenceFor(requested).failure_screenshots,
     });
@@ -1335,6 +1376,13 @@ export class AutomationService {
         await this.finish(session, 'lease lost', 'failed');
         return reply;
       }
+    }
+    if (!session.appInstalls && installsApp(method, rest, body)) {
+      return webdriverError(
+        500,
+        'unsupported operation',
+        'Xenon does not install apps on this simulator: its Node did not opt in (XENON_SIMULATOR_APP_INSTALL)',
+      );
     }
     if (method === 'POST' && rest === '/execute/sync') {
       const script = xenonScript(body);
@@ -2538,6 +2586,7 @@ export class AutomationService {
     countSessionEnd(
       String(session.leaseSession.device.platform ?? 'unknown').toLowerCase(),
       result,
+      'webdriver',
     );
     if (session.networkChannelId)
       this.networkTunnels?.closeChannel(session.networkChannelId, reason);
@@ -2679,6 +2728,19 @@ export class AutomationService {
       socket.send(JSON.stringify(request));
     });
     return answered.then((reply) => ({ reply, requestId: id }));
+  }
+
+  /**
+   * Whether Appium may install apps on the device: always, except on a simulator whose Node does
+   * not list `app.install` for it (`XENON_SIMULATOR_APP_INSTALL`, docs/adr/0039).
+   */
+  private async appInstallsAllowed(deviceId: string): Promise<boolean> {
+    const row = await this.db.device.findUnique({
+      where: { id: deviceId },
+      select: { deviceType: true, reportedCapabilities: true },
+    });
+    if (row?.deviceType !== 'simulator') return true;
+    return parseCapabilities(row.reportedCapabilities)?.includes('app.install') === true;
   }
 
   private refuse(socket: any, status: number, message: string): void {

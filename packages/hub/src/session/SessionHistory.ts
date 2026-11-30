@@ -5,6 +5,7 @@ import type { AcquireResult } from '../lease/LeaseService';
 import type { AuditSink } from '../audit/AuditService';
 import { SYSTEM_ACTOR } from '../audit/context';
 import { enqueueWebhook, sessionEventPayload } from '../webhooks/v1/enqueue';
+import { ATTR, countSessionEnd, recordLeaseSession, traceIdOfParent } from '../telemetry/tracing';
 
 const log = createLogger('SessionHistory');
 
@@ -76,7 +77,14 @@ export class SessionHistory {
     granted: AcquireResult,
     /** The organisation of the session request; the row and its build are recorded there. */
     organizationId: string,
-    options: { recording?: boolean } = {},
+    options: {
+      recording?: boolean;
+      /**
+       * A lease-only session's span parent (ADR-0040), from its settled create. Stored with its
+       * trace id, so the trace is the same whichever Hub process ends the session.
+       */
+      traceParent?: string | null;
+    } = {},
   ): Promise<void> {
     const { device } = granted;
     const buildName =
@@ -116,6 +124,10 @@ export class SessionHistory {
           deviceName: device.name,
           deviceInfo: JSON.stringify({ deviceId: device.id, host: device.host }),
           startTime,
+          ...(options.traceParent && {
+            traceParent: options.traceParent,
+            traceId: traceIdOfParent(options.traceParent),
+          }),
         };
         // Written once: a repeated start neither rewrites the row nor announces it again.
         const { count } = await tx.session.createMany({ data: [row], skipDuplicates: true });
@@ -139,9 +151,10 @@ export class SessionHistory {
     result: SessionResult,
     reason: string | null = null,
   ): Promise<void> {
-    let closed = false;
+    let closed: any = null;
     await this.record(sessionId, 'end', async () => {
-      await this.db.$transaction(async (tx: any) => {
+      // Set only once the transaction commits: a rolled-back end must write no span.
+      closed = await this.db.$transaction(async (tx: any) => {
         // Only a running row is closed: a late or repeated end never rewrites a result, and the
         // session's end is announced once.
         const { count } = await tx.session.updateMany({
@@ -152,12 +165,12 @@ export class SessionHistory {
             failureReason: result === 'failed' ? reason : null,
           },
         });
-        if (count === 0) return;
-        closed = true;
+        if (count === 0) return null;
         const row = await tx.session.findUnique({
           where: { id: sessionId },
           include: { build: { select: { name: true } } },
         });
+
         const payload = sessionEventPayload(
           { ...row, buildName: row.build?.name ?? null, tags: parseTags(row.tags) },
           true,
@@ -166,8 +179,21 @@ export class SessionHistory {
           await enqueueWebhook(tx, row.organizationId, 'session_failed', payload);
         }
         await enqueueWebhook(tx, row.organizationId, 'session_stopped', payload);
+        // A lease-only session's request says the queue traces it; /wd/hub traces its own. Read
+        // only for a lease-only session's row, which alone carries a trace parent.
+        const traced = row.traceParent
+          ? true
+          : (
+              await tx.sessionRequest.findUnique({
+                where: { id: sessionId },
+                select: { traced: true },
+              })
+            )?.traced === true;
+        return { ...row, traced };
       });
     });
+    // After commit, and only by the call that closed the row: the span is written once.
+    if (closed) traceEnded(closed, result, reason);
     if (closed && result === 'failed') this.onFailed?.(sessionId);
   }
 
@@ -200,7 +226,10 @@ export class SessionHistory {
                 f."startTime", f."endTime", f.device_udid AS "deviceUdid",
                 f.device_name AS "deviceName", f.device_platform AS "devicePlatform",
                 f.device_version AS "deviceVersion", f.tags,
-                f.organization_id AS "organizationId", b.name AS "buildName"
+                f.organization_id AS "organizationId", b.name AS "buildName",
+                f.trace_parent AS "traceParent",
+                coalesce((SELECT q.traced FROM session_requests q WHERE q.id = f.id), false)
+                  AS traced
            FROM failed f LEFT JOIN "Build" b ON b.id = f.build_id`,
         HUB_RESTART,
       );
@@ -222,6 +251,7 @@ export class SessionHistory {
     });
     // After commit, each on its own: one that fails neither skips the rest nor undoes recovery.
     for (const row of rows) {
+      traceEnded(row, 'failed', HUB_RESTART);
       try {
         await this.audit?.record({
           orgId: row.organizationId,
@@ -334,5 +364,46 @@ export class SessionHistory {
     } catch (err) {
       log.warn(`Session ${sessionId}: could not record ${what} (${(err as Error).message})`);
     }
+  }
+}
+
+/**
+ * A lease-only session's `xenon.session` span and end count (ADR-0040), from its stored context,
+ * written by whichever process closed its row. Nothing for /wd/hub, which traces its own.
+ * Never throws: tracing never fails an end.
+ */
+function traceEnded(
+  row: {
+    id: string;
+    traced?: boolean;
+    traceParent?: string | null;
+    startTime: Date;
+    endTime?: Date | null;
+    organizationId: string;
+    deviceUdid: string;
+    devicePlatform?: string | null;
+  },
+  result: SessionResult,
+  reason: string | null,
+): void {
+  if (!row.traced) return;
+  try {
+    const platform = String(row.devicePlatform ?? 'unknown').toLowerCase();
+    recordLeaseSession({
+      traceParent: row.traceParent ?? null,
+      startTime: row.startTime,
+      endTime: row.endTime ?? new Date(),
+      result,
+      reason,
+      attributes: {
+        [ATTR.SESSION_ID]: row.id,
+        [ATTR.ORG_ID]: row.organizationId,
+        [ATTR.DEVICE_UDID]: row.deviceUdid,
+        [ATTR.DEVICE_PLATFORM]: platform,
+      },
+    });
+    countSessionEnd(platform, result, 'lease');
+  } catch (err) {
+    log.warn(`Session ${row.id}: could not trace its end (${(err as Error).message})`);
   }
 }

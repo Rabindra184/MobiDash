@@ -168,7 +168,17 @@ stop any recording.
     `platform_mismatch`, `download_failed`, `checksum_mismatch`, `install_failed`,
     `uninstall_failed`, `not_installed`, `not_launchable`, `protected_app`, `lease_not_current`,
     `tool_missing`, `unsupported` (iOS launch and terminate: `idevicedebug` needs a developer disk
-    image and does not work from iOS 17, `devicectl` drops the capture device per ADR-0006).
+    image and does not work from iOS 17, `devicectl` drops the capture device per ADR-0006),
+    `wrong_target` (an IPA sent to a simulator), `invalid_app` (a zipped `.app` that fails the
+    entry checks), `protected_app` (a farm app, also on install), `baseline_unknown` (no baseline
+    recorded yet), `baseline_app` (a simulator app
+    that was there at the grant). On an iOS simulator (ADR-0039), only with
+    `XENON_SIMULATOR_APP_INSTALL=1`, the binary is a zipped `.app` built for it. The Node never hands
+    it to an extractor: it checks the central directory and that the local entries cover the file
+    exactly. It unpacks it itself (a CRC-checked inflater, fixed file modes, no link with `..` or an
+    absolute target, the declared size enforced while writing), checks the bundle, runs
+    `simctl install` and deletes the directory. Uninstall, launch and terminate go through `simctl`
+    there.
 
 ## Hub rules
 

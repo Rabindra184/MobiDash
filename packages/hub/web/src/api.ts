@@ -380,12 +380,21 @@ export interface Team {
   members: TeamMemberRef[];
   /** Pools that list the team: their devices are the team's. */
   pools: string[];
+  /** Most devices the team may hold at once (ADR-0046); null is unlimited. */
+  maxDevices: number | null;
+  /** Devices the team holds now. */
+  inUse: number;
   createdAt: string;
   updatedAt: string;
 }
 
 export const fetchTeams = (): Promise<Team[]> =>
   apiFetch<{ teams: Team[] }>('/v1/teams').then((r) => r.teams ?? []);
+
+export const updateTeam = (
+  id: string,
+  body: { name?: string; description?: string | null; maxDevices?: number | null },
+): Promise<Team> => apiFetch<Team>(`/v1/teams/${encodeURIComponent(id)}`, jsonBody('PATCH', body));
 
 export const createTeam = (body: { name: string; description?: string }): Promise<Team> =>
   apiFetch<Team>('/v1/teams', jsonBody('POST', body));
@@ -762,6 +771,7 @@ interface RawAppRecord {
   sizeBytes: number;
   sha256: string;
   signing?: AppRecord['signing'];
+  buildTarget?: AppRecord['buildTarget'];
   createdAt: string;
   teamId?: string | null;
 }
@@ -780,6 +790,7 @@ function adaptApp(raw: RawAppRecord): AppRecord {
     size: raw.sizeBytes,
     sha256: raw.sha256,
     signing: raw.signing ?? null,
+    buildTarget: raw.buildTarget === 'simulator' ? 'simulator' : 'device',
     createdAt: new Date(raw.createdAt).getTime(),
     teamId: raw.teamId ?? null,
   };
@@ -1468,6 +1479,8 @@ export interface FarmDevice {
   viewers: number;
   /** What the device's Node will attempt on it (ADR-0019); null when the Node is too old to say. */
   capabilities: string[] | null;
+  /** real, emulator or simulator, as the Node reported it. */
+  deviceType?: 'real' | 'emulator' | 'simulator';
 }
 
 /**

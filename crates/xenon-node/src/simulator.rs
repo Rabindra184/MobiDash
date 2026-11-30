@@ -151,11 +151,27 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 /// A cold boot of a large simulator on a busy Mac.
 pub const BOOT_TIMEOUT: Duration = Duration::from_secs(240);
 
+/// Unit tests' stand-in for `xcrun`, used only for udids starting `FAKESIM` (`tests::fake`), so
+/// an opt-in test on a real simulator in the same run still reaches the real tool.
+#[cfg(test)]
+pub(crate) static FAKE_XCRUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn xcrun(args: &[&str]) -> String {
+    #[cfg(test)]
+    if let Some(fake) = FAKE_XCRUN.get() {
+        if args.iter().any(|a| a.starts_with("FAKESIM")) {
+            return fake.clone();
+        }
+    }
+    let _ = args;
+    "xcrun".into()
+}
+
 /// Run `xcrun simctl <args>`; stdout on success, the tool's own words otherwise.
 pub async fn simctl(args: &[&str], limit: Duration) -> Result<Vec<u8>> {
     let output = timeout(
         limit,
-        Command::new("xcrun")
+        Command::new(xcrun(args))
             .arg("simctl")
             .args(args)
             .stdin(Stdio::null())
@@ -218,6 +234,38 @@ pub async fn boot(udid: &str) -> Result<()> {
     simctl(&["bootstatus", udid, "-b"], BOOT_TIMEOUT)
         .await
         .map(|_| ())
+}
+
+/// Whether the simulator is running: `spawn` is refused ("device is not booted") otherwise.
+pub async fn is_running(udid: &str) -> bool {
+    simctl(&["spawn", udid, "/usr/bin/true"], TOOL_TIMEOUT)
+        .await
+        .is_ok()
+}
+
+/// After a cold boot `listapps` answers at once but lists no user app for a while: 20–40 s
+/// after `bootstatus` returned on an iOS 18.2 simulator (docs/adr/0039), with no other sign
+/// of when the list is whole (`bootstatus -d`'s data migration and an app launch are both
+/// done before it).
+const USER_APPS_AFTER_BOOT: Duration = Duration::from_secs(60);
+
+/// The user apps, booting the simulator if it is not running. After a boot this call made, it
+/// waits until a user app is listed, for at most `USER_APPS_AFTER_BOOT`: a list taken too early
+/// is empty, and as a baseline would get every app on the simulator uninstalled by cleanup. A
+/// simulator with no user apps at all costs that wait at every cold boot.
+pub async fn user_apps_booting(udid: &str) -> Result<BTreeSet<String>> {
+    if is_running(udid).await {
+        return user_apps(udid).await;
+    }
+    boot(udid).await?;
+    let booted = tokio::time::Instant::now();
+    loop {
+        let apps = user_apps(udid).await?;
+        if !apps.is_empty() || booted.elapsed() >= USER_APPS_AFTER_BOOT {
+            return Ok(apps);
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
 }
 
 pub async fn is_booted(udid: &str) -> bool {
@@ -361,21 +409,337 @@ pub fn session_ports(udid: &str) -> Option<(u16, u16)> {
     SESSION_PORTS.lock().unwrap().get(udid).copied()
 }
 
-static APPEARANCES: LazyLock<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>> =
-    LazyLock::new(Default::default);
+// ── Settings recorded at the grant and put back by cleanup ──────────────────
 
-/// Keep the appearance a simulator had before a session first changed it (only the first).
-pub fn remember_appearance(udid: &str, before: Option<String>) {
-    APPEARANCES
-        .lock()
-        .unwrap()
-        .entry(udid.to_string())
-        .or_insert(before);
+/// Names under which a simulator's settings are recorded at a grant, in the Cleaner's settings
+/// file beside the Node state, so a Node restart keeps them. Each is `None` when not set.
+pub const APPEARANCE_SETTING: &str = "simulator/appearance";
+pub const LANGUAGES_SETTING: &str = "simulator/AppleLanguages";
+pub const REGION_SETTING: &str = "simulator/AppleLocale";
+
+/// The language list and region format in a simulator's global preferences (`AppleLanguages`,
+/// `AppleLocale`); `None` where the key is not set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SimLocale {
+    pub languages: Option<Vec<String>>,
+    pub region: Option<String>,
 }
 
-/// The appearance to put back, taken: None when no session changed it.
-pub fn take_appearance(udid: &str) -> Option<Option<String>> {
-    APPEARANCES.lock().unwrap().remove(udid)
+impl SimLocale {
+    /// One language and its region format, as `device.configure` sets them.
+    pub fn of(locale: &crate::device_config::Locale) -> SimLocale {
+        SimLocale {
+            languages: Some(vec![locale.tag()]),
+            region: Some(locale.underscored()),
+        }
+    }
+}
+
+/// Whether a preference value may be written: the values a simulator holds (`en-IN`,
+/// `zh-Hans-CN`, `en_US@calendar=gregorian`), nothing that could read as an option or carry a
+/// separator. Every value is passed as one argument, never through a shell, and checked anyway.
+pub fn valid_pref_value(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '@' | '=' | ';' | '.'))
+}
+
+/// The array `defaults read` prints, `(\n    en,\n    "de-DE"\n)`: simple strings bare, the
+/// rest quoted. None when it is not one or holds a value `valid_pref_value` refuses.
+pub fn parse_defaults_array(out: &str) -> Option<Vec<String>> {
+    let inner = out.trim().strip_prefix('(')?.strip_suffix(')')?;
+    inner
+        .split(',')
+        .map(|item| item.trim().trim_matches('"').to_string())
+        .filter(|item| !item.is_empty())
+        .map(|item| valid_pref_value(&item).then_some(item))
+        .collect()
+}
+
+/// `simctl spawn <udid> defaults <verb> -g <key> [rest...]`.
+pub fn defaults_args<'a>(
+    udid: &'a str,
+    verb: &'a str,
+    key: &'a str,
+    rest: &[&'a str],
+) -> Vec<&'a str> {
+    let mut args = vec!["spawn", udid, "defaults", verb, "-g", key];
+    args.extend_from_slice(rest);
+    args
+}
+
+/// What `defaults` says for a key or domain that is not there: "does not exist" on a read, and
+/// "Domain (kCFPreferencesAnyApplication) not found. Defaults have not been changed." on a
+/// delete (measured on an iOS 18.2 simulator, docs/adr/0039).
+fn is_missing(e: &anyhow::Error) -> bool {
+    let text = e.to_string();
+    ["does not exist", "not found", "have not been changed"]
+        .iter()
+        .any(|m| text.contains(m))
+}
+
+/// One global preference; None when it is not set.
+async fn read_default(udid: &str, key: &str) -> Result<Option<String>> {
+    match simctl(&defaults_args(udid, "read", key, &[]), TOOL_TIMEOUT).await {
+        Ok(out) => Ok(Some(String::from_utf8_lossy(&out).trim().to_string())),
+        Err(e) if is_missing(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Remove a global preference; one that is not there is not an error.
+async fn delete_default(udid: &str, key: &str) -> Result<()> {
+    match simctl(&defaults_args(udid, "delete", key, &[]), TOOL_TIMEOUT).await {
+        Err(e) if !is_missing(&e) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// The simulator's language list and region format. It must be booted.
+pub async fn locale(udid: &str) -> Result<SimLocale> {
+    let languages = match read_default(udid, "AppleLanguages").await? {
+        Some(out) => Some(
+            parse_defaults_array(&out)
+                .ok_or_else(|| anyhow!("cannot read the simulator's AppleLanguages: {out}"))?,
+        ),
+        None => None,
+    };
+    let region = read_default(udid, "AppleLocale").await?;
+    if let Some(r) = &region {
+        if !valid_pref_value(r) {
+            bail!("cannot read the simulator's AppleLocale: {r}");
+        }
+    }
+    Ok(SimLocale { languages, region })
+}
+
+/// Whether `locale` may be written: every value usable, and a list never empty.
+pub fn writable(locale: &SimLocale) -> bool {
+    locale
+        .languages
+        .as_ref()
+        .is_none_or(|l| !l.is_empty() && l.iter().all(|v| valid_pref_value(v)))
+        && locale.region.as_deref().is_none_or(valid_pref_value)
+}
+
+/// Write the language list and region format and check they read back. A key to be unset is
+/// deleted only if `current` does not already show it unset. Nothing takes effect until the
+/// home screen restarts (`respring`).
+async fn write_locale(udid: &str, wanted: &SimLocale, current: Option<&SimLocale>) -> Result<()> {
+    if !writable(wanted) {
+        bail!("refusing to write an unusable locale: {wanted:?}");
+    }
+    match &wanted.languages {
+        Some(list) => {
+            let mut rest = vec!["-array"];
+            rest.extend(list.iter().map(String::as_str));
+            simctl(
+                &defaults_args(udid, "write", "AppleLanguages", &rest),
+                TOOL_TIMEOUT,
+            )
+            .await?;
+        }
+        None if current.is_some_and(|c| c.languages.is_none()) => {}
+        None => delete_default(udid, "AppleLanguages").await?,
+    }
+    match &wanted.region {
+        Some(region) => {
+            simctl(
+                &defaults_args(udid, "write", "AppleLocale", &["-string", region]),
+                TOOL_TIMEOUT,
+            )
+            .await?;
+        }
+        None if current.is_some_and(|c| c.region.is_none()) => {}
+        None => delete_default(udid, "AppleLocale").await?,
+    }
+    let now = locale(udid).await?;
+    if &now != wanted {
+        bail!("the simulator's locale reads {now:?} after writing {wanted:?}");
+    }
+    Ok(())
+}
+
+/// Set in a simulator's settings record from just before its locale is written until the home
+/// screen restart after it has finished, so a write whose restart never happened (a timeout, a
+/// Node restart) is restarted next time even though the preferences already match.
+pub const RESPRING_PENDING: &str = "simulator/respring_pending";
+
+/// What it takes to bring a simulator to a locale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocaleWork {
+    /// The locale now; None when it cannot be read (then it is written regardless).
+    pub current: Option<SimLocale>,
+    /// The preferences differ (or cannot be read) and are written before the restart.
+    pub write: bool,
+}
+
+/// None when the simulator already has `wanted` and no restart is owed; else the work to do.
+pub async fn locale_work(
+    udid: &str,
+    wanted: &SimLocale,
+    store: &crate::cleanup::SettingsStore,
+) -> Option<LocaleWork> {
+    let current = match locale(udid).await {
+        Ok(now) => Some(now),
+        Err(e) => {
+            warn!(device = udid, error = %e, "cannot read the simulator's locale");
+            None
+        }
+    };
+    plan_locale(wanted, current, respring_pending(udid, store))
+}
+
+/// `locale_work` without the simulator: what to do given what it has now.
+pub fn plan_locale(
+    wanted: &SimLocale,
+    current: Option<SimLocale>,
+    pending: bool,
+) -> Option<LocaleWork> {
+    let write = current.as_ref() != Some(wanted);
+    (write || pending).then_some(LocaleWork { current, write })
+}
+
+pub fn respring_pending(udid: &str, store: &crate::cleanup::SettingsStore) -> bool {
+    store
+        .get(udid)
+        .is_some_and(|r| r.contains_key(RESPRING_PENDING))
+}
+
+/// Do `work`: mark the restart owed (persisted) before anything is written, write if needed,
+/// restart the home screen, and only then clear the mark.
+pub async fn apply_locale(
+    udid: &str,
+    wanted: &SimLocale,
+    work: &LocaleWork,
+    store: &crate::cleanup::SettingsStore,
+) -> Result<()> {
+    store.update(udid, |r| {
+        r.insert(RESPRING_PENDING.into(), Some("1".into()));
+    });
+    if work.write {
+        write_locale(udid, wanted, work.current.as_ref()).await?;
+    }
+    respring(udid).await?;
+    store.update(udid, |r| {
+        r.remove(RESPRING_PENDING);
+    });
+    Ok(())
+}
+
+/// How long SpringBoard may take to come back after a restart. Measured 5–30 s (ADR-0039);
+/// bounded so a cleanup restoring the locale stays inside the Hub's 180 s.
+const RESPRING_TIMEOUT: Duration = Duration::from_secs(60);
+/// An app the readiness probe can always launch; it is stopped again at once.
+const PROBE_APP: &str = "com.apple.Preferences";
+
+/// Restart SpringBoard, which applies a language or region change in seconds where a reboot
+/// takes half a minute or more, and wait until apps can be launched again. `bootstatus`
+/// returns at once after a restart; a launch fails or blocks until SpringBoard is back.
+pub async fn respring(udid: &str) -> Result<()> {
+    simctl(
+        &[
+            "spawn",
+            udid,
+            "launchctl",
+            "kickstart",
+            "-k",
+            "user/foreground/com.apple.SpringBoard",
+        ],
+        TOOL_TIMEOUT,
+    )
+    .await
+    .context("restarting the simulator's home screen")?;
+    let started = tokio::time::Instant::now();
+    loop {
+        if simctl(&["launch", udid, PROBE_APP], TOOL_TIMEOUT)
+            .await
+            .is_ok()
+        {
+            // Leave the home screen in front.
+            return terminate(udid, PROBE_APP).await;
+        }
+        if started.elapsed() > RESPRING_TIMEOUT {
+            bail!("the simulator's home screen did not come back after a restart");
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// What a grant records for cleanup to put back. The simulator must be booted.
+pub async fn settings(udid: &str) -> Result<crate::cleanup::Settings> {
+    let mut all = crate::cleanup::Settings::new();
+    all.insert(APPEARANCE_SETTING.into(), appearance(udid).await?);
+    // A locale that cannot be read is left out, so the appearance is still put back.
+    match locale(udid).await {
+        Ok(now) => insert_locale(&mut all, now),
+        Err(e) => warn!(device = udid, error = %e, "cannot record the simulator's locale"),
+    }
+    Ok(all)
+}
+
+/// Put a locale into a record under its names.
+pub fn insert_locale(record: &mut crate::cleanup::Settings, locale: SimLocale) {
+    record.insert(
+        LANGUAGES_SETTING.into(),
+        locale.languages.map(|l| l.join(",")),
+    );
+    record.insert(REGION_SETTING.into(), locale.region);
+}
+
+/// The locale a record holds; None for a record without one (written by an older Node).
+pub fn recorded_locale(record: &crate::cleanup::Settings) -> Option<SimLocale> {
+    let languages = record.get(LANGUAGES_SETTING)?.as_ref().map(|l| {
+        l.split(',')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect()
+    });
+    let region = record.get(REGION_SETTING)?.clone();
+    Some(SimLocale { languages, region })
+}
+
+/// Put back what `record` holds where it differs now; what was changed, in words. A value that
+/// cannot be read now counts as different and is written, so an unreadable setting never fails
+/// every cleanup in turn. A restart still owed (`RESPRING_PENDING`) is done.
+pub async fn restore_settings(
+    udid: &str,
+    record: &crate::cleanup::Settings,
+    store: &crate::cleanup::SettingsStore,
+) -> Result<Vec<String>> {
+    let mut changed = Vec::new();
+    if let Some(Some(mode)) = record.get(APPEARANCE_SETTING) {
+        let now = appearance(udid).await.unwrap_or_else(|e| {
+            warn!(device = udid, error = %e, "cannot read the simulator's appearance");
+            None
+        });
+        if now.as_deref() != Some(mode.as_str()) {
+            set_appearance(udid, mode).await?;
+            changed.push(format!("appearance {mode}"));
+        }
+    }
+    match recorded_locale(record) {
+        Some(wanted) => {
+            if let Some(work) = locale_work(udid, &wanted, store).await {
+                apply_locale(udid, &wanted, &work, store).await?;
+                changed.push(format!(
+                    "locale {}",
+                    wanted.languages.as_deref().unwrap_or_default().join(",")
+                ));
+            }
+        }
+        None if respring_pending(udid, store) => {
+            respring(udid).await?;
+            store.update(udid, |r| {
+                r.remove(RESPRING_PENDING);
+            });
+            changed.push("home screen restarted".into());
+        }
+        None => {}
+    }
+    Ok(changed)
 }
 
 /// Take back every privacy permission apps were given.
@@ -500,7 +864,7 @@ pub async fn mjpeg_frames(port: u16, frames: tokio::sync::mpsc::Sender<Result<Ve
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const LIST: &str = r#"{"devices":{
@@ -600,6 +964,317 @@ mod tests {
             got.extend(splitter.push(piece).unwrap());
         }
         assert_eq!(got, vec![jpeg.clone(), jpeg]);
+    }
+
+    #[test]
+    fn reads_the_language_array_defaults_prints_bare_or_quoted() {
+        // As `defaults read -g AppleLanguages` printed it on an iOS 18.2 simulator.
+        let out = "(\n    en,\n    \"de-DE\",\n    \"zh-Hans-CN\"\n)\n";
+        assert_eq!(
+            parse_defaults_array(out),
+            Some(vec!["en".into(), "de-DE".into(), "zh-Hans-CN".into()])
+        );
+        assert_eq!(parse_defaults_array("(\n)"), Some(vec![]));
+        assert_eq!(parse_defaults_array("de_DE"), None);
+        // Anything that is not a plain locale value makes the whole array unreadable.
+        assert_eq!(parse_defaults_array("(\n    \"-rf\"\n)"), None);
+        assert_eq!(parse_defaults_array("(\n    \"de DE\"\n)"), None);
+    }
+
+    #[test]
+    fn writes_only_plain_locale_values() {
+        for good in [
+            "en",
+            "de-DE",
+            "zh-Hans-CN",
+            "en_IN",
+            "en_US@calendar=gregorian",
+            "es-419",
+        ] {
+            assert!(valid_pref_value(good), "{good}");
+        }
+        for bad in [
+            "",
+            "-array",
+            "de DE",
+            "de\nDE",
+            "de;$(x)",
+            "a'b",
+            "a,b",
+            &"x".repeat(65),
+        ] {
+            assert!(!valid_pref_value(bad), "{bad:?}");
+        }
+        let de = crate::device_config::Locale::parse("de_de").unwrap();
+        let wanted = SimLocale::of(&de);
+        assert_eq!(
+            wanted.languages.as_deref(),
+            Some(&["de-DE".to_string()][..])
+        );
+        assert_eq!(wanted.region.as_deref(), Some("de_DE"));
+        assert!(writable(&wanted));
+        // Unset keys are deleted, not written; an empty list is never written.
+        assert!(writable(&SimLocale::default()));
+        assert!(!writable(&SimLocale {
+            languages: Some(vec![]),
+            region: None
+        }));
+        assert!(!writable(&SimLocale {
+            languages: Some(vec!["-g".into()]),
+            region: None
+        }));
+    }
+
+    #[test]
+    fn builds_defaults_arguments_for_the_global_domain() {
+        assert_eq!(
+            defaults_args("SIM", "write", "AppleLanguages", &["-array", "de-DE", "en"]),
+            [
+                "spawn",
+                "SIM",
+                "defaults",
+                "write",
+                "-g",
+                "AppleLanguages",
+                "-array",
+                "de-DE",
+                "en"
+            ]
+        );
+        assert_eq!(
+            defaults_args("SIM", "read", "AppleLocale", &[]),
+            ["spawn", "SIM", "defaults", "read", "-g", "AppleLocale"]
+        );
+    }
+
+    #[test]
+    fn a_record_gives_back_the_locale_it_was_made_from() {
+        let mut record = crate::cleanup::Settings::new();
+        record.insert(APPEARANCE_SETTING.into(), Some("light".into()));
+        // A record from before the locale was recorded holds none.
+        assert_eq!(recorded_locale(&record), None);
+        record.insert(LANGUAGES_SETTING.into(), Some("en-IN,hi-IN".into()));
+        record.insert(REGION_SETTING.into(), Some("en_IN".into()));
+        assert_eq!(
+            recorded_locale(&record),
+            Some(SimLocale {
+                languages: Some(vec!["en-IN".into(), "hi-IN".into()]),
+                region: Some("en_IN".into())
+            })
+        );
+        // Keys that were not set are put back as not set.
+        record.insert(LANGUAGES_SETTING.into(), None);
+        record.insert(REGION_SETTING.into(), None);
+        assert_eq!(recorded_locale(&record), Some(SimLocale::default()));
+    }
+
+    /// A fake `xcrun simctl` for one udid (`FAKESIM-...`), its state in a directory of files:
+    /// each global default in a file named by its key (an array as `defaults` prints it), the
+    /// appearance in `appearance`, every call in `calls.log`. `shutdown` makes it refuse
+    /// `spawn` until `bootstatus` boots it, `boot_delay` (seconds) slows that boot,
+    /// `respring_fails` fails the home-screen restart, `listapps` is what `listapps` prints and
+    /// `apps_late` how many calls first print no apps. `defaults` answers as measured on an iOS 18.2 simulator.
+    pub(crate) struct FakeSim {
+        pub dir: std::path::PathBuf,
+    }
+
+    impl FakeSim {
+        pub fn get(&self, file: &str) -> Option<String> {
+            std::fs::read_to_string(self.dir.join(file)).ok()
+        }
+        pub fn set(&self, file: &str, value: &str) {
+            std::fs::write(self.dir.join(file), value).unwrap();
+        }
+        pub fn remove(&self, file: &str) {
+            let _ = std::fs::remove_file(self.dir.join(file));
+        }
+        pub fn calls(&self) -> String {
+            self.get("calls.log").unwrap_or_default()
+        }
+    }
+
+    const FAKE_XCRUN_SCRIPT: &str = r#"#!/bin/sh
+ROOT="__ROOT__"
+shift # simctl
+cmd="$1"; shift
+U="$1"; D="$ROOT/$U"; mkdir -p "$D"; shift
+log() { echo "$*" >> "$D/calls.log"; }
+case "$cmd" in
+  bootstatus) log bootstatus; if [ -f "$D/boot_delay" ]; then sleep "$(cat "$D/boot_delay")"; rm "$D/boot_delay"; fi; rm -f "$D/shutdown"; exit 0 ;;
+  spawn)
+    if [ -f "$D/shutdown" ]; then echo "Process spawn via launchd failed because device is not booted." >&2; exit 149; fi
+    if [ "$1" = defaults ]; then
+      verb="$2"; key="$4"; shift 4
+      log "defaults $verb $key $*"
+      case "$verb" in
+        read)
+          if [ -f "$D/$key" ]; then cat "$D/$key"; exit 0; fi
+          echo "The domain/default pair of (kCFPreferencesAnyApplication, $key) does not exist" >&2
+          exit 1 ;;
+        write)
+          if [ "$1" = -array ]; then
+            shift; n=$#; i=0
+            { echo "("; for v in "$@"; do i=$((i+1)); if [ $i -lt $n ]; then echo "    \"$v\","; else echo "    \"$v\""; fi; done; echo ")"; } > "$D/$key"
+          else
+            echo "$2" > "$D/$key"
+          fi ;;
+        delete)
+          if [ -f "$D/$key" ]; then rm "$D/$key"; exit 0; fi
+          printf 'Domain (kCFPreferencesAnyApplication) not found.\nDefaults have not been changed.\n' >&2
+          exit 1 ;;
+      esac
+    elif [ "$1" = launchctl ]; then
+      log respring
+      if [ -f "$D/respring_fails" ]; then echo "kickstart failed" >&2; exit 1; fi
+    fi ;;
+  launch) log "launch $1"; echo "$1: 4242" ;;
+  terminate) log "terminate $1" ;;
+  ui)
+    if [ -n "$2" ]; then log "ui $2"; echo "$2" > "$D/appearance";
+    elif [ -f "$D/appearance" ]; then cat "$D/appearance";
+    else echo "cannot read the appearance" >&2; exit 1; fi ;;
+  listapps)
+    log listapps
+    if [ -f "$D/apps_late" ] && [ "$(cat "$D/apps_late")" -gt 0 ]; then
+      echo $(( $(cat "$D/apps_late") - 1 )) > "$D/apps_late"
+      echo '<plist version="1.0"><dict></dict></plist>'
+    else
+      cat "$D/listapps"
+    fi ;;
+  *) log "$cmd $*" ;;
+esac
+"#;
+
+    /// The fake for `udid`, with its state cleared.
+    pub(crate) fn fake(udid: &str) -> FakeSim {
+        assert!(udid.starts_with("FAKESIM"));
+        static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let root = ROOT.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap().keep();
+            let script = dir.join("xcrun");
+            crate::test_support::write_script(
+                &script,
+                &FAKE_XCRUN_SCRIPT.replace("__ROOT__", &dir.display().to_string()),
+            );
+            let _ = FAKE_XCRUN.set(script.display().to_string());
+            dir
+        });
+        let dir = root.join(udid);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        mark_for_test(udid);
+        FakeSim { dir }
+    }
+
+    fn store() -> crate::cleanup::SettingsStore {
+        crate::cleanup::SettingsStore::in_memory()
+    }
+
+    fn sim_locale(languages: Option<&[&str]>, region: Option<&str>) -> SimLocale {
+        SimLocale {
+            languages: languages.map(|l| l.iter().map(|s| s.to_string()).collect()),
+            region: region.map(String::from),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_key_is_deleted_without_error_or_not_touched_at_all() {
+        let sim = fake("FAKESIM-delete");
+        sim.set("AppleLanguages", "(\n    \"de-DE\"\n)");
+        // AppleLocale is not set: `defaults delete` of it would fail ("Defaults have not been
+        // changed."), so it is skipped when the read shows it unset...
+        let wanted = SimLocale::default();
+        let work = locale_work("FAKESIM-delete", &wanted, &store())
+            .await
+            .unwrap();
+        apply_locale("FAKESIM-delete", &wanted, &work, &store())
+            .await
+            .unwrap();
+        assert_eq!(sim.get("AppleLanguages"), None);
+        assert!(!sim.calls().contains("defaults delete AppleLocale"));
+        // ...and a delete that finds nothing is not an error either.
+        delete_default("FAKESIM-delete", "AppleLocale")
+            .await
+            .unwrap();
+        assert_eq!(
+            locale("FAKESIM-delete").await.unwrap(),
+            SimLocale::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_locale_is_written_back_rather_than_failing_the_restore() {
+        let sim = fake("FAKESIM-unreadable");
+        sim.set("AppleLanguages", "not an array");
+        sim.set("appearance", "dark");
+        let mut record = crate::cleanup::Settings::new();
+        record.insert(APPEARANCE_SETTING.into(), Some("light".into()));
+        insert_locale(
+            &mut record,
+            sim_locale(Some(&["en-IN", "hi-IN"]), Some("en_IN")),
+        );
+        let changed = restore_settings("FAKESIM-unreadable", &record, &store())
+            .await
+            .unwrap();
+        assert_eq!(changed, ["appearance light", "locale en-IN,hi-IN"]);
+        assert_eq!(
+            locale("FAKESIM-unreadable").await.unwrap(),
+            sim_locale(Some(&["en-IN", "hi-IN"]), Some("en_IN"))
+        );
+        assert!(sim.calls().contains("respring"));
+        // An unreadable appearance is set too, not a failure.
+        sim.remove("appearance");
+        let changed = restore_settings("FAKESIM-unreadable", &record, &store())
+            .await
+            .unwrap();
+        assert_eq!(changed, ["appearance light"]);
+    }
+
+    #[tokio::test]
+    async fn a_restart_that_did_not_happen_is_owed_and_done_next_time() {
+        let sim = fake("FAKESIM-pending");
+        sim.set("AppleLanguages", "(\n    en\n)");
+        sim.set("AppleLocale", "en_US");
+        let records = store();
+        let de = sim_locale(Some(&["de-DE"]), Some("de_DE"));
+        sim.set("respring_fails", "");
+        let work = locale_work("FAKESIM-pending", &de, &records).await.unwrap();
+        assert!(work.write);
+        assert!(apply_locale("FAKESIM-pending", &de, &work, &records)
+            .await
+            .is_err());
+        // The preferences were written, so they match now, but the restart is still owed.
+        assert_eq!(locale("FAKESIM-pending").await.unwrap(), de);
+        assert!(respring_pending("FAKESIM-pending", &records));
+        sim.remove("respring_fails");
+        let work = locale_work("FAKESIM-pending", &de, &records).await.unwrap();
+        assert!(!work.write, "nothing to write, only the restart");
+        apply_locale("FAKESIM-pending", &de, &work, &records)
+            .await
+            .unwrap();
+        assert!(!respring_pending("FAKESIM-pending", &records));
+        assert_eq!(sim.calls().matches("respring").count(), 2);
+        // Nothing owed and nothing different: nothing to do.
+        assert_eq!(locale_work("FAKESIM-pending", &de, &records).await, None);
+    }
+
+    #[test]
+    fn plans_a_write_only_where_the_locale_differs_or_is_unreadable() {
+        let de = sim_locale(Some(&["de-DE"]), Some("de_DE"));
+        assert_eq!(plan_locale(&de, Some(de.clone()), false), None);
+        assert_eq!(
+            plan_locale(&de, Some(de.clone()), true),
+            Some(LocaleWork {
+                current: Some(de.clone()),
+                write: false
+            })
+        );
+        assert!(plan_locale(&de, None, false).unwrap().write);
+        assert!(
+            plan_locale(&de, Some(SimLocale::default()), false)
+                .unwrap()
+                .write
+        );
     }
 
     #[test]

@@ -264,7 +264,8 @@ Built today (`auth/principal.ts`): viewer `devices:read`, `streams:view`, `artif
 `sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`, `streams:share`,
 `apps:manage` (upload and delete library apps, XEN-111); org admin adds
 `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage`, `ai:manage`, `healing:manage`, `sso:manage`; platform admin adds `nodes:manage`,
-`orgs:manage`, `legacy:access`. Teams, projects and policies are not built yet (IAM-004/005/015).
+`orgs:manage`, `legacy:access`. Teams are built on pools (ADR-0038; their device limits are
+ADR-0046); projects and fine-grained policies are not built yet (IAM-015).
 Within an organisation, a device in a pool is granted, by session or reservation, only to the users
 and service accounts listed on the pool, with no admin bypass; the lease query checks it, so a
 member removed from a pool gets no new grant or reservation extension from it (a running
@@ -300,6 +301,13 @@ Authorisation is enforced in the Hub at the API, in `LeaseService` (who may leas
   revocation without re-enrollment (Planned).
 - Strict command allow-list (already true for the protocol); no remote shell.
 - Secrets in the OS keychain where available.
+- iOS simulator app installs (ADR-0039, XEN-188) are off unless a Node sets
+  `XENON_SIMULATOR_APP_INSTALL=1`. A simulator app runs as the Node's macOS user, with its files,
+  keychain and network: run such a Node under a dedicated user with no other devices,
+  credentials or secrets. The Node unpacks the archive itself, never through `ditto`, and refuses
+  farm app ids and apps the simulator had before the lease. On a simulator without the opt-in the
+  Hub also refuses `appium:app`, `appium:otherApps` and `mobile: installApp`, which Appium would
+  otherwise install unchecked.
 
 ### Audit
 

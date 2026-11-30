@@ -26,6 +26,7 @@ import {
   deleteTeam,
   fetchTeams,
   removeTeamMember,
+  updateTeam,
   fetchApiKeys,
   fetchMembers,
   fetchServiceAccounts,
@@ -694,6 +695,24 @@ function TeamsPanel({ q }: { q: string }) {
     void run(t.id, () => deleteTeam(t.id));
   };
 
+  // The device limit field's draft per team; untouched, it shows the saved limit (ADR-0046).
+  const [limits, setLimits] = useState<Record<string, string>>({});
+  const limitDraft = (t: Team) =>
+    limits[t.id] ?? (t.maxDevices === null ? '' : String(t.maxDevices));
+  const saveLimit = (e: FormEvent, t: Team) => {
+    e.preventDefault();
+    const text = limitDraft(t).trim();
+    const value = text === '' ? null : Number(text);
+    if (value !== null && (!Number.isInteger(value) || value < 0)) {
+      setActionErr('A device limit is a whole number, 0 or more; leave it empty for no limit');
+      return;
+    }
+    void run(t.id, async () => {
+      await updateTeam(t.id, { maxDevices: value });
+      setLimits(({ [t.id]: _saved, ...rest }) => rest);
+    });
+  };
+
   return (
     <Panel
       title="Teams"
@@ -740,6 +759,7 @@ function TeamsPanel({ q }: { q: string }) {
               <th scope="col">Team</th>
               <th scope="col">Members</th>
               <th scope="col">Pools</th>
+              <th scope="col">Devices</th>
               <th scope="col" style={{ width: 320 }}>
                 <span className="sr-only">Actions</span>
               </th>
@@ -795,6 +815,44 @@ function TeamsPanel({ q }: { q: string }) {
                       ) : (
                         <span style={{ color: 'var(--text-muted)' }}>None</span>
                       )}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <span>
+                          {t.maxDevices === null
+                            ? `${t.inUse} in use, no limit`
+                            : `${t.inUse} of ${t.maxDevices} in use`}
+                        </span>
+                        {t.maxDevices !== null && t.inUse >= t.maxDevices && (
+                          <Status tone="warn" size="sm">
+                            Limit reached: new requests wait
+                          </Status>
+                        )}
+                        <form
+                          onSubmit={(e) => saveLimit(e, t)}
+                          style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}
+                        >
+                          <input
+                            type="number"
+                            min={0}
+                            step={1}
+                            inputMode="numeric"
+                            aria-label={`Device limit of ${t.name}`}
+                            title="Device limit: most devices the team may hold at once"
+                            placeholder="No limit"
+                            value={limitDraft(t)}
+                            onChange={(e) => setLimits((l) => ({ ...l, [t.id]: e.target.value }))}
+                            style={{ ...compactFieldStyle, width: 96 }}
+                          />
+                          <Btn
+                            variant="secondary"
+                            size="sm"
+                            disabled={busy === t.id || limits[t.id] === undefined}
+                          >
+                            Set limit
+                          </Btn>
+                        </form>
+                      </div>
                     </td>
                     <td className="actions">
                       <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>

@@ -238,6 +238,42 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
 }
 
 /**
+ * Whether the session's capabilities make Appium install an app at its start: `app` or
+ * `otherApps` (docs/adr/0039: refused on a simulator whose Node did not opt in). Every spelling
+ * Appium reads counts: with or without the `appium:` prefix (Appium adds it to a bare
+ * non-standard name), at the top level or inside `appium:options` (which Appium lifts to the top
+ * level), so none of them reaches Appium unchecked.
+ */
+export function asksAppInstall(caps: Record<string, unknown>): boolean {
+  const names = ['app', 'otherApps', 'appium:app', 'appium:otherApps'];
+  const asks = (source: unknown): boolean =>
+    !!source &&
+    typeof source === 'object' &&
+    !Array.isArray(source) &&
+    names.some((key) => {
+      const value = (source as Record<string, unknown>)[key];
+      return value !== undefined && value !== null && value !== '' && value !== false;
+    });
+  return asks(caps) || asks(caps['appium:options']) || asks(caps['options']);
+}
+
+/**
+ * Whether a WebDriver command installs an app: the `mobile: installApp` script (sync or async)
+ * or Appium's own install route.
+ */
+export function installsApp(method: string, rest: string, body: string | undefined): boolean {
+  if (method !== 'POST') return false;
+  if (rest === '/appium/device/install_app') return true;
+  if (rest !== '/execute/sync' && rest !== '/execute/async') return false;
+  try {
+    const script = JSON.parse(body ?? '{}')?.script;
+    return typeof script === 'string' && /^\s*mobile\s*:\s*installapp\s*$/i.test(script);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Every execute command the Hub answers itself, under `xenon:` or `xe:`. One list: `/wd/hub`
  * and the MCP tool (`mcp/tools.ts`) both read it, so neither answers a name the other does not.
  */
