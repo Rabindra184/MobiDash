@@ -6,6 +6,8 @@ import {
   autowaitAnswer,
   enabledCheckedAction,
   enabledTimeoutMessage,
+  findLookIntervalMs,
+  isLastFindLook,
   mergeAutowait,
   parseAutowait,
 } from '../../src/automation/autowait';
@@ -100,6 +102,30 @@ describe('Autowait settings (catalogue AUT-013)', () => {
     expect(enabledCheckedAction('GET', '/element/el-1/click')).to.equal(null);
     expect(enabledCheckedAction('POST', '/element/el-1/text')).to.equal(null);
     expect(enabledCheckedAction('POST', '/element')).to.equal(null);
+  });
+
+  it('looks again at least once whenever the timeout is above 0, even when it is no longer than the interval', () => {
+    /** The times a find looks, as `findWithAutowait` paces them, if each look took no time. */
+    const looks = (timeoutMs: number, intervalMs: number): number[] => {
+      const every = findLookIntervalMs({ timeoutMs, intervalMs });
+      const at: number[] = [];
+      for (let now = 0; ; now += every) {
+        at.push(now);
+        if (isLastFindLook(now, timeoutMs, every)) return at;
+      }
+    };
+    expect(looks(500, 500)).to.deep.equal([0, 500]);
+    expect(looks(300, 500)).to.deep.equal([0, 300]);
+    expect(looks(1, 50)).to.deep.equal([0, 1]);
+    expect(looks(0, 500)).to.deep.equal([0]);
+    expect(looks(200, 50)).to.deep.equal([0, 50, 100, 150, 200]);
+    expect(looks(10_000, 500)).to.have.length(21);
+    // The interval stored and answered is the one asked for; only the pacing is bounded.
+    expect(findLookIntervalMs({ timeoutMs: 300, intervalMs: 500 })).to.equal(300);
+    expect(findLookIntervalMs({ timeoutMs: 0, intervalMs: 500 })).to.equal(500);
+    // Each look takes time: once the next would come after the deadline, this one is the last.
+    expect(isLastFindLook(460, 500, 50)).to.equal(true);
+    expect(isLastFindLook(450, 500, 50)).to.equal(false);
   });
 
   it('times out with the message the failure categories read as a timeout', () => {

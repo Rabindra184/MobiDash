@@ -89,6 +89,8 @@ import {
   autowaitAnswer,
   enabledCheckedAction,
   enabledTimeoutMessage,
+  findLookIntervalMs,
+  isLastFindLook,
   mergeAutowait,
   parseAutowait,
   type AutowaitProps,
@@ -2048,15 +2050,16 @@ export class AutomationService {
     body: string,
     signal?: AbortSignal,
   ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
-    const { timeoutMs, intervalMs } = session.autowait;
-    const deadline = Date.now() + timeoutMs;
+    const deadline = Date.now() + session.autowait.timeoutMs;
+    const intervalMs = findLookIntervalMs(session.autowait);
     const own = this.hubRequest(session);
     const missed = (reply: WebDriverReply) =>
       rest === '/elements' ? isEmptyList(reply) : isNoSuchElement(reply.status, reply.body);
     for (;;) {
       if (signal?.aborted) return { reply: clientGone(), requestId: null };
       const last =
-        Date.now() + intervalMs >= deadline || this.active.get(session.appiumId) !== session;
+        isLastFindLook(Date.now(), deadline, intervalMs) ||
+        this.active.get(session.appiumId) !== session;
       if (last) return this.forward(session.tunnel, 'POST', path, body);
       const answer = await own('POST', path, body);
       if (!missed(answer.reply)) {

@@ -87,6 +87,24 @@ export function parseAutowait(
   return { props };
 }
 
+/**
+ * The pause between a find's looks under autowait: the session's interval, but never longer
+ * than the timeout, so a timeout no longer than the interval (both 500 ms, say) still looks a
+ * second time, at the deadline, instead of autowait being quietly off.
+ */
+export function findLookIntervalMs(props: Pick<AutowaitProps, 'timeoutMs' | 'intervalMs'>) {
+  return props.timeoutMs > 0 ? Math.min(props.intervalMs, props.timeoutMs) : props.intervalMs;
+}
+
+/**
+ * Whether a find under autowait, about to look at `now`, makes its last look: the next, one
+ * interval later, would come after the deadline. A look exactly at the deadline still counts;
+ * with `findLookIntervalMs`, any timeout above 0 looks at least twice, and 0 looks once.
+ */
+export function isLastFindLook(now: number, deadline: number, intervalMs: number): boolean {
+  return now + intervalMs > deadline;
+}
+
 /** A session's settings with a change applied; the defaults where neither says. */
 export function mergeAutowait(
   current: AutowaitProps,
