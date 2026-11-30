@@ -105,23 +105,31 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `pluginCompat.ts`, one list with `/wd/hub`) through `AutomationService.command`, never one that
   would reach Appium; the two recording tools record the caller's own session on each phone
   named, mid-session, never another person's (ADR-0048: `groupId` is those session ids).
-- **Self-healing and Selector Health** (ADR-0031, `packages/hub/src/healing/`): the Hub, not the
-  Node, heals a root `find element` that answers `no such element` on `/wd/hub`, only from a
-  fingerprint the same locator learnt earlier (per organisation and app), and answers with
-  Appium's real element id (`X-Xenon-Healed`). Its own tunnel requests carry `evidence: false`,
-  so the Node takes no failure screenshot for them. Fingerprints never hold `value` or an
-  editable field's text. Heals, selector states (`active`, `pending`, `resolved`, `muted`) and
-  clean finds per build are in Postgres; routes at `/xenon/api/v1/healing` and the plugin's
-  `/xenon/api/healing`, plus two MCP tools. Hotspots and the CI gate are one SQL query that
+- **Self-healing and Selector Health** (ADR-0031, ADR-0047, `packages/hub/src/healing/`): the
+  Hub, not the Node, heals a root `find element` that answers `no such element` on `/wd/hub`,
+  tier by tier, fetching the page source and screenshot once: Fuzzy XML from a fingerprint the
+  same locator learnt earlier (per organisation and app), then OCR, Visual AI and LLM
+  (`healingTiers.ts`). OCR and Visual AI look for the fingerprint's words or the text a locator
+  names outright, and answer the real element under what they found or else a virtual
+  `omni_heal_*` element (the vision commands' store); the LLM gets a page source rebuilt from an
+  attribute allow-list (`redactedSource`) and its XPath must select exactly one element. The
+  plugin's `healingTiers` is `xenon:healingTiers` (unreadable: local tiers only; none: 1 to 4,
+  tier 5 only when named). `X-Xenon-Healed` names the tier. Its own tunnel requests carry
+  `evidence: false`, so the Node takes no failure screenshot for them. Fingerprints never hold
+  `value` or an editable field's text. A heal is bounded (`HEAL_BUDGET_MS`). Heals, selector
+  states (`active`, `pending`, `resolved`, `muted`) and clean finds per build are in Postgres;
+  routes at `/xenon/api/v1/healing` and the plugin's `/xenon/api/healing`, plus two MCP tools. Hotspots and the CI gate are one SQL query that
   leaves out heals on hidden devices inside it; the digest is the `selector_health_digest`
-  webhook, queued only through `xenon_webhook_enqueue`. Only the plugin's Fuzzy XML tier is built.
+  webhook, queued only through `xenon_webhook_enqueue`.
 - **AI provider** (ADR-0043, `packages/hub/src/ai/`): each organisation chooses Anthropic, OpenAI or
   compatible, Gemini or Ollama on the dashboard's AI settings (`/xenon/api/v1/ai`, `ai:manage`),
   else the Hub's `XENON_AI_PROVIDER` environment applies. Its key is stored encrypted
   (`XENON_SECRETS_KEY`, bound to the organisation), never returned or audited, and dropped when the
   provider or address changes. Calls go through `ai/providers.ts`; address checks are the webhook
-  guard's, and private addresses need `XENON_AI_ALLOW_PRIVATE=1`. Diagnosis and vision ask
-  `AiSettingsService.resolve(orgId)` per call.
+  guard's, and private addresses need `XENON_AI_ALLOW_PRIVATE=1`. Diagnosis, vision and healing
+  ask `AiSettingsService.resolve(orgId)` per call. Three switches decide what may be sent:
+  diagnosis, "send screenshots" (vision commands, Visual AI healing) and "send page source" (off
+  by default; LLM healing only, ADR-0047).
 - **OCR and AI vision** (ADR-0041, `packages/hub/src/vision/`): the Hub answers the plugin's
   `xe:smartTap`, `omniClick`, `visualTap`, `uiInventory`, `analyzeScreen`, `assertVisualState`,
   the `-custom:ai-text` / `-custom:ai-icon` locators (virtual `omni_*` elements kept with the
@@ -529,7 +537,8 @@ logged; there is no log fallback.
 (`XENON_ANTHROPIC_API_KEY`, `XENON_OPENAI_API_KEY`, `XENON_GEMINI_API_KEY`, or the usual
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`; Ollama needs none), optional
 `XENON_AI_MODEL` and `XENON_AI_BASE_URL` set the Hub's own provider for failure diagnosis
-(ADR-0036; off otherwise); with `XENON_AI_SCREENSHOTS=send` as well, the vision commands may send
+(ADR-0036; off otherwise); with `XENON_AI_PAGE_SOURCE=send`, LLM healing may send a redacted page
+source (ADR-0047); with `XENON_AI_SCREENSHOTS=send` as well, the vision commands may send
 screenshots (ADR-0041). Organisations can choose their own on the dashboard (ADR-0043):
 `XENON_SECRETS_KEY` (32 characters or more, comma-separated to rotate) encrypts the keys they
 store, and `XENON_AI_ALLOW_PRIVATE=1` lets the Hub call a local or private address (an Ollama on

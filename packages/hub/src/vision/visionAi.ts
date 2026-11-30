@@ -4,8 +4,10 @@
  * unless a provider is set, and the organisation (or the operator's `XENON_AI_SCREENSHOTS=send`)
  * lets screenshots go: failure diagnosis (ADR-0036) alone never starts sending phone screens.
  *
- * What is sent: the screenshot and a fixed prompt holding the test's own words. Never page
- * source, OCR text or capabilities. Every call is audited by the caller.
+ * What is sent: the screenshot and a fixed prompt holding the test's own words (or, for a heal,
+ * the words the locator learnt). Never page source, OCR text or capabilities: only the LLM
+ * healing tier sends a page source, redacted (`healing/healingTiers.ts`, ADR-0047). Every call is
+ * audited by the caller.
  */
 import sharp from 'sharp';
 import { AiProviderError, complete, type AiTarget } from '../ai/providers';
@@ -24,8 +26,15 @@ export interface VisionAi {
   readonly model: string;
   /** Which provider answers, for the audit record. */
   readonly provider?: string;
-  /** Where the described element is, in the screenshot's pixels, or null when it is not there. */
-  locate(png: Buffer, description: string): Promise<{ x: number; y: number } | null>;
+  /**
+   * Where the described element is, in the screenshot's pixels, or null when it is not there.
+   * `timeoutMs` (30 s at most) bounds the call when the caller has less time left.
+   */
+  locate(
+    png: Buffer,
+    description: string,
+    timeoutMs?: number,
+  ): Promise<{ x: number; y: number } | null>;
   /** A few sentences on what the screen shows. */
   describe(png: Buffer): Promise<string>;
   /** Whether the condition holds on the screen, and why. */
@@ -94,7 +103,11 @@ export class ModelVisionAi implements VisionAi {
     this.provider = target.provider;
   }
 
-  async locate(png: Buffer, description: string): Promise<{ x: number; y: number } | null> {
+  async locate(
+    png: Buffer,
+    description: string,
+    timeoutMs = VISION_TIMEOUT_MS,
+  ): Promise<{ x: number; y: number } | null> {
     const image = await fitted(png);
     const answer = jsonIn(
       await this.ask(
@@ -103,6 +116,7 @@ export class ModelVisionAi implements VisionAi {
           `The image is ${image.width} by ${image.height} pixels. Answer {"found": true, "x": <number>, ` +
           `"y": <number>} with the pixel at the centre of the element, or {"found": false} if no ` +
           'element on the screen matches.',
+        timeoutMs,
       ),
     );
     const point = pointIn(answer, image.width, image.height);
@@ -137,7 +151,7 @@ export class ModelVisionAi implements VisionAi {
     );
   }
 
-  private async ask(png: Buffer, prompt: string): Promise<string> {
+  private async ask(png: Buffer, prompt: string, timeoutMs = VISION_TIMEOUT_MS): Promise<string> {
     try {
       // One try: a test waits on it, and the ADR promises 30 s at most.
       const answer = await complete(this.target, {
@@ -145,7 +159,7 @@ export class ModelVisionAi implements VisionAi {
         text: prompt,
         png,
         maxTokens: 1024,
-        timeoutMs: VISION_TIMEOUT_MS,
+        timeoutMs: Math.min(VISION_TIMEOUT_MS, Math.max(1, timeoutMs)),
         retries: 0,
       });
       return answer.text;

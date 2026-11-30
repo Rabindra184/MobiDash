@@ -21,7 +21,13 @@ import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { CommandTimeline } from '../../src/automation/CommandTimeline';
 import { SelectorHealthService } from '../../src/healing/SelectorHealthService';
-import { SelfHealing, HEAL_COOLDOWN_MS } from '../../src/healing/SelfHealing';
+import { SelfHealing, HEAL_COOLDOWN_MS, type HealingTierDeps } from '../../src/healing/SelfHealing';
+import { VisionCommands } from '../../src/vision/VisionCommands';
+import { NO_PROVIDER, type VisionAi } from '../../src/vision/visionAi';
+import type { OcrReader } from '../../src/vision/ocr';
+import { fixedAi, type ResolvedAi } from '../../src/ai/AiSettingsService';
+import type { LlmQuestion } from '../../src/healing/healingTiers';
+import sharp from 'sharp';
 import { WebhookEndpointService } from '../../src/webhooks/v1/WebhookEndpointService';
 import { TeamVisibility } from '../../src/teams/TeamVisibility';
 import { FakeNode } from '../support/FakeNode';
@@ -32,6 +38,7 @@ const API_KEY = 'heal-key';
 const BASIC = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
 const LOGIN_ID = 'com.app:id/login';
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const noOcr: OcrReader = { read: async () => ({ text: '', words: [] }) };
 
 const sessionBody = (extra: Record<string, unknown> = {}) => ({
   capabilities: {
@@ -40,8 +47,17 @@ const sessionBody = (extra: Record<string, unknown> = {}) => ({
   },
 });
 
+const W3C = 'element-6066-11e4-a52e-4f735466cecf';
+
+/** A game screen: one view with an id over the whole screen, and nothing in the page under it. */
+const CANVAS = `<hierarchy><android.widget.FrameLayout bounds="[0,0][1080,2220]">
+    <android.view.SurfaceView resource-id="com.app:id/canvas" bounds="[0,0][1080,2220]"/>
+    <android.widget.EditText text="typed-secret" resource-id="com.app:id/name" bounds="[40,40][1040,120]"/>
+  </android.widget.FrameLayout></hierarchy>`;
+
 /** The fake app: release 1 calls the button `login`, release 2 `sign_in`. */
-function page(release: 1 | 2 | 'empty'): string {
+function page(release: 1 | 2 | 'empty' | 'canvas'): string {
+  if (release === 'canvas') return CANVAS;
   const button =
     release === 'empty'
       ? ''
@@ -64,17 +80,30 @@ function page(release: 1 | 2 | 'empty'): string {
   let automation: AutomationService;
   let node: FakeNode;
   let health: SelectorHealthService;
-  let release: 1 | 2 | 'empty';
+  let release: 1 | 2 | 'empty' | 'canvas';
   const audited: any[] = [];
+  const aiAudits: any[] = [];
+  let screenshot = '';
 
   const wd = () => request(server);
   const own = () => node.tunnelRequests.filter((r) => r.evidence === false);
 
   /** A fake UiAutomator2 for the fake app. */
   function fakeApp(r: any): { status: number; value: unknown } | undefined {
-    const button = release === 'empty' ? null : release === 1 ? 'login' : 'sign_in';
+    const button =
+      release === 'empty' || release === 'canvas' ? null : release === 1 ? 'login' : 'sign_in';
     if (r.method === 'GET' && /\/source$/.test(r.path))
       return { status: 200, value: page(release) };
+    if (r.method === 'GET' && /\/screenshot$/.test(r.path))
+      return { status: 200, value: screenshot };
+    if (/\/actions$/.test(r.path)) return { status: 200, value: null };
+    if (r.method === 'POST' && /\/session\/[^/]+\/elements$/.test(r.path)) {
+      const { value } = JSON.parse(r.body ?? '{}');
+      return {
+        status: 200,
+        value: value === '//android.view.SurfaceView' ? [{ [W3C]: 'el-canvas' }] : [],
+      };
+    }
     if (r.method === 'POST' && /\/session\/[^/]+\/element$/.test(r.path)) {
       const { using, value } = JSON.parse(r.body ?? '{}');
       if (using === 'id' && value === 'com.app:id/frame') {
@@ -94,6 +123,9 @@ function page(release: 1 | 2 | 'empty'): string {
     if (r.method === 'GET' && /\/element\/el-[^/]+\/rect$/.test(r.path)) {
       return { status: 200, value: { x: 40, y: 500, width: 1000, height: 100 } };
     }
+    if (r.method === 'GET' && /el-canvas\/attribute\/class$/.test(r.path)) {
+      return { status: 200, value: 'android.view.SurfaceView' };
+    }
     if (r.method === 'GET' && /el-frame\/attribute\/class$/.test(r.path)) {
       return { status: 200, value: 'android.widget.FrameLayout' };
     }
@@ -104,7 +136,7 @@ function page(release: 1 | 2 | 'empty'): string {
     return undefined;
   }
 
-  async function start(selfHealing = true) {
+  async function start(selfHealing = true, tiers?: HealingTierDeps) {
     const app = express();
     app.use(express.json());
     server = http.createServer(app);
@@ -130,7 +162,10 @@ function page(release: 1 | 2 | 'empty'): string {
       timeline: new CommandTimeline(db),
       history: new SessionHistory(db),
       startTimeoutMs: 3_000,
-      healing: { engine: new SelfHealing(health, db, selfHealing), store: health },
+      healing: { engine: new SelfHealing(health, db, selfHealing, tiers), store: health },
+      ...(tiers
+        ? { vision: new VisionCommands({ ocr: tiers.ocr ?? noOcr, ai: null, aiOff: NO_PROVIDER }) }
+        : {}),
     });
     automation.attach(server);
     app.use(
@@ -170,9 +205,16 @@ function page(release: 1 | 2 | 'empty'): string {
   const learnt = () =>
     until(async () => (await db.locatorFingerprint.count()) > 0, 'the fingerprint');
 
-  before(() => {
+  before(async () => {
     testDb = createTestDb('self_healing_test');
     db = testDb.db;
+    screenshot = (
+      await sharp({
+        create: { width: 1080, height: 2220, channels: 3, background: { r: 0, g: 0, b: 0 } },
+      })
+        .png()
+        .toBuffer()
+    ).toString('base64');
   });
 
   after(async () => {
@@ -182,6 +224,7 @@ function page(release: 1 | 2 | 'empty'): string {
   beforeEach(async () => {
     release = 1;
     audited.length = 0;
+    aiAudits.length = 0;
     for (const table of [
       'selectorFind',
       'selectorEvent',
@@ -278,6 +321,22 @@ function page(release: 1 | 2 | 'empty'): string {
     expect(healRow.seq).to.equal(findRow.seq + 1);
   });
 
+  it("holds a heal's own requests to its budget when the device is slow to answer", async () => {
+    await start(true, { ocr: noOcr, budgetMs: 1_500 });
+    const id = await newSession();
+    await find(id, 'id', LOGIN_ID).expect(200);
+    await learnt();
+    release = 2;
+    // The Hub's own candidate finds hang far past the budget; the tunnel would wait minutes.
+    node.appiumDelayMs = (r) => (r.evidence === false && /\/element$/.test(r.path) ? 5_000 : 0);
+    const started = Date.now();
+    await find(id, 'id', LOGIN_ID).expect(404);
+    expect(Date.now() - started).to.be.lessThan(3_500);
+    expect(own().filter((r) => /\/element$/.test(r.path))).to.have.length(1);
+    node.appiumDelayMs = undefined;
+    await quit(id);
+  });
+
   it('never heals a locator it has not learnt, and never fetches a page for it', async () => {
     await start();
     const id = await newSession();
@@ -370,6 +429,199 @@ function page(release: 1 | 2 | 'empty'): string {
     node.tunnelRequests.length = 0;
     await find(id, 'id', LOGIN_ID).expect(404);
     expect(own()).to.have.length(0);
+    await quit(id);
+  });
+
+  /** OCR that reads "Play" in the middle of the game screen. */
+  const playOcr = (): OcrReader & { reads: number } => ({
+    reads: 0,
+    async read() {
+      this.reads++;
+      return {
+        text: 'Play',
+        words: [{ text: 'Play', x0: 500, y0: 1000, x1: 600, y1: 1050, confidence: 95 }],
+      };
+    },
+  });
+  const provider = (over: Partial<ResolvedAi> = {}): ResolvedAi => ({
+    target: { provider: 'anthropic', model: 'test-model', apiKey: 'k', allowPrivate: false },
+    source: 'organisation',
+    diagnosis: true,
+    sendScreenshots: true,
+    sendPageSource: false,
+    ...over,
+  });
+  const aiAudit = {
+    record: async (e: any) => void (e.action === 'session.ai_vision' && aiAudits.push(e)),
+  };
+  const hubCalls = () => own().map((r) => `${r.method} ${r.path.replace(/\/session\/[^/]+/, '')}`);
+
+  it('heals a text locator on a game screen by OCR with a virtual element the test can click', async () => {
+    const ocr = playOcr();
+    await start(true, { ocr });
+    await new WebhookEndpointService(db, { allowPrivate: true }).create(
+      'org_default',
+      { type: 'user', id: 'u1' },
+      { url: 'http://127.0.0.1:9/hook', events: ['healing_event'] },
+    );
+    release = 'canvas';
+    const id = await newSession();
+    const healed = await find(id, 'xpath', '//*[@text="Play"]').expect(200);
+    expect(healed.headers['x-xenon-healed']).to.equal('OCR');
+    const element = healed.body.value[W3C];
+    expect(element).to.match(/^omni_heal_ocr_/);
+    // The page and the screen, each once, with no failure screenshot for either.
+    expect(hubCalls()).to.deep.equal(['GET /source', 'GET /screenshot']);
+    expect(ocr.reads).to.equal(1);
+
+    const rect = await wd()
+      .get(`/wd/hub/session/${id}/element/${element}/rect`)
+      .set('Authorization', BASIC)
+      .expect(200);
+    expect(rect.body.value).to.deep.equal({ x: 500, y: 1000, width: 100, height: 50 });
+    const text = await wd()
+      .get(`/wd/hub/session/${id}/element/${element}/text`)
+      .set('Authorization', BASIC)
+      .expect(200);
+    expect(text.body.value).to.equal('Play');
+    node.tunnelRequests.length = 0;
+    await wd()
+      .post(`/wd/hub/session/${id}/element/${element}/click`)
+      .set('Authorization', BASIC)
+      .send({})
+      .expect(200);
+    // The tap went down as the Hub's own pointer actions; Appium never saw the virtual id.
+    const tap = node.tunnelRequests.find((r) => /\/actions$/.test(r.path) && r.method === 'POST')!;
+    expect(tap.evidence).to.equal(false);
+    expect(JSON.parse(tap.body!).actions[0].actions[0]).to.include({ x: 550, y: 1025 });
+    expect(node.tunnelRequests.some((r) => r.path.includes(element))).to.equal(false);
+
+    await until(async () => (await db.healingEvent.count()) === 1, 'the heal');
+    const [heal] = await db.healingEvent.findMany();
+    expect(heal).to.include({
+      tier: 'OCR',
+      healedStrategy: 'xenon:visual',
+      healedSelector: 'ocr:text="Play"',
+      strategy: 'xpath',
+    });
+    const [delivery]: any[] = await db.$queryRawUnsafe(
+      `SELECT payload FROM webhook_deliveries WHERE event = 'healing_event'`,
+    );
+    expect(delivery.payload).to.include({ tier: 'OCR', healedStrategy: 'xenon:visual' });
+    // A place on the screen is never offered as a locator to paste into the test.
+    const [hot] = await health.selectorHealth('org_default', {});
+    expect(hot).to.include({
+      selector: '//*[@text="Play"]',
+      topTier: 'OCR',
+      suggestedRewrite: null,
+    });
+    const key = { appId: 'com.app', strategy: 'xpath', selector: '//*[@text="Play"]' };
+    expect((await health.detail('org_default', key, {}))!.suggestions).to.deep.equal([]);
+    // Nothing went to an AI provider, so nothing was audited as one.
+    expect(aiAudits).to.have.length(0);
+    await quit(id).expect(200);
+    const rows = await db.sessionCommand.findMany({ orderBy: { seq: 'asc' } });
+    const healRow = rows.find((r: any) => r.kind === 'heal');
+    expect(healRow.message).to.match(/^OCR, confidence 0\.95/);
+  });
+
+  it('heals by Visual AI with the organisation provider, audited, and sends nothing when the session withholds', async () => {
+    const asked: string[] = [];
+    const vision: VisionAi = {
+      model: 'test-model',
+      provider: 'anthropic',
+      async locate(_png, description) {
+        asked.push(description);
+        return { x: 540, y: 1200 };
+      },
+      describe: async () => '',
+      check: async () => ({ result: true, reason: '' }),
+    };
+    await start(true, {
+      ocr: noOcr,
+      resolver: fixedAi(provider()),
+      audit: aiAudit,
+      visionAi: () => vision,
+    });
+    release = 'canvas';
+    const withheld = await newSession({ 'xenon:aiVision': false });
+    await find(withheld, 'accessibility id', 'Settings').expect(404);
+    expect(asked).to.have.length(0);
+    expect(aiAudits).to.have.length(0);
+    await quit(withheld);
+
+    const id = await newSession();
+    const healed = await find(id, 'accessibility id', 'Settings').expect(200);
+    expect(healed.headers['x-xenon-healed']).to.equal('Visual AI');
+    expect(healed.body.value[W3C]).to.match(/^omni_heal_ai_/);
+    expect(asked).to.deep.equal(['the element with text "Settings"']);
+    expect(aiAudits).to.have.length(1);
+    expect(aiAudits[0].detail).to.deep.include({ kind: 'heal', provider: 'anthropic' });
+    await until(async () => (await db.healingEvent.count()) === 1, 'the heal');
+    expect((await db.healingEvent.findFirst()).tier).to.equal('Visual AI');
+    const summary = await health.summary('org_default', { windowDays: 7 });
+    expect(summary.trend.reduce((n: number, d: any) => n + d.aiHeals, 0)).to.equal(1);
+    await quit(id);
+  });
+
+  it('asks the LLM only for a session that names tier 5 and an organisation that sends page source', async () => {
+    const questions: LlmQuestion[] = [];
+    const llm = async (_t: unknown, q: LlmQuestion) => {
+      questions.push(q);
+      return { xpath: '//android.view.SurfaceView', reason: 'the game' };
+    };
+    let ai = provider({ sendPageSource: false });
+    await start(true, {
+      resolver: { resolve: async () => ({ ai }) },
+      audit: aiAudit,
+      llm,
+    });
+    release = 'canvas';
+    const tier5 = { 'xe:options': { healingTiers: [5] } };
+    // The organisation keeps its pages: nothing is fetched or sent.
+    let id = await newSession(tier5);
+    node.tunnelRequests.length = 0;
+    await find(id, 'id', 'com.app:id/start').expect(404);
+    expect(own()).to.have.length(0);
+    await quit(id);
+    // The organisation sends them, but this session does not ask for tier 5.
+    ai = provider({ sendPageSource: true, sendScreenshots: false });
+    id = await newSession();
+    await find(id, 'id', 'com.app:id/start').expect(404);
+    expect(questions).to.have.length(0);
+    await quit(id);
+
+    id = await newSession(tier5);
+    node.tunnelRequests.length = 0;
+    // The locator names its class: the LLM's element must be one (ADR-0047).
+    const startButton = '//android.view.SurfaceView[@resource-id="com.app:id/start"]';
+    const healed = await find(id, 'xpath', startButton).expect(200);
+    expect(healed.headers['x-xenon-healed']).to.equal('LLM');
+    expect(healed.body.value[W3C]).to.equal('el-canvas');
+    expect(questions).to.have.length(1);
+    expect(questions[0].source).to.contain('com.app:id/canvas');
+    expect(questions[0].source).to.not.contain('typed-secret');
+    // This organisation sends no screenshots: none was taken or sent.
+    expect(questions[0].png).to.equal(undefined);
+    // Verified through Appium before it answered: one element of the locator's class, by the
+    // Hub's own requests.
+    expect(hubCalls()).to.deep.equal([
+      'GET /source',
+      'POST /elements',
+      'GET /element/el-canvas/attribute/class',
+    ]);
+    const check = own().find((r) => /\/elements$/.test(r.path))!;
+    expect(JSON.parse(check.body!)).to.deep.equal({
+      using: 'xpath',
+      value: '//android.view.SurfaceView',
+    });
+    expect(aiAudits.map((a) => a.detail.kind)).to.deep.equal(['heal_llm']);
+    await until(async () => (await db.healingEvent.count()) === 1, 'the heal');
+    expect(await db.healingEvent.findFirst()).to.include({
+      tier: 'LLM',
+      healedStrategy: 'xpath',
+      healedSelector: '//android.view.SurfaceView',
+    });
     await quit(id);
   });
 

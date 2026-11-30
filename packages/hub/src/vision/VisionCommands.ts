@@ -28,10 +28,10 @@ export const VISION_LOCATORS = ['-custom:ai-text', '-custom:ai-icon'] as const;
 export const MAX_VIRTUAL_ELEMENTS = 1_000;
 const UI_INVENTORY_TTL_MS = 10_000;
 /** The plugin's floor for an OCR find (its taps take any confidence). */
-const FIND_CONFIDENCE = 60;
+export const FIND_CONFIDENCE = 60;
 /** A located icon is a 40 by 40 pixel box around the AI's point, as in the plugin. */
 const ICON_BOX = 40;
-const ICON_CONFIDENCE = 0.85;
+export const ICON_CONFIDENCE = 0.85;
 
 export interface Rect {
   x: number;
@@ -54,7 +54,8 @@ export class VisionError extends Error {
 const invalid = (message: string) => new VisionError(400, 'invalid argument', message);
 const unsupported = (message: string) => new VisionError(500, 'unsupported operation', message);
 
-interface VirtualElement {
+/** An element the Hub minted: a place on the screen, never one of Appium's. */
+export interface VirtualElement {
   id: string;
   text?: string;
   rect: Rect;
@@ -576,31 +577,12 @@ export class VisionCommands {
     return Buffer.from(value, 'base64');
   }
 
-  /**
-   * Screenshot pixels per driver unit: 1 on Android; on iOS the screenshot's width over the
-   * window's, since Appium's coordinates there are points. Unreadable, nothing is tapped.
-   */
-  private async scaleOf(
+  private scaleOf(
     s: VisionSession,
     request: HubRequest,
     png: Buffer,
   ): Promise<{ x: number; y: number }> {
-    if (!/^(ios|tvos)$/i.test(s.platform)) return { x: 1, y: 1 };
-    const { width, height } = await imageSize(png);
-    let win = valueOf(await request('GET', `/session/${s.appiumId}/window/rect`));
-    if (!(win?.width > 0 && win?.height > 0)) {
-      win = valueOf(await request('GET', `/session/${s.appiumId}/window/size`));
-    }
-    const x = width / Number(win?.width);
-    const y = height / Number(win?.height);
-    if (!(Number.isFinite(x) && x > 0 && Number.isFinite(y) && y > 0)) {
-      throw new VisionError(
-        500,
-        'unknown error',
-        "The device's window size could not be read, so nothing was tapped",
-      );
-    }
-    return { x, y };
+    return screenScale(s.platform, s.appiumId, request, png);
   }
 
   private async tap(
@@ -634,9 +616,50 @@ export class VisionCommands {
   }
 
   private newId(prefix: string): string {
-    const random = (this.deps.random ?? Math.random)().toString(36).slice(2, 10).padEnd(8, '0');
-    return `${prefix}${(this.deps.now ?? Date.now)()}_${random}`;
+    return newVirtualId(prefix, this.deps.now, this.deps.random);
   }
+}
+
+/**
+ * A virtual element's id. Every Hub-minted id starts `omni_`, which is how `/wd/hub` tells them
+ * from Appium's and routes them to `VisionCommands.element`.
+ */
+export function newVirtualId(
+  prefix: string,
+  now: () => number = Date.now,
+  random: () => number = Math.random,
+): string {
+  if (!isVirtualElementId(prefix)) throw new Error(`virtual ids start with omni_: ${prefix}`);
+  return `${prefix}${now()}_${random().toString(36).slice(2, 10).padEnd(8, '0')}`;
+}
+
+/**
+ * Screenshot pixels per driver unit: 1 on Android; on iOS the screenshot's width over the
+ * window's, since Appium's coordinates there are points. Unreadable, it throws, and nothing is
+ * tapped.
+ */
+export async function screenScale(
+  platform: string,
+  appiumId: string,
+  request: HubRequest,
+  png: Buffer,
+): Promise<{ x: number; y: number }> {
+  if (!/^(ios|tvos)$/i.test(platform)) return { x: 1, y: 1 };
+  const { width, height } = await imageSize(png);
+  let win = valueOf(await request('GET', `/session/${appiumId}/window/rect`));
+  if (!(win?.width > 0 && win?.height > 0)) {
+    win = valueOf(await request('GET', `/session/${appiumId}/window/size`));
+  }
+  const x = width / Number(win?.width);
+  const y = height / Number(win?.height);
+  if (!(Number.isFinite(x) && x > 0 && Number.isFinite(y) && y > 0)) {
+    throw new VisionError(
+      500,
+      'unknown error',
+      "The device's window size could not be read, so nothing was tapped",
+    );
+  }
+  return { x, y };
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -678,11 +701,11 @@ function textOf(body: string | undefined): string {
   throw invalid('send keys needs "text"');
 }
 
-function boxRect(b: { x0: number; y0: number; x1: number; y1: number }): Rect {
+export function boxRect(b: { x0: number; y0: number; x1: number; y1: number }): Rect {
   return { x: b.x0, y: b.y0, width: b.x1 - b.x0, height: b.y1 - b.y0 };
 }
 
-function iconRect(p: { x: number; y: number }): Rect {
+export function iconRect(p: { x: number; y: number }): Rect {
   return { x: p.x - ICON_BOX / 2, y: p.y - ICON_BOX / 2, width: ICON_BOX, height: ICON_BOX };
 }
 
@@ -700,7 +723,7 @@ function centre(r: Rect): { x: number; y: number } {
   return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
 }
 
-async function imageSize(png: Buffer): Promise<{ width: number; height: number }> {
+export async function imageSize(png: Buffer): Promise<{ width: number; height: number }> {
   const meta = await sharp(png)
     .metadata()
     .catch(() => null);

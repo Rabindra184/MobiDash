@@ -129,6 +129,8 @@ export class FakeNode {
   appium?: (
     request: nodeProtocol.TunnelRequest,
   ) => { status: number; value: unknown; delayMs?: number } | undefined;
+  /** How long to hold an `appium` answer before sending it, as a slow device would. */
+  appiumDelayMs?: (request: nodeProtocol.TunnelRequest) => number;
   private appiumSessions = 0;
   /**
    * Private-network channels (ADR-0025) opened for automation.start's `network` param, by channel
@@ -777,10 +779,11 @@ export class FakeNode {
         );
       const own = this.appium?.(request);
       if (own) {
-        if (own.delayMs) {
+        const delay = own.delayMs ?? this.appiumDelayMs?.(request) ?? 0;
+        if (delay > 0) {
           setTimeout(() => {
             if (socket.readyState === WebSocket.OPEN) reply(own.status, own.value);
-          }, own.delayMs);
+          }, delay);
           return;
         }
         return reply(own.status, own.value);

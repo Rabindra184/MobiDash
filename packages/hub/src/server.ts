@@ -736,14 +736,30 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         audit,
         hubVersion: (await import('./version')).HUB_VERSION,
       });
-      // Self-healing and Selector Health (ADR-0031). Its own try: without it, /wd/hub still runs.
+      // One OCR reader (ADR-0041) for the vision commands and the OCR healing tier (ADR-0047).
+      // Its own try: without it, both refuse OCR and the rest of /wd/hub still runs.
+      let ocr: import('./vision/ocr').OcrReader | null = null;
+      try {
+        const { TesseractOcr } = await import('./vision/ocr');
+        const reader = new TesseractOcr();
+        closers.push(() => reader.close());
+        ocr = reader;
+      } catch (err: any) {
+        log.warn('OCR not started: ' + err.message);
+      }
+      // Self-healing and Selector Health (ADR-0031, 0047). Its own try: without it, /wd/hub
+      // still runs.
       let healing: { engine: any; store: any } | undefined;
       try {
         if (!selectorHealth) throw new Error('Selector Health did not load');
         const { SelfHealing } = await import('./healing/SelfHealing');
         const { makeHealingRouter } = await import('./routers/v1-healing.router');
         healing = {
-          engine: new SelfHealing(selectorHealth, db, config.selfHealing !== false),
+          engine: new SelfHealing(selectorHealth, db, config.selfHealing !== false, {
+            ocr,
+            resolver: aiSettings,
+            audit,
+          }),
           store: selectorHealth,
         };
         app.use('/xenon/api/v1/healing', makeHealingRouter(selectorHealth, visibility));
@@ -760,10 +776,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       // commands are refused and /wd/hub still runs.
       let vision: import('./vision/VisionCommands').VisionCommands | null = null;
       try {
+        if (!ocr) throw new Error('OCR did not start');
         const { VisionCommands } = await import('./vision/VisionCommands');
-        const { TesseractOcr } = await import('./vision/ocr');
-        const ocr = new TesseractOcr();
-        closers.push(() => ocr.close());
         vision = new VisionCommands({ ocr, ai: null, aiOff: '', resolver: aiSettings, audit });
       } catch (err: any) {
         log.warn('Vision commands not started: ' + err.message);

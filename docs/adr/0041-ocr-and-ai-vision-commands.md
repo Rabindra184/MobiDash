@@ -111,3 +111,15 @@ Nothing changes on the Node or in the protocol.
 - Checked on an iPhone (440 by 956 points) through the Hub: `uiInventory` read the screen in
   1.4 s, a `-custom:ai-text` find answered its text and rect in points, a text tap landed, and
   an icon tap was refused with the reason. The AI calls were not run against the provider.
+
+## Amended 2026-11-29
+
+Decided with the owner; the full decision is ADR-0047. The text above stands as it was decided.
+
+- **"No page source"** no longer holds for one caller: the LLM healing tier (5). It sends a page
+  source rebuilt from an attribute allow-list, never `value` or typed text. It runs only for a
+  session that lists tier 5, and only when the organisation turns on "send page source", a
+  separate AI setting that is off by default. The vision commands themselves still send none.
+- **OCR and AI self-healing tiers are built** (ADR-0047). They share this ADR's OCR reader,
+  screenshot rules, audit (`session.ai_vision`, kinds `heal` and `heal_llm`) and virtual elements.
+- **Other AI providers** are built (ADR-0043). The "Anthropic only" line above predates it.

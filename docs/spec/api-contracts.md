@@ -598,12 +598,25 @@ does not have) and `xenon_selector_health` (`{ appId?, selector?, limit? }` → 
 
 ## Self-healing — `/xenon/api/v1/healing` and `/xenon/api/healing` (Built, XEN-186)
 
-Self-healing on `/wd/hub` (ADR-0031): a root `find element` that answers `no such element` may be
-answered with the element that fits the locator's learnt fingerprint. The reply is Appium's own
-for the healed XPath, with `X-Xenon-Healed: Fuzzy XML`; the timeline gets a `heal` entry. On by default
+Self-healing on `/wd/hub` (ADR-0031, ADR-0047): a root `find element` that answers
+`no such element` may be answered by one of the plugin's tiers, in order:
+
+| Tier | `X-Xenon-Healed` | Answers with                                                                                              | Runs when                                                                                       |
+| ---- | ---------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 1, 2 | `Fuzzy XML`      | Appium's element for an XPath to what fits the learnt fingerprint                                         | the locator was learnt                                                                          |
+| 3    | `OCR`            | the real element under the words on screen (an attribute XPath), else a virtual `omni_heal_ocr_…` element | the fingerprint has words, or the locator names text (accessibility id, `@text`, `@label`, ...) |
+| 4    | `Visual AI`      | as OCR, else a virtual `omni_heal_ai_…` element                                                           | the organisation's provider, "send screenshots", and not `xenon:aiVision: false`                |
+| 5    | `LLM`            | Appium's element for the provider's XPath: exactly one, of the type the locator learnt or names           | the session lists 5, the organisation's "send page source", and not `xenon:aiVision: false`     |
+
+A virtual element answers click, rect, location, size, displayed, enabled, text (OCR only) and
+send keys, as the `-custom:ai-*` locators' do (ADR-0041); anything else is `unsupported
+operation`. Such an id inside a body (an actions origin, a `mobile:` script) is forwarded, and
+Appium refuses it. The timeline gets a `heal` entry naming the tier. On by default
 (`XENON_SELF_HEALING=0` makes it off by default); a session's `xenon:selfHealing` `true` or
-`false` wins over the default (the plugin's `xe:options.healingTiers`: a list with 1 or 2 is on,
-`[]` or a list without either is off).
+`false` wins over the default. `xenon:healingTiers` (the plugin's `xe:options.healingTiers`,
+translated) is a list of tier numbers 1 to 5: exactly those run, `[]` turns healing and learning
+off, and a value that is not such a list runs `[1, 2, 3]`. Without it a session runs 1 to 4. A
+heal takes 40 s at most.
 
 The plugin's routes, also at its own path; reading needs `devices:read`, deciding `sessions:create`.
 A selector is `(appId, strategy, selector)`; `appId` is `''` when the session named no app.
