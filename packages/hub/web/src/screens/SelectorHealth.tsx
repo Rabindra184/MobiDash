@@ -5,7 +5,15 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, Copy, Search, Send, X } from 'lucide-react';
-import { Btn, EmptyState, FieldError, Skeleton, Status, useEscapeToClose } from '../primitives';
+import {
+  Btn,
+  EmptyState,
+  FieldError,
+  Skeleton,
+  Status,
+  Switch,
+  useEscapeToClose,
+} from '../primitives';
 import { CODE_LANGUAGES, locatorCode } from '../inspector/source';
 import type { CodeLanguage } from '../inspector/source';
 import { copyWithToast, toast } from '../toast';
@@ -15,12 +23,15 @@ import { Page, compactFieldStyle, errText, sectionStyle } from './Account';
 import { relTime } from '../format';
 import {
   actOnSelector,
+  fetchHealingSettings,
   fetchHealingSummary,
   fetchSelectorDetail,
   fetchSelectors,
+  saveHealingSettings,
   sendSelectorDigest,
 } from '../api';
 import type {
+  HealingSettings,
   HealingSummary,
   SelectorAction,
   SelectorDetail,
@@ -113,6 +124,90 @@ function WindowSwitch({ days, onChange }: { days: number; onChange: (d: number) 
         </button>
       ))}
     </div>
+  );
+}
+
+/**
+ * Whether sessions that do not send `xenon:selfHealing` heal: the organisation's own default,
+ * else the Hub's. Everyone sees what applies; only `healing:manage` (org admins) changes it.
+ */
+function HealingDefault() {
+  const { can } = useMe();
+  const allowed = can('healing:manage');
+  const [view, setView] = useState<HealingSettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    fetchHealingSettings()
+      .then((v) => live && setView(v))
+      .catch((err) => live && setError(errText(err)));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const save = async (enabled: boolean | null) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setView(await saveHealingSettings(enabled));
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!view && !error) return <Skeleton height={56} />;
+  const source = !view
+    ? ''
+    : view.enabled === null
+      ? `the Hub's default (${view.hubDefault ? 'on' : 'off'})`
+      : `set for this organisation; the Hub's default is ${view.hubDefault ? 'on' : 'off'}`;
+  return (
+    <section
+      aria-label="Self-healing default"
+      className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-card border border-line bg-raised px-5 py-3.5"
+      style={sectionStyle}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-medium text-ink">
+          Self-healing for new sessions
+          {view && (
+            <Status tone={view.effective ? 'ok' : 'off'} size="sm">
+              {view.effective ? 'On' : 'Off'}
+            </Status>
+          )}
+        </div>
+        <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-text-muted">
+          {view && (
+            <>
+              Applies to sessions that do not send <span className="mono">xenon:selfHealing</span>:{' '}
+              {source}.{' '}
+            </>
+          )}
+          A session&apos;s own choice always wins.
+        </p>
+        {error && <FieldError>{error}</FieldError>}
+      </div>
+      {allowed && view && (
+        <div className="flex flex-none items-center gap-3">
+          {view.enabled !== null && (
+            <Btn size="sm" disabled={busy} onClick={() => void save(null)}>
+              Use Hub default
+            </Btn>
+          )}
+          <Switch
+            on={view.effective}
+            onChange={(v) => void save(v)}
+            label="Self-healing for new sessions"
+            disabled={busy}
+          />
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -216,6 +311,7 @@ export const SelectorHealthScreen = () => {
         </div>
       }
     >
+      <HealingDefault />
       {digestError && <FieldError>The digest was not sent: {digestError}</FieldError>}
       <section
         aria-label="Overview"

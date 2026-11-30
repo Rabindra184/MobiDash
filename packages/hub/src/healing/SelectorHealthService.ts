@@ -17,7 +17,13 @@ import type { Fingerprint, Platform } from './locatorMatch';
 
 const log = createLogger('SelectorHealth');
 
-export const HEAL_TIER = 'Fuzzy XML';
+/** The tier names a heal is recorded under, as the plugin labels them (docs/adr/0031, 0047). */
+export const HEAL_TIERS = ['Fuzzy XML', 'OCR', 'Visual AI', 'LLM'] as const;
+export type HealTier = (typeof HEAL_TIERS)[number];
+/** The tier of a heal stored without one: the only tier there was before XEN-186's tiers. */
+export const HEAL_TIER: HealTier = 'Fuzzy XML';
+/** Tiers that asked the organisation's AI provider: `aiHeals` counts these, as the plugin does. */
+export const AI_HEAL_TIERS: readonly HealTier[] = ['Visual AI', 'LLM'];
 /** Builds that must find a fixed selector with no heal before it is `resolved`. */
 export const CLEAN_BUILDS_TO_RESOLVE = 3;
 const PENDING_CACHE_MS = 30_000;
@@ -100,6 +106,8 @@ export interface HealInput extends SelectorKey {
   healedSelector: string;
   confidence: number;
   durationMs: number;
+  /** Which tier healed it; Fuzzy XML when not said. */
+  tier?: HealTier;
 }
 
 export class SelectorStateError extends Error {
@@ -310,7 +318,7 @@ export class SelectorHealthService {
           healedStrategy: input.healedStrategy,
           healedSelector: input.healedSelector,
           confidence: input.confidence,
-          tier: HEAL_TIER,
+          tier: input.tier ?? HEAL_TIER,
           durationMs: Math.max(0, Math.round(input.durationMs)),
         },
       });
@@ -351,7 +359,7 @@ export class SelectorHealthService {
         originalSelector: input.selector,
         healedStrategy: input.healedStrategy,
         healedSelector: input.healedSelector,
-        tier: HEAL_TIER,
+        tier: input.tier ?? HEAL_TIER,
         confidence: input.confidence,
         appId: input.appId,
         time: row.createdAt.toISOString(),
@@ -501,7 +509,8 @@ export class SelectorHealthService {
       `WITH heals AS (
          SELECT h.app_id, h.strategy, h.selector, count(*)::int AS heal_count,
            mode() WITHIN GROUP (ORDER BY h.tier) AS top_tier,
-           mode() WITHIN GROUP (ORDER BY h.healed_selector) AS suggested,
+           mode() WITHIN GROUP (ORDER BY h.healed_selector)
+             FILTER (WHERE h.healed_strategy = 'xpath') AS suggested,
            max(h.created_at) AS last_healed_at
          FROM healing_events h
          WHERE h.organization_id = $1 AND h.created_at > now() - interval '365 days'
@@ -575,13 +584,15 @@ export class SelectorHealthService {
         orgId,
       ),
       this.db.$queryRawUnsafe(
-        `SELECT date_trunc('day', created_at) AS t, count(*)::int AS heals
+        `SELECT date_trunc('day', created_at) AS t, count(*)::int AS heals,
+           (count(*) FILTER (WHERE tier = ANY($3::text[])))::int AS ai_heals
          FROM healing_events WHERE organization_id = $1
            AND created_at > now() - make_interval(days => $2::int)
-           AND device_udid <> ALL($3::text[])
+           AND device_udid <> ALL($4::text[])
          GROUP BY 1 ORDER BY 1`,
         orgId,
         windowDays,
+        [...AI_HEAL_TIERS],
         notOn,
       ),
     ]);
@@ -592,8 +603,12 @@ export class SelectorHealthService {
       prior,
       resolvedCount: count('resolved'),
       pendingCount: count('pending'),
-      // No AI tier yet: `aiHeals` is always 0 (docs/adr/0031).
-      trend: (trend as any[]).map((r) => ({ t: iso(r.t), heals: r.heals, aiHeals: 0 })),
+      // Visual AI and LLM heals, as the plugin counts them (`AI_METHODS`).
+      trend: (trend as any[]).map((r) => ({
+        t: iso(r.t),
+        heals: r.heals,
+        aiHeals: r.ai_heals ?? 0,
+      })),
     };
   }
 
@@ -1026,6 +1041,8 @@ export class SelectorHealthService {
         `SELECT healed_selector, healed_strategy, count(*)::int AS n, avg(confidence) AS confidence,
            array_agg(DISTINCT tier) AS methods
          FROM healing_events h WHERE ${where} AND h.created_at > now() - make_interval(days => $6::int)
+           -- A place on the screen (OCR, Visual AI) is no locator to paste into a test.
+           AND h.healed_strategy = 'xpath'
          GROUP BY 1, 2 ORDER BY n DESC LIMIT 10`,
         ...args,
         notOn,

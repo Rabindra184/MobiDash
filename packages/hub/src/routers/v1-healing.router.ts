@@ -12,6 +12,7 @@ import {
   type SelectorHealthService,
   type SelectorKey,
 } from '../healing/SelectorHealthService';
+import { HealingSettingsError, type HealingSettingsService } from '../healing/HealingSettings';
 
 const log = createLogger('HealingRouter');
 
@@ -329,5 +330,36 @@ export function makeHealingRouter(
     }
   });
 
+  return router;
+}
+
+/**
+ * The organisation's self-healing default (docs/adr/0031), on `/xenon/api/v1/healing` only (the
+ * plugin's path has no such route):
+ *
+ *   GET /settings   { enabled, hubDefault, effective, updatedAt }   devices:read
+ *   PUT /settings   { enabled: true | false | null }                healing:manage (org admins)
+ */
+export function makeHealingSettingsRouter(settings: HealingSettingsService): Router {
+  const router = Router();
+  router.get('/settings', requirePermission('devices:read'), async (req, res) => {
+    try {
+      res.json(await settings.view(req.principal!.orgId));
+    } catch (err) {
+      log.error(`healing settings failed: ${(err as Error).message}`);
+      res.status(500).json({ error: 'internal', message: 'internal error' });
+    }
+  });
+  router.put('/settings', requirePermission('healing:manage'), async (req, res) => {
+    try {
+      res.json(await settings.update(req.principal!, (req.body ?? {}) as Record<string, unknown>));
+    } catch (err) {
+      if (err instanceof HealingSettingsError) {
+        return res.status(err.status).json({ error: 'bad_request', message: err.message });
+      }
+      log.error(`healing settings update failed: ${(err as Error).message}`);
+      res.status(500).json({ error: 'internal', message: 'internal error' });
+    }
+  });
   return router;
 }

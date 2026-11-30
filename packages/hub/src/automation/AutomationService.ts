@@ -7,6 +7,7 @@ import {
   countSessionStart,
   endWithReply,
   inboundContext,
+  recordHealAttempt,
   nodeTraceOf,
   routeOf,
   type NodeTraceContext,
@@ -74,6 +75,7 @@ import {
   isNoSuchElement,
   locatorOf,
   selfHealingWanted,
+  sessionTiers,
   startsInWeb,
   type HealingSession,
   type HubRequest,
@@ -249,6 +251,7 @@ const CA_REASONS: ReadonlySet<string> = new Set([
 ]);
 import type { AuditSink } from '../audit/AuditService';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
+import type { HealingDefaults } from '../healing/HealingSettings';
 
 const log = createLogger('AutomationService');
 
@@ -289,7 +292,12 @@ export interface AutomationOptions {
   /** The plugin's OCR and AI vision commands (docs/adr/0041); without it they are refused. */
   vision?: VisionCommands | null;
   /** Self-healing of root finds (docs/adr/0031); without it nothing heals or is learnt. */
-  healing?: { engine: SelfHealing; store: Pick<SelectorHealthService, 'recordHeal'> };
+  healing?: {
+    engine: SelfHealing;
+    store: Pick<SelectorHealthService, 'recordHeal'>;
+    /** The organisation's own default (`healing_settings`); without it the Hub's applies. */
+    settings?: HealingDefaults;
+  };
   /** The sessions' records; without it a test cannot name or tag its session. */
   history?: Pick<SessionHistory, 'rename' | 'addTag'>;
   /** Lease length for an automation session; renewed by every command. */
@@ -1014,6 +1022,13 @@ export class AutomationService {
       await this.timeline?.flush();
       return reply;
     }
+    // The organisation's healing default is read while Appium starts, so keeping the session
+    // below waits on nothing new (a tunnel close or shutdown in between would race it). Never
+    // rejects.
+    const orgHealingRead: Promise<boolean | null> =
+      this.healing?.settings && selfHealingWanted(requested) === undefined
+        ? this.healing.settings.enabledFor(orgId).catch(() => null)
+        : Promise.resolve(null);
     const appToStop = sessionAppPackage(requested, outcome.device.platform ?? '');
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
     const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
@@ -1116,6 +1131,15 @@ export class AutomationService {
       tunnelRequestId: requestId,
       appiumSessionId: appiumId,
     });
+    const visionSession = new VisionSession(
+      orgId,
+      outcome.sessionId,
+      appiumId,
+      outcome.device.platform ?? '',
+      requested['xenon:aiVision'] === false || requested['xenon:aiVision'] === 'false',
+    );
+    // Started before automation.start and long settled by now; healingFor is not async.
+    const orgHealing = await orgHealingRead;
     this.active.set(appiumId, {
       appiumId,
       leaseSession: outcome,
@@ -1126,14 +1150,16 @@ export class AutomationService {
       lastRenewedAt: Date.now(),
       timeline: cursor ?? { orgId, sessionId: outcome.sessionId, nextSeq: 1, truncated: false },
       declared: null,
-      healing: this.healingFor(orgId, appiumId, outcome, requested, reply.body),
-      vision: new VisionSession(
+      healing: this.healingFor(
         orgId,
-        outcome.sessionId,
         appiumId,
-        outcome.device.platform ?? '',
-        requested['xenon:aiVision'] === false || requested['xenon:aiVision'] === 'false',
+        outcome,
+        requested,
+        reply.body,
+        visionSession,
+        orgHealing,
       ),
+      vision: visionSession,
       network: NORMAL,
       airplane: false,
       capturing: !!capture,
@@ -1368,7 +1394,19 @@ export class AutomationService {
     const locator = healing && method === 'POST' && rest === '/element' ? locatorOf(body) : null;
     let healed: Awaited<ReturnType<SelfHealing['heal']>> = null;
     if (healing && locator && isNoSuchElement(reply.status, reply.body)) {
-      healed = await this.healing!.engine.heal(healing, this.hubRequest(session, trace), locator);
+      healed = await this.healing!.engine.heal(
+        healing,
+        this.hubRequest(session, trace),
+        locator,
+        context.signal,
+        // Counted only when the tiers ran: a wait polling a locator never learnt is not a heal.
+        (found, ms, failed) =>
+          recordHealAttempt(
+            found ? 'healed' : failed ? 'error' : 'none',
+            found ? found.tier : 'none',
+            ms,
+          ),
+      );
       if (healed)
         ({ reply, requestId } = {
           reply: { ...reply, ...healed.reply },
@@ -1398,7 +1436,7 @@ export class AutomationService {
     this.stepShotAfter(session, method, rest, reply.status, headers['X-Xenon-Command-Id']);
     if (healing && locator && healed) {
       this.recordHeal(session, healing, locator, healed, headers['X-Xenon-Command-Id'] ?? null);
-      headers['X-Xenon-Healed'] = 'Fuzzy XML';
+      headers['X-Xenon-Healed'] = healed.tier;
     } else if (healing && locator && reply.status === 200) {
       this.healing!.engine.afterFind(healing, this.hubRequest(session, trace), locator, reply.body);
     }
@@ -1792,10 +1830,14 @@ export class AutomationService {
     outcome: AllocatedSession,
     requested: Record<string, unknown>,
     appiumAnswer: string,
+    vision: VisionSession,
+    /** The organisation's own default (`healing_settings`), null when it has none. */
+    orgDefault: boolean | null,
   ): HealingSession | null {
     const platform = platformOf(outcome.device.platform);
-    // The session's own choice wins over the Hub's default.
-    const wanted = selfHealingWanted(requested) ?? this.healing?.engine.enabled ?? false;
+    // The session's own choice wins over the organisation's, which wins over the Hub's.
+    const wanted =
+      selfHealingWanted(requested) ?? orgDefault ?? this.healing?.engine.enabled ?? false;
     if (!this.healing || !platform || !wanted) return null;
     let answered: Record<string, unknown> | null = null;
     try {
@@ -1812,6 +1854,11 @@ export class AutomationService {
         appId: appIdOf(answered, requested),
         deviceUdid: outcome.device.udid,
         enabled: true,
+        tiers: sessionTiers(requested),
+        aiWithheld: vision.aiWithheld,
+        // Tiers 3 and 4 answer virtual elements only when this Hub runs the vision commands
+        // that act on them.
+        vision: this.vision ? vision : null,
       },
       startsInWeb(requested),
     );
@@ -2101,16 +2148,17 @@ export class AutomationService {
     healed: NonNullable<Awaited<ReturnType<SelfHealing['heal']>>>,
     commandId: string | null,
   ): void {
-    countHeal('xpath');
+    countHeal(healed.healedStrategy);
     session.span?.addEvent('xenon.heal', {
       [ATTR.HEALED]: true,
-      [ATTR.HEALING_STRATEGY]: 'xpath',
+      [ATTR.HEALING_STRATEGY]: healed.healedStrategy,
+      [ATTR.HEALING_TIER]: healed.tier,
     });
     this.record(session.timeline, {
       kind: 'heal',
       name: 'healed',
-      detail: `xpath ${healed.healedSelector}`,
-      message: `Fuzzy XML, confidence ${healed.confidence}, for ${locator.strategy} ${locator.selector}`,
+      detail: `${healed.healedStrategy} ${healed.healedSelector}`,
+      message: `${healed.tier}, confidence ${healed.confidence}, for ${locator.strategy} ${locator.selector}`,
       startedAt: new Date(),
       durationMs: healed.durationMs,
       appiumSessionId: session.appiumId,
@@ -2127,10 +2175,11 @@ export class AutomationService {
       command: 'findElement',
       strategy: locator.strategy,
       selector: locator.selector,
-      healedStrategy: 'xpath',
+      healedStrategy: healed.healedStrategy,
       healedSelector: healed.healedSelector,
       confidence: healed.confidence,
       durationMs: healed.durationMs,
+      tier: healed.tier,
     }).catch((err) => log.warn(`Heal not stored: ${(err as Error).message}`));
   }
 

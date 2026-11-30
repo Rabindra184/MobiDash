@@ -27,7 +27,7 @@ info:
     | --- | --- |
     | `viewer` | `devices:read`, `streams:view`, `artifacts:read` |
     | `engineer` | viewer's, and `sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`, `streams:share`, `apps:manage`, `network_tunnels:use` |
-    | `org_admin` | engineer's, and `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage`, `ai:manage`, `sso:manage` |
+    | `org_admin` | engineer's, and `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage`, `ai:manage`, `healing:manage`, `sso:manage` |
     | platform admin (a flag on a user) | org admin's, and `nodes:manage`, `orgs:manage`, `legacy:access` |
 
     **Errors.** No credential, or one that does not resolve, is `401 { "error": "Unauthorized" }`
@@ -3335,6 +3335,55 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HealingTransitionError' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/healing/settings:
+    get:
+      operationId: getHealingSettings
+      tags: [Self-healing]
+      summary: The organisation's self-healing default
+      description: |
+        Whether a `/wd/hub` session that does not send `xenon:selfHealing` heals and learns:
+        `enabled` is the organisation's own choice (null when none is saved), `hubDefault` the
+        Hub's `XENON_SELF_HEALING`, `effective` what applies. A session's own
+        `xenon:selfHealing` (or the plugin's `healingTiers`) wins over both. Not on the plugin's
+        `/xenon/api/healing` path.
+      x-xenon-permissions: ['devices:read']
+      responses:
+        '200':
+          description: The settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealingSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: updateHealingSettings
+      tags: [Self-healing]
+      summary: Turn self-healing on or off for the organisation's sessions
+      description: |
+        `enabled: true` or `false` sets the organisation's default; `null` removes it, so the
+        Hub's `XENON_SELF_HEALING` applies again. 400 `bad_request` for anything else. Sessions
+        started after the change follow it (other Hubs within 30 s); running sessions keep what
+        they started with. Audited (`healing.settings_update`, before and after).
+      x-xenon-permissions: ['healing:manage']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HealingSettingsUpdate' }
+      responses:
+        '200':
+          description: The settings after the change
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealingSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
       security:
         - { ApiKey: [] }
         - { BearerKey: [] }
@@ -7594,7 +7643,11 @@ components:
         appId: { type: string }
         healCount: { type: integer }
         topTier: { type: string }
-        suggestedRewrite: { type: string, description: The most common healed selector }
+        suggestedRewrite:
+          {
+            type: [string, 'null'],
+            description: The most common healed XPath; null when every heal was a place on the screen (OCR or Visual AI),
+          }
         state: { $ref: '#/components/schemas/HealingSelectorStateOrNull' }
         lastHealedAt: { type: string, format: date-time }
         etalonAge:
@@ -7612,6 +7665,23 @@ components:
           description: Heals by tier label
           additionalProperties: { type: integer }
         timeSpentMs: { type: integer }
+    HealingSettings:
+      type: object
+      required: [enabled, hubDefault, effective, updatedAt]
+      properties:
+        enabled:
+          type: [boolean, 'null']
+          description: The organisation's own default; null when the Hub's applies
+        hubDefault: { type: boolean, description: "The Hub's XENON_SELF_HEALING" }
+        effective: { type: boolean, description: 'What a session that does not say gets' }
+        updatedAt: { type: [string, 'null'], format: date-time }
+    HealingSettingsUpdate:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: [boolean, 'null']
+          description: true or false sets the default; null removes it
     HealingSummary:
       type: object
       required: [windowDays, current, prior, resolvedCount, pendingCount, trend]
@@ -8459,14 +8529,32 @@ components:
     AiSettings:
       type: object
       required:
-        [provider, diagnosis, sendScreenshots, source, key, canStoreKey, allowPrivate, providers]
+        [
+          provider,
+          diagnosis,
+          sendScreenshots,
+          sendPageSource,
+          source,
+          key,
+          canStoreKey,
+          allowPrivate,
+          providers,
+        ]
       properties:
         provider: { oneOf: [{ $ref: '#/components/schemas/AiProviderName' }, { type: 'null' }] }
         model: { type: [string, 'null'] }
         baseUrl: { type: [string, 'null'] }
         diagnosis: { type: boolean, description: Whether a failed session gets a likely cause }
         sendScreenshots:
-          { type: boolean, description: Whether the vision commands may send screenshots }
+          {
+            type: boolean,
+            description: Whether the vision commands and Visual AI healing may send screenshots,
+          }
+        sendPageSource:
+          {
+            type: boolean,
+            description: Whether LLM healing (tier 5) may send a redacted page source; off by default,
+          }
         source:
           type: [string, 'null']
           enum: [organisation, environment, null]
@@ -8509,6 +8597,7 @@ components:
         clearApiKey: { type: boolean }
         diagnosis: { type: boolean }
         sendScreenshots: { type: boolean }
+        sendPageSource: { type: boolean }
     AiTestResult:
       type: object
       required: [ok, provider, model, latencyMs, message]
@@ -8742,6 +8831,9 @@ components:
         - audit:read
         - nodes:enroll
         - webhooks:manage
+        - ai:manage
+        - healing:manage
+        - sso:manage
         - nodes:manage
         - orgs:manage
         - legacy:access
@@ -9149,6 +9241,7 @@ components:
         - selector.digest_sent
         - lab.alert_settings
         - ai_settings.update
+        - healing.settings_update
         - ai_settings.test
         - sso.update
         - sso.enable

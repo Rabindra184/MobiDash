@@ -170,7 +170,7 @@ engine or WDA screenshots.
 | AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                                                                                                       |
 | AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                                                                                       |
 | AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                                                                                       |
-| AUT-031 | Self-healing locators            | P1  | 🟡     | in the Hub on `/wd/hub` from learnt fingerprints (XEN-186, ADR-0031); OCR, Visual AI and LLM tiers ⬜                                                                                 |
+| AUT-031 | Self-healing locators            | P1  | 🟡     | in the Hub on `/wd/hub`: Fuzzy XML, OCR, Visual AI, LLM (XEN-186, ADR-0031, 0047); per-organisation switch; tiers 3-5 not run on a device                                             |
 | AUT-032 | OCR and AI-description locators  | P1  | 🟡     | `-custom:ai-text` (local OCR) and `-custom:ai-icon` (organisation's AI provider, opt-in, ADR-0043), ADR-0041                                                                          |
 | AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                                                                                                           |
 | AUT-034 | Selector health report           | P1  | ✅     | heals, states, build verification, page, routes, MCP tools, webhooks, hotspots, CI gate, digest (ADR-0031)                                                                            |
@@ -472,24 +472,24 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 
 ## 18. Operations and support
 
-| Id      | Feature                     | Pri | Status | Notes                                                                                                                                              |
-| ------- | --------------------------- | --- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| OPS-001 | Platform status dashboard   | P0  | 🟡     | the Lab page: Nodes, devices, queue, alerts (ADR-0033); the Hub's own dependencies ⬜                                                              |
-| OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                                                                    |
-| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); v1 spans, Node spans over OTLP when configured, opt-in OTLP logs, live events with heals (ADR-0040) |
-| OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜                                                |
-| OPS-005 | Automated backup            | P1  | ⬜     |                                                                                                                                                    |
-| OPS-006 | Disaster recovery           | P1  | ⬜     |                                                                                                                                                    |
-| OPS-007 | Hub HA                      | P2  | 🟡     | ownership logic is multi-process safe; deployment ⬜                                                                                               |
-| OPS-008 | Database failover           | P2  | ⬜     |                                                                                                                                                    |
-| OPS-009 | Rolling Node upgrades       | P1  | ⬜     |                                                                                                                                                    |
-| OPS-010 | Version compatibility       | P1  | 🟡     | protocol version checked; negotiation ⬜                                                                                                           |
-| OPS-011 | Support bundles             | P1  | ⬜     |                                                                                                                                                    |
-| OPS-012 | Configuration validation    | P0  | 🟡     | at startup                                                                                                                                         |
-| OPS-013 | Operational audit history   | P1  | ⬜     |                                                                                                                                                    |
-| OPS-014 | Support workflows           | P2  | ⬜     |                                                                                                                                                    |
-| OPS-015 | Branding / white-labelling  | P2  | ⬜     |                                                                                                                                                    |
-| OPS-016 | Public status page          | P2  | ⬜     | Hub, Node and stream uptime; incident history                                                                                                      |
+| Id      | Feature                     | Pri | Status | Notes                                                                                                                                                                          |
+| ------- | --------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| OPS-001 | Platform status dashboard   | P0  | 🟡     | the Lab page: Nodes, devices, queue, alerts (ADR-0033); the Hub's own dependencies ⬜                                                                                          |
+| OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                                                                                                |
+| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); v1 spans, Node spans over OTLP when configured, opt-in OTLP logs, live events with heals, heal and recording metrics (ADR-0040) |
+| OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜                                                                            |
+| OPS-005 | Automated backup            | P1  | ⬜     |                                                                                                                                                                                |
+| OPS-006 | Disaster recovery           | P1  | ⬜     |                                                                                                                                                                                |
+| OPS-007 | Hub HA                      | P2  | 🟡     | ownership logic is multi-process safe; deployment ⬜                                                                                                                           |
+| OPS-008 | Database failover           | P2  | ⬜     |                                                                                                                                                                                |
+| OPS-009 | Rolling Node upgrades       | P1  | ⬜     |                                                                                                                                                                                |
+| OPS-010 | Version compatibility       | P1  | 🟡     | protocol version checked; negotiation ⬜                                                                                                                                       |
+| OPS-011 | Support bundles             | P1  | ⬜     |                                                                                                                                                                                |
+| OPS-012 | Configuration validation    | P0  | 🟡     | at startup                                                                                                                                                                     |
+| OPS-013 | Operational audit history   | P1  | ⬜     |                                                                                                                                                                                |
+| OPS-014 | Support workflows           | P2  | ⬜     |                                                                                                                                                                                |
+| OPS-015 | Branding / white-labelling  | P2  | ⬜     |                                                                                                                                                                                |
+| OPS-016 | Public status page          | P2  | ⬜     | Hub, Node and stream uptime; incident history                                                                                                                                  |
 
 ## 19. Further capabilities (tracked as epics)
 
@@ -522,7 +522,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: no device memory; thresholds: Xenon's own                             |
 | DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                                            |
 | DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                                            |
-| AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | built: XEN-186 (Fuzzy XML, learnt only)                                    |
+| AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | built: XEN-186 (all but Resilio, ADR-0047)                                 |
 | AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           | built: XEN-186 (ADR-0041)                                                  |
 | AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             | built: ADR-0042; recorder in Java only                                     |
 | AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              | built: `xe:smartTap` (ADR-0041), autowait (XEN-186, ADR-0027)              |

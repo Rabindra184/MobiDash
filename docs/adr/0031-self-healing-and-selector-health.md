@@ -205,3 +205,39 @@ dashboard's Selector Health page lists the tabs and their actions.
   - the plugin's tiers 3 to 5: OCR, Visual AI, LLM (XEN-186 continues);
   - `healed_` element ids, which only those tiers produced;
   - the plugin's lab-wide switch in the dashboard (the Hub's is `XENON_SELF_HEALING`).
+
+## Amended 2026-11-29
+
+Decided with the owner; the full decision is ADR-0047. The text above stands as it was decided.
+
+- **Tiers 3 to 5 are built**: OCR, then Visual AI, then an LLM, after Fuzzy XML. They are no
+  longer ignored.
+- **"The client never sees a synthetic id"** no longer holds for OCR and Visual AI. When no real
+  element of the page is plainly under what they found, they answer a virtual element
+  (`omni_heal_ocr_…`, `omni_heal_ai_…`), which the vision commands act on (ADR-0041).
+- **"Without a fingerprint, never"** no longer holds for OCR and Visual AI. They may use the text
+  a locator names outright (an accessibility id, an XPath `@text`, ...). An `id` locator that was
+  never learnt still heals nothing.
+- **`healingTiers`** is read as the plugin's `coerceHealingTiersCap` and kept as
+  `xenon:healingTiers`. A list of only 3 to 5 now turns healing on. An unreadable list is the
+  local tiers `[1, 2, 3]`.
+- **`X-Xenon-Healed`** and the heal's `tier` name the tier that healed it.
+
+## Amended 2026-11-30
+
+The organisation switch (XEN-186) is built; the text above stands as it was decided.
+
+- **Per-organisation default.** `healing_settings` holds an organisation's own default
+  (`enabled`). The order is the session's `xenon:selfHealing` (or `healingTiers`), then the
+  organisation's setting, then the Hub's `XENON_SELF_HEALING`. With no row, the Hub's applies.
+- **Routes.** `GET /xenon/api/v1/healing/settings` (`devices:read`) answers `enabled` (null when
+  none is saved), `hubDefault` and `effective`. `PUT` (`healing:manage`, org admins only) takes
+  `{ enabled: true | false | null }`, where null removes the row. Both are on the v1 path only,
+  not on the plugin's `/xenon/api/healing`. A change is audited as `healing.settings_update`,
+  with the value and the effective default before and after.
+- **When it applies.** The setting is read when a session starts, and cached per organisation
+  for 30 s (bounded). A change through this Hub applies to the next session. Other Hubs pick it
+  up within 30 s. A running session keeps what it started with.
+- **Dashboard.** Selector Health shows the effective default to everyone. Org admins get the
+  switch and "Use Hub default".
+- No longer "not built": the lab-wide switch.

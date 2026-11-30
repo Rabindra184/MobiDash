@@ -161,7 +161,10 @@ export const WEBHOOK_EVENTS: Record<WebhookEvent, EventDef> = {
     }),
   },
   healing_event: {
-    when: 'A find on /wd/hub was answered by self-healing (docs/adr/0031), once per heal.',
+    when:
+      'A find on /wd/hub was answered by self-healing (docs/adr/0031, 0047), once per heal. ' +
+      '`tier` is Fuzzy XML, OCR, Visual AI or LLM; `healedStrategy` is xpath, or xenon:visual ' +
+      'for a place on the screen with no element under it.',
     fields: HEAL_FIELDS,
     sample: () => ({
       sessionId: 'test-session-id',
