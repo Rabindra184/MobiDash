@@ -13,7 +13,9 @@ import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
 const SECRET_KEY = 'x'.repeat(40);
-const CLIENT_SECRET = 'super-secret-client-value-9876';
+// Ends in letters that are not hex, so its hint can never turn up inside a random id in the
+// audit record (the old '9876' did, now and then).
+const CLIENT_SECRET = 'super-secret-client-value-wxyz';
 
 (TEST_DATABASE_URL ? describe : describe.skip)('SsoConfigService (real Postgres)', function () {
   this.timeout(60_000);
@@ -224,7 +226,7 @@ const CLIENT_SECRET = 'super-secret-client-value-9876';
       expect(JSON.stringify(view)).to.not.contain(CLIENT_SECRET);
       expect(view).to.not.have.property('clientSecret');
       expect(view).to.not.have.property('clientSecretEnc');
-      expect(view!.clientSecretHint).to.equal('9876');
+      expect(view!.clientSecretHint).to.equal('wxyz');
     }
   });
 
@@ -392,6 +394,6 @@ const CLIENT_SECRET = 'super-secret-client-value-9876';
     expect(audit.map((e) => e.action)).to.deep.equal(['sso.update', 'sso.enable', 'sso.disable']);
     expect(audit.every((e) => e.orgId === orgA && e.actor.id === 'admin-1')).to.equal(true);
     expect(JSON.stringify(audit)).to.not.contain(CLIENT_SECRET);
-    expect(JSON.stringify(audit)).to.not.contain('9876');
+    expect(JSON.stringify(audit)).to.not.contain('wxyz');
   });
 });
