@@ -1394,6 +1394,51 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/sessions/:sessionId/inspect/source`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/inspect/source`, id);
+          // A plain v1 session runs no Appium: A reaches the running-test check (409), B never does.
+          const own = await call('get', `${V1}/sessions/${id}/inspect/source`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/inspect/window`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/inspect/window`, id);
+          // A plain v1 session runs no Appium: A reaches the running-test check (409), B never does.
+          const own = await call('get', `${V1}/sessions/${id}/inspect/window`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/inspect/find`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/inspect/find`, id, {
+            strategy: 'id',
+            selector: 'x',
+          });
+          // A plain v1 session runs no Appium: A reaches the running-test check (409), B never does.
+          const own = await call('post', `${V1}/sessions/${id}/inspect/find`, asA, {
+            strategy: 'id',
+            selector: 'x',
+          });
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/sessions/:sessionId/device-log/live`,
         kind: 'by-id',
         check: async () => {

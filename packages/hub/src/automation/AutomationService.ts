@@ -530,6 +530,9 @@ const STEP_SCREENSHOT_TIMEOUT_MS = 30_000;
  * over a tunnel the Node opens outbound, so the Hub never needs to reach the Node. The device's
  * lease lives as long as the client keeps sending commands.
  */
+/** How long a request the Hub stopped waiting for may still hold its caller's lock (3 min). */
+export const LATE_REPLY_CEILING_MS = 3 * 60_000;
+
 export class AutomationService {
   private readonly db: any;
   private readonly gateway: AutomationOptions['gateway'];
@@ -1784,6 +1787,66 @@ export class AutomationService {
       );
   }
 
+  /**
+   * The running Appium session of v1 session `sessionId`, for the live inspector attached to it
+   * (ADR-0042, amended 2026-11-29), or null when none runs on this Hub. Its `request` goes down
+   * the session's tunnel with `evidence: false` and a short timeout of its own, and bypasses
+   * everything a test's command does: no lease renewal, no timeline entry, no network-profile
+   * delay, no healing, no step screenshot. The caller decides who may use it.
+   */
+  inspectTarget(
+    orgId: string,
+    sessionId: string,
+    timeoutMs: number,
+  ): {
+    appiumId: string;
+    platform: string | null;
+    device: { id: string; udid: string };
+    request: HubRequest;
+    /**
+     * Calls `done` once every request sent through `request` has had its reply from the device,
+     * including one that came after its timeout (at most `LATE_REPLY_CEILING_MS` later): Appium
+     * is still running a read the Hub stopped waiting for.
+     */
+    whenSettled(done: () => void): void;
+  } | null {
+    for (const session of this.active.values()) {
+      if (session.orgId !== orgId || session.leaseSession.sessionId !== sessionId) continue;
+      let outstanding = 0;
+      let waiting: (() => void)[] = [];
+      const settled = () => {
+        outstanding -= 1;
+        if (outstanding > 0) return;
+        const callbacks = waiting;
+        waiting = [];
+        for (const done of callbacks) done();
+      };
+      return {
+        appiumId: session.appiumId,
+        platform: session.leaseSession.device.platform,
+        device: { id: session.leaseSession.device.id, udid: session.leaseSession.device.udid },
+        request: (method, path, body) => {
+          outstanding += 1;
+          return this.forward(
+            session.tunnel,
+            method,
+            path,
+            method === 'POST' ? (body ?? '{}') : undefined,
+            false,
+            null,
+            timeoutMs,
+            settled,
+          );
+        },
+        whenSettled: (done) => {
+          if (outstanding <= 0) done();
+          else waiting.push(done);
+        },
+      };
+    }
+    return null;
+  }
+
   /** A heal on the timeline, then stored with its webhook, off the reply path. */
   private recordHeal(
     session: AutomationSession,
@@ -2271,9 +2334,16 @@ export class AutomationService {
     evidence = true,
     /** The command span's trace context, so the Node's span joins it (docs/adr/0040). */
     trace: NodeTraceContext | null = null,
+    timeoutMs = this.requestTimeoutMs,
+    /**
+     * Called once the device has answered, even after the timeout answered the caller (kept
+     * waiting up to `LATE_REPLY_CEILING_MS`), or the tunnel closed, or nothing was sent.
+     */
+    onSettled?: () => void,
   ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
     const socket = tunnel.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
+      onSettled?.();
       return Promise.resolve({
         reply: webdriverError(502, 'unknown error', 'The device connection is not open'),
         requestId: null,
@@ -2282,16 +2352,26 @@ export class AutomationService {
     const id = tunnel.nextId++;
     const answered = new Promise<WebDriverReply>((resolve) => {
       const timer = setTimeout(() => {
-        tunnel.pending.delete(id);
-        resolve(
-          webdriverError(
-            504,
-            'timeout',
-            `No answer from the device within ${this.requestTimeoutMs} ms`,
-          ),
-        );
-      }, this.requestTimeoutMs);
-      tunnel.pending.set(id, { resolve, timer });
+        resolve(webdriverError(504, 'timeout', `No answer from the device within ${timeoutMs} ms`));
+        if (!onSettled) {
+          tunnel.pending.delete(id);
+          return;
+        }
+        // The device may still be running it: its late reply, or the ceiling, settles it.
+        const ceiling = setTimeout(() => {
+          tunnel.pending.delete(id);
+          onSettled();
+        }, LATE_REPLY_CEILING_MS);
+        ceiling.unref?.();
+        tunnel.pending.set(id, { resolve: () => onSettled(), timer: ceiling });
+      }, timeoutMs);
+      tunnel.pending.set(id, {
+        resolve: (reply) => {
+          resolve(reply);
+          onSettled?.();
+        },
+        timer,
+      });
       const request: nodeProtocol.TunnelRequest = {
         type: 'http.request',
         id,

@@ -400,11 +400,17 @@ export function SessionEvidence({
   session,
   onClose,
   recording,
+  onInspect,
 }: {
-  session: V1Session & { build?: string | null; version?: string };
+  session: V1Session & { build?: string | null; version?: string; mine?: boolean };
   onClose: () => void;
   /** The recording player, when the session was recorded. */
   recording?: ReactNode;
+  /**
+   * Opens the live inspector attached to this running test, read only (ADR-0042, amended
+   * 2026-11-29). The Hub decides who may: the test's creator, or an admin.
+   */
+  onInspect?: (session: V1Session) => void;
 }) {
   const [entries, setEntries] = useState<TimelineEntry[] | null>(null);
   const [logs, setLogs] = useState<SessionArtifact[] | null>(null);
@@ -415,7 +421,14 @@ export function SessionEvidence({
   const [openShot, setOpenShot] = useState<string | null>(null);
   const [tab, setTab] = useState('summary');
   const running = session.status === 'running';
-  const { can } = useMe();
+  const { can, me } = useMe();
+  // As the Hub decides (mayInspectSession): the test's creator, or an admin with devices:control.
+  const admin =
+    me.role === 'org_admin' || me.role === 'platform_admin' || me.actor.type === 'bootstrap';
+  const mayInspect =
+    !!onInspect &&
+    running &&
+    ((session.mine === true && can('sessions:create')) || (admin && can('devices:control')));
 
   useEffect(() => {
     let live = true;
@@ -501,6 +514,16 @@ export function SessionEvidence({
             </p>
             {running && can('devices:control') && <RecordingControls sessionId={session.id} />}
           </div>
+          {mayInspect && (
+            <Btn
+              variant="secondary"
+              size="sm"
+              title="Read this test's element tree and check locators, without acting on it"
+              onClick={() => onInspect!(session)}
+            >
+              Inspect (read only)
+            </Btn>
+          )}
           <Btn variant="ghost" size="sm" onClick={onClose}>
             Close
           </Btn>

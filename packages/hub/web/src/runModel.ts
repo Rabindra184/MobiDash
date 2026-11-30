@@ -19,6 +19,8 @@ export interface RawRunSession {
   tags?: string[];
   /** Its verdict against its performance limits (docs/adr/0035); null before it is rolled up. */
   performance?: import('./types').PerformanceVerdictWord | null;
+  /** The viewer started it (listings only). */
+  mine?: boolean;
 }
 
 export interface RunCounts {
@@ -62,6 +64,8 @@ export interface RunSession extends V1Session {
   tags: string[];
   /** Its verdict against its performance limits (docs/adr/0035); null before it is rolled up. */
   performance: import('./types').PerformanceVerdictWord | null;
+  /** The viewer started it: the read-only inspector is offered on it while it runs. */
+  mine: boolean;
 }
 
 /**
@@ -96,6 +100,7 @@ export const runSessionOf = (raw: RawRunSession): RunSession => ({
   version: raw.device.version ?? '',
   tags: Array.isArray(raw.tags) ? raw.tags : [],
   performance: raw.performance ?? null,
+  mine: raw.mine === true,
 });
 
 export function sessionOfRun(raw: RawRunSession, now = Date.now()): Session {

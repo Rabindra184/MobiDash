@@ -124,9 +124,11 @@ export class FakeNode {
   readonly tunnelRequests: nodeProtocol.TunnelRequest[] = [];
   /**
    * A fake Appium of the test's own: answers a tunnel request first, or returns undefined to
-   * leave it to the default answers below.
+   * leave it to the default answers below. With `delayMs`, the answer is sent that much later.
    */
-  appium?: (request: nodeProtocol.TunnelRequest) => { status: number; value: unknown } | undefined;
+  appium?: (
+    request: nodeProtocol.TunnelRequest,
+  ) => { status: number; value: unknown; delayMs?: number } | undefined;
   private appiumSessions = 0;
   /**
    * Private-network channels (ADR-0025) opened for automation.start's `network` param, by channel
@@ -774,7 +776,15 @@ export class FakeNode {
           }),
         );
       const own = this.appium?.(request);
-      if (own) return reply(own.status, own.value);
+      if (own) {
+        if (own.delayMs) {
+          setTimeout(() => {
+            if (socket.readyState === WebSocket.OPEN) reply(own.status, own.value);
+          }, own.delayMs);
+          return;
+        }
+        return reply(own.status, own.value);
+      }
       if (request.method === 'POST' && request.path === '/session') {
         if (this.appiumBehaviour === 'refuse-session') {
           return reply(500, { error: 'session not created', message: 'simulated: no such driver' });

@@ -847,6 +847,9 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         capabilitiesOf: capabilitiesReader(db),
         audit,
       });
+      // The live inspector attached to a running test, read only (ADR-0042, amended 2026-11-29).
+      const { SessionInspector } = await import('./automation/SessionInspector');
+      const sessionInspector = new SessionInspector({ sessions, automation, audit });
       // A session's capture while it runs (DBG-009, ADR-0034).
       const { NetworkLiveService } = await import('./session/NetworkLiveService');
       const network = new NetworkLiveService({ sessions, leases, gateway, audit });
@@ -855,6 +858,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         makeV1SessionRouter(sessions, screenshots, deviceConfig, timeline, {
           deviceLogs,
           clipboard,
+          inspector: sessionInspector,
           network,
           runs,
           metrics: sessionMetrics,

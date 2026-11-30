@@ -113,10 +113,18 @@ const viewable = (d: FarmDevice) =>
   deviceCan(d, 'stream.open', true) &&
   d.state !== 'DISCOVERED';
 
-export const RemoteControlScreen = () => {
+export const RemoteControlScreen = ({
+  attach = null,
+  onAttachUsed,
+}: {
+  /** A running test to attach the inspector to, read only (ADR-0042, amended 2026-11-29). */
+  attach?: { sessionId: string; udid: string } | null;
+  /** Called once the viewer has taken `attach`, so a later visit does not attach again. */
+  onAttachUsed?: () => void;
+} = {}) => {
   const { data: devices, refetch } = useResource(fetchFarmDevices);
   const [selected, setSelected] = useState<string | null>(
-    () => localStorage.getItem('xenon.remote.udid') || null,
+    () => attach?.udid ?? (localStorage.getItem('xenon.remote.udid') || null),
   );
   /** Set by the viewer while you control or inspect: the list then folds away. */
   const [focus, setFocus] = useState(false);
@@ -384,6 +392,8 @@ export const RemoteControlScreen = () => {
               device={device}
               onChanged={refetch}
               onFocus={setFocus}
+              attachTo={attach?.udid === device.udid ? attach.sessionId : null}
+              onAttachUsed={onAttachUsed}
             />
           ) : (
             <div className="flex-1 min-w-0 min-h-[420px] grid place-items-center p-6">
@@ -412,11 +422,16 @@ function DeviceViewer({
   device,
   onChanged,
   onFocus,
+  attachTo = null,
+  onAttachUsed,
 }: {
   device: FarmDevice;
   onChanged: () => void;
   /** Tells the page that the viewer is being controlled or inspected, so it can make room. */
   onFocus: (focus: boolean) => void;
+  /** A running test's session to attach the inspector to on opening, read only. */
+  attachTo?: string | null;
+  onAttachUsed?: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -450,10 +465,24 @@ function DeviceViewer({
   // The live inspector's own Appium session (docs/adr/0042); input goes under it while it runs.
   const inspector = useInspector(device.udid, device.platform === 'ios' ? 'ios' : 'android');
   const inspecting = !!inspector.session;
-  const inputSession = control ?? inspector.session?.sessionId ?? null;
+  /** Attached to a running test: reads only, so no touch, key, text or app reaches the device. */
+  const attached = inspector.attached;
+  const inputSession =
+    control ?? (inspector.session && !attached ? inspector.session.sessionId : null);
   /** Library apps go under the session that holds the device: control, or the inspector's. */
   const appsSession = inputSession;
-  const selecting = inspecting && inspector.mode === 'select';
+  const selecting = inspecting && (attached || inspector.mode === 'select');
+  // Attach once, on opening from a running session; the request is then spent.
+  const attachedOnce = useRef(false);
+  /** Set while attaching: the page's request is spent at once, the attach takes a moment. */
+  const [attaching, setAttaching] = useState(false);
+  useEffect(() => {
+    if (!attachTo || attachedOnce.current) return;
+    attachedOnce.current = true;
+    onAttachUsed?.();
+    setAttaching(true);
+    void inspector.attach(attachTo).finally(() => setAttaching(false));
+  }, [attachTo]);
   /**
    * The room the phone has (the stage minus its padding), from 1024px up where the stage has a
    * height of its own; null below, where the page scrolls and the viewport decides.
@@ -761,18 +790,22 @@ function DeviceViewer({
   const canClipboard = deviceCan(device, 'device.clipboard', false);
   const canLogs = deviceCan(device, 'device.logs.open', false);
   const hint = inspector.starting
-    ? 'Starting an Appium session on the device. A first session can take a minute or more.'
-    : inspecting
-      ? selecting
-        ? 'Inspecting. Click the screen to pick an element.'
-        : 'Inspecting. Clicks and keys go to the device.'
-      : control
-        ? canInput
-          ? 'You are in control. Click and drag on the screen; type to send text.'
-          : 'You hold this device. Its Node cannot send touches or keys to it.'
-        : mayControl
-          ? 'View only. Watching never changes the device.'
-          : 'View only. Your role can watch but not control devices.';
+    ? attaching
+      ? 'Attaching to the running test.'
+      : 'Starting an Appium session on the device. A first session can take a minute or more.'
+    : attached
+      ? 'Attached to a running test — read only. Click the screen to pick an element; nothing is sent to the device.'
+      : inspecting
+        ? selecting
+          ? 'Inspecting. Click the screen to pick an element.'
+          : 'Inspecting. Clicks and keys go to the device.'
+        : control
+          ? canInput
+            ? 'You are in control. Click and drag on the screen; type to send text.'
+            : 'You hold this device. Its Node cannot send touches or keys to it.'
+          : mayControl
+            ? 'View only. Watching never changes the device.'
+            : 'View only. Your role can watch but not control devices.';
 
   const mode: 'view' | 'control' | 'inspect' = control
     ? 'control'
@@ -940,7 +973,18 @@ function DeviceViewer({
                       key={key}
                       type="button"
                       aria-pressed={active}
-                      disabled={busy || inspector.starting || (ended && key !== 'view')}
+                      disabled={
+                        busy ||
+                        inspector.starting ||
+                        (ended && key !== 'view') ||
+                        // The device belongs to the running test: detach (Watch) first.
+                        (attached && key !== 'view')
+                      }
+                      title={
+                        attached && key !== 'view'
+                          ? 'The device belongs to the running test. Watch detaches first.'
+                          : undefined
+                      }
                       onClick={() => void chooseMode(key)}
                       className={`flex h-full items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-40 ${
                         active
@@ -956,7 +1000,11 @@ function DeviceViewer({
                       }
                     >
                       <Ic size={14} aria-hidden="true" />
-                      {inspector.starting && key === 'inspect' ? 'Starting…' : label}
+                      {inspector.starting && key === 'inspect' && !attaching
+                        ? 'Starting…'
+                        : attached && key === 'inspect'
+                          ? 'Inspect (read only)'
+                          : label}
                     </button>
                   );
                 })}
@@ -1034,7 +1082,7 @@ function DeviceViewer({
                 disabled={busy || inspector.starting}
                 onClick={() => void chooseMode('view')}
               >
-                Stop inspecting
+                {attached ? 'Detach' : 'Stop inspecting'}
               </Btn>
             ) : null}
           </div>

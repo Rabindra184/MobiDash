@@ -60,6 +60,7 @@ export type AuditAction =
   | 'session.configure_device'
   | 'session.device_log_view'
   | 'session.clipboard_read'
+  | 'session.inspector_attach'
   | 'session.network_live_view'
   | 'pool.create'
   | 'pool.update'
@@ -159,6 +160,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'session.configure_device',
   'session.device_log_view',
   'session.clipboard_read',
+  'session.inspector_attach',
   'session.network_live_view',
   'pool.create',
   'pool.update',

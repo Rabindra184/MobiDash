@@ -17,6 +17,7 @@ import {
   type LiveLogEvent,
 } from '../session/DeviceLogService';
 import { ClipboardError, type ClipboardService } from '../session/ClipboardService';
+import { InspectError, type SessionInspector } from '../automation/SessionInspector';
 import {
   MAX_LIVE_LIMIT,
   NetworkLiveError,
@@ -85,6 +86,10 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /:sessionId/network/requests/:requestId  one exchange with its bodies (ADR-0034)
  *   GET    /:sessionId/device-log/live  the device's log as it is written, one JSON event a
  *                            line (?level=&process=&contains=), until the lease ends (ADR-0029)
+ *   GET    /:sessionId/inspect/source   the running test's page source, read only (ADR-0042)
+ *   GET    /:sessionId/inspect/window   its window in the driver's units
+ *   POST   /:sessionId/inspect/find     { strategy, selector }: matches and the one rect, never
+ *                            an action
  *   POST   /:sessionId/recording/start|stop  record the session's device from now, or stop
  *                            (devices:control, the session's creator, lease held; ADR-0048)
  *   GET    /:sessionId/recording/burned?part=N  that part as MP4 with its marks burned in
@@ -121,6 +126,8 @@ export function makeV1SessionRouter(
     burnIn?: BurnInService;
     /** Team pools (ADR-0038): sessions on devices hidden from the caller, unless theirs, are 404. */
     visibility?: TeamVisibility;
+    /** The live inspector attached to a running test, read only (ADR-0042). */
+    inspector?: SessionInspector;
   },
 ): Router {
   const router = Router();
@@ -185,15 +192,20 @@ export function makeV1SessionRouter(
       }
       const beforeId = typeof req.query.beforeId === 'string' ? req.query.beforeId : undefined;
       const filter = runFilterFromQuery(req.query as Record<string, unknown>);
-      res.json(
-        await runs.list(req.principal!.orgId, {
-          ...filter,
-          limit,
-          before,
-          beforeId,
-          scope: await scopeOf(req),
-        }),
+      const page = await runs.list(req.principal!.orgId, {
+        ...filter,
+        limit,
+        before,
+        beforeId,
+        scope: await scopeOf(req),
+      });
+      // `mine`: the caller started it, so the dashboard may offer the read-only inspector on it.
+      const mine = await runs.createdBy(
+        req.principal!.orgId,
+        page.sessions.map((s) => s.id),
+        req.principal!.actor,
       );
+      res.json({ ...page, sessions: page.sessions.map((s) => ({ ...s, mine: mine.has(s.id) })) });
     } catch (err: any) {
       if (err instanceof RunFilterError) return res.status(400).json({ error: err.message });
       res.status(500).json({ error: 'internal error' });
@@ -712,6 +724,42 @@ export function makeV1SessionRouter(
       },
     });
   });
+
+  // The live inspector attached to a running test (ADR-0042, amended 2026-11-29): reads only.
+  // Who may is the service's rule (the creator, or an admin with devices:control), so no
+  // permission is named here; each answer is never cached.
+  const inspect =
+    (run: (s: SessionInspector, req: Request) => Promise<unknown>) =>
+    async (req: Request, res: Response) => {
+      const inspector = live?.inspector;
+      res.setHeader('Cache-Control', 'no-store');
+      if (!inspector) {
+        return res.status(503).json({ error: 'inspector_unavailable', message: 'not configured' });
+      }
+      try {
+        res.json(await run(inspector, req));
+      } catch (err: any) {
+        if (err instanceof InspectError) {
+          if (err.status === 429) {
+            res.setHeader('Retry-After', String(Math.max(1, Math.ceil(err.retryAfterMs / 1000))));
+          }
+          return res.status(err.status).json({ error: err.code, message: err.message });
+        }
+        res.status(500).json({ error: err.message });
+      }
+    };
+  router.get(
+    '/:sessionId/inspect/source',
+    inspect((s, req) => s.source(req.principal!, req.params.sessionId)),
+  );
+  router.get(
+    '/:sessionId/inspect/window',
+    inspect((s, req) => s.window(req.principal!, req.params.sessionId)),
+  );
+  router.post(
+    '/:sessionId/inspect/find',
+    inspect((s, req) => s.find(req.principal!, req.params.sessionId, req.body ?? {})),
+  );
 
   router.delete('/:sessionId', canCreate, async (req, res) => {
     try {
