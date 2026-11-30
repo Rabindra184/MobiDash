@@ -57,11 +57,11 @@ Permissions per role are in `security.md` (Roles). Each route below names the pe
 ## Sign-in and one-time links — `/xenon/api/v1/auth` (Built)
 
 | Request                                            | Auth         | Result                                                                                                                                                                                                                                                                 |
-| -------------------------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| -------------------------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | -------------------------------------------- |
 | `POST /login` `{ email, password }`                | none         | `200 { user: { id, email, name }, organizations: [{ id, name, role }], csrfToken }` and the cookie; `400` missing fields; `401 { error: "Invalid email or password" }` for any wrong email, password or disabled user; `403` no organisation; `429` with `Retry-After` |
 | `POST /logout`                                     | any (+CSRF)  | `204`; ends this browser session and clears the cookie                                                                                                                                                                                                                 |
 | `POST /password` `{ current, next }`               | user (+CSRF) | `204`, ends the user's other sessions; `400` policy (≥ 12 characters, not a common password); `403` wrong current password or not a user; `429`                                                                                                                        |
-| `POST /token` `{ token }`                          | none         | `200 { purpose: "invite"\|"password_reset", email, organization: { id, name }\|null }`; `404` unknown, used or expired; `429`                                                                                                                                          |
+| `POST /token` `{ token }`                          | none         | `200 { purpose: "invite"\                                                                                                                                                                                                                                              | "password_reset", email, organization: { id, name }\  | null }`; `404`unknown, used or expired;`429` |
 | `POST /accept-invite` `{ token, password, name? }` | none         | sets the password of a new account, or verifies the existing account's password; adds the membership; signs in (same body as `/login`). `400` policy; `401` wrong password; `404` bad link; `429`                                                                      |
 | `POST /reset-password` `{ token, password }`       | none         | sets the password and ends the user's browser sessions (keys keep working); `200 { ok: true }`; `400` policy; `404` bad link; `429`                                                                                                                                    |
 
@@ -70,22 +70,22 @@ links 1 hour; both work once.
 
 ## Identity management — `/xenon/api/v1` (Built)
 
-| Request                                                                                 | Needs                                                   | Result                                                                                                                                                                                    |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /me`                                                                               | any principal                                           | `{ actor: { type, id }, email?, organization: { id, name, slug }, organizations: [{ id, name, role }], role, permissions, csrfToken? }` (`csrfToken` for cookie sessions)                 |
-| `POST /session/organization` `{ orgId }`                                                | cookie (+CSRF)                                          | `200`, the new `/me` body; `400` with a key; `404` not a member (or no such organisation)                                                                                                 |
-| `GET /api-keys`                                                                         | `keys:manage_own`                                       | `{ keys: [{ id, orgId, owner: { type, id }, name, prefix, scopes, expiresAt, revokedAt, lastUsedAt, createdAt }] }`: all of the organisation's with `keys:manage`, else the caller's own  |
-| `POST /api-keys` `{ name, scopes: "all"\|[permission], expiresAt?, serviceAccountId? }` | `keys:manage_own` (`keys:manage` for a service account) | `201 { key, record }`; `key` is shown only here. `400` bad input; `403` scopes beyond the caller's own; `404` service account not in the organisation                                     |
-| `DELETE /api-keys/:id`                                                                  | `keys:manage_own`                                       | `204`; `404` unknown, another organisation's, or (without `keys:manage`) not the caller's; `403` someone else's key whose owner holds more than the caller (the caller's own keys always) |
-| `GET /members`                                                                          | `members:manage`                                        | `{ members: [{ id, email, name, role, status, lastLoginAt }] }`                                                                                                                           |
-| `POST /members/invite` `{ email, role }`                                                | `members:manage`                                        | `200 { url, expiresAt }` (a one-time link to pass on; no email is sent); `400`; `403` role beyond the caller's own; `409` already a member                                                |
-| `PATCH /members/:userId` `{ role }`                                                     | `members:manage`                                        | `200 { member }`; `403` role beyond the caller's; `404` not a member; `409` would leave no org admin                                                                                      |
-| `DELETE /members/:userId`                                                               | `members:manage`                                        | `204`; `404`; `409` last org admin                                                                                                                                                        |
-| `POST /members/:userId/reset-link`                                                      | `members:manage`                                        | `200 { url, expiresAt }`; `404` not a member; `403` the user has rights elsewhere (platform admin needed)                                                                                 |
-| `GET /service-accounts`                                                                 | `members:manage`                                        | `{ serviceAccounts: [{ id, organizationId, name, role, createdBy, disabledAt }] }`                                                                                                        |
-| `POST /service-accounts` `{ name, role }`                                               | `members:manage`                                        | `201 { serviceAccount }`; `400`; `403` role beyond the caller's                                                                                                                           |
-| `PATCH /service-accounts/:id` `{ role?, disabled? }`                                    | `members:manage`                                        | `200 { serviceAccount }`; `400`; `403` new role beyond the caller's, or the account's current role holds more than the caller; `404`                                                      |
-| `GET /organizations`, `POST /organizations` `{ name }`                                  | `orgs:manage` (platform admin)                          | list; `201 { organization }` with a unique slug                                                                                                                                           |
+| Request                                                | Needs                                          | Result                                                                                                                                                                                    |
+| ------------------------------------------------------ | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /me`                                              | any principal                                  | `{ actor: { type, id }, email?, organization: { id, name, slug }, organizations: [{ id, name, role }], role, permissions, csrfToken? }` (`csrfToken` for cookie sessions)                 |
+| `POST /session/organization` `{ orgId }`               | cookie (+CSRF)                                 | `200`, the new `/me` body; `400` with a key; `404` not a member (or no such organisation)                                                                                                 |
+| `GET /api-keys`                                        | `keys:manage_own`                              | `{ keys: [{ id, orgId, owner: { type, id }, name, prefix, scopes, expiresAt, revokedAt, lastUsedAt, createdAt }] }`: all of the organisation's with `keys:manage`, else the caller's own  |
+| `POST /api-keys` `{ name, scopes: "all"\               | [permission], expiresAt?, serviceAccountId? }` | `keys:manage_own` (`keys:manage` for a service account)                                                                                                                                   | `201 { key, record }`; `key` is shown only here. `400` bad input; `403` scopes beyond the caller's own; `404` service account not in the organisation |
+| `DELETE /api-keys/:id`                                 | `keys:manage_own`                              | `204`; `404` unknown, another organisation's, or (without `keys:manage`) not the caller's; `403` someone else's key whose owner holds more than the caller (the caller's own keys always) |
+| `GET /members`                                         | `members:manage`                               | `{ members: [{ id, email, name, role, status, lastLoginAt }] }`                                                                                                                           |
+| `POST /members/invite` `{ email, role }`               | `members:manage`                               | `200 { url, expiresAt }` (a one-time link to pass on; no email is sent); `400`; `403` role beyond the caller's own; `409` already a member                                                |
+| `PATCH /members/:userId` `{ role }`                    | `members:manage`                               | `200 { member }`; `403` role beyond the caller's; `404` not a member; `409` would leave no org admin                                                                                      |
+| `DELETE /members/:userId`                              | `members:manage`                               | `204`; `404`; `409` last org admin                                                                                                                                                        |
+| `POST /members/:userId/reset-link`                     | `members:manage`                               | `200 { url, expiresAt }`; `404` not a member; `403` the user has rights elsewhere (platform admin needed)                                                                                 |
+| `GET /service-accounts`                                | `members:manage`                               | `{ serviceAccounts: [{ id, organizationId, name, role, createdBy, disabledAt }] }`                                                                                                        |
+| `POST /service-accounts` `{ name, role }`              | `members:manage`                               | `201 { serviceAccount }`; `400`; `403` role beyond the caller's                                                                                                                           |
+| `PATCH /service-accounts/:id` `{ role?, disabled? }`   | `members:manage`                               | `200 { serviceAccount }`; `400`; `403` new role beyond the caller's, or the account's current role holds more than the caller; `404`                                                      |
+| `GET /organizations`, `POST /organizations` `{ name }` | `orgs:manage` (platform admin)                 | list; `201 { organization }` with a unique slug                                                                                                                                           |
 
 Roles are `org_admin`, `engineer`, `viewer`; `platform_admin` is a user flag set with the CLI. An
 organisation id in a request body is ignored: the caller's organisation is used.
@@ -313,6 +313,51 @@ rate_limited` beyond 1 source, 1 window or 4 finds a second per viewer (`Retry-A
 when not configured. The first allowed read per viewer and session is audited as
 `session.inspector_attach`.
 
+### `POST /:sessionId/recording/start`, `POST /:sessionId/recording/stop` (STR-019, ADR-0048)
+
+Records the session's device from now, or stops. `200 { sessionId, state }`, `state` one of
+`started`, `already_recording` (nothing changed), `stopped`, `not_recording` (also after the session
+ended: its end stopped any recording). Needs `devices:control` and is bound to the creator like the
+clipboard; the Node command carries the lease's fencing token. The parts are uploaded as `video`
+artifacts of the session when the recording stops, placed by their first frames as for
+`xenon:record`, and a start marks the session recorded. `404` unknown or hidden session, `403`
+someone else's, `409 lease_not_held` (start) once it holds no device, `409 unsupported` when the
+Node does not offer `recording.start`/`recording.stop` or cannot record the device,
+`409 recording_limit_reached` once the session has used `XENON_RECORDING_MAX_SECONDS` or
+`_MAX_BYTES` (they hold per session: each start asks the Node for what is left),
+`409 too_many_takes` after 20 takes, `429 too_soon` within 5 s of the last start,
+`501 storage_not_configured`, `503 node_offline`. Audited (`session.recording_start`/`_stop`),
+naming the caller. The same from a test: `xenon: startRecording` / `xenon: stopRecording`, which
+also need `devices:control`; from an agent, the MCP tools `xenon_start_recording {udids}` /
+`xenon_stop_recording {groupId}`, for the caller's own sessions only.
+
+### `GET /:sessionId/recording/burned[?part=N]` (STR-019, ADR-0048)
+
+One part (from 1, the default) of the session's recording as `video/mp4` with the marks showing at
+each moment and each bookmark's label (for 4 s) drawn on; the stored part is not changed. Needs
+`artifacts:read`. `400` a bad `part`, `404 not_found` (unknown session or part), `413 too_large`
+(the part, or a copy that would pass the size limit), `422 too_many_marks` / `unreadable_video` /
+`picture_too_large` (over 4096 pixels a side), `504 burn_in_timeout` (15 minutes), `429 busy`
+(two at once), `501 burn_in_unavailable` when
+the Hub has no suitable ffmpeg (`XENON_FFMPEG`), `502 burn_in_failed`. Audited
+(`session.recording_burn`).
+
+### `GET /:sessionId/network/requests[?since=&limit=]` (DBG-009/011, ADR-0034)
+
+A capturing session's traffic while it runs, read from the capture on its Node:
+`200 { seq, dropped, more, entries }`, `entries` HAR 1.2 entries without bodies (each with `_id`
+and `_open`), recorded or changed after the cursor `since` (default 0), oldest change first, at
+most `limit` (1–1000, default 200). Poll with `seq`; read again at once while `more`. An entry
+that changed (an open tunnel that closed) comes back with the same `_id`. `dropped` counts
+changes after the cursor the Node no longer holds. `timings` are `dns`, `connect` (including
+`ssl`), `ssl`, `send`, `wait`, `receive` in ms, -1 when not applicable. `Cache-Control:
+no-store`. The rule is the clipboard's: `devices:control`, the creator, and the session's lease.
+`400 invalid_cursor`, `404`, `403`, `409 lease_not_held` (read the `network_capture` artifact),
+`409 not_capturing`, `409 live_unsupported` (an older Node), `502 capture_failed`, `503`, `504`.
+`GET /:sessionId/network/requests/:requestId` answers `{ entry }` with the bodies (or
+`_bodiesOmitted`), `404 unknown_request` once the Node no longer holds it. Nothing is stored or
+logged; `session.network_live_view` is audited once per viewer and session in ten minutes.
+
 ### `GET /:sessionId/device-log/live[?level=&process=&contains=]` (DBG-004/005/006, ADR-0029)
 
 The device's log as it is written, for as long as the session holds the device. `level` is the
@@ -529,15 +574,15 @@ for the healed XPath, with `X-Xenon-Healed: Fuzzy XML`; the timeline gets a `hea
 The plugin's routes, also at its own path; reading needs `devices:read`, deciding `sessions:create`.
 A selector is `(appId, strategy, selector)`; `appId` is `''` when the session named no app.
 
-| Route                                                                                                    | Answers                                                                                                                                                                                                                                      |
-| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /events?sessionId&limit`                                                                            | `{ events: [{ id, sessionId, commandId, deviceUdid, deviceName, devicePlatform, appId, commandName, originalStrategy, originalSelector, healedStrategy, healedSelector, confidence, tier, isSuccess, durationMs, createdAt }], todayCount }` |
-| `GET /selector-health?selector&appId&limit`                                                              | `[{ selector, strategy, appId, healCount, topTier, suggestedRewrite, state, lastHealedAt, etalonAge? }]` (365 days)                                                                                                                          |
-| `GET /summary?windowDays`                                                                                | `{ windowDays, current, prior: { totalHeals, distinctSelectors, sessionsTouched, byTier, timeSpentMs }, resolvedCount, pendingCount, trend: [{ t, heals, aiHeals }] }`                                                                       |
-| `GET /selectors?tab=fix\|verifying\|fixed\|muted&days&q&platform&sort=heals\|recent\|time&page&pageSize` | `{ tab, days, page, pageSize, total, counts, items: [{ appId, strategy, selector, heals, sessions, lastHealedAt, timeSpentMs, topMethod, suggestion, state }], canAct }`                                                                     |
-| `GET /selectors/detail?strategy&selector&appId&days`                                                     | `{ ..., heals, sessions, daily, suggestions, platforms, recent, state, activity, canAct }`; `404 not_found`                                                                                                                                  |
-| `GET /fingerprint?strategy&selector&appId&platform`                                                      | `{ platform, appId, strategy, selector, learntAt, updatedAt, type, hasIdentity, identityAttributes, platforms }`: names, never values; `404`                                                                                                 |
-| `POST /selector/state { original_strategy, original_selector, appId?, action, reason? }`                 | `{ state }`; `action` is `mark_fixed`, `cancel_verification`, `mute` or `unmute`; `409 { error: "invalid_transition", currentStatus }` from the wrong state; `404` for a selector the organisation never healed                              |
+| Route                                                                                    | Answers                                                                                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ---------------------------------- | -------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /events?sessionId&limit`                                                            | `{ events: [{ id, sessionId, commandId, deviceUdid, deviceName, devicePlatform, appId, commandName, originalStrategy, originalSelector, healedStrategy, healedSelector, confidence, tier, isSuccess, durationMs, createdAt }], todayCount }` |
+| `GET /selector-health?selector&appId&limit`                                              | `[{ selector, strategy, appId, healCount, topTier, suggestedRewrite, state, lastHealedAt, etalonAge? }]` (365 days)                                                                                                                          |
+| `GET /summary?windowDays`                                                                | `{ windowDays, current, prior: { totalHeals, distinctSelectors, sessionsTouched, byTier, timeSpentMs }, resolvedCount, pendingCount, trend: [{ t, heals, aiHeals }] }`                                                                       |
+| `GET /selectors?tab=fix\                                                                 | verifying\                                                                                                                                                                                                                                   | fixed\  | muted&days&q&platform&sort=heals\  | recent\  | time&page&pageSize` | `{ tab, days, page, pageSize, total, counts, items: [{ appId, strategy, selector, heals, sessions, lastHealedAt, timeSpentMs, topMethod, suggestion, state }], canAct }` |
+| `GET /selectors/detail?strategy&selector&appId&days`                                     | `{ ..., heals, sessions, daily, suggestions, platforms, recent, state, activity, canAct }`; `404 not_found`                                                                                                                                  |
+| `GET /fingerprint?strategy&selector&appId&platform`                                      | `{ platform, appId, strategy, selector, learntAt, updatedAt, type, hasIdentity, identityAttributes, platforms }`: names, never values; `404`                                                                                                 |
+| `POST /selector/state { original_strategy, original_selector, appId?, action, reason? }` | `{ state }`; `action` is `mark_fixed`, `cancel_verification`, `mute` or `unmute`; `409 { error: "invalid_transition", currentStatus }` from the wrong state; `404` for a selector the organisation never healed                              |
 
 `state` is null (to fix) or `{ status: active|pending|resolved|muted, cleanBuilds, fixedAt,
 fixedBy, resolvedAt, mutedAt, mutedBy, muteReason, brokeAgain }`. Each heal queues the
@@ -549,31 +594,38 @@ fixedBy, resolvedAt, mutedAt, mutedBy, muteReason, brokeAgain }`. Each heal queu
 mocks }`), or the plugin's `xe:interceptor` in its object or flat form, captures an Android
 session's HTTP(S) on its Node:
 
-- **Refused (400):** on iOS, with the `Offline` network profile, and for a malformed option or
+- **Refused (400):** on iOS, with the `Offline` network profile or `xenon:airplaneMode`, and for a malformed option or
   mock. A Node that cannot capture makes it `500 session not created`.
 - **Mid-session:** `xenon: addMock` (a rule `{ id?, match: { url, method? }, respondWith |
 rewriteRequest | rewriteResponse }`), `removeMock { id }`, `clearMocks`, `getMocks`,
   `getRequests` and `exportHar`, also as `xe:`. A session that does not capture answers `400`.
-  `setNetworkProfile Offline` is `400` while capturing.
+  `setNetworkProfile Offline` and `setAirplaneMode true` are `400` while capturing.
 - **At the end:** the HAR is a `network_capture` artifact of the session. Listing, reading and
   downloading one needs `devices:control`; otherwise it is answered as if it did not exist.
 - **The CA bundle:** `GET /xenon/api/v1/network-capture/ca` (`devices:read`) answers the PEM
   certificates of the organisation's Nodes' capture CAs, for a debug build's
   `network_security_config`.
+- **On emulators** (XEN-136, ADR-0034 amendments): on an Android emulator below API 34 with root
+  that needs no adbd restart, the Node puts its CA in the system trust store for the session, so
+  every app trusting the store is decrypted. Then `includeHosts`, if given, are the only hosts
+  decrypted; without them, Google and Android system endpoints (`*.googleapis.com`,
+  `*.google.com`, `*.gstatic.com`, `*.android.com`, `*.googleusercontent.com`, `*.gvt1.com`,
+  `*.gvt2.com`, `*.ggpht.com`, `*.youtube.com`) are passed through untouched and appear only as
+  pass-through entries. The `session.network_capture` audit says `caInstalled` (and `caReason`).
 
 ## Lab operations — `/xenon/api/v1/lab`, `/xenon/api/v1/metrics` (Built, ADR-0033)
 
 All need `devices:read` and answer for the caller's organisation; changing alert settings needs
 `devices:maintain` and is audited (`lab.alert_settings`).
 
-| Route                                             | Answers                                                                                                                                                                                                                                                                                                                                                      |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /lab/health`                                 | `{ generatedAt, nodes: [{ id, name, status, degradedReasons, lastHeartbeatAt, devices }], devices: { total, byLifecycle, byConnection }, attention: [{ kind, subjectType, id, name, since, detail }], queue: { waiting, oldestQueuedAt, oldestWaitMs }, last24h: { sessions, passed, failed, running, failureRate, quarantines, cleanupFailures }, alerts }` |
-| `GET /lab/utilisation?days=1..90&by=device\|node` | `{ by, days, from, to, items: [{ id, name, …, knownMs, shares: { maintenance, quarantined, offline, inUse, reserved, cleanup, available, preparing }, utilisation, availability, sessions, passed, failed, failureRate }] }`                                                                                                                                 |
-| `GET /lab/alerts?state=open\|all&limit`           | `{ alerts: [{ id, kind, state, subjectType, subjectId, subjectName, detail, openedAt, resolvedAt, occurrences }] }`                                                                                                                                                                                                                                          |
-| `GET /lab/alert-settings`                         | `{ nodeOfflineMinutes, deviceOfflineMinutes, queueWaitMinutes, canChange }` (defaults 5, 30, 15)                                                                                                                                                                                                                                                             |
-| `PUT /lab/alert-settings`                         | the settings; each whole minutes 0 (off) to 10080, else `400`                                                                                                                                                                                                                                                                                                |
-| `GET /metrics`                                    | Prometheus text 0.0.4: `xenon_devices`, `xenon_nodes`, `xenon_queue_waiting`, `xenon_queue_oldest_wait_seconds`, `xenon_sessions_running`, `xenon_sessions_last_24h`, `xenon_quarantines_last_24h`, `xenon_cleanup_failures_last_24h`, `xenon_heals_last_24h`, `xenon_alerts_open`; no udid or name in a label                                               |
+| Route                                        | Answers                                                                                                                                                                                                                                                                                                                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /lab/health`                            | `{ generatedAt, nodes: [{ id, name, status, degradedReasons, lastHeartbeatAt, devices }], devices: { total, byLifecycle, byConnection }, attention: [{ kind, subjectType, id, name, since, detail }], queue: { waiting, oldestQueuedAt, oldestWaitMs }, last24h: { sessions, passed, failed, running, failureRate, quarantines, cleanupFailures }, alerts }` |
+| `GET /lab/utilisation?days=1..90&by=device\  | node`                                                                                                                                                                                                                                                                                                                                                        | `{ by, days, from, to, items: [{ id, name, …, knownMs, shares: { maintenance, quarantined, offline, inUse, reserved, cleanup, available, preparing }, utilisation, availability, sessions, passed, failed, failureRate }] }` |
+| `GET /lab/alerts?state=open\                 | all&limit`                                                                                                                                                                                                                                                                                                                                                   | `{ alerts: [{ id, kind, state, subjectType, subjectId, subjectName, detail, openedAt, resolvedAt, occurrences }] }`                                                                                                          |
+| `GET /lab/alert-settings`                    | `{ nodeOfflineMinutes, deviceOfflineMinutes, queueWaitMinutes, canChange }` (defaults 5, 30, 15)                                                                                                                                                                                                                                                             |
+| `PUT /lab/alert-settings`                    | the settings; each whole minutes 0 (off) to 10080, else `400`                                                                                                                                                                                                                                                                                                |
+| `GET /metrics`                               | Prometheus text 0.0.4: `xenon_devices`, `xenon_nodes`, `xenon_queue_waiting`, `xenon_queue_oldest_wait_seconds`, `xenon_sessions_running`, `xenon_sessions_last_24h`, `xenon_quarantines_last_24h`, `xenon_cleanup_failures_last_24h`, `xenon_heals_last_24h`, `xenon_alerts_open`; no udid or name in a label                                               |
 
 `attention` kinds: `node_offline`, `node_degraded`, `device_quarantined`, `device_maintenance`,
 `device_offline` (on a Node that is up), `cleanup_stuck` (over 10 minutes), `device_health`. A
@@ -789,11 +841,11 @@ node_offline`. Node refusals keep their code: `422 install_failed`, `409 not_ins
 Organisation-scoped (exempt from the legacy restriction). The owner is the caller's actor (user or
 service account); a `reservedBy` in the body is accepted for old clients and ignored.
 
-| Request                                                                   | Needs              | Result                                                                                                                                |
-| ------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /`                                                                   | `devices:read`     | `{ success, reservations: [{ udid, host, name, platform, reservedBy, reservedUntil, reservationReason, remainingMs }] }`              |
-| `POST /:udid/reserve` `{ duration: "1h"\|"2h"\|"4h"\|"8h"\|ms, reason? }` | `reservations:own` | `200`; `400` bad input; `404` unknown or another organisation's; `409` reserved by someone else or busy. Same owner again extends it. |
-| `POST /:udid/release`                                                     | `reservations:own` | `200`; `400` not reserved; `403` someone else's without `devices:maintain`; `404` unknown                                             |
+| Request                                   | Needs              | Result                                                                                                                   |
+| ----------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------ | ------ | -------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`                                   | `devices:read`     | `{ success, reservations: [{ udid, host, name, platform, reservedBy, reservedUntil, reservationReason, remainingMs }] }` |
+| `POST /:udid/reserve` `{ duration: "1h"\  | "2h"\              | "4h"\                                                                                                                    | "8h"\  | ms, reason? }` | `reservations:own` | `200`; `400` bad input; `404` unknown or another organisation's; `409` reserved by someone else or busy. Same owner again extends it. |
+| `POST /:udid/release`                     | `reservations:own` | `200`; `400` not reserved; `403` someone else's without `devices:maintain`; `404` unknown                                |
 
 ## Device administration — `/xenon/api/v1/devices/:id` (Built)
 
@@ -859,6 +911,15 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   bare name) changes it mid-session and `xenon: getNetworkProfile` reads it; both answer
   `{ profile, appTraffic: shaped|radios|none, commandDelayMs, notApplied? }`. Cleanup puts the
   network back at the end of the lease.
+- Airplane mode (ADR-0032, Xenon's own): `xenon:airplaneMode: true` starts the session in airplane
+  mode on an Android 11 or later device over USB (only such a device is chosen, capability
+  `network.airplane`); `false` or absent asks for nothing, anything else is `400 invalid argument`.
+  It is `400` on iOS, with `xenon:networkTunnel` and with `xenon:networkCapture`; a device that
+  refuses it is `500 session not created`. `xenon: setAirplaneMode` (`{ enabled }` or a bare
+  value, `true`/`false` or `"true"`/`"false"`, also as `xe:`) switches it mid-session and answers
+  `{ enabled }`; turning it on is `400` while capturing or tunnelling. Entering or leaving
+  `Offline` while the session's airplane mode is on is `400` (turn airplane mode off first). Each change is a timeline note (`airplane mode`, `on`/`off`).
+  Cleanup turns it back to its state at the grant, before Wi-Fi and data.
 - Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the Android phone's
   HTTP(S) through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards the
   phone's `localhost:3000` to the tester's (each must be an allowed `localhost:<port>`);
@@ -944,8 +1005,8 @@ answer, a redirect included, fails at once.
 | OIDC sign-in                                            | enterprise (Entra built, ADR-0044) |
 
 Built since this list was written: `GET /xenon/api/v1/nodes` (Node inventory) and
-`GET /xenon/api/v1/events` (live device-state, session and Node events as NDJSON, ADR-0040),
-which replaced the dashboard's Socket.io feed; both are in `packages/cli/openapi/xenon-v1.yaml`.
+`GET /xenon/api/v1/events` (live device-state, session, Node and heal events as NDJSON,
+ADR-0040), which replaced the dashboard's Socket.io feed; both are in `packages/cli/openapi/xenon-v1.yaml`.
 
 New endpoints go under `/api/v1` (or `/xenon/api/v1` while the dashboard prefix remains); a
 breaking change needs `/v2`.

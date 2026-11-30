@@ -1,13 +1,14 @@
 /**
- * The v1 path's live events (ADR-0040) against a real Postgres: device state changes and session
- * starts and ends reach a viewer of the organisation once, as they happen, and nothing another
- * organisation does or a viewer may not see. Skipped unless XENON_TEST_DATABASE_URL is set.
+ * The v1 path's live events (ADR-0040) against a real Postgres: device state changes, session
+ * starts and ends, Node ups and downs and heals reach a viewer of the organisation once, as they
+ * happen, and nothing another organisation does or a viewer may not see. Skipped unless XENON_TEST_DATABASE_URL is set.
  */
 import { expect } from 'chai';
 import { DeviceState } from '@xenon/core';
 import type { Principal } from '../../src/auth/principal';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
-import { LiveEvents, type LiveEvent } from '../../src/events/LiveEvents';
+import { HEAL_LAG_MS, LiveEvents, type LiveEvent } from '../../src/events/LiveEvents';
+import { TeamVisibility } from '../../src/teams/TeamVisibility';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -407,6 +408,277 @@ const who = (orgId: string, id = 'u1'): Principal => ({
     stop();
     expect(closed).to.equal('the Hub is stopping');
     expect((live as any).orgs.size).to.equal(0);
+  });
+
+  async function heal(id: string, sessionId: string, udid: string, orgId = ORG, createdAt?: Date) {
+    return db.healingEvent.create({
+      data: {
+        id,
+        organizationId: orgId,
+        sessionId,
+        commandId: 'cmd-1',
+        appId: 'com.example.app',
+        platform: 'android',
+        deviceUdid: udid,
+        command: 'findElement',
+        strategy: 'id',
+        selector: 'login',
+        healedStrategy: 'xpath',
+        healedSelector: '//android.widget.Button[@text="Log in"]',
+        confidence: 0.92,
+        tier: 'Fuzzy XML',
+        durationMs: 40,
+        ...(createdAt ? { createdAt } : {}),
+      },
+    });
+  }
+  async function request(id: string, createdById: string, orgId = ORG) {
+    return db.sessionRequest.create({
+      data: {
+        id,
+        capabilities: {},
+        leaseTtlMs: 60_000,
+        organizationId: orgId,
+        createdByType: 'user',
+        createdById,
+        deadlineAt: new Date(Date.now() + 60_000),
+      },
+    });
+  }
+  const heals = (got: LiveEvent[]) =>
+    got.filter((e) => e.type === 'healing.healed').map((e: any) => `${e.sessionId} ${e.udid}`);
+
+  it('delivers a heal once, with the locators and nothing of the fingerprint', async () => {
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      await request('s-heal-1', 'u1');
+      await heal('11111111-0000-4000-8000-000000000001', 's-heal-1', 'heal-phone');
+      await live.poll(ORG);
+      await live.poll(ORG);
+      expect(heals(mine.got)).to.deep.equal(['s-heal-1 heal-phone']);
+      const e = mine.got.find((x) => x.type === 'healing.healed') as any;
+      expect(Object.keys(e).sort()).to.deep.equal(
+        [
+          'at',
+          'command',
+          'confidence',
+          'healedSelector',
+          'healedStrategy',
+          'platform',
+          'selector',
+          'sessionId',
+          'strategy',
+          'type',
+          'udid',
+        ].sort(),
+      );
+      expect(e).to.include({
+        command: 'findElement',
+        strategy: 'id',
+        selector: 'login',
+        healedStrategy: 'xpath',
+        confidence: 0.92,
+        platform: 'android',
+      });
+    } finally {
+      live.close();
+    }
+  });
+
+  it("withholds a heal on a team-hidden device from others but shows it to the session's creator", async () => {
+    const live = new LiveEvents(db, {
+      hiddenUdids: async () => new Set(['heal-secret']),
+    });
+    const creator = viewer(who(ORG, 'heal-owner'));
+    const bystander = viewer(who(ORG, 'heal-bystander'));
+    const elsewhere = viewer(who(OTHER, 'heal-owner'));
+    await live.subscribe(creator.viewer);
+    await live.subscribe(bystander.viewer);
+    await live.subscribe(elsewhere.viewer);
+    try {
+      await request('s-heal-secret', 'heal-owner');
+      await request('s-heal-open', 'heal-bystander');
+      await heal('11111111-0000-4000-8000-000000000002', 's-heal-secret', 'heal-secret');
+      await heal('11111111-0000-4000-8000-000000000003', 's-heal-open', 'heal-open');
+      await live.poll(ORG);
+      await live.poll(OTHER);
+      expect(heals(creator.got)).to.deep.equal([
+        's-heal-secret heal-secret',
+        's-heal-open heal-open',
+      ]);
+      expect(heals(bystander.got)).to.deep.equal(['s-heal-open heal-open']);
+      // Another organisation's viewer, even with the same actor id, sees none of it.
+      expect(heals(elsewhere.got)).to.deep.equal([]);
+    } finally {
+      live.close();
+    }
+  });
+
+  it("neither loses nor repeats a heal written in the cursor's millisecond, or committed late", async () => {
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      // Two seconds on, so a heal stamped a second earlier is still after the poll began.
+      const first = await heal(
+        '11111111-0000-4000-8000-000000000004',
+        's-heal-ms',
+        'ms-phone',
+        ORG,
+        new Date(Date.now() + 2_000),
+      );
+      await live.poll(ORG);
+      // Same millisecond as the newest heal read: read again from it, said once.
+      await heal(
+        '11111111-0000-4000-8000-000000000005',
+        's-heal-ms',
+        'ms-phone',
+        ORG,
+        first.createdAt,
+      );
+      await live.poll(ORG);
+      await live.poll(ORG);
+      // Stamped before the newest heal (its transaction began earlier) but visible only now.
+      await heal(
+        '11111111-0000-4000-8000-000000000006',
+        's-heal-ms',
+        'ms-phone',
+        ORG,
+        new Date(first.createdAt.getTime() - 1_000),
+      );
+      await live.poll(ORG);
+      await live.poll(ORG);
+      const at = first.createdAt.getTime();
+      expect(
+        mine.got.filter((e) => e.type === 'healing.healed').map((e) => Date.parse(e.at) - at),
+      ).to.deep.equal([0, 0, -1_000]);
+    } finally {
+      live.close();
+      // Stamped in the future: they would be news to the next test's viewers.
+      await db.healingEvent.deleteMany({ where: { sessionId: 's-heal-ms' } });
+    }
+  });
+
+  it('says a heal on the edge of the read window once, and still reads one stamped there late', async () => {
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      const t = Date.now() + 1_000;
+      await heal(
+        '11111111-0000-4000-8000-000000000008',
+        's-heal-edge',
+        'edge-phone',
+        ORG,
+        new Date(t),
+      );
+      await live.poll(ORG);
+      await heal(
+        '11111111-0000-4000-8000-000000000009',
+        's-heal-edge',
+        'edge-phone',
+        ORG,
+        new Date(t + HEAL_LAG_MS),
+      );
+      await live.poll(ORG);
+      // The window now starts exactly at the first heal's stamp: that one is not said again,
+      // and another stamped there that commits only now is still read.
+      await live.poll(ORG);
+      await heal(
+        '11111111-0000-4000-8000-00000000000a',
+        's-heal-edge',
+        'edge-phone',
+        ORG,
+        new Date(t),
+      );
+      await live.poll(ORG);
+      await live.poll(ORG);
+      expect(
+        mine.got.filter((e) => e.type === 'healing.healed').map((e) => Date.parse(e.at) - t),
+      ).to.deep.equal([0, HEAL_LAG_MS, 0]);
+    } finally {
+      live.close();
+      await db.healingEvent.deleteMany({ where: { sessionId: 's-heal-edge' } });
+    }
+  });
+
+  it('lets a heal stamped in the future move the window no later than now', async () => {
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      // Another Hub's clock 30 s ahead.
+      await heal(
+        '11111111-0000-4000-8000-00000000000b',
+        's-heal-ahead',
+        'ahead-phone',
+        ORG,
+        new Date(Date.now() + 30_000),
+      );
+      await live.poll(ORG);
+      await heal('11111111-0000-4000-8000-00000000000c', 's-heal-now', 'now-phone');
+      await live.poll(ORG);
+      await live.poll(ORG);
+      expect(heals(mine.got)).to.deep.equal(['s-heal-ahead ahead-phone', 's-heal-now now-phone']);
+    } finally {
+      live.close();
+      await db.healingEvent.deleteMany({ where: { sessionId: 's-heal-ahead' } });
+    }
+  });
+
+  it("hides a heal on a team pool's device through the real TeamVisibility, except from its creator", async () => {
+    const team = await db.team.create({ data: { organizationId: ORG, name: 'heal-team' } });
+    await db.teamMember.create({
+      data: { teamId: team.id, actorType: 'user', actorId: 'heal-member' },
+    });
+    const pool = await db.devicePool.create({ data: { organizationId: ORG, name: 'heal-pool' } });
+    await db.devicePoolMember.create({
+      data: { poolId: pool.id, actorType: 'team', actorId: team.id },
+    });
+    await db.devicePoolDevice.create({
+      data: { organizationId: ORG, udid: 'team-phone', poolId: pool.id },
+    });
+    const live = new LiveEvents(db, new TeamVisibility(db));
+    const member = viewer(who(ORG, 'heal-member'));
+    const outsider = viewer(who(ORG, 'heal-outsider'));
+    const creator = viewer(who(ORG, 'heal-left-team'));
+    await live.subscribe(member.viewer);
+    await live.subscribe(outsider.viewer);
+    await live.subscribe(creator.viewer);
+    try {
+      // Started by someone no longer in the team: theirs still shows.
+      await request('s-heal-team', 'heal-left-team');
+      await heal('11111111-0000-4000-8000-00000000000d', 's-heal-team', 'team-phone');
+      await live.poll(ORG);
+      expect(heals(member.got)).to.deep.equal(['s-heal-team team-phone']);
+      expect(heals(creator.got)).to.deep.equal(['s-heal-team team-phone']);
+      expect(heals(outsider.got)).to.deep.equal([]);
+    } finally {
+      live.close();
+      await db.devicePool.delete({ where: { id: pool.id } });
+      await db.team.delete({ where: { id: team.id } });
+    }
+  });
+
+  it('announces no heal from before the viewer arrived', async () => {
+    await heal(
+      '11111111-0000-4000-8000-000000000007',
+      's-heal-old',
+      'old-phone',
+      ORG,
+      new Date(Date.now() - 60_000),
+    );
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      await live.poll(ORG);
+      expect(heals(mine.got)).to.deep.equal([]);
+    } finally {
+      live.close();
+    }
   });
 
   it('closeWhere closes only the matching viewers and stops the poll after the last', async () => {

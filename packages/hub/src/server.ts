@@ -638,6 +638,23 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       const { RecordingMarks } = await import('./recordings/RecordingMarks');
       const { ProofBundleService } = await import('./recordings/ProofBundleService');
       const recordingMarks = new RecordingMarks({ db, audit });
+      // Recording started and stopped mid-session, and marks burned into a copy (ADR-0048).
+      const { RecordingControl } = await import('./recordings/RecordingControl');
+      const { BurnInService } = await import('./recordings/BurnIn');
+      const recordingControl = new RecordingControl({
+        db,
+        sessions,
+        leases,
+        gateway,
+        limits: () => recordingLimits,
+        capabilitiesOf: capabilitiesReader(db),
+        audit,
+      });
+      const burnIn = new BurnInService({
+        marks: recordingMarks,
+        artifacts: artifactService ?? null,
+        audit,
+      });
       const proofBundles = new ProofBundleService({
         marks: recordingMarks,
         artifacts: artifactService ?? null,
@@ -703,7 +720,11 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         audit,
         marks: recordingMarks,
         performance: sessionPerformance,
+        recording: recordingControl,
       });
+      // Notes of starts and stops from the API and MCP go on the Appium session's own timeline.
+      recordingControl.note = (orgId, sessionId, name, detail) =>
+        automation.noteForSession(orgId, sessionId, name, detail);
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       // The lab's tools for AI agents (ADR-0030); outside /xenon/api, with its own sign-in. Its own
@@ -726,6 +747,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
               sdkLeases,
               healing: selectorHealth,
               automation,
+              recording: recordingControl,
               tokens: streamTokens,
               bootstrapKeySet: !!config.apiKey,
               hubVersion: HUB_VERSION,
@@ -828,12 +850,16 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       // The live inspector attached to a running test, read only (ADR-0042, amended 2026-11-29).
       const { SessionInspector } = await import('./automation/SessionInspector');
       const sessionInspector = new SessionInspector({ sessions, automation, audit });
+      // A session's capture while it runs (DBG-009, ADR-0034).
+      const { NetworkLiveService } = await import('./session/NetworkLiveService');
+      const network = new NetworkLiveService({ sessions, leases, gateway, audit });
       app.use(
         '/xenon/api/v1/sessions',
         makeV1SessionRouter(sessions, screenshots, deviceConfig, timeline, {
           deviceLogs,
           clipboard,
           inspector: sessionInspector,
+          network,
           runs,
           metrics: sessionMetrics,
           performance: sessionPerformance,
@@ -841,6 +867,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
           bugReports,
           marks: recordingMarks,
           proofBundles,
+          recordingControl,
+          burnIn,
           visibility,
         }),
       );

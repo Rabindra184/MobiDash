@@ -4,16 +4,24 @@
  * own stores: the command timeline, the session's artifacts, CPU and memory, and its failure.
  *
  * Every read takes the organisation; an artifact kind the caller may not read is left out with a
- * warning, never fetched. No capabilities, no command bodies (the timeline never has them), and
- * no video cut: the Hub has no ffmpeg, so a slice names the recording and where the window is.
+ * warning, never fetched. No capabilities, no command bodies (the timeline never has them).
+ *
+ * The recording: every part in clock order in full mode; in slice mode, each part the window
+ * touches cut in the Hub (`recordings/mp4Cut.ts`): a new index over the part's own bytes from the
+ * keyframe at or before the window, read by ranges, never decoded. A part that cannot be cut is
+ * named with where the window is in it, as before cutting existed, and never fails the report.
  */
-import type { Writable } from 'stream';
+import { Readable, type Writable } from 'stream';
+import { createLogger } from '@xenon/core';
 import { writeZip, ZipSlots, type ZipEntry } from '../artifacts/zipStream';
 import type { AuditSink } from '../audit/AuditService';
 import type { ArtifactService, ArtifactView } from '../artifacts/ArtifactService';
 import type { CommandTimeline, TimelineView } from '../automation/CommandTimeline';
 import type { SessionMetricsService } from '../session/SessionMetricsService';
 import type { FailureAnalysis, FailureView } from './FailureAnalysis';
+import { planCut, readIndex, type CutPlan } from '../recordings/mp4Cut';
+import type { RecordingPart } from '../recordings/RecordingMarks';
+import { placeIn } from '../recordings/ProofBundleService';
 
 export const DEFAULT_WINDOW_SEC = 60;
 export const MIN_WINDOW_SEC = 5;
@@ -21,6 +29,10 @@ export const MAX_WINDOW_SEC = 600;
 /** Bytes of artifacts one report carries; what does not fit is named in `warnings`. */
 export const MAX_REPORT_BYTES = 512 * 1024 * 1024;
 const SCREENSHOTS_MAX = 50;
+/** Recording parts a slice reads the index of; a window of 10 minutes spans one or two. */
+const CUT_PARTS_MAX = 16;
+/** Bytes of rebuilt indexes one report holds in memory; over it, a part is named uncut. */
+export const MAX_CUT_HEADER_BYTES = 64 * 1024 * 1024;
 
 export type BugReportMode = 'slice' | 'full';
 
@@ -59,7 +71,39 @@ interface Window {
 /** A failure screenshot is uploaded just after the command, so just after a session's end too. */
 const ARTIFACT_GRACE_MS = 30_000;
 
+const log = createLogger('BugReportService');
+
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
+const seconds = (ms: number) => Math.round(ms) / 1000;
+
+/** One recording part as the manifest names it (`artifacts.recording.parts`). */
+interface PartEntry {
+  artifactId: string;
+  sourceSha256: string;
+  file: string | null;
+  partStartedAt: string;
+  approximate: boolean;
+  cut: boolean;
+  cutStartedAt: string | null;
+  leadInSec: number | null;
+  durationSec: number | null;
+  included: boolean;
+}
+
+/** The cut file: its new index, then the part's own samples, which must all arrive. */
+async function* cutBytes(
+  header: Buffer,
+  body: NodeJS.ReadableStream,
+  length: number,
+): AsyncGenerator<Buffer> {
+  yield header;
+  let n = 0;
+  for await (const chunk of body as AsyncIterable<Buffer>) {
+    n += chunk.length;
+    yield chunk;
+  }
+  if (n !== length) throw new Error(`recording range ended after ${n} of ${length} bytes`);
+}
 const inWindow = (at: string | Date, w: Window) => {
   const t = typeof at === 'string' ? Date.parse(at) : at.getTime();
   return t >= w.startedAt.getTime() && t <= w.endedAt.getTime();
@@ -169,43 +213,176 @@ export class BugReportService {
       .slice(0, SCREENSHOTS_MAX);
     const logs = files.filter((a) => a.kind === 'device_log');
     const har = files.filter((a) => a.kind === 'network_capture');
-    const video = files.find((a) => a.kind === 'video') ?? null;
+    // Parts in clock order; an approximate one (no start from its Node) keeps upload order.
+    const parts: RecordingPart[] = files
+      .filter((a) => a.kind === 'video')
+      .reverse()
+      .map((a) => ({
+        artifactId: a.id,
+        name: a.name,
+        startedAt: a.mediaStartedAt ?? start.toISOString(),
+        approximate: !a.mediaStartedAt,
+        sizeBytes: Number(a.sizeBytes ?? 0),
+        sha256: a.sha256,
+      }))
+      .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
 
     let budget = MAX_REPORT_BYTES;
-    const take: Array<{ artifact: ArtifactView; path: string }> = [];
-    const add = (artifact: ArtifactView, path: string) => {
-      const size = Number(artifact.sizeBytes ?? 0);
+    const take: Array<{
+      path: string;
+      open: () => Promise<NodeJS.ReadableStream | null>;
+      store: boolean;
+    }> = [];
+    const add = (
+      path: string,
+      size: number,
+      open: () => Promise<NodeJS.ReadableStream | null>,
+      store = false,
+    ): boolean => {
       if (size > budget) {
         warnings.push(`${path} left out: the report is limited to ${MAX_REPORT_BYTES} bytes`);
-        return;
+        return false;
       }
       budget -= size;
-      take.push({ artifact, path });
+      take.push({ path, open, store });
+      return true;
     };
+    const whole = (id: string) => () => this.artifacts!.open(req.orgId, id, req.hidden);
     shots.forEach((a, i) =>
-      add(a, `screenshots/${String(i + 1).padStart(2, '0')}-${entryName(a.name ?? a.id)}`),
+      add(
+        `screenshots/${String(i + 1).padStart(2, '0')}-${entryName(a.name ?? a.id)}`,
+        Number(a.sizeBytes ?? 0),
+        whole(a.id),
+        // A screenshot or a recording is compressed already.
+        true,
+      ),
     );
-    logs.forEach((a) => add(a, `device-log/${entryName(a.name ?? a.id)}`));
-    har.forEach((a) => add(a, `network/${entryName(a.name ?? `${a.id}.har`)}`));
+    logs.forEach((a) =>
+      add(`device-log/${entryName(a.name ?? a.id)}`, Number(a.sizeBytes ?? 0), whole(a.id)),
+    );
+    har.forEach((a) =>
+      add(`network/${entryName(a.name ?? `${a.id}.har`)}`, Number(a.sizeBytes ?? 0), whole(a.id)),
+    );
+
+    const listed: PartEntry[] = [];
+    const entryOf = (p: RecordingPart): PartEntry => ({
+      artifactId: p.artifactId,
+      sourceSha256: p.sha256,
+      file: null,
+      partStartedAt: p.startedAt,
+      approximate: p.approximate,
+      cut: false,
+      cutStartedAt: null,
+      leadInSec: null,
+      durationSec: null,
+      included: false,
+    });
+    if (req.mode === 'full') {
+      parts.forEach((p, i) => {
+        const entry = entryOf(p);
+        const path = `recording/part${i + 1}.mp4`;
+        entry.included = add(path, p.sizeBytes, whole(p.artifactId), true);
+        entry.file = entry.included ? path : null;
+        listed.push(entry);
+      });
+    } else {
+      // The parts the window may touch: each runs until the next one starts, or to the end. A
+      // part whose start is a guess (approximate) may run anywhere, so it is always looked at.
+      const touched = parts
+        .map((p, i) => ({ p, n: i + 1, next: parts[i + 1] }))
+        .filter(
+          ({ p, next }) =>
+            Date.parse(p.startedAt) < window.endedAt.getTime() &&
+            (p.approximate || !next || Date.parse(next.startedAt) > window.startedAt.getTime()),
+        );
+      const uncut = (path: string, p: RecordingPart, entry: PartEntry, why: string) => {
+        listed.push(entry);
+        const offset = Math.max(0, window.startedAt.getTime() - Date.parse(p.startedAt));
+        warnings.push(
+          `${path} is not cut to the window (${why}): download artifact ${p.artifactId} ` +
+            `whole and seek to ${Math.round(offset / 100) / 10} s`,
+        );
+      };
+      // The last parts are nearest the failure: those are cut, any before them named.
+      const skipped = Math.max(0, touched.length - CUT_PARTS_MAX);
+      let headerBytes = 0;
+      for (const [k, { p, n }] of touched.entries()) {
+        const path = `recording/part${n}.mp4`;
+        const entry = entryOf(p);
+        if (k < skipped) {
+          uncut(path, p, entry, `only the last ${CUT_PARTS_MAX} parts in the window are cut`);
+          continue;
+        }
+        // A file that cannot be read or cut never fails the report. A store's error may name
+        // its address, so the report says only that the read failed; the log has the detail.
+        const cut = await this.planPartCut(req, p, window).catch(
+          (err: any): { refused: string } => {
+            log.warn(`session ${req.sessionId}: recording ${p.artifactId}: ${err?.message ?? err}`);
+            return { refused: 'it could not be read' };
+          },
+        );
+        // Wholly before the window: not in the slice. Unless its start is a guess (approximate),
+        // when the window may well be in it after all.
+        if (cut === null && !p.approximate) continue;
+        if (cut === null || 'refused' in cut) {
+          uncut(path, p, entry, cut === null ? 'its start time is not known' : cut.refused);
+          continue;
+        }
+        if (headerBytes + cut.plan.header.length > MAX_CUT_HEADER_BYTES) {
+          uncut(
+            path,
+            p,
+            entry,
+            `the report's cut indexes are limited to ${MAX_CUT_HEADER_BYTES} bytes`,
+          );
+          continue;
+        }
+        headerBytes += cut.plan.header.length;
+        listed.push(entry);
+        const { plan, timescale } = cut;
+        const cutStart = Date.parse(p.startedAt) + (plan.startTicks * 1000) / timescale;
+        entry.cut = true;
+        entry.cutStartedAt = new Date(cutStart).toISOString();
+        entry.leadInSec = seconds(Math.max(0, window.startedAt.getTime() - cutStart));
+        entry.durationSec = seconds((plan.durationTicks * 1000) / timescale);
+        entry.included = add(
+          path,
+          plan.size,
+          async () => {
+            const body = await this.artifacts!.openRange(
+              req.orgId,
+              p.artifactId,
+              req.hidden,
+              plan.mediaOffset,
+              plan.mediaLength,
+            );
+            return body
+              ? Readable.from(cutBytes(plan.header, body, plan.mediaLength), { objectMode: false })
+              : null;
+          },
+          true,
+        );
+        entry.file = entry.included ? path : null;
+        if (p.approximate) {
+          warnings.push(`${path}: its start time is not known exactly, so the cut may be off`);
+        }
+      }
+    }
+    if (req.mode === 'slice' && parts.length && !listed.length) {
+      warnings.push('the recording ended before the window: no part of it is in this report');
+    }
     let recording: Record<string, unknown> | null = null;
-    if (video) {
-      // No cut on the Hub: the whole file in full mode, and where the window is in it.
-      const offsetSec = (window.startedAt.getTime() - start.getTime()) / 1000;
+    if (parts.length) {
+      // Where the window starts, in the part that shows it; before the first frame, part 1's start.
+      const at = placeIn(parts, window.startedAt.toISOString()) ?? { part: 1, offsetMs: 0 };
       recording = {
-        artifactId: video.id,
-        included: false,
-        windowOffsetSec: Math.round(offsetSec * 10) / 10,
+        artifactId: parts[at.part - 1]!.artifactId,
+        included: listed.some((e) => e.included),
+        windowOffsetSec: Math.round(at.offsetMs / 100) / 10,
         windowDurationSec:
           Math.round((window.endedAt.getTime() - window.startedAt.getTime()) / 100) / 10,
+        parts: listed,
       };
-      if (req.mode === 'full') {
-        add(video, `recording/${entryName(video.name ?? `${video.id}.mp4`)}`);
-        recording.included = take.some((t) => t.artifact.id === video.id);
-      } else {
-        warnings.push(
-          'the recording is not cut to the window: download it whole and seek to windowOffsetSec',
-        );
-      }
     }
 
     const durationMs = end.getTime() - start.getTime();
@@ -316,7 +493,6 @@ export class BugReportService {
       .join('\n');
 
     const stamp = manifest.generatedAt.replace(/[:.]/g, '-');
-    const artifacts = this.artifacts;
     const entries: ZipEntry[] = [
       { name: 'manifest.json', text: JSON.stringify(manifest, null, 2) },
       { name: 'README.md', text: readme },
@@ -326,12 +502,7 @@ export class BugReportService {
         ? [{ name: 'metrics.json', text: JSON.stringify({ ...metrics, samples }, null, 2) }]
         : []),
       ...(failure?.analysis ? [{ name: 'ai-summary.txt', text: failure.analysis }] : []),
-      ...take.map((t) => ({
-        name: t.path,
-        open: () => artifacts!.open(req.orgId, t.artifact.id, req.hidden),
-        // A recording or a screenshot is compressed already.
-        store: t.path.startsWith('recording/') || t.path.startsWith('screenshots/'),
-      })),
+      ...take.map((t) => ({ name: t.path, open: t.open, store: t.store })),
     ];
     await this.audit?.record({
       orgId: req.orgId,
@@ -342,6 +513,7 @@ export class BugReportService {
         windowSec: req.mode === 'slice' ? req.windowSec : null,
         files: take.length,
         network: take.some((t) => t.path.startsWith('network/')),
+        recordingCut: listed.some((e) => e.cut && e.included),
       },
     });
 
@@ -350,6 +522,36 @@ export class BugReportService {
       entries,
       write: (out: Writable) => writeZip(out, entries),
     };
+  }
+
+  /**
+   * The cut of `part` to `window`, from its index read by ranges; null when the part holds none
+   * of the window, a refusal when it is not a file the Hub can cut.
+   */
+  private async planPartCut(
+    req: BugReportRequest,
+    part: RecordingPart,
+    window: Window,
+  ): Promise<{ plan: CutPlan; timescale: number } | { refused: string } | null> {
+    const read = async (offset: number, length: number) => {
+      const bytes = await this.artifacts!.readRange(
+        req.orgId,
+        part.artifactId,
+        req.hidden,
+        offset,
+        length,
+      );
+      if (!bytes) throw new Error('the recording is gone');
+      return bytes;
+    };
+    const parsed = await readIndex(read, part.sizeBytes);
+    if ('refused' in parsed) return parsed;
+    const { index } = parsed;
+    const ticks = (at: Date) =>
+      ((at.getTime() - Date.parse(part.startedAt)) * index.timescale) / 1000;
+    const plan = planCut(index, ticks(window.startedAt), ticks(window.endedAt));
+    if (!plan || 'refused' in plan) return plan;
+    return { plan, timescale: index.timescale };
   }
 }
 
