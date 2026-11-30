@@ -143,6 +143,7 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
         'xenon.session.path': 'lease',
         'xenon.session.request_outcome': 'ALLOCATED',
         'xenon.device.udid': 'pixel-9',
+        'xenon.device.platform': 'android',
       });
       const request = await db.sessionRequest.findUnique({ where: { id: created.sessionId } });
       expect(request).to.include({ traced: true, traceParent: TP });
@@ -248,12 +249,25 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
     });
 
     it('writes a failed create for a request that times out, and an unflagged one for a cancel', async () => {
+      // No phone at all: every request here settles without a device.
+      await db.device.deleteMany();
       const late = await hub().create(
         ME,
         { platformName: 'iOS' },
         { queueTimeoutMs: 50, trace: { traceparent: TP } },
       );
       const cancelled = await hub().create(ME, { platformName: 'iOS' }, { trace: {} });
+      // No device was granted, so the platform is the client's: free text, labelled as metrics are.
+      const odd = await hub().create(
+        ME,
+        { platformName: 'Windows Phone <7>' },
+        { queueTimeoutMs: 50, trace: {} },
+      );
+      const notText = await hub().create(
+        ME,
+        { platformName: 7 },
+        { queueTimeoutMs: 50, trace: {} },
+      );
       await sleep(150);
       await hub().dispatch();
       await hub().end(cancelled.sessionId, ORG);
@@ -262,6 +276,11 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       expect(timedOut.attributes['xenon.session.request_outcome']).to.equal('TIMED_OUT');
       expect(timedOut.status.code).to.equal(SpanStatusCode.ERROR);
       expect(timedOut.spanContext().traceId).to.equal(TRACE);
+      expect(timedOut.attributes['xenon.device.platform']).to.equal('ios');
+      for (const id of [odd.sessionId, notText.sessionId]) {
+        const span = creates.find((s) => s.attributes['xenon.session_id'] === id)!;
+        expect(span.attributes['xenon.device.platform']).to.equal('other');
+      }
       const cancel = creates.find((s) => s.attributes['xenon.session_id'] === cancelled.sessionId)!;
       expect(cancel.attributes['xenon.session.request_outcome']).to.equal('CANCELLED');
       expect(cancel.status.code).to.equal(SpanStatusCode.UNSET);
