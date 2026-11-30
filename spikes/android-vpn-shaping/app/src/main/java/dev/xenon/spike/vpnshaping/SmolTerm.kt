@@ -14,5 +14,8 @@ object SmolTerm {
      */
     external fun run(vpn: VpnService, fd: Int, delayMs: Int, rateKbps: Int): String
 
+    /** Clears the stop flag. Call before starting [run]'s thread, so an early [stop] is kept. */
+    external fun reset(): Boolean
+
     external fun stop(): Boolean
 }

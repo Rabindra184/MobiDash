@@ -25,6 +25,8 @@ const SOCK_BUF: usize = 512 * 1024;
 const QUEUE_LIMIT: usize = 1024 * 1024;
 const CHUNK: usize = 16 * 1024;
 /// The smoltcp side of the tun; the app's own tun address is 10.111.0.2.
+/// A held SYN whose upstream connect has not finished by then is answered with RST.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const IFACE_ADDR: Ipv4Addr = Ipv4Addr::new(10, 111, 0, 1);
 
 #[derive(Default)]
@@ -114,6 +116,14 @@ impl Shaper {
     }
 
     /// How many bytes of a chunk queued at `queued` may go now, or when to look again.
+    /// Returns unused bytes of a grant (a short or refused write), so the link keeps its rate.
+    fn refund(&mut self, n: usize) {
+        if self.bytes_per_s > 0 && n > 0 {
+            self.next_free -=
+                std::time::Duration::from_nanos(n as u64 * 1_000_000_000 / self.bytes_per_s);
+        }
+    }
+
     fn allow(
         &mut self,
         queued: StdInstant,
@@ -156,6 +166,7 @@ struct Key {
 struct Pending {
     syn: Vec<u8>,
     fd: i32,
+    since: StdInstant,
     connected_at: Option<StdInstant>,
     ok: bool,
 }
@@ -358,6 +369,7 @@ impl Loop {
                                 Pending {
                                     syn: p,
                                     fd,
+                                    since: StdInstant::now(),
                                     connected_at: None,
                                     ok: false,
                                 },
@@ -392,6 +404,13 @@ impl Loop {
                 if unsafe { libc::poll(&mut pfd, 1, 0) } > 0 {
                     p.ok = so_error(p.fd) == 0;
                     p.connected_at = Some(now);
+                } else if now >= p.since + CONNECT_TIMEOUT {
+                    // A silent upstream: give up, and the released SYN finds no listener (RST).
+                    p.ok = false;
+                    p.connected_at = Some(now);
+                } else {
+                    let due = p.since + CONNECT_TIMEOUT;
+                    wake = Some(wake.map_or(due, |w| w.min(due)));
                 }
             }
             if let Some(at) = p.connected_at {
@@ -401,14 +420,30 @@ impl Loop {
                     } else {
                         std::time::Duration::ZERO
                     };
-                if due <= now {
+                // Listeners on one endpoint take SYNs in slot order, not ours: release a SYN only
+                // while no other socket listens on its endpoint, so each lands on its own socket.
+                let busy = p.ok
+                    && self.conns.iter().any(|(k, c)| {
+                        k.dst == key.dst
+                            && k.dport == key.dport
+                            && self.sockets.get::<tcp::Socket>(c.handle).state()
+                                == tcp::State::Listen
+                    });
+                if due <= now && !busy {
                     done.push(*key);
                 } else {
                     wake = Some(wake.map_or(due, |w| w.min(due)));
                 }
             }
         }
+        let mut released: Vec<(Ipv4Addr, u16)> = Vec::new();
         for key in done {
+            if self.pending[&key].ok {
+                if released.contains(&(key.dst, key.dport)) {
+                    continue; // next pass, once this round's listener has its SYN
+                }
+                released.push((key.dst, key.dport));
+            }
             let p = self.pending.remove(&key).unwrap();
             if p.ok {
                 let h = self
@@ -475,6 +510,7 @@ impl Loop {
                         // SAFETY: upstream fd owned by the connection.
                         let w = unsafe { libc::write(c.fd, data.as_ptr().cast(), n) };
                         c.up_blocked = w < 0 && errno() == libc::EAGAIN;
+                        self.up.refund(n - w.max(0) as usize);
                         if w < 0 {
                             if !c.up_blocked {
                                 c.dead = true;
@@ -527,6 +563,7 @@ impl Loop {
                     }
                     Ok(n) => {
                         let w = s.send_slice(&data[..n]).unwrap_or(0);
+                        self.down.refund(n - w);
                         self.stats.bytes_down += w as u64;
                         c.down_bytes -= w;
                         if w == data.len() {
@@ -556,7 +593,8 @@ impl Loop {
             .iter()
             .filter(|(_, c)| {
                 let st = self.sockets.get::<tcp::Socket>(c.handle).state();
-                st == tcp::State::Closed || st == tcp::State::TimeWait
+                // TimeWait stays, so a retransmitted FIN is re-ACKed rather than reset.
+                st == tcp::State::Closed
             })
             .map(|(k, _)| *k)
             .collect();
@@ -715,10 +753,22 @@ pub unsafe extern "C" fn Java_dev_xenon_spike_vpnshaping_SmolTerm_run(
     delay_ms: jint,
     rate_kbps: jint,
 ) -> jstring {
-    STOP.store(false, Ordering::Relaxed);
     let out = run_loop(env, vpn, fd, delay_ms, rate_kbps);
     let c = std::ffi::CString::new(out).unwrap_or_default();
     ((**env).NewStringUTF.unwrap())(env, c.as_ptr())
+}
+
+/// Clears the stop flag; called before the loop's thread starts, so an early `stop()` is kept.
+///
+/// # Safety
+/// Called by the JVM.
+#[no_mangle]
+pub unsafe extern "C" fn Java_dev_xenon_spike_vpnshaping_SmolTerm_reset(
+    _env: *mut JNIEnv,
+    _cls: jobject,
+) -> jboolean {
+    STOP.store(false, Ordering::Relaxed);
+    1
 }
 
 /// # Safety

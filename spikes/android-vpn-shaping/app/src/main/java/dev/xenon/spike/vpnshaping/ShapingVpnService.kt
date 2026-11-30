@@ -430,6 +430,7 @@ class ShapingVpnService : VpnService() {
         val rate = i.getIntExtra("rateKbps", 0)
         var stats = ""
         val fd = pfd.detachFd() // Rust owns and closes it.
+        SmolTerm.reset()
         val loop = thread(name = "smolterm") { stats = SmolTerm.run(this, fd, delay, rate) }
         try {
             download(i, "vpn delayMs=$delay rateKbps=$rate")

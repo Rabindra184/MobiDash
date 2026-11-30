@@ -474,6 +474,10 @@ use emulators.
 
 ## Not verified
 
+- The S8b terminator's review fixes, made after the device runs and not measured on the phone: a
+  10 s limit on held SYNs (then RST), one listener per endpoint at a time, rate grants refunded
+  for bytes not written, TimeWait sockets kept until Closed, and the stop flag cleared before the
+  loop starts. They were built and checked with clippy only.
 - Android 11, 12, 14 and later, and other OEM builds; only one real phone was measured.
 - An always-on or lockdown VPN, and a real third-party VPN app. The "other VPN" was the spike's
   own second package (`.other`), installed on the Android 13 emulator only. The finding that
