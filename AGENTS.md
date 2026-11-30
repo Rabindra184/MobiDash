@@ -143,7 +143,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   A provider (ADR-0043) adds a likely cause (`ai_analysis`, plain text) from
   redacted reasons and command names only; a key alone turns nothing on. `GET .../failure` and
   `POST .../bug-report?mode=full|slice` (a ZIP, `artifacts:read`; the HAR needs
-  `devices:control`, via `hiddenKindsFor`; never capabilities).
+  `devices:control`, via `hiddenKindsFor`; never capabilities). Full carries every recording part
+  in clock order; a slice cuts each part the window touches in the Hub (`recordings/mp4Cut.ts`:
+  an index rewrite over the Node's `mp4.rs` layout from the keyframe at or before the window, read
+  by ranges, no ffmpeg); a part it cannot parse is named with a warning, never fails the report.
+  Its tests read `packages/hub/test/fixtures/recording/xenon-gops.mp4`, which `mp4.rs`'s own test
+  checks byte for byte (`XENON_REGEN_FIXTURES=1 cargo test -p xenon-node mp4` regenerates it).
 - **Recording marks and proof bundles** (ADR-0037, `packages/hub/src/recordings/`): everything
   on the Hub's clock. A recording part starts at its first frame (`artifact.upload_request`
   `media_started_at` + `sent_at`, stored as `artifacts.media_started_at`; an older Node's part is

@@ -5,6 +5,8 @@
  */
 import { expect } from 'chai';
 import { once } from 'events';
+import { readFileSync } from 'fs';
+import path from 'path';
 import express from 'express';
 import http from 'http';
 import type { AddressInfo } from 'net';
@@ -22,6 +24,7 @@ import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { FailureAnalysis } from '../../src/failures/FailureAnalysis';
 import { BugReportService, parseBugReportQuery } from '../../src/failures/BugReportService';
+import { parseIndex, planCut, type CutPlan, type Mp4Index } from '../../src/recordings/mp4Cut';
 import { FakeNode } from '../support/FakeNode';
 import { unzip } from '../support/unzip';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
@@ -33,30 +36,84 @@ const COMMANDS = ['lease.grant', 'lease.end', 'automation.start', 'automation.st
 const NOT_LOCATED =
   'An element could not be located on the page using the given search parameters.';
 
-/** Stands in for ArtifactService: two files of a session, one of them a network capture. */
-function fakeArtifacts(sessionId: () => string) {
-  const files = [
-    { id: 'shot-1', kind: 'screenshot', name: 'failure.png', bytes: 'PNGDATA' },
-    { id: 'har-1', kind: 'network_capture', name: 'network.har', bytes: '{"log":{}}' },
+/** A recording the Node's own writer made (crates/xenon-node/src/mp4.rs): 7.3 s, 4 GOPs. */
+const RECORDING = readFileSync(path.join(__dirname, '../fixtures/recording/xenon-gops.mp4'));
+
+/** A cut that must exist. */
+function planOf(index: Mp4Index, from: number, to: number): CutPlan {
+  const plan = planCut(index, from, to);
+  if (!plan || 'refused' in plan) throw new Error(`no cut: ${JSON.stringify(plan)}`);
+  return plan;
+}
+
+interface FakeFile {
+  id: string;
+  kind: string;
+  name: string;
+  bytes: Buffer;
+  createdAt?: string;
+  mediaStartedAt?: string | null;
+}
+
+/**
+ * Stands in for ArtifactService: two files of a session, one of them a network capture, plus any
+ * recording parts. Listed newest first, as the real one does; every read is recorded.
+ */
+function fakeArtifacts(sessionId: () => string, videos: FakeFile[] = []) {
+  const files: FakeFile[] = [
+    { id: 'shot-1', kind: 'screenshot', name: 'failure.png', bytes: Buffer.from('PNGDATA') },
+    {
+      id: 'har-1',
+      kind: 'network_capture',
+      name: 'network.har',
+      bytes: Buffer.from('{"log":{}}'),
+    },
+    ...videos,
   ];
+  const readable = (id: string, hidden: readonly string[]) => {
+    const f = files.find((x) => x.id === id);
+    return f && !hidden.includes(f.kind) ? f : null;
+  };
   return {
     storageConfigured: true,
     opened: [] as string[],
+    ranges: [] as Array<[string, number, number]>,
     async list(_org: string, filter: { sessionId?: string }) {
       if (filter.sessionId !== sessionId()) return [];
-      return files.map((f) => ({
-        id: f.id,
-        kind: f.kind,
-        name: f.name,
-        sizeBytes: f.bytes.length,
-        createdAt: new Date().toISOString(),
-      }));
+      return files
+        .map((f) => ({
+          id: f.id,
+          kind: f.kind,
+          name: f.name,
+          sizeBytes: f.bytes.length,
+          sha256: `sha-${f.id}`,
+          createdAt: f.createdAt ?? new Date().toISOString(),
+          mediaStartedAt: f.mediaStartedAt ?? null,
+        }))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     },
     async open(_org: string, id: string, hidden: readonly string[]) {
-      const f = files.find((x) => x.id === id);
-      if (!f || hidden.includes(f.kind)) return null;
+      const f = readable(id, hidden);
+      if (!f) return null;
       this.opened.push(id);
-      return Readable.from([Buffer.from(f.bytes)]);
+      return Readable.from([f.bytes]);
+    },
+    async readRange(_o: string, id: string, hidden: readonly string[], at: number, n: number) {
+      const f = readable(id, hidden);
+      if (!f) return null;
+      this.ranges.push([id, at, n]);
+      if (at + n > f.bytes.length) throw new RangeError('outside the object');
+      return f.bytes.subarray(at, at + n);
+    },
+    async openRange(_o: string, id: string, hidden: readonly string[], at: number, n: number) {
+      const f = readable(id, hidden);
+      if (!f) return null;
+      this.ranges.push([id, at, n]);
+      // In small chunks, as a store would send them.
+      const bytes = f.bytes.subarray(at, at + n);
+      const chunks = [];
+      for (let i = 0; i < bytes.length; i += 1000) chunks.push(bytes.subarray(i, i + 1000));
+      return Readable.from(chunks);
     },
   };
 }
@@ -300,6 +357,301 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       expect(status).to.equal(404);
       expect(() => parseBugReportQuery({ mode: 'slice', windowSec: '2' })).to.throw('windowSec');
       expect(() => parseBugReportQuery({})).to.throw('mode');
+    });
+
+    /** A finished session that ran for a minute, so a slice window falls inside its recording. */
+    async function minuteLongSession(): Promise<{ sid: string; end: number }> {
+      const id = await open();
+      const sid = await xenonId();
+      await wd().delete(`/wd/hub/session/${id}`).set('Authorization', BASIC).expect(200);
+      const row = await db.session.findUnique({ where: { id: sid } });
+      const end = row.endTime.getTime();
+      await db.session.update({ where: { id: sid }, data: { startTime: new Date(end - 60_000) } });
+      return { sid, end };
+    }
+
+    /** Three rotated parts uploaded out of clock order: B first, then C, then A. */
+    const threeParts = (end: number, c: Buffer = RECORDING): FakeFile[] => [
+      {
+        id: 'part-a',
+        kind: 'video',
+        name: 'recording-1.mp4',
+        bytes: RECORDING,
+        createdAt: new Date(end - 1_000).toISOString(),
+        mediaStartedAt: new Date(end - 50_000).toISOString(),
+      },
+      {
+        id: 'part-b',
+        kind: 'video',
+        name: 'recording-2.mp4',
+        bytes: RECORDING,
+        createdAt: new Date(end - 3_000).toISOString(),
+        mediaStartedAt: new Date(end - 12_000).toISOString(),
+      },
+      {
+        id: 'part-c',
+        kind: 'video',
+        name: 'recording-3.mp4',
+        bytes: c,
+        createdAt: new Date(end - 2_000).toISOString(),
+        mediaStartedAt: new Date(end - 6_000).toISOString(),
+      },
+    ];
+
+    const reportOf = async (
+      reports: BugReportService,
+      sid: string,
+      query: Record<string, unknown>,
+    ) => {
+      const prepared = await reports.prepare({
+        orgId: 'org_default',
+        sessionId: sid,
+        ...parseBugReportQuery(query),
+        hidden: [],
+      });
+      const zip = unzip(await collect((out) => prepared.write(out)));
+      return { zip, manifest: JSON.parse(zip.get('manifest.json')!.toString()) };
+    };
+
+    it('carries every recording part in clock order, and a slice cut to the window', async () => {
+      const { sid, end } = await minuteLongSession();
+      const artifacts = fakeArtifacts(() => sid, threeParts(end));
+      const reports = new BugReportService({
+        db,
+        artifacts: artifacts as any,
+        timeline,
+        audit: { record: async (e: any) => void audited.push(e) },
+        hubVersion: 'test',
+      });
+
+      // Full: all three, whole, in the order they were recorded, not uploaded.
+      const full = await reportOf(reports, sid, { mode: 'full' });
+      expect(artifacts.opened.filter((id) => id.startsWith('part-'))).to.deep.equal([
+        'part-a',
+        'part-b',
+        'part-c',
+      ]);
+      const fullParts = full.manifest.artifacts.recording.parts;
+      expect(fullParts.map((p: any) => [p.artifactId, p.file, p.cut, p.included])).to.deep.equal([
+        ['part-a', 'recording/part1.mp4', false, true],
+        ['part-b', 'recording/part2.mp4', false, true],
+        ['part-c', 'recording/part3.mp4', false, true],
+      ]);
+      expect(fullParts[1]).to.deep.include({
+        sourceSha256: 'sha-part-b',
+        partStartedAt: new Date(end - 12_000).toISOString(),
+        approximate: false,
+      });
+      expect(full.zip.get('recording/part3.mp4')!.equals(RECORDING)).to.equal(true);
+      expect(artifacts.ranges, 'full mode reads no index').to.deep.equal([]);
+
+      // Slice, the last 10 s: 2 s into part B, which runs on into part C.
+      artifacts.opened.length = 0;
+      const slice = await reportOf(reports, sid, { mode: 'slice', windowSec: '10' });
+      expect(artifacts.opened.filter((id) => id.startsWith('part-'))).to.deep.equal([]);
+      const recording = slice.manifest.artifacts.recording;
+      expect(recording).to.deep.include({
+        artifactId: 'part-b',
+        included: true,
+        windowOffsetSec: 2,
+        windowDurationSec: 10,
+      });
+      const index = (parseIndex(RECORDING, RECORDING.length) as any).index;
+      const planB = planOf(index, 2 * 90_000, 10 * 90_000);
+      const planC = planOf(index, -4 * 90_000, 6 * 90_000);
+      const keyB = planB.startTicks / 90;
+      expect(keyB).to.be.below(2_000);
+      expect(recording.parts).to.deep.equal([
+        {
+          artifactId: 'part-b',
+          sourceSha256: 'sha-part-b',
+          file: 'recording/part2.mp4',
+          partStartedAt: new Date(end - 12_000).toISOString(),
+          approximate: false,
+          cut: true,
+          cutStartedAt: new Date(end - 12_000 + keyB).toISOString(),
+          leadInSec: Math.round(2_000 - keyB) / 1000,
+          durationSec: Math.round(planB.durationTicks / 90) / 1000,
+          included: true,
+        },
+        {
+          artifactId: 'part-c',
+          sourceSha256: 'sha-part-c',
+          file: 'recording/part3.mp4',
+          partStartedAt: new Date(end - 6_000).toISOString(),
+          approximate: false,
+          cut: true,
+          cutStartedAt: new Date(end - 6_000).toISOString(),
+          leadInSec: 0,
+          durationSec: Math.round(planC.durationTicks / 90) / 1000,
+          included: true,
+        },
+      ]);
+      const cutB = slice.zip.get('recording/part2.mp4')!;
+      const media = (p: typeof planB) =>
+        RECORDING.subarray(p.mediaOffset, p.mediaOffset + p.mediaLength);
+      expect(cutB.equals(Buffer.concat([planB.header, media(planB)]))).to.equal(true);
+      expect(cutB.length).to.be.below(RECORDING.length);
+      expect('index' in parseIndex(cutB, cutB.length)).to.equal(true);
+      expect(slice.zip.has('recording/part1.mp4')).to.equal(false);
+      expect(slice.manifest.warnings.join(' ')).to.not.contain('not cut');
+      // The samples were read as one range of each part, never the part whole.
+      expect(artifacts.ranges).to.deep.include(['part-b', planB.mediaOffset, planB.mediaLength]);
+      expect(artifacts.ranges.some(([id]) => id === 'part-a')).to.equal(false);
+      expect(audited.map((e) => [e.action, e.detail.recordingCut])).to.deep.equal([
+        ['session.bug_report', false],
+        ['session.bug_report', true],
+      ]);
+    });
+
+    it('names a part it cannot cut with a warning, and still builds the report', async () => {
+      const { sid, end } = await minuteLongSession();
+      const broken = Buffer.from(RECORDING);
+      // 64-bit chunk offsets, which the Node never writes.
+      broken.write('co64', broken.indexOf('stco'), 'latin1');
+      const artifacts = fakeArtifacts(() => sid, threeParts(end, broken));
+      const reports = new BugReportService({
+        db,
+        artifacts: artifacts as any,
+        timeline,
+        audit: { record: async (e: any) => void audited.push(e) },
+        hubVersion: 'test',
+      });
+      const slice = await reportOf(reports, sid, { mode: 'slice', windowSec: '10' });
+      const parts = slice.manifest.artifacts.recording.parts;
+      expect(parts.map((p: any) => [p.artifactId, p.cut, p.included, p.file])).to.deep.equal([
+        ['part-b', true, true, 'recording/part2.mp4'],
+        ['part-c', false, false, null],
+      ]);
+      // Seek to the window in that part: it starts 6 s before the end, the window 10 s before.
+      expect(slice.manifest.warnings.join(' ')).to.match(
+        /recording\/part3\.mp4 is not cut to the window \(64-bit chunk offsets.*part-c whole and seek to 0 s/,
+      );
+      expect(slice.zip.has('recording/part3.mp4')).to.equal(false);
+      expect(slice.zip.has('recording/part2.mp4')).to.equal(true);
+      expect(audited.at(-1).detail.recordingCut).to.equal(true);
+    });
+
+    it('still cuts a part whose start is approximate, and says the cut may be off', async () => {
+      const { sid, end } = await minuteLongSession();
+      // An older Node: no first-frame time, so the part is placed at the session's start.
+      const old: FakeFile = {
+        id: 'part-old',
+        kind: 'video',
+        name: 'recording.mp4',
+        bytes: RECORDING,
+        mediaStartedAt: null,
+      };
+      const artifacts = fakeArtifacts(() => sid, [old]);
+      const reports = new BugReportService({
+        db,
+        artifacts: artifacts as any,
+        timeline,
+        audit: { record: async (e: any) => void audited.push(e) },
+        hubVersion: 'test',
+      });
+      // A window inside the 7.3 s the part holds from the session's start.
+      await db.session.update({ where: { id: sid }, data: { endTime: new Date(end - 54_000) } });
+      const inside = await reportOf(reports, sid, { mode: 'slice', windowSec: '5' });
+      const [part] = inside.manifest.artifacts.recording.parts;
+      expect(part).to.deep.include({ artifactId: 'part-old', approximate: true, cut: true });
+      expect(part.file).to.equal('recording/part1.mp4');
+      expect(inside.manifest.warnings.join(' ')).to.contain(
+        'recording/part1.mp4: its start time is not known exactly',
+      );
+
+      // A window past where it would end: named, not dropped, since its start is a guess.
+      await db.session.update({ where: { id: sid }, data: { endTime: new Date(end) } });
+      const past = await reportOf(reports, sid, { mode: 'slice', windowSec: '10' });
+      expect(
+        past.manifest.artifacts.recording.parts.map((p: any) => [p.cut, p.file]),
+      ).to.deep.equal([[false, null]]);
+      expect(past.manifest.warnings.join(' ')).to.contain(
+        'recording/part1.mp4 is not cut to the window (its start time is not known)',
+      );
+    });
+
+    it('names every approximate part, even when later parts follow it', async () => {
+      const { sid } = await minuteLongSession();
+      // An older Node's three rotated parts: none says when it started, so all sit at the start.
+      const old = [1, 2, 3].map(
+        (i): FakeFile => ({
+          id: `part-old-${i}`,
+          kind: 'video',
+          name: `recording-${i}.mp4`,
+          bytes: RECORDING,
+          createdAt: new Date(Date.now() - 10_000 + i).toISOString(),
+          mediaStartedAt: null,
+        }),
+      );
+      const reports = new BugReportService({
+        db,
+        artifacts: fakeArtifacts(() => sid, old) as any,
+        timeline,
+        hubVersion: 'test',
+      });
+      const slice = await reportOf(reports, sid, { mode: 'slice', windowSec: '10' });
+      const parts = slice.manifest.artifacts.recording.parts;
+      expect(parts.map((p: any) => [p.artifactId, p.approximate, p.cut])).to.deep.equal([
+        ['part-old-1', true, false],
+        ['part-old-2', true, false],
+        ['part-old-3', true, false],
+      ]);
+      for (const n of [1, 2, 3]) {
+        expect(slice.manifest.warnings.join(' ')).to.contain(
+          `recording/part${n}.mp4 is not cut to the window (its start time is not known)`,
+        );
+      }
+    });
+
+    it('cuts the last 16 parts in a window and names the ones before them', async () => {
+      const { sid, end } = await minuteLongSession();
+      // 17 parts started inside the last 10 s, half a second apart.
+      const many = Array.from(
+        { length: 17 },
+        (_, i): FakeFile => ({
+          id: `part-${String(i + 1).padStart(2, '0')}`,
+          kind: 'video',
+          name: `recording-${i + 1}.mp4`,
+          bytes: RECORDING,
+          mediaStartedAt: new Date(end - 9_500 + i * 500).toISOString(),
+        }),
+      );
+      const reports = new BugReportService({
+        db,
+        artifacts: fakeArtifacts(() => sid, many) as any,
+        timeline,
+        hubVersion: 'test',
+      });
+      const slice = await reportOf(reports, sid, { mode: 'slice', windowSec: '10' });
+      const parts = slice.manifest.artifacts.recording.parts;
+      expect(parts).to.have.length(17);
+      expect(parts[0]).to.deep.include({ artifactId: 'part-01', cut: false, file: null });
+      expect(parts.slice(1).every((p: any) => p.cut && p.included)).to.equal(true);
+      expect(parts[16].file).to.equal('recording/part17.mp4');
+      expect(slice.manifest.warnings.join(' ')).to.contain(
+        'recording/part1.mp4 is not cut to the window (only the last 16 parts in the window are cut)',
+      );
+    });
+
+    it('says when the recording ended before a slice window', async () => {
+      const { sid, end } = await minuteLongSession();
+      const early: FakeFile = {
+        id: 'part-early',
+        kind: 'video',
+        name: 'recording.mp4',
+        bytes: RECORDING,
+        mediaStartedAt: new Date(end - 40_000).toISOString(),
+      };
+      const reports = new BugReportService({
+        db,
+        artifacts: fakeArtifacts(() => sid, [early]) as any,
+        timeline,
+        hubVersion: 'test',
+      });
+      const slice = await reportOf(reports, sid, { mode: 'slice', windowSec: '10' });
+      expect(slice.manifest.artifacts.recording).to.deep.include({ included: false, parts: [] });
+      expect(slice.manifest.warnings.join(' ')).to.contain('the recording ended before the window');
     });
   },
 );

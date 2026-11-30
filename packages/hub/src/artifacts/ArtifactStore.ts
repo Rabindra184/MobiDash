@@ -156,6 +156,19 @@ export class ArtifactStore {
     return bytes;
   }
 
+  /** `length` bytes of the object from `offset` as a stream: a cut recording's samples. */
+  async openRange(key: string, offset: number, length: number): Promise<NodeJS.ReadableStream> {
+    if (length <= 0) throw new Error('empty range');
+    const out = await this.client.send(
+      new GetObjectCommand({
+        Bucket: this.config.bucket,
+        Key: key,
+        Range: `bytes=${offset}-${offset + length - 1}`,
+      }),
+    );
+    return out.Body as unknown as NodeJS.ReadableStream;
+  }
+
   async delete(key: string): Promise<void> {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.config.bucket, Key: key }));
   }

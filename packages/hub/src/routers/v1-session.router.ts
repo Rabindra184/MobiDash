@@ -389,18 +389,20 @@ export function makeV1SessionRouter(
     }
     try {
       const { mode, windowSec } = parseBugReportQuery(req.query as Record<string, unknown>);
-      const report = await bugReports.prepare({
-        orgId: req.principal!.orgId,
-        sessionId: req.params.sessionId,
-        mode,
-        windowSec,
-        hidden: hiddenKindsFor(req.principal!),
-      });
+      // Taken before preparing: preparing reads and rebuilds recording indexes, which is the
+      // costly part, so it is bounded by the same two slots as the streaming.
       const release = bugReports.slots.take();
       if (!release) {
         return res.status(429).json({ error: 'busy', message: 'retry shortly' });
       }
       try {
+        const report = await bugReports.prepare({
+          orgId: req.principal!.orgId,
+          sessionId: req.params.sessionId,
+          mode,
+          windowSec,
+          hidden: hiddenKindsFor(req.principal!),
+        });
         zipHeaders(res, report.fileName);
         await report.write(res);
       } finally {
