@@ -256,7 +256,8 @@ Built today (`auth/principal.ts`): viewer `devices:read`, `streams:view`, `artif
 `sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`, `streams:share`,
 `apps:manage` (upload and delete library apps, XEN-111); org admin adds
 `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage`, `ai:manage`, `healing:manage`, `sso:manage`; platform admin adds `nodes:manage`,
-`orgs:manage`, `legacy:access`. Teams, projects and policies are not built yet (IAM-004/005/015).
+`orgs:manage`, `legacy:access`. Teams are built on pools (ADR-0038; their device limits are
+ADR-0046); projects and fine-grained policies are not built yet (IAM-015).
 Within an organisation, a device in a pool is granted, by session or reservation, only to the users
 and service accounts listed on the pool, with no admin bypass; the lease query checks it, so a
 member removed from a pool gets no new grant or reservation extension from it (a running

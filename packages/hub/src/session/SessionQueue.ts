@@ -163,14 +163,59 @@ export class SessionQueue {
    * Record the free devices a waiting group would take, one per member (null where none was
    * free). Requests behind the group are refused them until it is served or settles.
    */
-  async hold(groupId: string, deviceIds: (string | null)[]): Promise<void> {
+  async hold(
+    groupId: string,
+    deviceIds: (string | null)[],
+    /**
+     * The team each member would be charged to, for a group waiting on its team's device limit
+     * (ADR-0046); requests behind it count them against the team. Null or left out: none.
+     */
+    teamIds: (string | null)[] = [],
+  ): Promise<void> {
     await this.db.$queryRawUnsafe(
-      `UPDATE session_requests s SET held_device_id = h.device_id
+      `UPDATE session_requests s SET held_device_id = h.device_id,
+                                     held_team_id = ($3::jsonb ->> (h.ord - 1)::int)
          FROM jsonb_array_elements_text($2::jsonb) WITH ORDINALITY AS h(device_id, ord)
         WHERE s.group_id = $1 AND s.group_index = h.ord - 1`,
       groupId,
       JSON.stringify(deviceIds),
+      JSON.stringify(teamIds),
     );
+  }
+
+  /**
+   * Team capacity kept by waiting groups ahead of this request (ADR-0046): per team, how many
+   * devices they wait to be charged. The grant counts them as if held, so a later request of the
+   * same team cannot take the room a group ahead of it is waiting for.
+   */
+  async heldTeamsAhead(id: string): Promise<Record<string, number>> {
+    const rows = await this.db.$queryRawUnsafe<{ teamId: string; n: number }[]>(
+      `SELECT h.held_team_id AS "teamId", count(*)::int AS n
+         FROM session_requests h, session_requests me
+        WHERE me.id = $1 AND h.held_team_id IS NOT NULL
+          AND h.state IN ('QUEUED', 'DISPATCHING') AND h.deadline_at > ${NOW}
+          AND h.organization_id = me.organization_id
+          AND h.group_id IS DISTINCT FROM me.group_id
+          AND (h.priority > me.priority
+               OR (h.priority = me.priority
+                   AND (h.queued_at, coalesce(h.group_id, h.id))
+                       < (me.queued_at, coalesce(me.group_id, me.id))))
+        GROUP BY h.held_team_id`,
+      id,
+    );
+    return Object.fromEntries(rows.map((r) => [r.teamId, r.n]));
+  }
+
+  /** Team capacity kept by every waiting group of the organisation (ADR-0046), per team. */
+  async heldTeamsInOrg(orgId: string): Promise<Record<string, number>> {
+    const rows = await this.db.$queryRawUnsafe<{ teamId: string; n: number }[]>(
+      `SELECT held_team_id AS "teamId", count(*)::int AS n FROM session_requests
+        WHERE organization_id = $1 AND held_team_id IS NOT NULL
+          AND state IN ('QUEUED', 'DISPATCHING') AND deadline_at > ${NOW}
+        GROUP BY held_team_id`,
+      orgId,
+    );
+    return Object.fromEntries(rows.map((r) => [r.teamId, r.n]));
   }
 
   /**
@@ -295,7 +340,7 @@ export class SessionQueue {
     await this.db.$queryRawUnsafe(
       `UPDATE session_requests s
           SET state = 'ALLOCATED', lease_id = m.lease_id, recording = m.recording,
-              claimed_at = NULL, held_device_id = NULL, settled_at = ${NOW}
+              claimed_at = NULL, held_device_id = NULL, held_team_id = NULL, settled_at = ${NOW}
          FROM jsonb_to_recordset($1::jsonb) AS m(id text, lease_id text, recording text)
         WHERE s.id = m.id AND s.state = 'DISPATCHING'`,
       JSON.stringify(

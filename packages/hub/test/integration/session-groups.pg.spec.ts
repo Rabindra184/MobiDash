@@ -452,11 +452,13 @@ describe('assignDevices', () => {
       await report(android, ['pixel'], 'android');
       await report(ios, ['iphone'], 'ios');
       expect((await sessions.create(ME, IOS)).status).to.equal('ALLOCATED');
-      const waiting = await sessions.createGroup(ME, PAIR, { queueTimeoutMs: 300 });
+      // Long enough for the request behind it to be queued while the group still waits, even on
+      // a loaded machine (300 ms was not); then the group's deadline runs out.
+      const waiting = await sessions.createGroup(ME, PAIR, { queueTimeoutMs: 3_000 });
       expect(waiting.status).to.equal('QUEUED');
       const later = await sessions.create(ME, ANDROID);
       expect(later.status).to.equal('QUEUED');
-      await sleep(400);
+      await sleep(3_100);
       await sessions.dispatch();
       expect(await groupStatus(waiting.groupId)).to.equal('TIMED_OUT');
       expect(await statusOf(later.sessionId)).to.equal('ALLOCATED');

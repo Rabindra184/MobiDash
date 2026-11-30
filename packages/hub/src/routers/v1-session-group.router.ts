@@ -6,7 +6,7 @@ import type { Request, Response } from 'express';
 import { requirePermission } from '../auth/middleware';
 import { SESSION_OWNED_BY_ANOTHER, mayActOnSession } from '../auth/sessionOwnership';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
-import { PoolAccessError, SelectorError } from '../device/selection';
+import { PoolAccessError, SelectorError, TeamRequiredError } from '../device/selection';
 import { SdkLeaseError } from '../lease/SdkLeaseService';
 import {
   GroupRequestError,
@@ -91,6 +91,9 @@ export function makeV1SessionGroupRouter(
     } catch (err: any) {
       if (err instanceof ReservationOwnerError || err instanceof PoolAccessError) {
         return res.status(403).json({ error: err.message });
+      }
+      if (err instanceof TeamRequiredError) {
+        return res.status(400).json({ error: err.code, message: err.message });
       }
       if (err instanceof SelectorError) {
         return res.status(400).json({ error: 'invalid_selector', message: err.message });

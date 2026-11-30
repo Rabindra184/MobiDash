@@ -241,7 +241,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   A session's creator always sees their own. `xenon:team` (the plugin's `xe:options.team`) and a
   key limited to a team (`api_keys.team_id`, `Principal.teamId`) make only that team count; the
   request is stored with the team's id. Library apps may belong to a team. A new surface that
-  names a device must ask `TeamVisibility` too.
+  names a device must ask `TeamVisibility` too. A team's `max_devices` (ADR-0046) caps the devices
+  charged to it (`device_leases.team_id`, rule `chargedTeam` beside `poolAllows`), checked inside
+  `LeaseService`'s grant under a per-team advisory lock, never by a count beforehand.
 - **Maintenance**: `POST /xenon/api/v1/devices/:id/block` (by `Device.id`; also `unblock`, `quarantine`,
   `unquarantine`, `GET|PUT .../tags`; `devices:maintain`) → `MAINTENANCE` (`DeviceAdminService`), 409
   while leased or reserved. Three failed grants in a row → `QUARANTINED`; Node failures don't count

@@ -243,6 +243,10 @@ model DeviceLease {
   /// Set on every lease of one atomic multi-device grant (ADR-0022): they start, renew and end
   /// together. Null for a single-device lease.
   groupId        String?      @map("group_id")
+  /// The team the device is charged to while the lease is live (ADR-0046): the team the request
+  /// named, or the one whose pool membership admitted the creator. Null when no team is charged.
+  /// A partial index on ACTIVE rows (raw SQL in its migration) keeps the count cheap.
+  teamId         String?      @map("team_id")
   device         Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
   organization   Organization @relation(fields: [organizationId], references: [id])
 
@@ -289,6 +293,9 @@ model SessionRequest {
   groupRole      String?      @map("group_role")
   /// The free device a waiting group would take for this member: refused to requests behind it.
   heldDeviceId   String?      @map("held_device_id")
+  /// The team this member of a group waiting on its team's device limit would be charged to
+  /// (ADR-0046): requests behind the group count it against that team, so they cannot starve it.
+  heldTeamId     String?      @map("held_team_id")
   /// `session`, or `sdk_lease`: a waiting SDK lease (ADR-0030), served by reserving its devices.
   /// Both wait in one line, so neither is passed over by the other.
   kind           String       @default("session")
@@ -1195,6 +1202,9 @@ model Team {
   organizationId String       @map("organization_id")
   name           String
   description    String?
+  /// Most distinct devices the team may hold at once through live leases charged to it
+  /// (ADR-0046); null is unlimited.
+  maxDevices     Int?         @map("max_devices")
   createdAt      DateTime     @default(now()) @map("created_at")
   updatedAt      DateTime     @updatedAt @map("updated_at")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)

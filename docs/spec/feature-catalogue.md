@@ -80,7 +80,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                                                                              |
 | SCH-010 | Priority scheduling                | P1  | ✅     |                                                                                        |
 | SCH-011 | Reservation calendar               | P1  | 🟡     | reservations with expiry; calendar ⬜                                                  |
-| SCH-012 | Team and project quotas            | P1  | ⬜     |                                                                                        |
+| SCH-012 | Team and project quotas            | P1  | 🟡     | team device limits ✅ (ADR-0046); project quotas ⬜ (no projects)                      |
 | SCH-013 | Fair scheduling across teams       | P1  | ⬜     |                                                                                        |
 | SCH-014 | Cross-Node allocation              | P1  | ✅     |                                                                                        |
 | SCH-015 | Quarantine after failed cleanup    | P0  | ✅     | failed grants and failed cleanup                                                       |
@@ -529,7 +529,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         | built for Android: ADR-0029; iOS refused                                   |
 | STR-014, STR-015          | Single-use, short-lived stream and download tickets                           | `services/token`                                 | built: ADR-0015                                                            |
 | IAM-013                   | Audit records, event and request logs                                         | `app/routers/audit.ts`, `EventLogService`        | built: ADR-0014                                                            |
-| IAM-004, SCH-012          | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          | built: ADR-0038 (teams on pools); no projects                              |
+| IAM-004                   | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          | built: ADR-0038 (teams on pools); no projects                              |
 | INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          | built: ADR-0030 (keys), ADR-0045 (OAuth); no on-demand recording (XEN-187) |
 | INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  | built: ADR-0028; healing event and digest                                  |
 | INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027                                                            |

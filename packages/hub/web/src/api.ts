@@ -380,12 +380,21 @@ export interface Team {
   members: TeamMemberRef[];
   /** Pools that list the team: their devices are the team's. */
   pools: string[];
+  /** Most devices the team may hold at once (ADR-0046); null is unlimited. */
+  maxDevices: number | null;
+  /** Devices the team holds now. */
+  inUse: number;
   createdAt: string;
   updatedAt: string;
 }
 
 export const fetchTeams = (): Promise<Team[]> =>
   apiFetch<{ teams: Team[] }>('/v1/teams').then((r) => r.teams ?? []);
+
+export const updateTeam = (
+  id: string,
+  body: { name?: string; description?: string | null; maxDevices?: number | null },
+): Promise<Team> => apiFetch<Team>(`/v1/teams/${encodeURIComponent(id)}`, jsonBody('PATCH', body));
 
 export const createTeam = (body: { name: string; description?: string }): Promise<Team> =>
   apiFetch<Team>('/v1/teams', jsonBody('POST', body));
