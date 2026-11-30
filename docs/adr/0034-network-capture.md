@@ -240,9 +240,14 @@ session, so apps that trust only the system store (Chrome, and any app without a
   failure, so a partial store is never left. The CA is the first file put in the tmpfs, so a
   mount the script could not undo (killed by the adb timeout, or `umount` failing) is still
   recognisably the Node's: the take-down unmounts only a tmpfs on the store that holds that
-  file, at most five stacked. A tmpfs already there is refused. After a failed install the
-  Node takes any mount down at once and keeps the record until the session's own restore,
-  since a timed-out script can still be running on the device.
+  file, at most five stacked. A tmpfs already there is refused. Killing the local adb does not
+  stop the script on the device, so the pushed certificate is also its go-ahead: the script
+  checks it is still there as its last step and otherwise unmounts what it made. After any
+  failed or timed-out install the Node removes that certificate first, then takes down any
+  mount already there, and drops the record once no `xenon-ca` mount remains (a mount made
+  before the removal is taken down; one made after it is undone by the script). If that cannot
+  be verified, the record stays for the session's restore and the capture passes the system
+  hosts through (below) as if the CA were installed, though the answer says `install_failed`.
 - It runs before Appium starts, after the restore every Android start does. The mount is
   recorded in the tunnel's `<state>.net.json` (`ca_mount`) before it is made and taken down with
   the phone's proxy: at the session's end, at the next Android `automation.start`, at Node start,
@@ -278,8 +283,10 @@ reason?}` (`real_device`, `android_14_or_later`, `no_root`, `install_failed`), t
   emulator console at `127.0.0.1:NNNN` (authenticated as for network shaping) before its
   properties are read or anything runs as root. `adb emu avd name` was not used: on the lab's
   API 33 emulator it exited 0 and printed nothing.
-- **Bounds.** An install has 45 s in all (then 25 s to take down what it left), so
-  `automation.start` stays within the Hub's 120 s. The Node-wide records lock is never held
+- **Bounds.** An install has 15 s in all (then 10 s to withdraw it and take down what it left),
+  25 s at most before Appium starts, whose own wait is up to 90 s, so `automation.start` stays
+  within the Hub's 120 s (amended 2026-11-30 from 45 s and 25 s, which with Appium's wait could
+  pass it). The install itself, about 150 small files copied in one root shell, takes seconds. The Node-wide records lock is never held
   across an adb call. The certificate is written to a private temporary file for the push; a
   root script containing a single quote is refused.
 - **Protocol.** `capture.reason` is an enum of the four codes; the Hub audits only those.

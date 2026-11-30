@@ -764,10 +764,12 @@ impl Automation {
             _ => None,
         };
         // Every app that trusts the store is now decrypted: keep the phone's own Google and
-        // Android services out unless the session named its hosts.
-        if let (Some(answer), Some((capture, _, _))) = (&ca, &capture) {
-            capture.set_system_trust(answer.ca == xenon_proto::CaptureCaStatus::Installed);
+        // Android services out unless the session named its hosts. Also when a failed install's
+        // mount could not be verified gone.
+        if let (Some(install), Some((capture, _, _))) = (&ca, &capture) {
+            capture.set_system_trust(install.system_trust);
         }
+        let ca = ca.map(|install| install.answer);
         let port = free_port().await?;
         let simulator = ios && crate::simulator::is_simulator(udid);
         let mut sim_ports = None;
