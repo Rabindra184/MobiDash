@@ -7,6 +7,17 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **On-phone network shaping** (CFG-006, CFG-007, XEN-133, ADR-0049): `4G`, `3G` and `Edge` now
+  shape a real Android phone's app traffic (Android 10 or later, over USB), not only an
+  emulator's: the Android agent hosts a VPN for the session's `appium:appPackage` whose Rust
+  engine (`crates/xenon-shaper`, smoltcp 0.14) terminates TCP and relays UDP over the phone's own
+  network, adding the profile's latency and rate. `getNetworkProfile` and the device.network
+  answer gain `via` (`console`, `vpn`); when the VPN cannot be had the answer says why
+  (`no_app_package`, `vpn_present`, `proxied`, ...) and commands are only delayed. The Node
+  installs the agent on first use and stops the VPN at the session's end and at cleanup.
+  Building the agent now needs `cargo-ndk`, NDK 27.1 and the Rust Android targets, or
+  `-PxenonShaper=none`. Release archives do not ship the agent yet, so a released Node
+  advertises no shaping for real phones.
 - **Performance thresholds** (PERF-011, ADR-0035): `xenon:performanceThresholds` sets limits on
   `appCpu`, `appMemMb`, `deviceCpu` and `deviceMemMb` (`max`, `avg` or `p95` over the session). A
   session over its limits is flagged (`performance` on each session, `overLimit` counts and filter

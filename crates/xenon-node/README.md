@@ -187,6 +187,26 @@ cargo clippy --all-targets
 
 These are not part of `pnpm test` or the pre-push hook.
 
+## On-phone network shaping (ADR-0049)
+
+`device.network` with `4G`, `3G` or `Edge` shapes a real Android phone's app traffic (Android
+10+, over USB) through the agent's VPN, scoped to the session's `app_package`. The Node finds the
+agent APKs under `XENON_ANDROID_AGENT` (default: the repository's build output), advertises
+`network.shaping` only for phones whose ABI the APK carries `libxenon_shaper.so` for, installs
+the agent at the first shaping command on a device (by digest, 30 s at most; accept a Play
+Protect prompt on the phone or preinstall it), and refuses with a reason rather than touch another
+VPN. Its record is `<state>.vpn-shaping.json`; cleanup tears down by it, or by the agent's own
+status when it was lost. `XENON_ANDROID_VPN_EMULATORS=1` (tests only) shapes emulators through
+the VPN too instead of their console. The device-run harness:
+
+```bash
+(cd native/android-agent && gradle assembleDebug assembleDebugAndroidTest)   # needs cargo-ndk
+XENON_ANDROID_AGENT=native/android-agent/agent/build/outputs/apk \
+  cargo run --example vpn_shaping -- --udid <serial> --app <package> --profile 3G [--hold 30]
+```
+
+`run-test` force-stops the agent, which ends a shaping VPN: the two never share a device.
+
 ## Native tests (no Appium)
 
 `xenon-node run-test <test.yaml> --udid <udid> [--out <dir>]` runs a Xenon test on a device attached

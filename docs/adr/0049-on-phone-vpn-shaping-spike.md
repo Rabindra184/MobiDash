@@ -1,7 +1,8 @@
 # ADR-0049: Spike S8 result — shaping a real Android phone's app traffic through a VpnService
 
-Status: proposed, 2026-11-29; follow-up S8b (TCP through smoltcp) 2026-11-30. Measured on one
-Android 10 phone and one Android 13 emulator (S8b: the phone only).
+Status: accepted, 2026-11-30 (built: see "Built"); proposed 2026-11-29, follow-up S8b (TCP
+through smoltcp) 2026-11-30. Measured on one Android 10 phone and one Android 13 emulator (S8b:
+the phone only).
 Code: `spikes/android-vpn-shaping/` (throwaway, constitution §18); S8b's Rust is in its `rust/`.
 
 ## Question
@@ -472,7 +473,122 @@ Build the in-house terminator in its place (see the Decision). If the owner decl
 not build: keep ADR-0032's "delay only, `none`" on real phones, and users who need throttling
 use emulators.
 
-## Not verified
+## Built (2026-11-30)
+
+The owner approved smoltcp. The product is built as designed above, with these decisions and
+departures.
+
+### Where the code is
+
+- `crates/xenon-shaper`: the engine, a root-workspace crate tested on the host by `cargo test`
+  (the app's side played by a second smoltcp over a datagram socketpair, against loopback
+  servers). One `poll` loop owns the tun: TCP terminated by smoltcp 0.14 (IPv4 and IPv6), UDP
+  relayed by its own code, the probe recognised, everything else dropped and counted.
+- The agent's main APK (`native/android-agent/agent/src/main`, empty before): a control service,
+  a status provider and the `VpnService`; Gradle builds `libxenon_shaper.so` with `cargo ndk`
+  (root profile `android-shaper`, `panic = "abort"`).
+- The Node: `vpn_shaping.rs` (checks, record, start, verify, teardown), `android_agent.rs`
+  (install by digest, shared with `run-test`), and the hooks in `network_profile.rs`,
+  `cleanup.rs` and `automation.rs`.
+
+### Decisions
+
+- **The guard.** The Node's only way in is an exported control service and a status provider,
+  both guarded by `INTERACT_ACROSS_USERS_FULL`. Measured (M0, C1) on the Android 10 phone and an
+  Android 13 emulator: the shell starts the service and reads the provider; an app that declares
+  the permission (not granted to it) is refused on the control service (foreground and plain
+  starts), the VPN service, the provider's `query` and its `call`; `run-as` of the debuggable
+  test APK is refused on the control service with "Requires permission
+  android.permission.INTERACT_ACROSS_USERS_FULL". No Appium package holds it. Anything with the
+  shell's identity passes, as adb itself does. The provider also checks the caller is root or the
+  shell. Every request carries an id the status row echoes: the row lagged a start by over a
+  second once on the phone, and a Node must never read an older request's answer.
+- **The agent is inside the VPN too**, beside the app under test, so its probe proves the routing
+  (the design above said "app under test only"). Its own relay sockets are protected; it has no
+  other traffic. Measured: the app's uid and the agent's are installed together; on Android 13
+  adjacent uids are merged into one `uidrange`.
+- **The app comes from `automation.start`'s `app_package`** (`appium:appPackage`), already sent
+  and checked. A session without one answers `no_app_package`. The agent refuses `dev.xenon.*`,
+  `io.appium.*` and the shell as apps under test.
+- **Latency is added round trip**, half each way; the held SYN waits one full latency, so connect
+  grows by one round trip.
+- **One rate bucket per direction**, shared by TCP and UDP (they take turns pumping first, or a
+  busy TCP download starves UDP: found in the host tests).
+- **TCP loss is not offered.** After termination the relay carries a byte stream: dropping bytes
+  corrupts it rather than modelling loss, and dropping segments towards the app would model
+  smoltcp's retransmission, not a real server's. UDP loss is in the engine (parts per million,
+  seeded) but not exposed (M7 not done).
+- **What `shaped` means:** connections and datagrams after the answer. Measured (C11, Android 10,
+  twice): a TCP download the app had open before the VPN came up is aborted ("Software caused
+  connection abort"), neither migrated nor left direct. Set the profile at session start.
+- **Lazy install:** the Node installs the agent at the first shaping `device.network` on a
+  device (both APKs, by digest), bounded at 30 s; an install signed by another machine's key is
+  replaced (measured on the emulator: 3.1 s to `shaped` including the reinstall).
+- **`run-test` and shaping force-stop each other:** `run-test` force-stops the agent at start and
+  end, and `install -r` kills a running VPN. `run-test` is not Hub-driven and never shares a
+  device with a session.
+- **IPv6** is routed (`::/0`) only when the underlying network has a global IPv6 address;
+  otherwise it is left unconfigured, which the platform blocks for the VPN's apps
+  (`::/0 unreachable` in the VPN's routes, measured).
+- **Connect timeout 10 s** for a held SYN, then RST. Against a server whose listen backlog (5)
+  dropped SYNs, 32 parallel connects failed more often through the relay (8 to 17 of 32) than
+  direct (3 to 6 of 32, with the client's own 15 s timeout); with a backlog of 256 none failed
+  either way.
+
+### Licences (root lock)
+
+smoltcp 0.14.0 (0BSD), managed 0.8.0 (0BSD), heapless 0.9.4, hash32 0.3.1, stable_deref_trait
+1.2.1, bitflags 1.3.2, cfg-if, jni-sys 0.3.0 and socket2 0.6.5 (MIT OR Apache-2.0), byteorder
+1.5.0 (Unlicense OR MIT), libc 0.2.191 (MIT OR Apache-2.0). The lock also lists defmt (an
+optional dependency of heapless and smoltcp, MIT OR Apache-2.0), which is never built. Nothing is
+copyleft. `libxenon_shaper.so` for arm64-v8a: 443,592 bytes.
+
+### Device runs (SM-G965F, Android 10, Wi-Fi; Android 13 arm64 emulator)
+
+Through the Node's own code (`examples/vpn_shaping.rs`), the measuring client a copy of the spike
+app under another package name, the server the Mac on the same LAN.
+
+| Check                                     | Android 10 phone                                                                                               | Android 13 emulator                          |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| C2 no consent                             | `no_consent`, no dialog, no VPN                                                                                | same                                         |
+| Start to `shaped` (Node, checks included) | 1.25–1.49 s (probe 26–41 ms); a reshape 0.8–0.9 s                                                              | 2.5–2.7 s                                    |
+| C3 another VPN up                         | —                                                                                                              | `vpn_present` in 242 ms; it was not revoked  |
+| C4 leaks right after `shaped`             | 0 of 900 datagrams in 10 runs                                                                                  | 0 of 950 in 10 runs                          |
+| C5 HTTPS 64 MiB unshaped                  | 151 Mbps (direct 152–158)                                                                                      | —                                            |
+| C5 4G (15 Mbps), 16 MiB                   | 14.75 Mbps over the whole transfer; connect +25 ms                                                             | —                                            |
+| C5 3G (2 Mbps), 1 MiB                     | 1.99 Mbps after the handshake; connect 113 ms, first byte 119 ms                                               | —                                            |
+| C5 Edge (250 kbps), 1 MiB                 | 0.250 Mbps after the handshake; connect 414 ms                                                                 | —                                            |
+| C6 UDP RTT (direct 5.8 ms p50)            | 4G 29.5 ms, 3G 110.7 ms; 4G flood at the 7.5 Mbps up rate (4.74 MB in 5 s)                                     | 3G 105–107 ms                                |
+| C7 DNS                                    | relayed; a failed lookup took 131–145 ms at 3G against 26–37 ms direct                                         | —                                            |
+| C9 32 connections at once                 | unshaped 121 Mbps (direct 124), no errors; 4G 14.85 Mbps for all 32                                            | —                                            |
+| C9 relay CPU                              | 22 ms per MB at 193 Mbps (about half a core); about 500 ms per MB at 3G                                        | —                                            |
+| C10 capture with 3G                       | —                                                                                                              | `none` / `proxied`, no VPN (through the Hub) |
+| C12 mid-session (through the Hub)         | 3G → Edge 1.07 s → Normal 0.58 s (VPN gone) → 3G 1.69 s                                                        | → Offline (VPN gone, radios off) → 3G 3.05 s |
+| C13 teardown                              | 1.2 s; record lost but agent live: torn down; agent killed first: 0.48 s; consent default                      | same path                                    |
+| C14 install                               | —                                                                                                              | clean 2.3 s; another key replaced, 3.1 s     |
+| C15 Hub session on `/wd/hub`              | created in 7.3 s with `xe:networkProfile: 3G`; timeline "3G: app traffic shaped (on-phone VPN)"; cleanup clean | —                                            |
+
+TLS 1.3's handshake under added latency took about 1.6 round trips (180 ms at 3G, 470 ms at
+Edge), as S8b saw. Android 10 does keep a record of the last prepared package: the phone's log
+said "Vpn: Switched from dev.xenon.spike.vpnshaping to dev.xenon.agent".
+
+The phone's snapshot after the runs matched the one before, except the agent's app-op text: it
+read "No operations. / Default mode: ignore" before and "ACTIVATE_VPN: default; time=…" after.
+Both mean the default mode; the history entry stays until the package is uninstalled.
+
+### Not verified (Built)
+
+- QUIC through the VPN; IPv6 on a device (the phone's network had no global IPv6 address that
+  day, so only "IPv6 left unconfigured and blocked" was seen); uploads of 16 MiB on a device (host
+  tests only); 30 minutes of short connections; a slow reader on a device.
+- A session ending under a continuing SDK lease (the stop at `automation.stop` is tested with a
+  fake phone only); a tunnel (rather than capture) with a profile on a device.
+- The x86_64 `.so`, the CI `android-agent` job, Android 11, 12 and 14+ (and targetSdk 34's
+  foreground-service type there), other OEMs, a Play Protect dialog, an always-on VPN set by a
+  real app, Wi-Fi-to-mobile handover.
+- A VPN that dies mid-session is not reported until cleanup (security.md, gap 23).
+
+## Not verified (spike)
 
 - The S8b terminator's review fixes, made after the device runs and not measured on the phone: a
   10 s limit on held SYNs (then RST), one listener per endpoint at a time, rate grants refunded

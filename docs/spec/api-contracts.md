@@ -852,12 +852,18 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   of its spellings, is `Normal`, `4G`, `3G`, `Edge` or `Offline`; anything else is
   `400 invalid argument`. Every forwarded command waits the profile's latency (0, 20, 100, 400,
   0 ms). `Offline` takes Wi-Fi and data off on an Android device over USB (only such a device is
-  chosen) and is `400` on iOS or with `xenon:networkTunnel`; an emulator is throttled for `4G`,
-  `3G` and `Edge`; a real phone and an iPhone are not (`appTraffic: "none"`). A profile the
-  device refuses is `500 session not created`. `xenon: setNetworkProfile` (`{ profile }` or the
-  bare name) changes it mid-session and `xenon: getNetworkProfile` reads it; both answer
-  `{ profile, appTraffic: shaped|radios|none, commandDelayMs, notApplied? }`. Cleanup puts the
-  network back at the end of the lease.
+  chosen) and is `400` on iOS or with `xenon:networkTunnel`. For `4G`, `3G` and `Edge` an
+  emulator is throttled through its console (`via: "console"`), and a real Android phone (10 or
+  later, over USB, its Node holding the agent APK) through the agent's VPN for the session's
+  `appium:appPackage` only (`via: "vpn"`, ADR-0049); an iPhone is not (`appTraffic: "none"`).
+  When the VPN cannot be had (no app package, another VPN up, a tunnel or capture, ...) the
+  answer is `appTraffic: "none"` with `notApplied.reason` and commands are only delayed.
+  `shaped` covers connections opened after the answer: Android aborts the app's earlier ones
+  as the VPN comes up, so set the profile at session start. A profile the device refuses is
+  `500 session not created`. `xenon: setNetworkProfile` (`{ profile }` or the bare name) changes
+  it mid-session and `xenon: getNetworkProfile` reads it; both answer
+  `{ profile, appTraffic: shaped|radios|none, via?, commandDelayMs, notApplied? }`. Cleanup puts
+  the network back at the end of the lease, and the session's end stops its VPN.
 - Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the Android phone's
   HTTP(S) through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards the
   phone's `localhost:3000` to the tester's (each must be an allowed `localhost:<port>`);

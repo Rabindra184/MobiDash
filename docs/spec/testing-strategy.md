@@ -61,6 +61,11 @@ Record results in the PR or ADR, including what was not tested.
 - [ ] Hub restart: Node reconnects, queued requests served
 - [ ] SIGTERM on the Node: no leftover scrcpy, capture helper, xcodebuild, iproxy, Appium, port forwards
 - [ ] USB unplug during stream, during a session, during install (Planned: not yet run)
+- [ ] On-phone shaping (ADR-0049, checks C0–C16): the guard refuses an ordinary app; no leak
+      right after `shaped`; rate and latency per profile over HTTPS and UDP; DNS shaped; another
+      VPN refused and not revoked; tunnels and capture answer `proxied`; mid-session changes;
+      cleanup after a Node kill; the phone's snapshot (`spikes/android-vpn-shaping/scripts/snap.sh`)
+      identical before and after
 
 ## Fault injection (blueprint §13) — status
 

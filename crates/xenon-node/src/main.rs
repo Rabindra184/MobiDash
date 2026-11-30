@@ -25,6 +25,11 @@
 //!   XENON_HEALTH_INTERVAL_S  seconds between health samples (ADR-0023), default 60 (5 to 240), 0 off
 //!   XENON_NET_PROXY_DEVICE_PORT  phone port of a private-network tunnel's proxy (ADR-0025),
 //!                            default 18765
+//!   XENON_ANDROID_AGENT      directory of the Android agent APKs (agent-debug.apk and its test
+//!                            APK): `run-test`, and on-phone shaping when the APK carries the
+//!                            shaper (ADR-0049); default native/android-agent/agent/build/outputs/apk
+//!   XENON_ANDROID_VPN_EMULATORS  1 shapes emulators through the agent's VPN instead of their
+//!                            console (tests of the real-phone path only)
 //!   RUST_LOG                 log filter, default "info"
 //!
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the

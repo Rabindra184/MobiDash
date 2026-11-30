@@ -126,13 +126,27 @@ and leaves the delay as it was.
 
 ## Consequences
 
-- Plugin suites that ask for a profile run instead of being refused. On a real phone, a suite
-  that relies on `3G` making its app slow passes with only slower commands. `appTraffic: "none"`
-  says so, and the Hub logs it once per session.
+- Plugin suites that ask for a profile run instead of being refused. Where the device's app
+  traffic cannot be shaped, a suite that relies on `3G` making its app slow passes with only
+  slower commands. `appTraffic: "none"` says so, and the Hub logs it once per session.
 - `Offline` on a personal phone turns its Wi-Fi off during the session; cleanup turns it back on.
   A phone whose grant-time state could not be read is not taken offline.
 - Not built:
-  - shaping a real phone's app traffic. A later slice may do it on the phone, through a VPN in
-    the Android agent, so traffic never crosses the lab;
   - the plugin's relay. This is deliberate, for the reasons above;
   - Wi-Fi configuration, airplane mode and custom figures (CFG-009), which the plugin lacks too.
+
+## Amendment, 2026-11-30: real Android phones (ADR-0049)
+
+- `4G`, `3G` and `Edge` now shape a real Android phone's app traffic too, through the Android
+  agent's VPN, scoped to the session's `appium:appPackage` (the `app_package` of
+  `automation.start`). Traffic still never crosses the lab. Emulators keep their console.
+- `network.shaping` widens from "an emulator" to "this device's app traffic can be shaped": an
+  emulator, or an Android 10+ phone over USB whose Node holds the agent APK with the shaper for
+  its ABI.
+- The answer says how: `via: "console"` or `via: "vpn"`, only with `appTraffic: "shaped"`.
+- A session with `xenon:networkTunnel` or `xenon:networkCapture` sends the app's HTTP(S) through a
+  proxy on `127.0.0.1`, which the VPN cannot see: it answers `appTraffic: "none"`, reason
+  `proxied`, and commands are only delayed.
+- Order: `Offline` stops the VPN before the radios; leaving `Offline` brings the radios back
+  before the VPN. Cleanup stops the VPN, checks it is gone and its consent is back to `default`,
+  before the radios and the settings.

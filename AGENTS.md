@@ -122,7 +122,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `device.network` takes an Android device over USB offline with `svc` (capability
   `network.offline`) or throttles an emulator through its console (`network.shaping`). Radio state
   is recorded at the grant with the other settings and put back by cleanup; nothing is switched
-  off that was not recorded. A real phone's app traffic is never routed through the lab.
+  off that was not recorded. A real phone's app traffic is never routed through the lab: on an
+  Android 10+ phone over USB, `4G`/`3G`/`Edge` shape the session's `app_package` through the
+  Android agent's VPN (ADR-0049, `crates/xenon-node/src/vpn_shaping.rs`, engine
+  `crates/xenon-shaper`), answered `via: vpn`; the Node drives the agent only through its guarded
+  control service and status provider, never prepares a VPN while another is up, holds VPN
+  consent only while shaping, and cleanup stops it and checks.
 - **Session CPU and memory** (ADR-0035, `crates/xenon-node/src/metrics.rs`,
   `session/SessionMetricsService.ts`): `automation.start` carries `metrics {app_package?}` only to
   a Node listing `session.metrics`, unless `xenon:metrics: false`. The Node samples every 2 s
@@ -425,6 +430,11 @@ cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all --che
 cargo build --release -p xenon-node
 ```
 
+The Android agent's APK carries `libxenon_shaper.so` (ADR-0049), so building it needs
+`cargo install cargo-ndk`, NDK 27.1.12297006 (`~/Library/Android/sdk/ndk/27.1.12297006` on a Mac)
+and `rustup target add aarch64-linux-android x86_64-linux-android`; `-PxenonShaperAbis=arm64-v8a`
+builds one ABI, `-PxenonShaper=none` none (the Node then shapes no real phone).
+
 Real-Postgres suites (`*.pg.spec.ts`) are skipped unless `XENON_TEST_DATABASE_URL` is set; the
 artifact suite also needs MinIO (`XENON_TEST_S3_ENDPOINT`; the upstream `minio/minio` image is no
 longer published, so use Chainguard's, with a KMS key for SSE-S3):
@@ -512,7 +522,9 @@ the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on atta
 (ADR-0026); `XENON_HEALTH_INTERVAL_S` (60; 0 off)
 sets how often device and host health is sampled (ADR-0023); `XENON_NET_PROXY_DEVICE_PORT`
 (18765) is the phone port of a tunnel session's proxy; `XENON_WHISPER_MODEL` /
-`XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node
+`XENON_WHISPER_CLI` enable speech checks in `run-test`. `XENON_ANDROID_AGENT` (the agent APKs'
+directory, for `run-test` and on-phone shaping) and `XENON_ANDROID_VPN_EMULATORS=1` (tests only:
+emulators shaped by the agent's VPN instead of their console). On personal phones, run a local Hub + Node
 with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every third-party app.
 
 Running things locally:
@@ -582,6 +594,8 @@ real device; say so if you could not do one.
   answers nothing within 10 s is closed.
 - **iOS App IDs**: the iOS agent and input runner share `dev.xenon.InputAgent` (free teams get ten
   App IDs a week), so they take turns on a device.
+- **`run-test` and on-phone shaping** force-stop each other's agent: `run-test` force-stops
+  `dev.xenon.agent` and `install -r` kills it, ending a shaping VPN. Never run both on one device.
 - `@typescript-eslint/no-explicit-any` is off on purpose (`any` at DI boundaries); don't re-enable it
   without discussion.
 
