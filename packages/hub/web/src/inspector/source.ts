@@ -277,30 +277,63 @@ const PYTHON_BY: Record<string, string> = {
 
 export type CodeLanguage = 'java' | 'python' | 'javascript';
 
+/** Each client language as the dashboard names it. */
+export const CODE_LANGUAGES: [CodeLanguage, string][] = [
+  ['java', 'Java'],
+  ['python', 'Python'],
+  ['javascript', 'WebdriverIO'],
+];
+
+/** A stored language choice, or Java for anything else. */
+export function codeLanguageOf(value: unknown): CodeLanguage {
+  return CODE_LANGUAGES.some(([l]) => l === value) ? (value as CodeLanguage) : 'java';
+}
+
+/** A locator as the Python expression that finds its element (Appium-Python-Client). */
+export function pythonFindExpression(locator: Locator): string {
+  const by = PYTHON_BY[locator.strategy];
+  const using = by ? `AppiumBy.${by}` : quoted(locator.strategy);
+  return `driver.find_element(${using}, ${quoted(locator.selector)})`;
+}
+
+/** WebdriverIO's selector prefix for a strategy, where it has one. */
+const WDIO_PREFIX: Record<string, string> = {
+  'accessibility id': '~',
+  '-android uiautomator': 'android=',
+  '-ios predicate string': '-ios predicate string:',
+  '-ios class chain': '-ios class chain:',
+  xpath: '',
+  id: 'id=',
+};
+
+/** A quoted `$` selector for WebdriverIO, or null when the strategy has no prefix there. */
+export function wdioSelector(locator: Locator): string | null {
+  const p = WDIO_PREFIX[locator.strategy];
+  return p === undefined ? null : quoted(p + locator.selector);
+}
+
+/**
+ * A locator as the WebdriverIO expression of its element, to act on: a `$` selector, or for a
+ * strategy with no prefix the protocol find's reference, which `$` takes as an element.
+ */
+export function wdioElementExpression(locator: Locator): string {
+  const sel = wdioSelector(locator);
+  if (sel) return `driver.$(${sel})`;
+  return `driver.$(await driver.findElement(${quoted(locator.strategy)}, ${quoted(locator.selector)}))`;
+}
+
 /**
  * A find for `locator` in an Appium client: Java (java-client), Python (Appium-Python-Client) or
  * JavaScript (WebdriverIO). A strategy a client has no constant for is passed by its protocol name.
  */
 export function locatorCode(locator: Locator, language: CodeLanguage): string {
-  const s = quoted(locator.selector);
   if (language === 'java') return `${findExpression(locator)};`;
-  if (language === 'python') {
-    const by = PYTHON_BY[locator.strategy];
-    return `driver.find_element(${by ? `AppiumBy.${by}` : quoted(locator.strategy)}, ${s})`;
-  }
+  if (language === 'python') return pythonFindExpression(locator);
   // WebdriverIO: a `$` selector, which returns an element to act on, where it has a prefix for
   // the strategy; otherwise the protocol command, which returns only a reference.
-  const prefix: Record<string, string> = {
-    'accessibility id': '~',
-    '-android uiautomator': 'android=',
-    '-ios predicate string': '-ios predicate string:',
-    '-ios class chain': '-ios class chain:',
-    xpath: '',
-    id: 'id=',
-  };
-  const p = prefix[locator.strategy];
-  if (p !== undefined) return `await driver.$(${quoted(p + locator.selector)});`;
-  return `await driver.findElement(${quoted(locator.strategy)}, ${s}); // a reference, not an element`;
+  const sel = wdioSelector(locator);
+  if (sel) return `await driver.$(${sel});`;
+  return `await driver.findElement(${quoted(locator.strategy)}, ${quoted(locator.selector)}); // a reference, not an element`;
 }
 
 /** A locator as a line of Java for the Appium client. */

@@ -2,6 +2,9 @@
 
 Status: accepted, 2026-11-27
 
+Superseded in part by ADR-0048 (2026-11-29): recording can be started and stopped mid-session,
+and marks can be burned into a copy of a part. The rest stands.
+
 ## Context
 
 The Xenon plugin lets people draw marks on screens while recording, keeps bookmarks, builds a proof

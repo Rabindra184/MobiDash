@@ -4,11 +4,11 @@ import { parseConfig, HubConfig } from '../src/config';
 describe('Hub Config', () => {
   it('should parse valid environment into a typed config', () => {
     const env = {
-      XENON_PORT:         '4723',
-      XENON_DB_PROVIDER:  'sqlite',
-      DATABASE_URL:       'file:./test.db',
-      XENON_NODE_TOKEN:   '',
-      XENON_API_KEY:      '',
+      XENON_PORT: '4723',
+      XENON_DB_PROVIDER: 'sqlite',
+      DATABASE_URL: 'file:./test.db',
+      XENON_NODE_TOKEN: '',
+      XENON_API_KEY: '',
       XENON_ALLOWED_ORIGINS: 'http://localhost:3000',
     };
     const config = parseConfig(env);
@@ -19,11 +19,11 @@ describe('Hub Config', () => {
 
   it('reads XENON_NODE_TOKEN as the shared Node enrollment token', () => {
     const env = {
-      XENON_PORT:        '4723',
+      XENON_PORT: '4723',
       XENON_DB_PROVIDER: 'postgresql',
-      DATABASE_URL:      'postgresql://user:pass@localhost/xenon',
-      XENON_NODE_TOKEN:  'secret-token',
-      XENON_API_KEY:     '',
+      DATABASE_URL: 'postgresql://user:pass@localhost/xenon',
+      XENON_NODE_TOKEN: 'secret-token',
+      XENON_API_KEY: '',
       XENON_ALLOWED_ORIGINS: '',
     };
     const config = parseConfig(env);
@@ -43,6 +43,26 @@ describe('Hub Config', () => {
     expect(parseConfig({ ...env, XENON_TRUST_PROXY: 'false' }).trustProxy).to.equal(false);
     expect(parseConfig({ ...env, XENON_TRUST_PROXY: 'true' }).trustProxy).to.equal(true);
     expect(parseConfig({ ...env, XENON_TRUST_PROXY: '1' }).trustProxy).to.equal(true);
+  });
+
+  it("reads an agent sign-in's refresh limits, 30 and 90 days by default (ADR-0045)", () => {
+    const env = { DATABASE_URL: 'file:./test.db' };
+    expect(parseConfig(env).mcpRefreshIdleDays).to.equal(30);
+    expect(parseConfig(env).mcpRefreshMaxDays).to.equal(90);
+    const set = parseConfig({
+      ...env,
+      XENON_MCP_REFRESH_IDLE_DAYS: '7',
+      XENON_MCP_REFRESH_MAX_DAYS: '14',
+    });
+    expect([set.mcpRefreshIdleDays, set.mcpRefreshMaxDays]).to.deep.equal([7, 14]);
+    for (const bad of ['0', '-1', '1.5', 'a month']) {
+      expect(() => parseConfig({ ...env, XENON_MCP_REFRESH_IDLE_DAYS: bad }), bad).to.throw(
+        'XENON_MCP_REFRESH_IDLE_DAYS',
+      );
+      expect(() => parseConfig({ ...env, XENON_MCP_REFRESH_MAX_DAYS: bad }), bad).to.throw(
+        'XENON_MCP_REFRESH_MAX_DAYS',
+      );
+    }
   });
 
   it('should throw if DATABASE_URL is missing', () => {

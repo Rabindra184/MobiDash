@@ -61,6 +61,10 @@ describe('extractCredential', () => {
     expect(extractCredential(req({}, '/xenon/api/v1/sessions/s1/clipboard?token=t'))).to.equal(
       null,
     );
+    // Nor does one reach the app's live traffic.
+    expect(
+      extractCredential(req({}, '/xenon/api/v1/sessions/s1/network/requests?token=t')),
+    ).to.equal(null);
     expect(
       extractCredential(req({}, '/xenon/api/v1/devices/a%3Ab/screen?token=t&session=s')),
     ).to.deep.equal({

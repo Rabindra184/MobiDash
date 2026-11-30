@@ -12,6 +12,7 @@ pub mod cleanup;
 pub mod clipboard;
 pub mod config;
 pub mod device_config;
+pub mod emulator_ca;
 pub mod evidence;
 pub mod health;
 pub mod http;
@@ -36,5 +37,8 @@ pub mod screenshot;
 pub mod simulator;
 pub mod state;
 pub mod stream;
+pub mod telemetry;
+#[cfg(all(test, unix))]
+pub(crate) mod test_support;
 pub mod tls;
 pub mod wda;

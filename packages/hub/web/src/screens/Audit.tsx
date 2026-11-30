@@ -58,6 +58,8 @@ const ACTION_GROUPS: [string, [string, string][]][] = [
       ['control.release', 'Control released'],
       ['session.device_log_view', 'Device log followed'],
       ['session.clipboard_read', 'Clipboard read'],
+      ['session.inspector_attach', 'Inspector attached'],
+      ['session.network_live_view', 'Network traffic followed'],
       ['reservation.create', 'Reserved'],
       ['reservation.extend', 'Reservation extended'],
       ['reservation.release', 'Reservation released'],
@@ -113,6 +115,9 @@ const ACTION_GROUPS: [string, [string, string][]][] = [
       ['permission.denied', 'Permission denied'],
       ['legacy.access', 'Legacy route used'],
       ['audit.export', 'Audit exported'],
+      ['oauth.consent', 'Agent sign-in answered'],
+      ['oauth.grant_revoke', 'Agent signed out'],
+      ['oauth.refresh_reuse', 'Agent token reused'],
     ],
   ],
 ];

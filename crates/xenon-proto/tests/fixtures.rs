@@ -26,6 +26,24 @@ fn accepts_every_valid_fixture_and_round_trips_it() {
 }
 
 #[test]
+fn reads_the_capture_ca_answer_of_automation_start() {
+    use xenon_proto::{AutomationStartResult, CaptureCaStatus};
+    let fixture = fixtures("valid.json")
+        .into_iter()
+        .find(|m| m["payload"]["command_id"] == "cmd-automation-capture")
+        .unwrap();
+    let result: AutomationStartResult =
+        serde_json::from_value(fixture["payload"]["result"].clone()).unwrap();
+    let capture = result.capture.clone().unwrap();
+    assert_eq!(capture.ca, CaptureCaStatus::NotInstalled);
+    assert_eq!(capture.reason, Some(xenon_proto::CaptureCaReason::NoRoot));
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        fixture["payload"]["result"]
+    );
+}
+
+#[test]
 fn rejects_every_invalid_fixture() {
     for fixture in fixtures("invalid.json") {
         let why = fixture["why"].as_str().unwrap();
@@ -117,6 +135,29 @@ fn tunnel_messages_match_the_schema_shape() {
     )
     .unwrap();
     assert_eq!(own.evidence, Some(false));
+    assert_eq!(own.trace, None);
+    // The Hub's command span (docs/adr/0040), round-tripped as sent.
+    let text = r#"{"type":"http.request","id":5,"method":"GET","path":"/session/a/source","trace":{"traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01","tracestate":"vendor=opaque"}}"#;
+    let traced: TunnelRequest = serde_json::from_str(text).unwrap();
+    let trace = traced.trace.clone().unwrap();
+    assert_eq!(
+        trace.traceparent,
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    );
+    assert_eq!(trace.tracestate.as_deref(), Some("vendor=opaque"));
+    assert_eq!(
+        serde_json::to_value(&traced).unwrap(),
+        serde_json::from_str::<Value>(text).unwrap()
+    );
+    // A trace the Node cannot read never costs the command: it reads as absent.
+    for trace in [r#"{"traceparent":7}"#, r#""x""#, "null", "{}"] {
+        let text = format!(
+            r#"{{"type":"http.request","id":6,"method":"GET","path":"/session/a/source","trace":{trace}}}"#
+        );
+        let request: TunnelRequest =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{trace}: {e}"));
+        assert_eq!((request.id, request.trace), (6, None), "{trace}");
+    }
     let response = serde_json::to_value(TunnelResponse {
         id: 3,
         status: 200,

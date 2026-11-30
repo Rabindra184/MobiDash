@@ -2,6 +2,10 @@
 
 Status: accepted, 2026-11-26
 
+Superseded in part by ADR-0048 (2026-11-29): `xenon_start_recording` and `xenon_stop_recording` no
+longer refuse. They record the caller's own session on each phone named, mid-session, and need
+`devices:control`. "The recording tools refuse" below describes the earlier behaviour.
+
 ## Context
 
 The Xenon plugin (2.39) has two features the Hub lacked:
@@ -220,7 +224,9 @@ never goes in the URL.
 - One Hub process serves a waiting lease's GET poll. The line itself is in Postgres, so several
   processes can serve the line.
 - Not built:
-  - OAuth sign-in for agents (INT-018 stays partial): no `resource_metadata` challenge is sent;
+  - OAuth sign-in for agents: since built, ADR-0045 (2026-11-29). `/xenon/mcp` also takes an
+    agent's OAuth access token, its 401 names the protected-resource metadata, and a WebDriver
+    token can stand on the agent's grant;
   - the plugin's self-healing and selector tools (XEN-186): since built, ADR-0031;
   - recording on demand: the two recording tools answer `unsupported` (above);
   - the plugin's autowait commands through `xenon_execute_script` (its vision commands run
