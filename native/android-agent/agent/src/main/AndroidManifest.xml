@@ -1,6 +1,49 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- The agent serves the Node over a socket forwarded by adb. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="Xenon Agent" />
+    <!-- On-phone network shaping (ADR-0049): look for other VPNs, read the underlying network. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- addAllowedApplication needs to see the app under test (Android 11+ package visibility). -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <application android:label="Xenon Agent" android:allowBackup="false">
+        <!--
+          The Node's only way in. INTERACT_ACROSS_USERS_FULL is held by the shell and by no app an
+          ordinary install (or Appium) can make, so `adb shell am start-foreground-service` is the
+          only caller (measured, ADR-0049).
+        -->
+        <service
+            android:name=".shaping.ShapingControlService"
+            android:exported="true"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shapes the network of the app under test for a test session" />
+        </service>
+        <service
+            android:name=".shaping.ShapingVpnService"
+            android:exported="true"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shapes the network of the app under test for a test session" />
+        </service>
+        <provider
+            android:name=".shaping.ShapingStatusProvider"
+            android:authorities="dev.xenon.agent.shaping"
+            android:exported="true"
+            android:readPermission="android.permission.INTERACT_ACROSS_USERS_FULL"
+            android:writePermission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+    </application>
 </manifest>
