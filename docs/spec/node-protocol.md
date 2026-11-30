@@ -102,6 +102,15 @@ The Hub keeps the newest values and derives a Node's `degraded` state from `host
 | `device.network`    | `profile` (`Normal`, `4G`, `3G`, `Edge`, `Offline`); answers `profile`, `app_traffic` (`shaped`, `radios`, `none`), `not_applied?` (ADR-0032)                                                                                                                                                                  | token must equal the device's **current** lease        |
 | `network.capture`   | `action` (`add_mock` with `rule`, `remove_mock` with `id`, `clear_mocks`, `get_mocks`, `get_requests`, `export_har`, `list_since` with `since`, `limit`, `get_entry` with `id`); answers `value` (ADR-0034; `list_since` `{seq, dropped, more, log}`, `get_entry` `{entry}`, null when gone)                   | token must equal the device's **current** lease        |
 
+`automation.start` answers `{ tunnel_id, appium_port, capture? }` (`AutomationStartResult`).
+`capture` is there only when the start carried `capture`: `{ ca: installed | not_installed,
+reason? }` says whether the Node put its capture CA in the device's system trust store before
+Appium started (ADR-0034 amendment: an Android emulator below API 34 with root reachable without
+restarting adbd; `reason` is `real_device`, `android_14_or_later`, `no_root` or
+`install_failed`). The capture runs either way; a Hub reads an answer without it (an older Node)
+as not installed. An emulator the Node probed able at attach lists the device capability
+`network.capture.ca` in its inventory.
+
 `recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means
 "record this lease and upload the result as a `video` artifact of session `owner_id`". The Hub
 sends it only to a Node whose `supported_commands` lists `session.recording` (a capability name,

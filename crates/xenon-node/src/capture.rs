@@ -33,7 +33,7 @@ use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
@@ -138,6 +138,21 @@ pub fn parse_config(params: &Map<String, Value>) -> Result<Option<CaptureConfig>
         allow_private: false,
     }))
 }
+
+/// Google and Android system endpoints: with the CA in an emulator's system trust store
+/// (XEN-136) and no `includeHosts`, these are passed through untouched, so the phone's own
+/// services and signed-in accounts are never decrypted, only their host names recorded.
+pub const SYSTEM_HOSTS: [&str; 9] = [
+    "**.googleapis.com",
+    "**.google.com",
+    "**.gstatic.com",
+    "**.android.com",
+    "**.googleusercontent.com",
+    "**.gvt1.com",
+    "**.gvt2.com",
+    "**.ggpht.com",
+    "**.youtube.com",
+];
 
 /// The plugin's host patterns: `*` is one label, `**` any number of labels, a bare `*` any host.
 pub fn host_matches(pattern: &str, host: &str) -> bool {
@@ -311,6 +326,11 @@ impl CaptureCa {
             leaf_key: KeyPair::generate()?,
             leaves: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// The CA certificate's DER, as `cert_pem` carries it.
+    pub fn cert_der(&self) -> &[u8] {
+        self.ca_der.as_ref()
     }
 
     /// A TLS server config for `host`, with a certificate signed by this CA.
@@ -762,6 +782,9 @@ pub struct Capture {
     log: Mutex<Log>,
     passthrough: Mutex<HashSet<String>>,
     counter: AtomicU64,
+    /// The CA is in the device's system trust store (XEN-136): every app that trusts the store is
+    /// decrypted, so [`SYSTEM_HOSTS`] are passed through unless the session named its hosts.
+    system_trust: AtomicBool,
 }
 
 /// How many evicted entries' sequences are remembered, to tell a live reader what it missed.
@@ -849,6 +872,7 @@ impl Capture {
             log: Mutex::new(Log::default()),
             passthrough: Mutex::new(HashSet::new()),
             counter: AtomicU64::new(0),
+            system_trust: AtomicBool::new(false),
         };
         for raw in &config.mocks {
             capture.add_rule(raw)?;
@@ -988,8 +1012,21 @@ impl Capture {
             && !self.config.exclude.iter().any(|p| host_matches(p, &host))
     }
 
+    /// Say the CA went into the device's system trust store for this session (XEN-136).
+    pub fn set_system_trust(&self, on: bool) {
+        self.system_trust.store(on, Ordering::SeqCst);
+    }
+
+    /// A system endpoint left undecrypted because the whole phone trusts the CA.
+    fn system_host_kept(&self, host: &str) -> bool {
+        self.system_trust.load(Ordering::SeqCst)
+            && self.config.include.is_empty()
+            && SYSTEM_HOSTS.iter().any(|p| host_matches(p, host))
+    }
+
     fn passes_through(&self, host: &str) -> bool {
         !self.recorded(host)
+            || self.system_host_kept(host)
             || self
                 .passthrough
                 .lock()
@@ -2340,6 +2377,54 @@ mod proxy_tests {
         let entries = capture.entries();
         assert!(entries[0].mocked && entries[0].mock_id.as_deref() == Some("m1"));
         assert!(entries[1].modified);
+    }
+
+    #[test]
+    fn with_the_ca_system_wide_google_and_android_endpoints_pass_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = CaptureCa::load_or_create(&dir.path().join("node.json")).unwrap();
+        let config = |include: Vec<String>| CaptureConfig {
+            capture_bodies: true,
+            body_limit: 4096,
+            buffer: 100,
+            include,
+            exclude: vec![],
+            mocks: vec![],
+            allow_private: false,
+        };
+        let client = client_config(&[]).unwrap();
+        let open = Capture::new("s1", config(vec![]), ca.clone(), client.clone()).unwrap();
+        // Before the CA is system-wide, nothing changes.
+        assert!(!open.passes_through("play.googleapis.com"));
+        open.set_system_trust(true);
+        for host in [
+            "play.googleapis.com",
+            "accounts.google.com",
+            "google.com",
+            "fonts.gstatic.com",
+            "android.clients.google.com",
+            "connectivitycheck.android.com",
+        ] {
+            assert!(open.passes_through(host), "{host}");
+            // Still recorded, as a pass-through: its name, never its contents.
+            assert!(open.recorded(host), "{host}");
+        }
+        assert!(!open.passes_through("api.example.com"));
+        assert!(!open.passes_through("notgoogle.com"));
+        // A session that named its hosts decrypts those only, as before; a Google API it named
+        // is decrypted.
+        let named = Capture::new(
+            "s2",
+            config(vec!["**.example.com".into(), "maps.googleapis.com".into()]),
+            ca,
+            client,
+        )
+        .unwrap();
+        named.set_system_trust(true);
+        assert!(!named.passes_through("api.example.com"));
+        assert!(!named.passes_through("maps.googleapis.com"));
+        assert!(named.passes_through("accounts.google.com"));
+        assert!(named.passes_through("other.org"));
     }
 
     #[tokio::test]

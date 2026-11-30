@@ -2296,6 +2296,7 @@ dependencies = [
  "hyper-util",
  "idevice",
  "libc",
+ "md-5",
  "plist",
  "rcgen",
  "reqwest",

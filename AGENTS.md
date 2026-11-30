@@ -249,7 +249,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   at capture. The HAR is a `network_capture` artifact readable with `devices:control` only; the
   dashboard reads it through `/xenon/api/v1/artifacts/:id/har` (50 MiB at most), and while the
   session runs polls `/xenon/api/v1/sessions/:id/network/requests` (`NetworkLiveService`, the
-  clipboard's rule; a cursor of the Node's change sequence; never stored). The only
+  clipboard's rule; a cursor of the Node's change sequence; never stored). On an Android
+  emulator below API 34 with root that costs nothing (adbd already root, or `su`; never
+  `adb root`), the Node mounts a tmpfs copy of the system trust store with its CA added before
+  Appium starts (`crates/xenon-node/src/emulator_ca.rs`), recorded as `ca_mount` in the tunnel's
+  records and taken down with the proxy; never on a real phone. The start answers
+  `capture {ca, reason?}` and the audit says `caInstalled`. The only
   other artifact route that serves bytes is `/log`: a `device_log`'s last 2 MiB as text, cut at a
   line, for the session page's log viewer (`web/src/screens/DeviceLogViewer.tsx`).
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;

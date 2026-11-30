@@ -291,7 +291,7 @@ and wired headset-jack loopback is untested.
 | DBG-006 | iOS diagnostic logs                       | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                            |
 | DBG-007 | Crash detection                           | P1  | ⬜     |
 | DBG-008 | ANR detection                             | P1  | ⬜     |
-| DBG-009 | Network request/response inspection       | P1  | ✅     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence, live while the session runs (polled, XEN-136)  |
+| DBG-009 | Network request/response inspection       | P1  | ✅     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence, live while the session runs (polled, XEN-136); the CA is put in rooted emulators' trust store (below API 34) |
 | DBG-010 | HAR export                                | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                |
 | DBG-011 | Request timing                            | P1  | ✅     | DNS, connect, TLS, send, wait and receive per exchange in the HAR (-1 when not applicable) and in the network panel (ADR-0034)                            |
 | DBG-012 | Console and app logs                      | P1  | ⬜     |

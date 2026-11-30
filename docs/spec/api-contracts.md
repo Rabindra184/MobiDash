@@ -552,6 +552,13 @@ rewriteRequest | rewriteResponse }`), `removeMock { id }`, `clearMocks`, `getMoc
 - **The CA bundle:** `GET /xenon/api/v1/network-capture/ca` (`devices:read`) answers the PEM
   certificates of the organisation's Nodes' capture CAs, for a debug build's
   `network_security_config`.
+- **On emulators** (XEN-136, ADR-0034 amendments): on an Android emulator below API 34 with root
+  that needs no adbd restart, the Node puts its CA in the system trust store for the session, so
+  every app trusting the store is decrypted. Then `includeHosts`, if given, are the only hosts
+  decrypted; without them, Google and Android system endpoints (`*.googleapis.com`,
+  `*.google.com`, `*.gstatic.com`, `*.android.com`, `*.googleusercontent.com`, `*.gvt1.com`,
+  `*.gvt2.com`, `*.ggpht.com`, `*.youtube.com`) are passed through untouched and appear only as
+  pass-through entries. The `session.network_capture` audit says `caInstalled` (and `caReason`).
 
 ## Lab operations — `/xenon/api/v1/lab`, `/xenon/api/v1/metrics` (Built, ADR-0033)
 

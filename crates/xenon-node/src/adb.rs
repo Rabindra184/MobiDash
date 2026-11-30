@@ -108,6 +108,7 @@ async fn to_inventory(
     snapshot: &[(String, String)],
     known: &mut HashMap<String, Facts>,
     probes: &Mutex<AudioProbes>,
+    inventory: &Arc<watch::Sender<Vec<ReportedDevice>>>,
 ) -> Vec<ReportedDevice> {
     let mut devices = Vec::new();
     for (serial, state) in snapshot {
@@ -117,6 +118,8 @@ async fn to_inventory(
                 Some(facts) => {
                     info!(serial, model = ?facts.model, os = facts.os_version, "device attached");
                     known.insert(serial.clone(), facts);
+                    // In the background: the device is re-stamped when the probe ends.
+                    crate::emulator_ca::spawn_attach_probe(adb_path, serial, inventory.clone());
                 }
                 None => warn!(serial, "device attached but could not be described yet"),
             }
@@ -211,15 +214,23 @@ pub async fn discover(
                             buf.extend_from_slice(&chunk[..n]);
                             for snapshot in parse_frames(&mut buf) {
                                 let seen: Vec<&String> = snapshot.iter().map(|(s, _)| s).collect();
-                                known.retain(|serial, _| seen.contains(&serial));
+                                known.retain(|serial, _| {
+                                    let keep = seen.contains(&serial);
+                                    if !keep {
+                                        crate::emulator_ca::forget(serial);
+                                    }
+                                    keep
+                                });
                                 // A device that left is probed again when it comes back.
                                 probes
                                     .lock()
                                     .unwrap()
                                     .done
                                     .retain(|serial, _| seen.contains(&serial));
-                                let devices =
-                                    to_inventory(&adb_path, &snapshot, &mut known, &probes).await;
+                                let devices = to_inventory(
+                                    &adb_path, &snapshot, &mut known, &probes, &inventory,
+                                )
+                                .await;
                                 debug!(count = devices.len(), "adb snapshot");
                                 if probe_audio {
                                     for d in devices.iter().filter(|d| d.ready) {

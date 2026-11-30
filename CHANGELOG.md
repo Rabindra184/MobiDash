@@ -25,6 +25,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
   held). The Node gets two `network.capture` actions, `list_since` and `get_entry`; an older Node
   answers 409 `live_unsupported` and its capture is shown when the session ends. A new audit
   action, `session.network_live_view`.
+- **Capture CA on emulators** (DBG-009, ADR-0034 amendment): a capturing session on an Android
+  emulator below API 34 with root that needs no adbd restart (adbd already root, or `su`, as on
+  `google_apis` images) gets the Node's capture CA in its system trust store before Appium starts,
+  so apps that trust only the system store are decrypted too. It is a tmpfs over
+  `/system/etc/security/cacerts`, recorded in the tunnel's records and taken down with the phone's
+  proxy. Never on a real phone, never with `adb root`. `automation.start` answers
+  `capture {ca, reason?}` (`AutomationStartResult`; an older Node's answer reads as not installed),
+  `session.network_capture` audits `caInstalled` (and `caReason`), and such emulators list the
+  device capability `network.capture.ca`. With the CA installed and no `includeHosts`, Google
+  and Android system endpoints are passed through undecrypted.
 - **Request timings** (DBG-011): HAR `timings` now carry `dns`, `connect`, `ssl`, `send`, `wait`
   and `receive` as measured on the Node (-1 for a phase that did not happen), and HAR entries
   carry `_id` and `_open`; the network panel shows the breakdown per request.

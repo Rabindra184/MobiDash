@@ -110,6 +110,8 @@ export class FakeNode {
   readonly streams = new Map<string, FakeStream>();
   /** What automation.start does: run a fake Appium, fail, or start one that refuses sessions. */
   appiumBehaviour: 'ok' | 'fail-start' | 'refuse-session' = 'ok';
+  /** More fields of a successful automation.start's result, e.g. `capture` (XEN-136). */
+  automationStartExtra: Record<string, unknown> = {};
   /** Open fake Appium tunnels, by tunnel id; and every request they received. */
   readonly tunnels = new Map<string, WebSocket>();
   readonly tunnelRequests: nodeProtocol.TunnelRequest[] = [];
@@ -723,7 +725,7 @@ export class FakeNode {
     this.send('command.result', {
       command_id: command.command_id,
       status: 'ok',
-      result: { tunnel_id: tunnelId, appium_port: 4799 },
+      result: { tunnel_id: tunnelId, appium_port: 4799, ...this.automationStartExtra },
     });
   }
 }

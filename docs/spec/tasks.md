@@ -49,7 +49,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | 6   | XEN-185 🟡 | MCP server and SDK leases (ADR-0030; left: OAuth; recording tools refuse, no on-demand recording)       | INT-018, SCH-008        | Hub only                            |
 | 7   | XEN-186 🟡 | Self-healing, Selector health (ADR-0031); OCR/AI vision (ADR-0041); inspector, finds, apps (ADR-0042)   | AUT-005/013/031/032/034 | page source and screenshot per find |
 | 8   | XEN-133 🟡 | Network profiles (ADR-0032); VPN spike (ADR-0049: UDP proven, TCP needs a stack); left: build, airplane | CFG-005–009             | Node, device run                    |
-| 9   | XEN-136 🟡 | Network capture, mocks, HAR, live view, timings (2026-11-29, ADR-0034); left: emulator CA, iOS          | DBG-009–011/025         | XEN-142 proxy path, device run      |
+| 9   | XEN-136 🟡 | Network capture, mocks, HAR, live view, timings, emulator CA below API 34 (2026-11-29, ADR-0034); left: iOS | DBG-009–011/025         | XEN-142 proxy path, device run      |
 | 10  | XEN-138 ✅ | CPU and memory, iOS app figures, thresholds, trends (2026-11-29, ADR-0035); iOS device memory not read  | PERF-004/005/011/012    | Node, device run                    |
 | 11  | XEN-137 🟡 | Failure categories, AI analysis, bug report (2026-11-28, ADR-0036); left: other providers, video cut    | DBG-016/019/022         | XEN-123                             |
 | 12  | XEN-187 🟡 | Recording marks, bookmarks, proof bundle, side-by-side (2026-11-27, ADR-0037); left: on-demand, burn-in | STR-019, MLT-010        | XEN-053                             |
