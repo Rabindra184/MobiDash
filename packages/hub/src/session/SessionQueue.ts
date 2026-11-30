@@ -51,6 +51,10 @@ export interface SessionRequest {
   groupRole: string | null;
   /** `session`, or `sdk_lease`: a waiting SDK lease's place in line (ADR-0030). */
   kind: SessionRequestKind;
+  /** The queue writes this request's spans (a lease-only session, ADR-0040); false on /wd/hub. */
+  traced: boolean;
+  /** Its inbound W3C `traceparent`, normalised; null when it sent none. */
+  traceParent: string | null;
 }
 
 export type SessionRequestKind = 'session' | 'sdk_lease';
@@ -69,6 +73,11 @@ export interface EnqueueRequest {
   organizationId: string;
   /** Who asked, stored as created_by_type / created_by_id. */
   createdBy?: { type: string; id: string };
+  /**
+   * Present on a lease-only session (ADR-0040): the queue writes its spans when it settles and
+   * ends, parented by `traceParent` (the inbound context, normalised) when there is one.
+   */
+  trace?: { traceParent: string | null };
 }
 
 export interface EnqueueGroupRequest extends Omit<EnqueueRequest, 'id' | 'capabilities'> {
@@ -87,7 +96,8 @@ const COLUMNS = `id, organization_id AS "organizationId", state, capabilities, p
   lease_ttl_ms AS "leaseTtlMs", attempts, failure_reason AS "failureReason", lease_id AS "leaseId",
   recording, queued_at AS "queuedAt", deadline_at AS "deadlineAt",
   created_by_type AS "createdByType", created_by_id AS "createdById", group_id AS "groupId",
-  group_index AS "groupIndex", group_role AS "groupRole", kind`;
+  group_index AS "groupIndex", group_role AS "groupRole", kind, traced,
+  trace_parent AS "traceParent"`;
 /** The rows of the request `$1` names: itself, or every member of its group. */
 const SAME_REQUEST = `(id = $1 OR group_id = (SELECT group_id FROM session_requests WHERE id = $1))`;
 /** Queue order; a group sorts by its id, so all its members sit at one place in line. */
@@ -100,9 +110,9 @@ export class SessionQueue {
     const [row] = await this.db.$queryRawUnsafe<SessionRequest[]>(
       `INSERT INTO session_requests (id, state, capabilities, priority, lease_ttl_ms, queued_at,
                                      deadline_at, organization_id, created_by_type,
-                                     created_by_id)
+                                     created_by_id, traced, trace_parent)
        VALUES ($1, 'QUEUED', $2::jsonb, $3, $4, ${NOW},
-               ${NOW} + ($5::double precision * interval '1 millisecond'), $6, $7, $8)
+               ${NOW} + ($5::double precision * interval '1 millisecond'), $6, $7, $8, $9, $10)
        RETURNING ${COLUMNS}`,
       request.id,
       JSON.stringify(request.capabilities),
@@ -112,6 +122,8 @@ export class SessionQueue {
       request.organizationId,
       request.createdBy?.type ?? null,
       request.createdBy?.id ?? null,
+      request.trace !== undefined,
+      request.trace?.traceParent ?? null,
     );
     return row;
   }
@@ -121,10 +133,11 @@ export class SessionQueue {
     const rows = await this.db.$queryRawUnsafe<SessionRequest[]>(
       `INSERT INTO session_requests (id, state, capabilities, priority, lease_ttl_ms, queued_at,
                                      deadline_at, organization_id, created_by_type,
-                                     created_by_id, group_id, group_index, group_role, kind)
+                                     created_by_id, group_id, group_index, group_role, kind,
+                                     traced, trace_parent)
        SELECT m.value->>'id', 'QUEUED', m.value->'capabilities', $2, $3, ${NOW},
               ${NOW} + ($4::double precision * interval '1 millisecond'), $5, $6, $7, $8,
-              m.ord - 1, m.value->>'role', $9
+              m.ord - 1, m.value->>'role', $9, $10, $11
          FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS m(value, ord)
        RETURNING ${COLUMNS}`,
       // One JSON parameter: Prisma does not bind arrays of JSON (or with nulls) reliably.
@@ -137,6 +150,8 @@ export class SessionQueue {
       request.createdBy?.id ?? null,
       request.groupId,
       request.kind ?? 'session',
+      request.trace !== undefined,
+      request.trace?.traceParent ?? null,
     );
     return rows.sort((a, b) => a.groupIndex! - b.groupIndex!);
   }
@@ -273,15 +288,17 @@ export class SessionQueue {
     return rows[0] ?? null;
   }
 
-  /** Time out every queued request whose deadline has passed. Returns their ids. */
-  async timeOutOverdue(): Promise<string[]> {
-    const rows = await this.db.$queryRawUnsafe<{ id: string }[]>(
+  /**
+   * Time out every queued request whose deadline has passed. Returns them as they now stand, so
+   * the caller can say so (and trace them) without reading them again.
+   */
+  async timeOutOverdue(): Promise<SessionRequest[]> {
+    return this.db.$queryRawUnsafe<SessionRequest[]>(
       `UPDATE session_requests
           SET state = 'TIMED_OUT', settled_at = ${NOW}, failure_reason = 'no device in time'
         WHERE state = 'QUEUED' AND deadline_at <= ${NOW}
-        RETURNING id`,
+        RETURNING ${COLUMNS}`,
     );
-    return rows.map((r) => r.id);
   }
 
   /**
@@ -328,25 +345,37 @@ export class SessionQueue {
     return { ...members[0], members };
   }
 
-  /** The claimed request got its device. */
-  async markAllocated(id: string, leaseId: string, recording: string | null = null): Promise<void> {
-    await this.markAllAllocated([{ id, leaseId, recording }]);
+  /**
+   * The claimed request got its device. False when it was no longer this caller's to move (a
+   * slow pass whose claim another Hub returned to the queue).
+   */
+  async markAllocated(
+    id: string,
+    leaseId: string,
+    recording: string | null = null,
+  ): Promise<boolean> {
+    return (await this.markAllAllocated([{ id, leaseId, recording }])).length > 0;
   }
 
-  /** Every member of a claimed group got its device: all move to ALLOCATED in one statement. */
+  /**
+   * Every member of a claimed group got its device: all move to ALLOCATED in one statement.
+   * Returns the ids this call moved.
+   */
   async markAllAllocated(
     members: { id: string; leaseId: string; recording: string | null }[],
-  ): Promise<void> {
-    await this.db.$queryRawUnsafe(
+  ): Promise<string[]> {
+    const rows = await this.db.$queryRawUnsafe<{ id: string }[]>(
       `UPDATE session_requests s
           SET state = 'ALLOCATED', lease_id = m.lease_id, recording = m.recording,
               claimed_at = NULL, held_device_id = NULL, held_team_id = NULL, settled_at = ${NOW}
          FROM jsonb_to_recordset($1::jsonb) AS m(id text, lease_id text, recording text)
-        WHERE s.id = m.id AND s.state = 'DISPATCHING'`,
+        WHERE s.id = m.id AND s.state = 'DISPATCHING'
+       RETURNING s.id`,
       JSON.stringify(
         members.map((m) => ({ id: m.id, lease_id: m.leaseId, recording: m.recording })),
       ),
     );
+    return rows.map((r) => r.id);
   }
 
   /** The claimed request found no free device: back in line, position unchanged. */
@@ -360,13 +389,14 @@ export class SessionQueue {
 
   /**
    * A Node refused or did not answer the grant. The request goes back in line until it has
-   * used `maxAttempts`, then fails. Returns the resulting state.
+   * used `maxAttempts`, then fails. Returns the resulting state, or null when the request was no
+   * longer this caller's to move (another Hub returned its claim to the queue).
    */
   async recordFailedGrant(
     id: string,
     reason: string,
     maxAttempts: number,
-  ): Promise<SessionRequestState> {
+  ): Promise<SessionRequestState | null> {
     const rows = await this.db.$queryRawUnsafe<{ state: SessionRequestState }[]>(
       `UPDATE session_requests
           SET attempts = attempts + 1,
@@ -380,7 +410,7 @@ export class SessionQueue {
       reason,
       maxAttempts,
     );
-    return rows[0]?.state ?? 'FAILED';
+    return rows[0]?.state ?? null;
   }
 
   /**

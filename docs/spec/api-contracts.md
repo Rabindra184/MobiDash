@@ -231,6 +231,13 @@ an allocated session then carries `recording`: `{ "state": "on" }`, or
 starts either way. The recording arrives after the session ends as one or more artifacts of kind
 `video` (`GET /xenon/api/v1/artifacts?sessionId=…&kind=video`).
 
+Tracing (ADR-0040): a W3C `traceparent` header, read with OpenTelemetry's
+propagator, puts the request's `xenon.session.create` span (intake to grant, or to its failure or
+timeout) and the session's `xenon.session` span (written when it ends) in the caller's trace; the
+trace id is kept as `Session.trace_id`. The normalised `traceparent` is stored with the request, so
+it holds through the queue and a Hub restart; `tracestate` is ignored. An unreadable header is no
+context, never a refusal: the spans then start a trace of their own.
+
 | Status | Body                                                                                                                             |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
 | `201`  | `{ status: "ALLOCATED", sessionId, leaseId, fencingToken: "<decimal>", expiresAt, device: { id, udid, nodeId, platform, sdk } }` |
@@ -428,7 +435,8 @@ sessions.
 characters. Each member's capabilities follow `POST /sessions` (selection, pools, reservations,
 `xenon:record`) and are refused the same way before anything is queued; a malformed group is
 `400 { error: "invalid_group", message }`. A queued group is one place in line; while it waits,
-the free devices it would take are held back from requests behind it.
+the free devices it would take are held back from requests behind it. A `traceparent` header
+puts every member's spans in the caller's trace, as for one session (ADR-0040).
 
 | Status | Body                                                                                          |
 | ------ | --------------------------------------------------------------------------------------------- |

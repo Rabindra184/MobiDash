@@ -1235,7 +1235,27 @@ paths:
         reservation of that device, which decides). A device whose team is ambiguous is never
         granted: a broader request waits for another one, and fails with `team_required` only
         when no other could ever serve it.
+
+        Tracing (ADR-0040): a W3C `traceparent` header puts the session's spans in the caller's
+        trace, and its id is kept with the session's history; one that cannot be read is
+        ignored, never refused.
       x-xenon-permissions: ['sessions:create']
+      parameters:
+        - name: traceparent
+          in: header
+          required: false
+          description: |
+            W3C trace context (ADR-0040). Its trace id becomes the session's, and the Hub's
+            `xenon.session.create` and `xenon.session` spans join it. It is stored with the
+            request, so it holds through a wait in the queue or a Hub restart. Malformed, version
+            `ff` or all-zero values are no context; the request is still served.
+          schema:
+            { type: string, example: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' }
+        - name: tracestate
+          in: header
+          required: false
+          description: W3C `tracestate`; ignored on this path (ADR-0040), only `traceparent` is kept.
+          schema: { type: string }
       requestBody:
         required: true
         content:
@@ -2599,7 +2619,26 @@ paths:
         team_required` as for one session (ADR-0046). A group over its team's limit waits,
         holding no device; while it could fit, it keeps the team capacity it needs, so later
         requests of the same team do not pass it.
+
+        Tracing (ADR-0040): a W3C `traceparent` header puts every member's spans in the caller's
+        trace, as for one session.
       x-xenon-permissions: ['sessions:create']
+      parameters:
+        - name: traceparent
+          in: header
+          required: false
+          description: |
+            W3C trace context (ADR-0040). Its trace id becomes the session's, and the Hub's
+            `xenon.session.create` and `xenon.session` spans join it. It is stored with the
+            request, so it holds through a wait in the queue or a Hub restart. Malformed, version
+            `ff` or all-zero values are no context; the request is still served.
+          schema:
+            { type: string, example: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' }
+        - name: tracestate
+          in: header
+          required: false
+          description: W3C `tracestate`; ignored on this path (ADR-0040), only `traceparent` is kept.
+          schema: { type: string }
       requestBody:
         required: true
         content:

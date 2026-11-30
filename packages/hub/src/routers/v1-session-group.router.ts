@@ -33,7 +33,8 @@ const optionalNumber = (value: unknown): number | undefined =>
  * Multi-device requests (ADR-0022). Mounted at /xenon/api/v1/session-groups.
  *
  *   POST   /                  { devices: [{ role, capabilities }], ttlMs?, queueTimeoutMs?,
- *                              priority?, waitMs? }: every device or none
+ *                              priority?, waitMs? }: every device or none; a W3C `traceparent`
+ *                              header puts each member's spans in the caller's trace (ADR-0040)
  *   GET    /:groupId          poll a queued group, or read an allocated one
  *   POST   /:groupId/renew    { ttlMs? } extends every member's lease at once
  *   DELETE /:groupId          cancel a queued group or end every member's session
@@ -86,6 +87,8 @@ export function makeV1SessionGroupRouter(
         queueTimeoutMs: optionalNumber(body.queueTimeoutMs),
         priority: optionalNumber(body.priority),
         waitMs: waitMs === undefined ? undefined : Math.min(waitMs, MAX_WAIT_MS),
+        // Unreadable trace context is no context, never a refusal (ADR-0040).
+        trace: { traceparent: req.headers.traceparent, tracestate: req.headers.tracestate },
       });
       res.status(HTTP_STATUS[outcome.status]).json(outcome);
     } catch (err: any) {

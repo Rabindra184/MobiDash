@@ -109,6 +109,8 @@ lease's `owner_id`.
 | `held_device_id`                        | the free device a waiting group would take for this member; refused to requests behind it    |
 | `held_team_id`                          | the team this member of a group waiting on its team's limit would be charged to (ADR-0046)   |
 | `kind`                                  | `session`, or `sdk_lease`: a waiting SDK lease's place in line (ADR-0030); never a session   |
+| `traced`                                | the queue writes its spans: a lease-only session (ADR-0040); false on `/wd/hub`              |
+| `trace_parent`                          | its inbound W3C `traceparent`, normalised (nullable); `tracestate` is not kept               |
 
 Index: `(state, priority, queued_at)`, `held_device_id`; unique `(group_id, group_index)` and
 `(group_id, group_role)`. A group's members always share state, priority, queue time and deadline.
@@ -179,6 +181,9 @@ One row per allocated v1 session (`SessionHistory`): device fields inline, `stat
 `success` / `failed`, `failure_reason`, `desired_capabilities`, `session_capabilities` (Appium's
 reply for automation sessions), `build_id` from `xenon:build`, `name` from `xenon:name` or the
 test's `xenon: setSessionName`, `tags` a JSON list filled by `xenon: addTag` (ADR-0027).
+`trace_id` is the session's trace (ADR-0040); `trace_parent` is, for a lease-only session, the
+`traceparent` its `xenon.session` span is parented by when it ends: the request's own, else its
+`xenon.session.create` span. Null on `/wd/hub`, whose spans live in the process running Appium.
 
 ### `session_commands` (`SessionCommand`, ADR-0026)
 
@@ -377,6 +382,7 @@ to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); th
 | `20261129093458_drop_legacy_tables`      | drops the legacy tables and columns (XEN-070, above)                                        |
 | `20261129220000_team_device_limits`      | `teams.max_devices`; `device_leases.team_id` and its partial index (ADR-0046)               |
 | `20261129230000_team_quota_holds`        | `session_requests.held_team_id` (ADR-0046)                                                  |
+| `20261130020000_session_trace_parent`    | `session_requests.traced`, `trace_parent`; `Session.trace_parent` (ADR-0040)                |
 | `20261130030000_healing_settings`        | `healing_settings` (an organisation's self-healing default, ADR-0031)                       |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift

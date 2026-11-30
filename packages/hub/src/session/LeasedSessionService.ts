@@ -22,6 +22,13 @@ import {
 } from '../device/selection';
 import { SdkLeaseError, type SdkLeaseService } from '../lease/SdkLeaseService';
 import type { SessionHistory, SessionResult, SessionSummary } from './SessionHistory';
+import {
+  ATTR,
+  countSessionStart,
+  inboundContext,
+  recordLeaseSessionCreate,
+  traceparentOf,
+} from '../telemetry/tracing';
 
 /** Lapsed sessions closed per dispatch pass. */
 const LAPSED_BATCH = 50;
@@ -120,6 +127,21 @@ export interface CreateSessionOptions {
   priority?: number;
   /** Hold the call open this long for a queued request to get its device. */
   waitMs?: number;
+  /**
+   * The request's W3C trace context (ADR-0040). Given by the v1 routes only: the queue then
+   * traces the session (`xenon.session.create` when it settles, `xenon.session` when it ends).
+   * /wd/hub leaves it out, since it traces its own sessions. An unreadable header is no context,
+   * never a refusal.
+   */
+  trace?: { traceparent?: unknown; tracestate?: unknown };
+}
+
+/** The stored form of a request's trace context, or undefined when the queue does not trace it. */
+function traceOf(options: CreateSessionOptions): { traceParent: string | null } | undefined {
+  if (!options.trace) return undefined;
+  return {
+    traceParent: traceparentOf(inboundContext(options.trace.traceparent, options.trace.tracestate)),
+  };
 }
 
 export interface LeasedSessionOptions {
@@ -249,6 +271,7 @@ export class LeasedSessionService {
       leaseTtlMs: options.ttlMs ?? this.defaultTtlMs,
       queueTimeoutMs: options.queueTimeoutMs ?? this.defaultQueueTimeoutMs,
       priority: options.priority,
+      trace: traceOf(options),
     });
     await this.dispatch();
     let outcome = (await this.get(sessionId, orgId))!;
@@ -432,6 +455,7 @@ export class LeasedSessionService {
       leaseTtlMs: options.ttlMs ?? this.defaultTtlMs,
       queueTimeoutMs: options.queueTimeoutMs ?? this.defaultQueueTimeoutMs,
       priority: options.priority,
+      trace: traceOf(options),
     });
     await this.dispatch();
     let outcome = (await this.getGroup(groupId, principal.orgId))!;
@@ -501,6 +525,65 @@ export class LeasedSessionService {
     return (await this.queue.groupMembers(request.groupId, request.organizationId)).map(
       (m) => m.id,
     );
+  }
+
+  /** A request's rows: itself, or every member of its group. */
+  private async requestsOf(request: SessionRequest): Promise<SessionRequest[]> {
+    if (!request.groupId) return [request];
+    return this.queue.groupMembers(request.groupId, request.organizationId);
+  }
+
+  /**
+   * Write a lease-only request's `xenon.session.create` span and count its start (ADR-0040), once,
+   * by whoever settled it. Returns the context its session's span is parented by at its end.
+   * Nothing for /wd/hub (it traces its own) or an SDK lease. Tracing never fails a request.
+   */
+  private traceSettled(
+    request: SessionRequest,
+    outcome: 'ALLOCATED' | 'FAILED' | 'TIMED_OUT' | 'CANCELLED',
+    reason: string | null,
+    device?: LeasedDevice,
+  ): string | null {
+    if (!request.traced || request.kind !== 'session') return null;
+    try {
+      const platform = String(
+        device?.platform ?? request.capabilities.platformName ?? 'unknown',
+      ).toLowerCase();
+      const parent = recordLeaseSessionCreate({
+        traceParent: request.traceParent,
+        queuedAt: request.queuedAt,
+        outcome,
+        reason,
+        attributes: {
+          [ATTR.SESSION_ID]: request.id,
+          [ATTR.ORG_ID]: request.organizationId,
+          [ATTR.DEVICE_PLATFORM]: platform,
+          ...(device && { [ATTR.DEVICE_UDID]: device.udid }),
+        },
+      });
+      // A cancel is the client's choice, not a start that failed: it is not counted.
+      if (outcome !== 'CANCELLED') {
+        countSessionStart(
+          platform,
+          outcome === 'ALLOCATED' ? 'started' : 'failed',
+          Math.max(0, Date.now() - request.queuedAt.getTime()),
+          'lease',
+        );
+      }
+      return parent;
+    } catch (err) {
+      log.warn(`Session ${request.id}: could not trace its create (${(err as Error).message})`);
+      return null;
+    }
+  }
+
+  /** `traceSettled` for every row of a request, read again: a group settles together. */
+  private async traceSettledAll(
+    request: SessionRequest,
+    outcome: 'FAILED' | 'TIMED_OUT' | 'CANCELLED',
+  ): Promise<void> {
+    const rows = await this.requestsOf(request).catch(() => [request]);
+    for (const row of rows) this.traceSettled(row, outcome, row.failureReason);
   }
 
   /**
@@ -629,6 +712,8 @@ export class LeasedSessionService {
     }
     // For a group member, everything below applies to the whole group (ADR-0022).
     if (await this.queue.finish(sessionId, ['QUEUED'], 'CANCELLED', reason)) {
+      if (request.traced)
+        await this.traceSettledAll({ ...request, failureReason: reason }, 'CANCELLED');
       for (const id of await this.sessionsOf(request)) this.settled.emit(id);
       await audit('success', { state: 'CANCELLED' });
       return true;
@@ -719,7 +804,10 @@ export class LeasedSessionService {
   }
 
   private async dispatchPass(): Promise<void> {
-    for (const id of await this.queue.timeOutOverdue()) this.settled.emit(id);
+    for (const timedOut of await this.queue.timeOutOverdue()) {
+      this.traceSettled(timedOut, 'TIMED_OUT', timedOut.failureReason);
+      this.settled.emit(timedOut.id);
+    }
     // Never in the way of serving the queue: a failure here is retried by the next pass.
     await this.closeLapsedSessions().catch((err) =>
       log.error(`Closing sessions without a lease failed: ${err}`),
@@ -763,6 +851,7 @@ export class LeasedSessionService {
       // rather than match any device.
       if (!(err instanceof SelectorError) && !(err instanceof SdkLeaseError)) throw err;
       if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
+        this.traceSettled(request, 'FAILED', err.message);
         this.settled.emit(request.id);
       }
       return;
@@ -790,6 +879,7 @@ export class LeasedSessionService {
       // A team limit set since it was queued makes its team ambiguous: it must name one.
       if (err instanceof TeamRequiredError) {
         if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
+          this.traceSettled(request, 'FAILED', err.message);
           this.settled.emit(request.id);
         }
         return;
@@ -820,16 +910,22 @@ export class LeasedSessionService {
       }
       const state = await this.queue.recordFailedGrant(request.id, reason, this.maxGrantAttempts);
       log.warn(
-        `Session ${request.id}: Node did not accept the lease (${(err as Error).message}); ${state}`,
+        `Session ${request.id}: Node did not accept the lease (${(err as Error).message}); ${state ?? 'claimed elsewhere'}`,
       );
-      if (state === 'FAILED') this.settled.emit(request.id);
+      if (state === 'FAILED') {
+        this.traceSettled(request, 'FAILED', `grant_failed:${reason}`);
+        this.settled.emit(request.id);
+      }
       return;
     }
 
-    await this.queue.markAllocated(request.id, lease.id, recording);
+    const moved = await this.queue.markAllocated(request.id, lease.id, recording);
+    // Only the call that moved the request traces it: a requeued claim is someone else's now.
+    const traceParent = moved ? this.traceSettled(request, 'ALLOCATED', null, device) : null;
     await this.deviceAdmin?.recordGrantSuccess(device.id);
     await this.history?.started(request.id, capabilities, acquired, request.organizationId, {
       recording: recording === 'on',
+      traceParent,
     });
     log.info(`Session ${request.id} allocated device ${device.udid} (token ${lease.fencingToken})`);
     this.settled.emit(request.id);
@@ -849,7 +945,10 @@ export class LeasedSessionService {
       for (const m of members) criteria.push(await this.criteriaFor(m));
     } catch (err) {
       if (!(err instanceof SelectorError) && !(err instanceof SdkLeaseError)) throw err;
-      if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) settle();
+      if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
+        for (const m of members) this.traceSettled(m, 'FAILED', err.message);
+        settle();
+      }
       return;
     }
     let result;
@@ -866,7 +965,10 @@ export class LeasedSessionService {
       });
     } catch (err) {
       if (!(err instanceof TeamRequiredError)) throw err;
-      if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) settle();
+      if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
+        for (const m of members) this.traceSettled(m, 'FAILED', err.message);
+        settle();
+      }
       return;
     }
     if (!result.granted) {
@@ -928,23 +1030,32 @@ export class LeasedSessionService {
       );
       const state = await this.queue.recordFailedGrant(request.id, reason, this.maxGrantAttempts);
       log.warn(
-        `Group ${request.groupId}: a Node did not accept its lease (${(failure.err as Error).message}); ${state}`,
+        `Group ${request.groupId}: a Node did not accept its lease (${(failure.err as Error).message}); ${state ?? 'claimed elsewhere'}`,
       );
-      if (state === 'FAILED') settle();
+      if (state === 'FAILED') {
+        for (const m of members) this.traceSettled(m, 'FAILED', `grant_failed:${reason}`);
+        settle();
+      }
       return;
     }
 
-    await this.queue.markAllAllocated(
-      members.map((m, i) => ({
-        id: m.id,
-        leaseId: granted[i].lease.id,
-        recording: recordings[i],
-      })),
+    const moved = new Set(
+      await this.queue.markAllAllocated(
+        members.map((m, i) => ({
+          id: m.id,
+          leaseId: granted[i].lease.id,
+          recording: recordings[i],
+        })),
+      ),
     );
     for (const [i, m] of members.entries()) {
+      const traceParent = moved.has(m.id)
+        ? this.traceSettled(m, 'ALLOCATED', null, granted[i].device)
+        : null;
       await this.deviceAdmin?.recordGrantSuccess(granted[i].device.id);
       await this.history?.started(m.id, m.capabilities, granted[i], request.organizationId, {
         recording: recordings[i] === 'on',
+        traceParent,
       });
     }
     log.info(`Group ${request.groupId} allocated ${granted.map((g) => g.device.udid).join(', ')}`);

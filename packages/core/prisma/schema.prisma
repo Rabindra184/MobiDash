@@ -47,6 +47,11 @@ model Session {
   aiAnalysis            String?   @map("ai_analysis")
   tags                  String?
   traceId               String?   @map("trace_id")
+  /// A lease-only session's (POST /xenon/api/v1/sessions) span parent, as a W3C `traceparent`:
+  /// the request's own, else its `xenon.session.create` span (ADR-0040). Its `xenon.session` span
+  /// is written from it when the session ends, by whichever Hub process ends it. Null on /wd/hub,
+  /// whose spans live in the process holding the Appium session.
+  traceParent           String?   @map("trace_parent")
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
@@ -299,6 +304,12 @@ model SessionRequest {
   /// `session`, or `sdk_lease`: a waiting SDK lease (ADR-0030), served by reserving its devices.
   /// Both wait in one line, so neither is passed over by the other.
   kind           String       @default("session")
+  /// The queue writes this request's spans (ADR-0040): a lease-only session, from
+  /// POST /xenon/api/v1/sessions or /session-groups. False on /wd/hub, which traces its own.
+  traced         Boolean      @default(false)
+  /// The request's inbound W3C `traceparent`, normalised, kept so its spans join the test's trace
+  /// after a wait in the queue or a Hub restart. Null when it sent none, or none readable.
+  traceParent    String?      @map("trace_parent")
   organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@unique([groupId, groupIndex])
