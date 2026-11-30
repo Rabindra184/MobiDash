@@ -3,7 +3,7 @@
 All published packages (`@xenon/core`, `@xenon/hub`, `@xenon/cli`, `@xenon/tunnel`) share one
 version, set from the release tag (`.github/workflows/release.yml`).
 
-## Unreleased
+## 0.3.0 (2026-11-30)
 
 ### Added
 
