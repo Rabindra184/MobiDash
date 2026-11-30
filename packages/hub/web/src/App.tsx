@@ -21,7 +21,7 @@ import { useMe } from './LoginGate';
 import { useLabHealth, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
 import { Toaster } from './toast';
-import type { DashboardBuild, Density } from './types';
+import type { DashboardBuild, Density, V1Session } from './types';
 
 type RouteKey =
   | 'overview'
@@ -181,6 +181,19 @@ export function App() {
     setRemoteKey((k) => k + 1);
     goTo('remote');
   };
+  // The live inspector attached to a running test, read only (ADR-0042, amended 2026-11-29):
+  // Remote control opens on the test's device and attaches to its session.
+  const [attach, setAttach] = useState<{ sessionId: string; udid: string } | null>(null);
+  const inspectSession = (s: V1Session) => {
+    try {
+      localStorage.setItem('xenon.remote.udid', s.udid);
+    } catch {
+      /* the screen is told the device directly */
+    }
+    setAttach({ sessionId: s.id, udid: s.udid });
+    setRemoteKey((k) => k + 1);
+    goTo('remote');
+  };
   // A v1 build is known by its name.
   const openBuild = (b: DashboardBuild) => openBuildByName(b.name);
 
@@ -188,11 +201,13 @@ export function App() {
     {
       overview: <OverviewScreen onNav={(k) => goTo(k as RouteKey)} onOpenBuild={openBuild} />,
       lab: <LabScreen />,
-      sessions: <SessionsPage onOpenBuild={openBuildByName} />,
+      sessions: <SessionsPage onOpenBuild={openBuildByName} onInspect={inspectSession} />,
       builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
       healing: <SelectorHealthScreen />,
       devices: <DevicesScreen onOpenDevice={openDevice} />,
-      remote: <RemoteControlScreen key={remoteKey} />,
+      remote: (
+        <RemoteControlScreen key={remoteKey} attach={attach} onAttachUsed={() => setAttach(null)} />
+      ),
       live: <LiveGridScreen onOpenDevice={openDevice} />,
       nodes: <NodesScreen />,
       webhooks: <WebhooksScreen />,

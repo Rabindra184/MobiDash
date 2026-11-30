@@ -48,3 +48,27 @@ export function mayActOnSession(p: Principal, creator: SessionCreator | null | u
     creator.createdById === p.actor.id
   );
 }
+
+/**
+ * Whether `p` may attach the live inspector to a running session (ADR-0042, amended 2026-11-29):
+ * read its page source and window and run finds, never act. Its creator may, with what `/wd/hub`
+ * already asks of them (`sessions:create`). Anyone else needs a role on the allow-list above and
+ * `devices:control` within its scopes, not `devices:maintain`: reading the screen someone else's
+ * test is on is watching with an element tree, not acting on their session.
+ */
+export function mayInspectSession(
+  p: Principal,
+  creator: SessionCreator | null | undefined,
+): boolean {
+  const isCreator =
+    !!creator &&
+    creator.createdById !== null &&
+    creator.createdByType === p.actor.type &&
+    creator.createdById === p.actor.id;
+  if (isCreator && can(p, 'sessions:create')) return true;
+  const role =
+    p.platformAdmin ||
+    p.actor.type === 'bootstrap' ||
+    ROLES_ACTING_ON_OTHERS_SESSIONS.includes(p.role);
+  return role && can(p, 'devices:control');
+}

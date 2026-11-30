@@ -20,7 +20,14 @@ async function main() {
   // compiler does not reach them from the root. Compile each on its own; shared types such as
   // FencingToken are already declared above.
   let media = '';
-  for (const name of ['MediaMeta', 'MediaInput', 'TunnelRequest', 'TunnelResponse', 'LogBatch']) {
+  for (const name of [
+    'MediaMeta',
+    'MediaInput',
+    'TunnelRequest',
+    'TunnelResponse',
+    'LogBatch',
+    'AutomationStartResult',
+  ]) {
     media +=
       '\n' +
       (await compile({ ...schema.definitions[name], definitions: schema.definitions }, name, {

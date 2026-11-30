@@ -1,6 +1,7 @@
 // A session's recording with its marks and bookmarks (docs/adr/0037). Every time is on the Hub's
 // clock: a part starts at its first frame, so the moment on screen is the part's start plus the
-// player's position. Marks are drawn over the picture, never into the video.
+// player's position. Marks are drawn over the picture; "Download with marks" asks the Hub for a
+// copy with them burned in (ADR-0048).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
@@ -10,6 +11,7 @@ import {
   addRecordingMark,
   artifactDownloadUrl,
   clearRecordingMarks,
+  downloadBurnedRecording,
   downloadProofBundle,
   fetchSessionRecording,
   removeRecordingItem,
@@ -534,6 +536,16 @@ export function Player({ session }: { session: V1Session }) {
             onClick={() => act(() => downloadProofBundle({ sessionId: session.id }))}
           >
             Proof bundle
+          </Btn>
+          <Btn
+            variant="outline"
+            size="sm"
+            icon={<IconDownload size={16} />}
+            disabled={busy}
+            title="This part as a video with its marks and bookmark labels drawn on"
+            onClick={() => act(() => downloadBurnedRecording(session.id, part + 1))}
+          >
+            Download with marks
           </Btn>
         </div>
       )}

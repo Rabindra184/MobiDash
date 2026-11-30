@@ -90,3 +90,40 @@ export function delayOnly(profile: NetworkProfile, reason: string, message: stri
     ...(profile === 'Normal' ? {} : { notApplied: { reason, message } }),
   };
 }
+
+/** The device capability airplane mode needs: Android 11 or later over USB (docs/adr/0032). */
+export const AIRPLANE_CAPABILITY = 'network.airplane';
+
+/**
+ * Whether a session asked to start in airplane mode (`xenon:airplaneMode`, Xenon's own): true,
+ * false (also when absent; false asks for nothing), or a refusal for anything but a boolean.
+ */
+export function requestedAirplane(caps: Record<string, unknown>): boolean | { refusal: string } {
+  const value = caps['xenon:airplaneMode'];
+  if (value === undefined || value === null || value === false || value === 'false') return false;
+  if (value === true || value === 'true') return true;
+  return { refusal: 'xenon:airplaneMode must be true or false' };
+}
+
+/** Why airplane mode cannot be had here, or null when it can be asked of the device. */
+export function airplaneRefusal(platformName: unknown, networkTunnel: unknown): string | null {
+  if (String(platformName ?? '').toLowerCase() === 'ios') {
+    return "Airplane mode needs an Android device: nothing a Mac reaches switches an iPhone's";
+  }
+  if (networkTunnel !== undefined && networkTunnel !== null) {
+    return 'Airplane mode cannot be used with xenon:networkTunnel: the tunnel would lose the phone';
+  }
+  return null;
+}
+
+/**
+ * `xenon: setAirplaneMode`'s argument: `{ enabled }` or a bare value, a boolean or `'true'` /
+ * `'false'` as the capability takes; null for anything else.
+ */
+export function airplaneArgument(args: unknown[]): boolean | null {
+  const first: any = args[0];
+  const value = first !== null && typeof first === 'object' ? first.enabled : first;
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return null;
+}

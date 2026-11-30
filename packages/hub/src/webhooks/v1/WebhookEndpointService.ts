@@ -1,12 +1,6 @@
 import { randomBytes, randomUUID } from 'crypto';
 import type { AuditSink } from '../../audit/AuditService';
-import {
-  EVENT_NAMES,
-  NOT_YET_EVENTS,
-  WEBHOOK_EVENTS,
-  isWebhookEvent,
-  type WebhookEvent,
-} from './events';
+import { EVENT_NAMES, WEBHOOK_EVENTS, isWebhookEvent, type WebhookEvent } from './events';
 import { postOnce, urlProblem } from './outbound';
 import { requestFor, type Sender } from './WebhookWorker';
 
@@ -475,14 +469,6 @@ export class WebhookEndpointService {
         400,
         'invalid_events',
         'events must be a non-empty list of event names',
-      );
-    }
-    const later = value.filter((v) => typeof v === 'string' && NOT_YET_EVENTS.has(v));
-    if (later.length > 0) {
-      throw new WebhookError(
-        400,
-        'unsupported_event',
-        `${later.join(', ')} is not sent by this Hub yet (no selector health digest)`,
       );
     }
     const unknown = value.filter((v) => !isWebhookEvent(v));

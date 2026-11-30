@@ -52,6 +52,49 @@ export interface SelectorKey {
   selector: string;
 }
 
+/** Which selectors `hotspots` lists by their state; anything else is `active`. */
+export type HotspotStatus = 'active' | 'pending' | 'resolved' | 'muted' | 'all';
+const HOTSPOT_STATUSES: HotspotStatus[] = ['active', 'pending', 'resolved', 'muted', 'all'];
+export const hotspotStatus = (value: unknown): HotspotStatus =>
+  HOTSPOT_STATUSES.includes(value as HotspotStatus) ? (value as HotspotStatus) : 'active';
+
+export interface HotspotOptions {
+  windowDays: number;
+  limit: number;
+  tier?: string | null;
+  platform?: string | null;
+  /** A build's name (or id, as the plugin sent): only heals in its sessions. */
+  build?: string | null;
+  minHealCount?: number;
+  status?: HotspotStatus;
+}
+
+/** One selector that keeps healing, in the plugin's field names, with `appId` added. */
+export interface Hotspot {
+  appId: string;
+  originalStrategy: string;
+  originalSelector: string;
+  healCount: number;
+  sessionCount: number;
+  topTier: string | null;
+  suggestedRewrite: string | null;
+  suggestedStrategy: string | null;
+  suggestedRewriteShare: number | null;
+  averageConfidence: number | null;
+  firstHealedAt: string;
+  lastHealedAt: string;
+  /** The plugin's snake_case state fields, with the Hub's camelCase ones too. */
+  state: PluginStateView;
+}
+
+export interface HotspotAggregation {
+  /** Heals in the window under the filters, whatever their count or state. */
+  totalHeals: number;
+  distinctSelectors: number;
+  sessionsTouched: number;
+  hotspots: Hotspot[];
+}
+
 export interface HealInput extends SelectorKey {
   orgId: string;
   sessionId: string;
@@ -87,6 +130,12 @@ const clampInt = (value: unknown, min: number, max: number, fallback: number) =>
   return Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback;
 };
 
+/**
+ * The heals `hotspots` reads at most, the window's most recent first, as the plugin's
+ * `aggregateHotspots` did (`take: 5000`): every count it answers covers these heals only.
+ */
+export const HOTSPOT_SCAN_LIMIT = 5000;
+
 interface StateRow {
   id: string;
   status: SelectorStatus;
@@ -99,6 +148,7 @@ interface StateRow {
   muted_by_id: string | null;
   mute_reason: string | null;
   regression_count: number;
+  last_event_at?: Date | null;
   clean_builds?: number | bigint | null;
 }
 
@@ -118,8 +168,42 @@ export function stateView(row: StateRow | null | undefined) {
   };
 }
 
+/**
+ * A selector's state as the plugin's `SelectorState` row named it (snake_case, a contract for its
+ * clients), with the Hub's camelCase view and `appId`, `fixed_by`, `muted_by` and `mute_reason`
+ * added. The Hub records who acted, not with which key, so `*_by_api_key` is always null; the
+ * plugin's `createdAt` and `updatedAt` have no column here and are left out. Null for no state.
+ */
+export function pluginStateView(
+  row: (StateRow & { app_id?: string }) | null | undefined,
+  key: { strategy: string; selector: string; appId?: string },
+) {
+  const view = stateView(row);
+  if (!row || !view) return null;
+  return {
+    ...view,
+    id: row.id,
+    original_strategy: key.strategy,
+    original_selector: key.selector,
+    status: row.status,
+    fixed_at: iso(row.fixed_at),
+    fixed_by_api_key: null,
+    resolved_at: iso(row.resolved_at),
+    muted_at: iso(row.muted_at),
+    muted_by_api_key: null,
+    regression_count: row.regression_count,
+    clean_builds_count: Number(row.clean_builds ?? 0),
+    last_event_at: iso(row.last_event_at),
+    appId: row.app_id ?? key.appId ?? '',
+    fixed_by: view.fixedBy,
+    muted_by: view.mutedBy,
+    mute_reason: row.mute_reason,
+  };
+}
+export type PluginStateView = ReturnType<typeof pluginStateView>;
+
 const STATE_COLUMNS = `st.id, st.status, st.fixed_at, st.fixed_by_type, st.fixed_by_id, st.resolved_at,
-  st.muted_at, st.muted_by_type, st.muted_by_id, st.mute_reason, st.regression_count,
+  st.muted_at, st.muted_by_type, st.muted_by_id, st.mute_reason, st.regression_count, st.last_event_at,
   (SELECT count(*) FROM selector_finds f WHERE f.state_id = st.id AND f.found_at >= st.fixed_at)
     AS clean_builds`;
 
@@ -348,10 +432,16 @@ export class SelectorHealthService {
   // ── Reads ─────────────────────────────────────────────────────────────────
 
   /** A session's heals, or the organisation's latest; with how many healed today (UTC). */
-  async events(orgId: string, options: { sessionId?: string; limit?: unknown }) {
+  async events(
+    orgId: string,
+    options: { sessionId?: string; limit?: unknown },
+    hidden: Iterable<string> = [],
+  ) {
     const limit = clampInt(options.limit, 1, 200, 50);
     const where: any = { organizationId: orgId };
     if (options.sessionId) where.sessionId = options.sessionId;
+    const notOn = [...hidden];
+    if (notOn.length) where.deviceUdid = { notIn: notOn };
     const [rows, todayCount] = await Promise.all([
       this.db.healingEvent.findMany({ where, orderBy: { createdAt: 'desc' }, take: limit }),
       this.db.healingEvent.count({
@@ -402,9 +492,10 @@ export class SelectorHealthService {
   async selectorHealth(
     orgId: string,
     options: { selector?: string; appId?: string; limit?: unknown },
+    hidden: Iterable<string> = [],
   ) {
     const limit = clampInt(options.limit, 1, 200, 50);
-    const params: unknown[] = [orgId, limit];
+    const params: unknown[] = [orgId, limit, [...hidden]];
     let filter = '';
     if (options.selector) {
       params.push(`%${options.selector.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
@@ -422,7 +513,8 @@ export class SelectorHealthService {
              FILTER (WHERE h.healed_strategy = 'xpath') AS suggested,
            max(h.created_at) AS last_healed_at
          FROM healing_events h
-         WHERE h.organization_id = $1 AND h.created_at > now() - interval '365 days' ${filter}
+         WHERE h.organization_id = $1 AND h.created_at > now() - interval '365 days'
+           AND h.device_udid <> ALL($3::text[]) ${filter}
          GROUP BY h.app_id, h.strategy, h.selector
          ORDER BY heal_count DESC, last_healed_at DESC LIMIT $2)
        SELECT heals.*, ${STATE_COLUMNS},
@@ -449,26 +541,31 @@ export class SelectorHealthService {
   }
 
   /** Heals over a window and the one before it, and a daily trend. */
-  async summary(orgId: string, options: { windowDays?: unknown }) {
+  async summary(orgId: string, options: { windowDays?: unknown }, hidden: Iterable<string> = []) {
     const windowDays = clampInt(options.windowDays, 1, 365, 30);
+    const notOn = [...hidden];
     const period = async (fromDays: number, toDays: number) => {
       const [row]: any[] = await this.db.$queryRawUnsafe(
         `SELECT count(*)::int AS total, count(DISTINCT (app_id, strategy, selector))::int AS selectors,
            count(DISTINCT session_id)::int AS sessions, coalesce(sum(duration_ms), 0)::bigint AS spent
          FROM healing_events WHERE organization_id = $1
            AND created_at > now() - make_interval(days => $2::int)
-           AND created_at <= now() - make_interval(days => $3::int)`,
+           AND created_at <= now() - make_interval(days => $3::int)
+           AND device_udid <> ALL($4::text[])`,
         orgId,
         fromDays,
         toDays,
+        notOn,
       );
       const tiers: any[] = await this.db.$queryRawUnsafe(
         `SELECT tier, count(*)::int AS n FROM healing_events WHERE organization_id = $1
            AND created_at > now() - make_interval(days => $2::int)
-           AND created_at <= now() - make_interval(days => $3::int) GROUP BY tier`,
+           AND created_at <= now() - make_interval(days => $3::int)
+           AND device_udid <> ALL($4::text[]) GROUP BY tier`,
         orgId,
         fromDays,
         toDays,
+        notOn,
       );
       return {
         totalHeals: row.total,
@@ -491,10 +588,12 @@ export class SelectorHealthService {
            (count(*) FILTER (WHERE tier = ANY($3::text[])))::int AS ai_heals
          FROM healing_events WHERE organization_id = $1
            AND created_at > now() - make_interval(days => $2::int)
+           AND device_udid <> ALL($4::text[])
          GROUP BY 1 ORDER BY 1`,
         orgId,
         windowDays,
         [...AI_HEAL_TIERS],
+        notOn,
       ),
     ]);
     const count = (s: string) => (counts as any[]).find((c) => c.status === s)?.n ?? 0;
@@ -513,6 +612,299 @@ export class SelectorHealthService {
     };
   }
 
+  /**
+   * The plugin's hotspots (`aggregateHotspots`): selectors healed at least `minHealCount` times in
+   * the window, most healed first, in one query. Heals on `hidden` devices (team pools the caller
+   * may not see, ADR-0038) are left out of every number, not only the rows. Unlike the plugin,
+   * the state filter applies before the limit, so a muted selector never takes a place. As in the
+   * plugin, only the window's `HOTSPOT_SCAN_LIMIT` most recent heals are read.
+   */
+  async hotspots(
+    orgId: string,
+    options: HotspotOptions,
+    hidden: Iterable<string> = [],
+  ): Promise<HotspotAggregation> {
+    const params: unknown[] = [orgId, options.windowDays, [...hidden]];
+    let join = '';
+    let filter = '';
+    if (options.tier) {
+      params.push(options.tier);
+      filter += ` AND h.tier = $${params.length}`;
+    }
+    if (options.platform) {
+      params.push(options.platform.toLowerCase());
+      filter += ` AND h.platform = $${params.length}`;
+    }
+    if (options.build) {
+      params.push(options.build);
+      join = `JOIN "Session" s ON s.id = h.session_id AND s.organization_id = h.organization_id
+        JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id`;
+      filter += ` AND (b.name = $${params.length} OR b.id = $${params.length})`;
+    }
+    const status = hotspotStatus(options.status);
+    let statusFilter = '';
+    if (status === 'active') statusFilter = `AND (st.status IS NULL OR st.status = 'active')`;
+    else if (status !== 'all') {
+      params.push(status);
+      statusFilter = `AND st.status = $${params.length}`;
+    }
+    params.push(Math.max(1, options.minHealCount ?? 1), options.limit, HOTSPOT_SCAN_LIMIT);
+    const minAt = params.length - 2;
+    const limitAt = params.length - 1;
+    const scanAt = params.length;
+    const rows: any[] = await this.db.$queryRawUnsafe(
+      `WITH h AS (
+         SELECT h.app_id, h.strategy, h.selector, h.session_id, h.tier, h.healed_selector,
+           h.healed_strategy, h.confidence, h.created_at
+         FROM healing_events h ${join}
+         WHERE h.organization_id = $1 AND h.created_at > now() - make_interval(days => $2::int)
+           AND h.device_udid <> ALL($3::text[]) ${filter}
+         ORDER BY h.created_at DESC LIMIT $${scanAt}::int),
+       totals AS (
+         SELECT count(*)::int AS total_heals,
+           count(DISTINCT (app_id, strategy, selector))::int AS distinct_selectors,
+           count(DISTINCT session_id)::int AS sessions_touched FROM h),
+       groups AS (
+         SELECT app_id, strategy, selector, count(*)::int AS heal_count,
+           count(DISTINCT session_id)::int AS session_count,
+           mode() WITHIN GROUP (ORDER BY tier) AS top_tier,
+           mode() WITHIN GROUP (ORDER BY healed_selector) AS suggested,
+           mode() WITHIN GROUP (ORDER BY healed_strategy) AS suggested_strategy,
+           avg(confidence) AS average_confidence, min(created_at) AS first_at,
+           max(created_at) AS last_at
+         FROM h GROUP BY app_id, strategy, selector HAVING count(*) >= $${minAt}::int),
+       rewrites AS (
+         SELECT app_id, strategy, selector, healed_selector, count(*)::int AS n
+         FROM h GROUP BY app_id, strategy, selector, healed_selector),
+       top AS (
+         SELECT g.*, ${STATE_COLUMNS} FROM groups g
+         LEFT JOIN selector_states st ON st.organization_id = $1 AND st.app_id = g.app_id
+           AND st.strategy = g.strategy AND st.selector = g.selector
+         WHERE true ${statusFilter}
+         ORDER BY g.heal_count DESC, g.last_at DESC, g.selector LIMIT $${limitAt}::int)
+       SELECT totals.*, top.*, rw.n AS suggested_count
+       FROM totals LEFT JOIN top ON true
+       LEFT JOIN rewrites rw ON rw.app_id = top.app_id AND rw.strategy = top.strategy
+         AND rw.selector = top.selector AND rw.healed_selector = top.suggested
+       ORDER BY top.heal_count DESC NULLS LAST, top.last_at DESC, top.selector`,
+      ...params,
+    );
+    const totals = rows[0] ?? {};
+    return {
+      totalHeals: totals.total_heals ?? 0,
+      distinctSelectors: totals.distinct_selectors ?? 0,
+      sessionsTouched: totals.sessions_touched ?? 0,
+      hotspots: rows
+        .filter((r) => r.heal_count !== null && r.heal_count !== undefined)
+        .map((r) => ({
+          appId: r.app_id,
+          originalStrategy: r.strategy,
+          originalSelector: r.selector,
+          healCount: r.heal_count,
+          sessionCount: r.session_count,
+          topTier: r.top_tier ?? null,
+          suggestedRewrite: r.suggested ?? null,
+          suggestedStrategy: r.suggested_strategy ?? null,
+          suggestedRewriteShare: r.suggested ? r.suggested_count / r.heal_count : null,
+          averageConfidence: r.average_confidence === null ? null : Number(r.average_confidence),
+          firstHealedAt: iso(r.first_at)!,
+          lastHealedAt: iso(r.last_at)!,
+          state: pluginStateView(r, {
+            strategy: r.strategy,
+            selector: r.selector,
+            appId: r.app_id,
+          }),
+        })),
+    };
+  }
+
+  /**
+   * The plugin's `POST /healing/digest/send`: the organisation's hotspots still to fix, every
+   * team's (the digest goes to the organisation's webhooks, not back to the caller), queued for
+   * each webhook that subscribes to `selector_health_digest` in one transaction, and audited.
+   */
+  async sendDigest(
+    principal: Principal,
+    options: { windowDays: number; limit: number; minHealCount: number },
+  ): Promise<{ sent: number; windowDays: number; hotspotsIncluded: number }> {
+    const orgId = principal.orgId;
+    const asked = {
+      windowDays: options.windowDays,
+      limit: options.limit,
+      minHealCount: options.minHealCount,
+    };
+    return audited(
+      this.audit,
+      {
+        orgId,
+        action: 'selector.digest_sent',
+        actor: actorOf(principal),
+        target: null,
+        detail: asked,
+      },
+      async () => {
+        const agg = await this.hotspots(orgId, { ...options, status: 'active' });
+        const sent: number = await this.db.$transaction((tx: any) =>
+          enqueueWebhook(tx, orgId, 'selector_health_digest', {
+            windowDays: options.windowDays,
+            totalHeals: agg.totalHeals,
+            distinctSelectors: agg.distinctSelectors,
+            hotspots: agg.hotspots,
+          }),
+        );
+        return { sent, windowDays: options.windowDays, hotspotsIncluded: agg.hotspots.length };
+      },
+      (result) => ({
+        detail: { ...asked, sent: result.sent, hotspots: result.hotspotsIncluded },
+      }),
+    );
+  }
+
+  // ── The plugin's own reads (`/xenon/api/healing` only) ────────────────────
+
+  /**
+   * The plugin's `GET /healing/selector?value=`: one selector's heals by its text alone (any
+   * strategy or app), with alternates and per-tier, platform and build counts, at most 1000 heals.
+   * Heals on `hidden` devices are left out.
+   */
+  async pluginSelector(
+    orgId: string,
+    value: string,
+    windowDays: number,
+    hidden: Iterable<string> = [],
+  ) {
+    const rows: any[] = await this.db.$queryRawUnsafe(
+      `SELECT h.id, h.session_id, h.device_udid, h.platform, h.command, h.healed_selector,
+         h.confidence, h.tier, h.created_at, s.build_id, s.device_name
+       FROM healing_events h
+       LEFT JOIN "Session" s ON s.id = h.session_id AND s.organization_id = h.organization_id
+       WHERE h.organization_id = $1 AND h.selector = $2
+         AND h.created_at > now() - make_interval(days => $3::int)
+         AND h.device_udid <> ALL($4::text[])
+       ORDER BY h.created_at DESC LIMIT 1000`,
+      orgId,
+      value,
+      windowDays,
+      [...hidden],
+    );
+    const sessions = new Set<string>();
+    const alternates = new Map<string, { count: number; sum: number; tiers: Set<string> }>();
+    const byTier: Record<string, number> = {};
+    const byPlatform: Record<string, number> = {};
+    const byBuild: Record<string, number> = {};
+    for (const r of rows) {
+      sessions.add(r.session_id);
+      const a = alternates.get(r.healed_selector) ?? { count: 0, sum: 0, tiers: new Set() };
+      a.count += 1;
+      a.sum += r.confidence;
+      a.tiers.add(r.tier);
+      alternates.set(r.healed_selector, a);
+      byTier[r.tier] = (byTier[r.tier] ?? 0) + 1;
+      byPlatform[r.platform] = (byPlatform[r.platform] ?? 0) + 1;
+      const build = r.build_id ?? 'unattached';
+      byBuild[build] = (byBuild[build] ?? 0) + 1;
+    }
+    return {
+      originalSelector: value,
+      windowDays,
+      healCount: rows.length,
+      sessionCount: sessions.size,
+      byTier,
+      byPlatform,
+      byBuild: Object.entries(byBuild)
+        .map(([buildId, count]) => ({ buildId, count }))
+        .sort((a, b) => b.count - a.count),
+      alternates: [...alternates.entries()]
+        .map(([healedSelector, a]) => ({
+          healedSelector,
+          count: a.count,
+          share: a.count / rows.length,
+          averageConfidence: a.sum / a.count,
+          tiers: [...a.tiers],
+        }))
+        .sort((a, b) => b.count - a.count),
+      timeline: rows.slice(0, 100).map((r) => ({
+        id: r.id,
+        sessionId: r.session_id,
+        buildId: r.build_id ?? null,
+        deviceUdid: r.device_udid,
+        deviceName: r.device_name ?? null,
+        devicePlatform: r.platform,
+        commandName: r.command,
+        healedSelector: r.healed_selector,
+        confidence: r.confidence,
+        tier: r.tier,
+        isSuccess: true,
+        createdAt: iso(r.created_at),
+      })),
+    };
+  }
+
+  /**
+   * The plugin's `GET /healing/state/muted`: muted selectors, most recently muted first, each
+   * with its latest heal the caller may see (none on `hidden` devices).
+   */
+  async pluginMuted(
+    orgId: string,
+    options: { limit: number; offset: number },
+    hidden: Iterable<string> = [],
+  ) {
+    const [rows, [{ total }]]: any[][] = await Promise.all([
+      this.db.$queryRawUnsafe(
+        `SELECT st.*, (SELECT max(h.created_at) FROM healing_events h
+             WHERE h.organization_id = st.organization_id AND h.app_id = st.app_id
+               AND h.strategy = st.strategy AND h.selector = st.selector
+               AND h.device_udid <> ALL($4::text[])) AS last_healed_at
+         FROM selector_states st WHERE st.organization_id = $1 AND st.status = 'muted'
+         ORDER BY st.muted_at DESC NULLS LAST, st.id LIMIT $2::int OFFSET $3::int`,
+        orgId,
+        options.limit,
+        options.offset,
+        [...hidden],
+      ),
+      this.db.$queryRawUnsafe(
+        `SELECT count(*)::int AS total FROM selector_states
+         WHERE organization_id = $1 AND status = 'muted'`,
+        orgId,
+      ),
+    ]);
+    return {
+      muted: rows.map((r) => ({
+        original_strategy: r.strategy,
+        original_selector: r.selector,
+        muted_at: iso(r.muted_at),
+        // The plugin named the API key; the Hub records who acted, not with which key.
+        muted_by_api_key: null,
+        last_healed_at: iso(r.last_healed_at),
+        regression_count: r.regression_count,
+        appId: r.app_id,
+        muted_by: r.muted_by_id ? { type: r.muted_by_type, id: r.muted_by_id } : null,
+        mute_reason: r.mute_reason,
+      })),
+      total,
+      limit: options.limit,
+      offset: options.offset,
+    };
+  }
+
+  /**
+   * The plugin's `GET /healing/state/:strategy/:value`: the selector's state in the plugin's
+   * field names, or null (the selector is `active`). The plugin's row was lab-wide; here a state
+   * is per app, so without `appId` the app whose state changed last answers.
+   */
+  async pluginState(orgId: string, strategy: string, selector: string, appId?: string) {
+    const params: unknown[] = [orgId, strategy, selector];
+    if (appId !== undefined) params.push(appId);
+    const [r]: any[] = await this.db.$queryRawUnsafe(
+      `SELECT ${STATE_COLUMNS}, st.app_id, st.strategy, st.selector
+       FROM selector_states st WHERE st.organization_id = $1 AND st.strategy = $2
+         AND st.selector = $3 ${appId !== undefined ? 'AND st.app_id = $4' : ''}
+       ORDER BY st.last_event_at DESC LIMIT 1`,
+      ...params,
+    );
+    return { state: r ? pluginStateView(r, { strategy: r.strategy, selector: r.selector }) : null };
+  }
+
   /** Selector Health's list: one tab of selectors, with their heals over `days`. */
   async selectors(
     orgId: string,
@@ -525,6 +917,7 @@ export class SelectorHealthService {
       page?: unknown;
       pageSize?: unknown;
     },
+    hidden: Iterable<string> = [],
   ) {
     const tab: SelectorTab =
       typeof options.tab === 'string' && options.tab in TAB_STATUS
@@ -534,8 +927,8 @@ export class SelectorHealthService {
     const page = clampInt(options.page, 1, 100_000, 1);
     const pageSize = clampInt(options.pageSize, 1, 100, 25);
     const sort = options.sort === 'recent' ? 'recent' : options.sort === 'time' ? 'time' : 'heals';
-    const params: unknown[] = [orgId, days];
-    let healFilter = '';
+    const params: unknown[] = [orgId, days, [...hidden]];
+    let healFilter = ' AND h.device_udid <> ALL($3::text[])';
     if (typeof options.platform === 'string' && options.platform) {
       params.push(options.platform.toLowerCase());
       healFilter += ` AND h.platform = $${params.length}`;
@@ -615,39 +1008,51 @@ export class SelectorHealthService {
   }
 
   /** One selector: its heals, what it healed to, where, and what was decided. Null if unknown. */
-  async detail(orgId: string, key: SelectorKey, options: { days?: unknown }) {
+  async detail(
+    orgId: string,
+    key: SelectorKey,
+    options: { days?: unknown },
+    hidden: Iterable<string> = [],
+  ) {
     const days = clampInt(options.days, 1, 365, 30);
+    const notOn = [...hidden];
     const args = [orgId, key.appId, key.strategy, key.selector];
-    const where = `h.organization_id = $1 AND h.app_id = $2 AND h.strategy = $3 AND h.selector = $4`;
+    // $5 is the udids hidden from the caller, $6 the window.
+    const where = `h.organization_id = $1 AND h.app_id = $2 AND h.strategy = $3 AND h.selector = $4
+      AND h.device_udid <> ALL($5::text[])`;
     const [[totals], daily, suggestions, platforms, recent, [state]]: any[][] = await Promise.all([
       this.db.$queryRawUnsafe(
         `SELECT count(*)::int AS heals, count(DISTINCT session_id)::int AS sessions,
            coalesce(sum(duration_ms), 0)::bigint AS spent, min(created_at) AS first_at,
            max(created_at) AS last_at
-         FROM healing_events h WHERE ${where} AND h.created_at > now() - make_interval(days => $5::int)`,
+         FROM healing_events h WHERE ${where} AND h.created_at > now() - make_interval(days => $6::int)`,
         ...args,
+        notOn,
         days,
       ),
       this.db.$queryRawUnsafe(
         `SELECT date_trunc('day', created_at) AS day, count(*)::int AS heals FROM healing_events h
-         WHERE ${where} AND h.created_at > now() - make_interval(days => $5::int) GROUP BY 1 ORDER BY 1`,
+         WHERE ${where} AND h.created_at > now() - make_interval(days => $6::int) GROUP BY 1 ORDER BY 1`,
         ...args,
+        notOn,
         days,
       ),
       this.db.$queryRawUnsafe(
         `SELECT healed_selector, healed_strategy, count(*)::int AS n, avg(confidence) AS confidence,
            array_agg(DISTINCT tier) AS methods
-         FROM healing_events h WHERE ${where} AND h.created_at > now() - make_interval(days => $5::int)
+         FROM healing_events h WHERE ${where} AND h.created_at > now() - make_interval(days => $6::int)
            -- A place on the screen (OCR, Visual AI) is no locator to paste into a test.
            AND h.healed_strategy = 'xpath'
          GROUP BY 1, 2 ORDER BY n DESC LIMIT 10`,
         ...args,
+        notOn,
         days,
       ),
       this.db.$queryRawUnsafe(
         `SELECT platform, count(*)::int AS n FROM healing_events h
-         WHERE ${where} AND h.created_at > now() - make_interval(days => $5::int) GROUP BY 1`,
+         WHERE ${where} AND h.created_at > now() - make_interval(days => $6::int) GROUP BY 1`,
         ...args,
+        notOn,
         days,
       ),
       this.db.$queryRawUnsafe(
@@ -655,6 +1060,7 @@ export class SelectorHealthService {
            confidence, tier, created_at FROM healing_events h WHERE ${where}
          ORDER BY created_at DESC LIMIT 20`,
         ...args,
+        notOn,
       ),
       this.db.$queryRawUnsafe(
         `SELECT ${STATE_COLUMNS} FROM selector_states st WHERE st.organization_id = $1

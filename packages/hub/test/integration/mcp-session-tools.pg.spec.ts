@@ -266,21 +266,30 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(JSON.parse(row.tags)).to.deep.equal(['agent', 'reviewed']);
     });
 
-    it('refuses to record on demand, starting nothing and saying how to record', async () => {
+    it("records the caller's own session only, and says why it cannot here", async () => {
+      // This Hub has no artifact storage, so nothing can be recorded (docs/adr/0048): the
+      // caller learns that, and the Node is never asked.
       const commands = node.commands.length;
       const started = await call(owner, 'xenon_start_recording', { udids: ['pixel'] });
       expect(started.isError).to.equal(true);
-      expect(started.body.error).to.equal('unsupported');
-      expect(started.body.message).to.contain('"xenon:record": true');
-      const stopped = await call(owner, 'xenon_stop_recording', { groupId: 'anything' });
+      expect(started.body.error).to.equal('storage_not_configured');
+      // A colleague's session reads as none; another organisation does not see the phone.
+      expect(
+        (await call(colleague, 'xenon_start_recording', { udids: ['pixel'] })).body.error,
+      ).to.equal('no_session');
+      expect(
+        (await call(outsider, 'xenon_start_recording', { udids: ['pixel'] })).body.error,
+      ).to.equal('unknown_device');
+      // A stop on a session whose Node cannot stop mid-session says so.
+      const stopped = await call(owner, 'xenon_stop_recording', { groupId: sessionId });
       expect(stopped.isError).to.equal(true);
       expect(stopped.body.error).to.equal('unsupported');
-      // Another organisation's caller reads the same, whatever phone it names.
-      expect(await call(outsider, 'xenon_start_recording', { udids: ['pixel'] })).to.deep.equal(
-        started,
-      );
       expect(node.commands.length).to.equal(commands);
       expect(await db.artifact.count()).to.equal(0);
+      const audited = await db.auditEvent.findMany({
+        where: { action: 'session.recording_start' },
+      });
+      expect(audited.map((a: any) => a.outcome)).to.deep.equal(['failure']);
     });
 
     it('keeps the verdict an agent set when the session ends, and then knows it no more', async () => {

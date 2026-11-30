@@ -108,6 +108,8 @@ tags:
     description: Tenants of the Hub
   - name: Audit
     description: The append-only record of who did what
+  - name: Agent sign-in
+    description: OAuth 2.1 sign-in for AI agents on /xenon/mcp, consent and the grants it makes (ADR-0045)
 paths:
   /xenon/api/v1/devices:
     get:
@@ -1518,9 +1520,13 @@ paths:
         One ZIP of what the Hub holds about the run (ADR-0036): `manifest.json`, `README.md`,
         `commands.json`, `commands.txt`, `metrics.json` (when there are samples in the window),
         `ai-summary.txt` (when there is an AI analysis), screenshots (at most 50), device logs,
-        network captures and, in `full` mode, the recording; at most 512 MiB of artifacts, the
-        rest named in the manifest's `warnings`. `slice` covers the last `windowSec` seconds of
-        the session; the recording is never cut, the manifest says where the window is in it.
+        network captures and the recording; at most 512 MiB of artifacts, the rest named in the
+        manifest's `warnings`. `full` carries every recording part whole, as
+        `recording/partN.mp4` in clock order. `slice` covers the last `windowSec` seconds of the
+        session and carries each part the window touches cut to it, from the keyframe at or
+        before the window (`artifacts.recording.parts[]` gives where each cut starts and its
+        lead-in); a part the Hub cannot cut is left out with a warning, and
+        `artifacts.recording.windowOffsetSec` says where the window starts in its part.
         Network captures (HAR) are included only when the caller also holds `devices:control`;
         otherwise they are left out with a warning. No capabilities, no command bodies. Audited.
 
@@ -1799,6 +1805,126 @@ paths:
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
 
+  /xenon/api/v1/sessions/{sessionId}/recording/start:
+    post:
+      operationId: startSessionRecording
+      tags: [Session evidence]
+      summary: Start recording a running session's device from now
+      description: |
+        Asks the device's Node to record the session from now (ADR-0048), under the session's
+        lease and the Hub's recording limits. Each part is uploaded as a `video` artifact of the
+        session when the recording stops, placed on the Hub's clock by its first frame, as for
+        `xenon:record`. Starting while that lease is recorded answers `already_recording` and
+        changes nothing. Bound to the session's creator (or a role that acts on others'
+        sessions). Marks the session as recorded. Audited (`session.recording_start`, naming the
+        caller) and noted on an Appium session's timeline.
+
+        `XENON_RECORDING_MAX_SECONDS` and `XENON_RECORDING_MAX_BYTES` hold per session, not per
+        take: each start asks the Node for what is left. A session has at most 20 takes and one
+        start every 5 s.
+
+        Errors: `404` unknown session, `403` someone else's session, `409 lease_not_held` (the
+        session holds no device), `409 unsupported` (the Node cannot record mid-session, or this
+        device), `409 recording_limit_reached`, `409 too_many_takes`, `429 too_soon`, `501
+        storage_not_configured`, `503 node_offline`.
+      x-xenon-permissions: ['devices:control']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Recording, or already recording
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordingControlAnswer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '501': { $ref: '#/components/responses/Unavailable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/sessions/{sessionId}/recording/stop:
+    post:
+      operationId: stopSessionRecording
+      tags: [Session evidence]
+      summary: Stop recording a running session's device
+      description: |
+        Stops a recording of the session's lease (ADR-0048); its parts are then uploaded.
+        `not_recording` when none runs, including after the session ended (its end stopped it).
+        Bound to the session's creator. Audited (`session.recording_stop`).
+
+        Errors: `404` unknown session, `403` someone else's session, `409 unsupported` (the
+        Node cannot stop mid-session), `503 node_offline`.
+      x-xenon-permissions: ['devices:control']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Stopped, or nothing was recording
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordingControlAnswer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/sessions/{sessionId}/recording/burned:
+    get:
+      operationId: getBurnedRecordingPart
+      tags: [Session evidence]
+      summary: Download a recording part with its marks burned in
+      description: |
+        A copy of one part of the session's recording as MP4 (H.264, no audio) with the marks
+        showing at each moment and each bookmark's label (for 4 s) drawn on (ADR-0048). The
+        stored part is never changed. Made with ffmpeg on the Hub (`XENON_FFMPEG`, else found on
+        PATH); without one able to, `501 burn_in_unavailable`. At most two at once (`429 busy`).
+        Audited (`session.recording_burn`).
+
+        The part is read only as MP4 from the local copy; one 15-minute deadline covers the
+        whole burn; pictures are at most 4096 pixels a side.
+
+        Errors: `400` a bad `part`, `404 not_found` (unknown session, or no such part), `413
+        too_large` (the part, or a copy that would pass the size limit), `422 too_many_marks`,
+        `unreadable_video` or `picture_too_large`, `429 busy`, `501 burn_in_unavailable`, `502
+        burn_in_failed`, `504 burn_in_timeout`.
+      x-xenon-permissions: ['artifacts:read']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+        - name: part
+          in: query
+          required: false
+          description: The part, from 1 (the default), in the order of `GET .../recording`.
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: The burned copy
+          headers:
+            Content-Disposition:
+              description: attachment; `session-<sessionId>-part<N>-marked.mp4`
+              schema: { type: string }
+          content:
+            video/mp4:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '501': { $ref: '#/components/responses/Unavailable' }
+        '502': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Unavailable' }
+
   /xenon/api/v1/sessions/{sessionId}/screenshots:
     post:
       operationId: takeSessionScreenshot
@@ -1969,6 +2095,280 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SessionCommandError' }
 
+  /xenon/api/v1/sessions/{sessionId}/inspect/source:
+    get:
+      operationId: inspectSessionSource
+      tags: [Session device]
+      summary: Read a running test's page source (live inspector attached, read only)
+      description: |
+        The page source of the screen a running Appium test is on, for the live inspector
+        attached to it (ADR-0042, amended 2026-11-29).
+
+        Read only: the Hub forwards the read to the running test's own Appium session through
+        its tunnel with `evidence: false`, writes nothing to the session's command timeline,
+        does not renew its lease, and never sends a tap, a value or a clear. Appium runs one
+        session's commands at a time, so the test waits behind each read: one read of a session
+        runs at a time whoever asks (another answers `429 inspector_busy`), each viewer may make
+        1 source, 1 window and 4 find reads a second (`429 rate_limited`, with `Retry-After`), and
+        a read waits at most 20 s (`504`). `Cache-Control: no-store`.
+
+        Who may (no single permission): the session's creator with `sessions:create`, or an org
+        admin, platform admin or the bootstrap key holding `devices:control` in its scopes;
+        anyone else of the organisation `403 forbidden`. A session on a team pool's device hidden
+        from the caller, another organisation's and an unknown one answer `404`. The first read
+        allowed per viewer and session is audited as `session.inspector_attach` (no locator, no
+        capabilities); refusals too.
+
+        Codes: `404 unknown_session`; `409 session_not_running` (the test has ended, or the
+        session is not an Appium session on this Hub); `429 rate_limited`, `inspector_busy`;
+        `502 appium_error`; `503 inspector_unavailable`; `504 appium_error` (no answer in time).
+      x-xenon-permissions: []
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The page source
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectSource' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502':
+          description: Appium refused the read; `message` is its reason
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504':
+          description: Appium did not answer within 20 s
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+
+  /xenon/api/v1/sessions/{sessionId}/inspect/window:
+    get:
+      operationId: inspectSessionWindow
+      tags: [Session device]
+      summary: Read a running test's window size (live inspector attached, read only)
+      description: |
+        The window in the driver's units, which the page source's rects are in (`window/rect`,
+        else `window/size`).
+
+        Read only: the Hub forwards the read to the running test's own Appium session through
+        its tunnel with `evidence: false`, writes nothing to the session's command timeline,
+        does not renew its lease, and never sends a tap, a value or a clear. Appium runs one
+        session's commands at a time, so the test waits behind each read: one read of a session
+        runs at a time whoever asks (another answers `429 inspector_busy`), each viewer may make
+        1 source, 1 window and 4 find reads a second (`429 rate_limited`, with `Retry-After`), and
+        a read waits at most 20 s (`504`). `Cache-Control: no-store`.
+
+        Who may (no single permission): the session's creator with `sessions:create`, or an org
+        admin, platform admin or the bootstrap key holding `devices:control` in its scopes;
+        anyone else of the organisation `403 forbidden`. A session on a team pool's device hidden
+        from the caller, another organisation's and an unknown one answer `404`. The first read
+        allowed per viewer and session is audited as `session.inspector_attach` (no locator, no
+        capabilities); refusals too.
+
+        Codes: `404 unknown_session`; `409 session_not_running` (the test has ended, or the
+        session is not an Appium session on this Hub); `429 rate_limited`, `inspector_busy`;
+        `502 appium_error`; `503 inspector_unavailable`; `504 appium_error` (no answer in time).
+      x-xenon-permissions: []
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The window
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectWindow' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502':
+          description: Appium refused the read; `message` is its reason
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504':
+          description: Appium did not answer within 20 s
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+
+  /xenon/api/v1/sessions/{sessionId}/inspect/find:
+    post:
+      operationId: inspectSessionFind
+      tags: [Session device]
+      summary: Check a locator in a running test (live inspector attached, read only)
+      description: |
+        How many elements a locator matches now, and the rect when exactly one does: only
+        `POST /elements` and `GET /element/:id/rect` reach Appium. Anything else in the body (an
+        action, text) is ignored. The Hub's own `-custom:ai-*` locators are refused
+        (`400 invalid_strategy`): they keep state with the test's session and may send a
+        screenshot to a model. A `-android uiautomator` selector must be a plain
+        `new UiSelector()` chain of UiSelector's own methods (`400 invalid_selector`
+        otherwise): `UiScrollable` would scroll the screen.
+
+        Read only: the Hub forwards the read to the running test's own Appium session through
+        its tunnel with `evidence: false`, writes nothing to the session's command timeline,
+        does not renew its lease, and never sends a tap, a value or a clear. Appium runs one
+        session's commands at a time, so the test waits behind each read: one read of a session
+        runs at a time whoever asks (another answers `429 inspector_busy`), each viewer may make
+        1 source, 1 window and 4 find reads a second (`429 rate_limited`, with `Retry-After`), and
+        a read waits at most 20 s (`504`). `Cache-Control: no-store`.
+
+        Who may (no single permission): the session's creator with `sessions:create`, or an org
+        admin, platform admin or the bootstrap key holding `devices:control` in its scopes;
+        anyone else of the organisation `403 forbidden`. A session on a team pool's device hidden
+        from the caller, another organisation's and an unknown one answer `404`. The first read
+        allowed per viewer and session is audited as `session.inspector_attach` (no locator, no
+        capabilities); refusals too.
+
+        Codes: `404 unknown_session`; `409 session_not_running` (the test has ended, or the
+        session is not an Appium session on this Hub); `429 rate_limited`, `inspector_busy`;
+        `502 appium_error`; `503 inspector_unavailable`; `504 appium_error` (no answer in time).
+      x-xenon-permissions: []
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InspectFindRequest' }
+      responses:
+        '200':
+          description: What the locator matches
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectFind' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502':
+          description: Appium refused the read; `message` is its reason
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504':
+          description: Appium did not answer within 20 s
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/sessions/{sessionId}/network/requests:
+    get:
+      operationId: listSessionNetworkRequests
+      tags: [Session device]
+      summary: Follow the session's captured network traffic live
+      description: |
+        The exchanges of a capturing session (`xenon:networkCapture`, DBG-009, ADR-0034) recorded
+        or changed after the cursor `since`, as HAR 1.2 entries without bodies, oldest change
+        first, read from the capture on the session's Node while the session holds its device.
+        An exchange still open (a pass-through tunnel) comes back when it closes, under the same
+        `_id`: replace rows by `_id`. Poll with the answer's `seq`; read again at once while
+        `more`. `dropped` counts changes after the cursor the Node no longer holds (its buffer is
+        bounded). `timings` holds `dns`, `connect`, `ssl` (-1 when not applicable), `send`,
+        `wait` and `receive` in ms (DBG-011). `Cache-Control: no-store`. Nothing is stored,
+        logged or put on the timeline; the audit trail records `session.network_live_view` once
+        per viewer and session in ten minutes.
+
+        Bound to the session's creator like the clipboard: someone else's session answers
+        `403 forbidden` unless the caller acts on others' sessions.
+
+        Codes: `400 invalid_cursor`; `404 unknown_session`; `409 lease_not_held` (the session
+        holds no device: read the `network_capture` artifact instead), `not_capturing`,
+        `live_unsupported` (the device's Node predates the live view; the capture is shown when
+        the session ends), `rejected_by_node`; `502 capture_failed`; `503
+        network_live_unavailable` (not configured), `node_offline`; `504 not_acknowledged`,
+        `timeout`, `node_disconnected`.
+      x-xenon-permissions: ['devices:control']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+        - name: since
+          in: query
+          description: The `seq` of the previous answer; 0 (default) for everything held
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+      responses:
+        '200':
+          description: The changes after the cursor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionNetworkPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502':
+          description: The Node could not read its capture
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504':
+          description: The Node did not answer in time
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+
+  /xenon/api/v1/sessions/{sessionId}/network/requests/{requestId}:
+    get:
+      operationId: getSessionNetworkRequest
+      tags: [Session device]
+      summary: Read one captured exchange with its bodies
+      description: |
+        One exchange of the session's live capture (DBG-009, ADR-0034) as a HAR 1.2 entry with
+        its request and response bodies as captured (capped by the capture's body limit), or
+        with `_bodiesOmitted` when they would not fit in one Node answer (900 KiB). Credentials in
+        headers were redacted by the Node. Same rule, codes and caching as the list, plus
+        `404 unknown_request` once the Node no longer holds the exchange.
+      x-xenon-permissions: ['devices:control']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+        - { name: requestId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The exchange
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entry]
+                properties:
+                  entry: { $ref: '#/components/schemas/HarEntry' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502':
+          description: The Node could not read its capture
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504':
+          description: The Node did not answer in time
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+
   /xenon/api/v1/sessions/{sessionId}/device-log/live:
     get:
       operationId: streamSessionDeviceLog
@@ -2046,7 +2446,7 @@ paths:
     get:
       operationId: streamEvents
       tags: [Lab]
-      summary: Stream the organisation's device, session and Node events as they happen
+      summary: Stream the organisation's device, session, Node and heal events as they happen
       description: |
         A streamed response (ADR-0040), one JSON object a line: `{"type":"hello"}` first, then
         events as they happen, and `{"type":"ping"}` every 15 s. Events:
@@ -2059,7 +2459,15 @@ paths:
           row is `ONLINE` and it heartbeated within 2 minutes (the lab's rule), so a silent Node
           goes `node.offline` without its row changing, and a Node deleted while up gives
           `node.offline` too. Every Node of the organisation is included, whatever team pools
-          hide.
+          hide;
+        - `healing.healed`: a `find element` self-healing answered with another locator
+          (ADR-0031): `at`, `sessionId`, `udid`, `platform`, `command`, `strategy`, `selector`,
+          `healedStrategy`, `healedSelector`, `confidence` (0 to 1). Never a fingerprint or a
+          typed value.
+
+        Device, session and heal events on a device team pools hide from the caller are left
+        out, except for sessions the caller created. Events are ordered within a type, not
+        across types: a heal can arrive before the `session.started` of its session.
 
         Only the caller's organisation's events. No state is replayed; only changes after you
         subscribe are sent (a Node already up or down is not announced). Read from the
@@ -2932,6 +3340,127 @@ paths:
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
 
+  /xenon/api/v1/healing/hotspots:
+    get:
+      operationId: listHealingHotspots
+      tags: [Self-healing]
+      summary: The selectors that keep healing, most healed first
+      description: |
+        The plugin's hotspots, also at `/xenon/api/healing/hotspots`. Heals on devices hidden from
+        the caller (team pools, ADR-0038) are left out of every number. `status` filters by the
+        selector's state before the limit: `active` (default; no state or `active`), `pending`,
+        `resolved`, `muted` or `all`; any other value is `active`.
+      x-xenon-permissions: ['devices:read']
+      parameters:
+        - name: windowDays
+          in: query
+          description: The window in days (default 30; clamped to 1..365).
+          schema: { type: integer, minimum: 1, maximum: 365 }
+        - name: limit
+          in: query
+          description: At most this many (default 20; clamped to 1..100).
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: tier
+          in: query
+          description: Only heals of this tier (`Fuzzy XML`).
+          schema: { type: string }
+        - name: platform
+          in: query
+          description: Only heals on this platform (compared in lowercase).
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, pending, resolved, muted, all] }
+      responses:
+        '200':
+          description: The hotspots
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealingHotspotList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /xenon/api/v1/healing/hotspots/violations:
+    get:
+      operationId: listHealingViolations
+      tags: [Self-healing]
+      summary: The CI gate, selectors healed at least minHealCount times
+      description: |
+        Always 200: the pipeline decides what a violation means. `active` selectors only, at most
+        100, most healed first. `build` is a build's name (or id): only heals in its sessions.
+        Heals on devices hidden from the caller are left out of every number.
+      x-xenon-permissions: ['devices:read']
+      parameters:
+        - name: windowDays
+          in: query
+          description: The window in days (default 7; clamped to 1..365).
+          schema: { type: integer, minimum: 1, maximum: 365 }
+        - name: minHealCount
+          in: query
+          description: Heals a selector needs to be a violation (default 5; clamped to 1..1000).
+          schema: { type: integer, minimum: 1, maximum: 1000 }
+        - name: tier
+          in: query
+          schema: { type: string }
+        - name: platform
+          in: query
+          schema: { type: string }
+        - name: build
+          in: query
+          description: A build's name or id.
+          schema: { type: string }
+      responses:
+        '200':
+          description: The violations
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealingViolations' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /xenon/api/v1/healing/digest/send:
+    post:
+      operationId: sendHealingDigest
+      tags: [Self-healing]
+      summary: Send the Selector Health digest to the webhooks that subscribe to it
+      description: |
+        The organisation's `active` hotspots, every team's, queued as one
+        `selector_health_digest` event: one delivery per active webhook that subscribes to it
+        and whose backlog is not full, so `sent` is 0 when none subscribes or every backlog is
+        full. Audited as `selector.digest_sent`. Each field may instead be a query parameter; the
+        body wins.
+      x-xenon-permissions: ['webhooks:manage']
+      parameters:
+        - name: windowDays
+          in: query
+          description: As in the body (default 7; clamped to 1..365).
+          schema: { type: integer, minimum: 1, maximum: 365 }
+        - name: limit
+          in: query
+          description: As in the body (default 5; clamped to 1..20).
+          schema: { type: integer, minimum: 1, maximum: 20 }
+        - name: minHealCount
+          in: query
+          description: As in the body (default 2; clamped to 1..1000).
+          schema: { type: integer, minimum: 1, maximum: 1000 }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HealingDigestRequest' }
+      responses:
+        '200':
+          description: How many deliveries were queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealingDigestResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
   # ── Pools (v1-device-set.router.ts with kind 'pool', ADR-0020)
   /xenon/api/v1/pools:
     get:
@@ -3653,9 +4182,8 @@ paths:
         Answers the webhook and its signing secret, which is shown only here and on rotation.
         `url` must be http(s); an address literal that is private or local is 400 `invalid_url`
         unless the Hub sets `XENON_WEBHOOK_ALLOW_PRIVATE`. 400 codes: `invalid_url`,
-        `invalid_name`, `invalid_events`, `unsupported_event` (`selector_health_digest`),
-        `unknown_event`, `invalid_format`, `invalid_template`, `invalid_active`. 409
-        `too_many_webhooks` past 50 per organisation. Audited without its URL or secret.
+        `invalid_name`, `invalid_events`, `unknown_event`, `invalid_format`, `invalid_template`,
+        `invalid_active`. 409 `too_many_webhooks` past 50 per organisation. Audited without its URL or secret.
       x-xenon-permissions: ['webhooks:manage']
       requestBody:
         required: true
@@ -4121,6 +4649,313 @@ paths:
               description: Seconds to wait; only when the address was rate limited
               schema: { type: integer }
       security: []
+
+  /xenon/api/v1/oauth/register:
+    post:
+      operationId: registerOAuthClient
+      tags: [Agent sign-in]
+      summary: Register an agent (RFC 7591 dynamic client registration)
+      description: |
+        Public: an agent registers itself before anyone signs it in. Only `redirect_uris` (1 to 10,
+        each `https` with a host, or plain `http` on `127.0.0.1`, `[::1]` or `localhost`; no
+        fragment, no credentials, no custom scheme) and `client_name` (normalised, control and
+        format characters removed, cut to 100 characters) are kept; every client is public
+        (`token_endpoint_auth_method: none`) and no secret is issued. Clients are global, like
+        users, and forgotten after 30 days unused; at most 2,000 are kept, and only clients nobody
+        is using (no sign-in waiting, no live grant, not registered in the last 10 minutes) are
+        evicted to make room. At most 20 registrations an hour from one network (an IPv4 address,
+        an IPv6 /64), counted across Hub processes. Not audited (anonymous); the client is recorded
+        at consent. Answers any origin (CORS).
+      x-xenon-permissions: []
+      x-xenon-open: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [redirect_uris]
+              properties:
+                redirect_uris: { type: array, minItems: 1, maxItems: 10, items: { type: string } }
+                client_name: { type: string }
+      responses:
+        '201':
+          description: The registered client
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthClient' }
+        '400':
+          description: '`invalid_client_metadata`: a redirect URI the Hub refuses, or none'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '429':
+          description: '`too_many_requests`: this network registered too often, or the Hub is full'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+      security: []
+
+  /xenon/api/v1/oauth/authorize:
+    get:
+      operationId: authorizeOAuthClient
+      tags: [Agent sign-in]
+      summary: Start an agent's sign-in (OAuth 2.1 authorization endpoint)
+      description: |
+        A navigation the agent opens in the person's browser. Checks the client, the redirect URI
+        (the registration's rules, then exactly as registered: on loopback any port, all else
+        identical), `response_type=code`, an S256
+        `code_challenge`, the scopes (unknown ones dropped; none asked means all offered) and
+        `resource` (this Hub's `/xenon/mcp`), then writes a consent request (10 minutes) and
+        answers `302` to `/xenon/#/oauth/consent/<id>`, a path on the host the browser used. Every
+        error is answered here as JSON (`400`, `401` `invalid_client`), never by a redirect to the
+        agent: the Hub sends a browser only to its own pages before a person has consented. No
+        credential is read. Rate limited to 100 per 15 minutes per network (IPv4 address, IPv6
+        /64). `429` also when 20 requests of this client, 30 of this network, or 20,000 Hub-wide
+        are waiting unanswered.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      parameters:
+        - { name: client_id, in: query, required: true, schema: { type: string } }
+        - { name: redirect_uri, in: query, required: false, schema: { type: string } }
+        - { name: response_type, in: query, required: true, schema: { type: string, enum: [code] } }
+        - { name: code_challenge, in: query, required: true, schema: { type: string } }
+        - {
+            name: code_challenge_method,
+            in: query,
+            required: true,
+            schema: { type: string, enum: [S256] },
+          }
+        - { name: scope, in: query, required: false, schema: { type: string } }
+        - { name: state, in: query, required: false, schema: { type: string, maxLength: 1000 } }
+        - { name: resource, in: query, required: false, schema: { type: string } }
+      responses:
+        '302':
+          description: To the dashboard's consent page
+          headers:
+            Location: { schema: { type: string } }
+        '400':
+          description: An authorize request the Hub refuses, answered directly
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '401':
+          description: '`invalid_client`: no such client'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '429':
+          description: Too many requests from this network, or too many sign-ins waiting
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+      security: []
+
+  /xenon/api/v1/oauth/token:
+    post:
+      operationId: exchangeOAuthToken
+      tags: [Agent sign-in]
+      summary: Exchange a code or a refresh token (OAuth 2.1 token endpoint)
+      description: |
+        Form-encoded. `authorization_code` with `code`, `code_verifier` (PKCE S256),
+        `redirect_uri` (required, identical, when the authorize request named it) and optionally
+        `resource`: a code is good once, for 60 seconds; a second
+        exchange revokes the grant the first one made. `refresh_token` with `refresh_token` and
+        optionally `scope` (narrowing only): the refresh token rotates on every use, and a spent
+        one presented again revokes the whole grant. Answers an access token `xoa_…` (an hour,
+        good only on `/xenon/mcp`) and a refresh token `xor_…` (30 days unused or 90 days in all,
+        `XENON_MCP_REFRESH_IDLE_DAYS` / `XENON_MCP_REFRESH_MAX_DAYS`, at most the organisation's
+        `apiKeyMaxDays` for an SSO member). `Cache-Control: no-store`. Rate limited to 50 per 15
+        minutes per client address. Answers any origin (CORS).
+      x-xenon-permissions: []
+      x-xenon-open: true
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type, client_id]
+              properties:
+                grant_type: { type: string, enum: [authorization_code, refresh_token] }
+                client_id: { type: string }
+                code: { type: string }
+                code_verifier: { type: string }
+                redirect_uri: { type: string }
+                refresh_token: { type: string }
+                scope: { type: string }
+                resource: { type: string }
+      responses:
+        '200':
+          description: New tokens
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthTokens' }
+        '400':
+          description: '`invalid_request`, `invalid_grant`, `invalid_scope`, `invalid_target` or `unsupported_grant_type`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '401':
+          description: '`invalid_client`: no such client'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '429':
+          description: Too many requests from this address
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+      security: []
+
+  /xenon/api/v1/oauth/revoke:
+    post:
+      operationId: revokeOAuthToken
+      tags: [Agent sign-in]
+      summary: Revoke an agent's sign-in by one of its tokens (RFC 7009)
+      description: |
+        Form-encoded `client_id` and `token`. An access or refresh token (spent ones included) of
+        this client revokes its whole grant: its tokens stop at once and its agent leases end
+        (`grant_revoked`). Another client's token or an unknown one does nothing, with the same
+        `200`. Rate limited to 50 per 15 minutes per client address. Answers any origin (CORS).
+      x-xenon-permissions: []
+      x-xenon-open: true
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [client_id, token]
+              properties:
+                client_id: { type: string }
+                token: { type: string }
+                token_type_hint: { type: string }
+      responses:
+        '200':
+          description: Revoked, or nothing to revoke
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: '`invalid_request`: no token'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '401':
+          description: '`invalid_client`: no such client'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '429':
+          description: Too many requests from this address
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+      security: []
+
+  /xenon/api/v1/oauth/consent/{authorizationId}:
+    get:
+      operationId: getOAuthConsent
+      tags: [Agent sign-in]
+      summary: What an agent's sign-in asks for, for the consent page
+      description: |
+        The dashboard cookie only: any other credential is `403` `dashboard_sign_in_required`, and
+        a person with no membership in the session's organisation `403` `not_a_member` (a platform
+        admin included). The first person to open the request binds it to themselves and their
+        session's organisation; another person, another organisation, an answered or expired
+        request and one that never existed are the same `404`. `scopes` are those asked for, cut to
+        the person's role.
+      x-xenon-permissions: []
+      parameters:
+        - { name: authorizationId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthConsent' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      operationId: answerOAuthConsent
+      tags: [Agent sign-in]
+      summary: Allow or deny an agent's sign-in
+      description: |
+        The dashboard cookie with `X-Xenon-CSRF` only (any other credential is `403`
+        `dashboard_sign_in_required`), once. `{ allow }`: answers `{ redirectTo }`, the agent's
+        redirect URI with a single-use code (60 seconds, worthless without the agent's PKCE
+        verifier) and its `state`, or with `error=access_denied` (or `invalid_scope` when the
+        person may grant none of the scopes). JSON, not a redirect: the page navigates there itself.
+        Audited as `oauth.consent`. `404` as for the GET.
+      x-xenon-permissions: []
+      parameters:
+        - { name: authorizationId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [allow]
+              properties:
+                allow: { type: boolean }
+      responses:
+        '200':
+          description: Where the browser goes back to the agent
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [redirectTo]
+                properties:
+                  redirectTo: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      security: [{ ApiKey: [] }, { BearerKey: [] }, { SessionCookie: [], Csrf: [] }]
+
+  /xenon/api/v1/oauth/grants:
+    get:
+      operationId: listOAuthGrants
+      tags: [Agent sign-in]
+      summary: The caller's own agent sign-ins in this organisation
+      description: |
+        Live grants only, most recently refreshed first, never a token. A service account has none.
+      x-xenon-permissions: []
+      responses:
+        '200':
+          description: The grants
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/OAuthGrant' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /xenon/api/v1/oauth/grants/{grantId}:
+    delete:
+      operationId: revokeOAuthGrant
+      tags: [Agent sign-in]
+      summary: Revoke an agent's sign-in
+      description: |
+        The caller's own, or any of the organisation's with `members:manage`. Its tokens stop at
+        once, the WebDriver tokens minted under it with them, and its agent leases end
+        (`grant_revoked`). Audited as `oauth.grant_revoke`. Another person's (without
+        `members:manage`), another organisation's, a revoked one and one that never existed are the
+        same `404`.
+      x-xenon-permissions: []
+      parameters:
+        - { name: grantId, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Revoked }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      security: [{ ApiKey: [] }, { BearerKey: [] }, { SessionCookie: [], Csrf: [] }]
 
   /xenon/api/v1/auth/sso/config:
     get:
@@ -5052,6 +5887,62 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    OAuthError:
+      type: object
+      description: An OAuth error (RFC 6749 §5.2)
+      required: [error]
+      properties:
+        error: { type: string }
+        error_description: { type: string }
+    OAuthClient:
+      type: object
+      required: [client_id, client_name, redirect_uris, token_endpoint_auth_method]
+      properties:
+        client_id: { type: string }
+        client_name: { type: string }
+        redirect_uris: { type: array, items: { type: string } }
+        client_id_issued_at: { type: integer }
+        token_endpoint_auth_method: { type: string, enum: [none] }
+        grant_types: { type: array, items: { type: string } }
+        response_types: { type: array, items: { type: string } }
+    OAuthTokens:
+      type: object
+      required: [access_token, token_type, expires_in, scope, refresh_token]
+      properties:
+        access_token: { type: string, description: '`xoa_…`, good on /xenon/mcp only' }
+        token_type: { type: string, enum: [Bearer] }
+        expires_in: { type: integer }
+        scope: { type: string }
+        refresh_token: { type: string, description: '`xor_…`, rotated on every use' }
+    OAuthConsent:
+      type: object
+      required: [id, client, redirectUri, redirectHost, scopes, expiresAt]
+      properties:
+        id: { type: string }
+        client:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        redirectUri: { type: string }
+        redirectHost: { type: string }
+        scopes:
+          type: array
+          items: { type: string, enum: ['devices:read', 'reservations:own', 'sessions:create'] }
+        expiresAt: { type: string, format: date-time }
+    OAuthGrant:
+      type: object
+      required: [id, clientId, clientName, userId, scopes, createdAt, lastUsedAt, expiresAt]
+      properties:
+        id: { type: string }
+        clientId: { type: string }
+        clientName: { type: string }
+        userId: { type: string }
+        scopes: { type: array, items: { type: string } }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
     SsoConfig:
       type: object
       required:
@@ -5538,6 +6429,10 @@ components:
           enum: [none, pending, passed, breached, no_data, null]
           description: >-
             Its verdict against `xenon:performanceThresholds` (ADR-0035); `none` without limits, null before its CPU and memory are rolled up
+        mine:
+          type: boolean
+          description: >-
+            The caller started this session (listings only); the dashboard offers the read-only inspector on a running one (ADR-0042)
 
     RunList:
       type: object
@@ -5949,6 +6844,15 @@ components:
         sizeBytes: { type: integer }
         sha256: { type: string }
 
+    RecordingControlAnswer:
+      type: object
+      required: [sessionId, state]
+      properties:
+        sessionId: { type: string }
+        state:
+          type: string
+          enum: [started, already_recording, stopped, not_recording]
+
     RecordingView:
       type: object
       description: A session's recording as one timeline (`RecordingView`)
@@ -6059,6 +6963,55 @@ components:
             type: string
             enum: [locale, timeZone, appearance, fontScale, displayDensity, time, location]
 
+    InspectSource:
+      type: object
+      required: [source, platform]
+      properties:
+        source: { type: string, description: The page source as Appium answers it (XML) }
+        platform: { type: string, description: '`android`, `ios`, or empty when unknown' }
+
+    InspectWindow:
+      type: object
+      required: [width, height]
+      properties:
+        width: { type: number }
+        height: { type: number }
+
+    InspectFindRequest:
+      type: object
+      required: [strategy, selector]
+      properties:
+        strategy:
+          type: string
+          enum:
+            - accessibility id
+            - id
+            - xpath
+            - class name
+            - name
+            - -android uiautomator
+            - -ios predicate string
+            - -ios class chain
+        selector: { type: string, minLength: 1, maxLength: 2048 }
+
+    InspectFind:
+      type: object
+      required: [found, count, actionPerformed, elapsedMs]
+      properties:
+        found: { type: boolean }
+        count: { type: integer, description: How many elements match now }
+        rect:
+          type: object
+          description: The element's rect in the driver's units, when exactly one matches
+          properties:
+            x: { type: number }
+            y: { type: number }
+            width: { type: number }
+            height: { type: number }
+        actionPerformed: { type: string, enum: [none] }
+        error: { type: string, description: Appium's reason when the find itself failed }
+        elapsedMs: { type: number }
+
     SessionClipboard:
       type: object
       required: [text, truncated]
@@ -6068,6 +7021,48 @@ components:
           description: >-
             The clipboard, at most 64 KiB. Sensitive: often a password or one-time code; never stored or logged by the Hub
         truncated: { type: boolean, description: True when the text was cut }
+
+    SessionNetworkPage:
+      type: object
+      required: [seq, dropped, more, entries]
+      properties:
+        seq: { type: integer, minimum: 0, description: The cursor for the next read (`since`) }
+        dropped:
+          type: integer
+          minimum: 0
+          description: Changes after the cursor the Node no longer holds
+        more: { type: boolean, description: More changes wait after `seq`; read again at once }
+        entries:
+          type: array
+          description: HAR entries without bodies, oldest change first
+          items: { $ref: '#/components/schemas/HarEntry' }
+
+    HarEntry:
+      type: object
+      description: >-
+        A HAR 1.2 entry as the Node's capture writes it (docs/adr/0034), with `_id`, `_open`,
+        `_passthrough`, `_mocked`, `_modified`, `_mockId` and `_failure`. Sensitive: the app's
+        own traffic, credentials in headers redacted
+      additionalProperties: true
+      properties:
+        _id: { type: string }
+        _open: { type: boolean, description: A pass-through tunnel not yet closed }
+        startedDateTime: { type: string, format: date-time }
+        time: { type: number, description: Total ms, the sum of the timings that apply }
+        request: { type: object, additionalProperties: true }
+        response: { type: object, additionalProperties: true }
+        timings:
+          type: object
+          description: Milliseconds; -1 for a phase that did not happen (DBG-011)
+          properties:
+            blocked: { type: number }
+            dns: { type: number }
+            connect: { type: number, description: Includes `ssl` }
+            ssl: { type: number }
+            send: { type: number }
+            wait: { type: number }
+            receive: { type: number }
+        _bodiesOmitted: { type: boolean }
 
     SessionDeviceLogRecord:
       type: object
@@ -6845,6 +7840,153 @@ components:
         error: { type: string, enum: [invalid_transition] }
         message: { type: string }
         currentStatus: { type: string, enum: [active, pending, resolved, muted] }
+    HealingHotspot:
+      type: object
+      description: The plugin's hotspot row, with `appId` added.
+      required:
+        - appId
+        - originalStrategy
+        - originalSelector
+        - healCount
+        - sessionCount
+        - topTier
+        - suggestedRewrite
+        - suggestedStrategy
+        - suggestedRewriteShare
+        - averageConfidence
+        - firstHealedAt
+        - lastHealedAt
+        - state
+      properties:
+        appId: { type: string }
+        originalStrategy: { type: string }
+        originalSelector: { type: string }
+        healCount: { type: integer }
+        sessionCount: { type: integer }
+        topTier: { type: [string, 'null'] }
+        suggestedRewrite:
+          type: [string, 'null']
+          description: The most frequent healed selector
+        suggestedStrategy: { type: [string, 'null'] }
+        suggestedRewriteShare:
+          type: [number, 'null']
+          description: The share of heals that went to `suggestedRewrite`, 0..1
+        averageConfidence: { type: [number, 'null'] }
+        firstHealedAt: { type: string, format: date-time }
+        lastHealedAt: { type: string, format: date-time }
+        state:
+          oneOf:
+            - { $ref: '#/components/schemas/HealingPluginSelectorState' }
+            - { type: 'null' }
+    HealingPluginSelectorState:
+      description: |
+        A selector's state in the plugin's `SelectorState` field names (snake_case), with the
+        Hub's camelCase view (`HealingSelectorState`) and `appId`, `fixed_by`, `muted_by` and
+        `mute_reason` added. `*_by_api_key` is always null: the Hub records who acted, not with
+        which key.
+      allOf:
+        - { $ref: '#/components/schemas/HealingSelectorState' }
+        - type: object
+          required:
+            - id
+            - original_strategy
+            - original_selector
+            - status
+            - fixed_at
+            - fixed_by_api_key
+            - resolved_at
+            - muted_at
+            - muted_by_api_key
+            - regression_count
+            - clean_builds_count
+            - last_event_at
+            - appId
+          properties:
+            id: { type: string }
+            original_strategy: { type: string }
+            original_selector: { type: string }
+            status: { type: string, enum: [active, pending, resolved, muted] }
+            fixed_at: { type: [string, 'null'], format: date-time }
+            fixed_by_api_key: { type: 'null' }
+            resolved_at: { type: [string, 'null'], format: date-time }
+            muted_at: { type: [string, 'null'], format: date-time }
+            muted_by_api_key: { type: 'null' }
+            regression_count: { type: integer }
+            clean_builds_count: { type: integer }
+            last_event_at: { type: [string, 'null'], format: date-time }
+            appId: { type: string }
+            fixed_by: { oneOf: [{ $ref: '#/components/schemas/HealingActor' }, { type: 'null' }] }
+            muted_by: { oneOf: [{ $ref: '#/components/schemas/HealingActor' }, { type: 'null' }] }
+            mute_reason: { type: [string, 'null'] }
+    HealingHotspotList:
+      type: object
+      required: [windowDays, totalScanned, filters, hotspots]
+      properties:
+        windowDays: { type: integer }
+        totalScanned: { type: integer, description: Heals in the window under the filters }
+        filters:
+          type: object
+          required: [tier, platform, status]
+          properties:
+            tier: { type: [string, 'null'] }
+            platform: { type: [string, 'null'] }
+            status: { type: string, enum: [active, pending, resolved, muted, all] }
+        hotspots:
+          type: array
+          items: { $ref: '#/components/schemas/HealingHotspot' }
+    HealingViolations:
+      type: object
+      required:
+        - windowDays
+        - minHealCount
+        - filters
+        - violationCount
+        - totalHeals
+        - distinctSelectors
+        - violations
+      properties:
+        windowDays: { type: integer }
+        minHealCount: { type: integer }
+        filters:
+          type: object
+          required: [tier, platform, buildId]
+          properties:
+            tier: { type: [string, 'null'] }
+            platform: { type: [string, 'null'] }
+            buildId: { type: [string, 'null'], description: The `build` asked for }
+        violationCount: { type: integer }
+        totalHeals: { type: integer }
+        distinctSelectors: { type: integer }
+        violations:
+          type: array
+          items: { $ref: '#/components/schemas/HealingHotspot' }
+    HealingDigestRequest:
+      type: object
+      properties:
+        windowDays:
+          type: integer
+          minimum: 1
+          maximum: 365
+          description: Default 7; clamped to 1..365.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: At most this many selectors (default 5; clamped to 1..20).
+        minHealCount:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Heals a selector needs to be listed (default 2; clamped to 1..1000).
+    HealingDigestResult:
+      type: object
+      required: [sent, windowDays, hotspotsIncluded]
+      properties:
+        sent:
+          type: integer
+          description: Deliveries queued, one per subscribed webhook whose backlog is not full
+        windowDays: { type: integer }
+        hotspotsIncluded: { type: integer }
 
     # ── Pools and groups
     DeviceSetMember:
@@ -7412,6 +8554,7 @@ components:
         - session_failed
         - healing_event
         - lab_alert
+        - selector_health_digest
     WebhookEventInfo:
       type: object
       required: [name, when, fields]
@@ -8026,6 +9169,7 @@ components:
         - selector.cancel_verification
         - selector.mute
         - selector.unmute
+        - selector.digest_sent
         - lab.alert_settings
         - ai_settings.update
         - ai_settings.test
@@ -8046,6 +9190,8 @@ components:
         - session.configure_device
         - session.device_log_view
         - session.clipboard_read
+        - session.inspector_attach
+        - session.network_live_view
         - pool.create
         - pool.update
         - pool.delete
@@ -8078,6 +9224,9 @@ components:
         - session.mark_remove
         - session.bookmark_remove
         - session.proof_bundle
+        - session.recording_start
+        - session.recording_stop
+        - session.recording_burn
 
     AuditRecord:
       type: object
