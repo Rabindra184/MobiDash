@@ -866,8 +866,8 @@ export class LeaseService {
    * Set one device aside for an owner. Returns null when the device is unknown, in use, or
    * already reserved. The device stays RESERVED between that owner's sessions until the
    * reservation is released or runs out. Throws TeamQuotaError when the device would take the
-   * team it is charged to over its limit, and TeamRequiredError when the team must be named
-   * (ADR-0046).
+   * team it is charged to over its limit, counting the capacity waiting groups keep, and
+   * TeamRequiredError when the team must be named (ADR-0046).
    */
   async reserve(request: ReserveRequest): Promise<AcquireResult | null> {
     if (!(request.ttlMs > 0)) throw new Error('ttlMs must be positive');
@@ -878,6 +878,17 @@ export class LeaseService {
       return await this.db.$transaction(async (tx) => {
         await this.lockTeamsTx(tx, request.organizationId, [{ creator, team: request.team }]);
         await this.expireDueTx(tx);
+        // A reservation waits in no line, so it comes after every waiting group: the team
+        // capacity they keep counts as held, as for an SDK lease asked now (ADR-0046). Read
+        // under the team locks, by SessionQueue.heldTeamsInOrg's rule.
+        const [held] = await tx.$queryRawUnsafe<{ teams: Record<string, number> | null }[]>(
+          `SELECT jsonb_object_agg(team_id, n) AS teams
+             FROM (SELECT held_team_id AS team_id, count(*)::int AS n FROM session_requests
+                    WHERE organization_id = $1 AND held_team_id IS NOT NULL
+                      AND state IN ('QUEUED', 'DISPATCHING') AND deadline_at > ${NOW}
+                    GROUP BY held_team_id) h`,
+          request.organizationId,
+        );
         const candidates = await tx.$queryRawUnsafe<Candidate[]>(
           `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name,
                   d."deviceType", d.lifecycle_state AS "lifecycleState", ${CHARGE_COLUMNS}
@@ -885,7 +896,7 @@ export class LeaseService {
              LEFT JOIN device_pool_devices pd
                     ON pd.organization_id = d.organization_id AND pd.udid = d.udid
              -- The device has no live lease, so nothing is reserved for anyone on it yet.
-             ${chargeJoins('$4', '$5', '$6', 'NULL', 'NULL', 'NULL')}
+             ${chargeJoins('$4', '$5', '$6', 'NULL', 'NULL', '$7')}
             WHERE d.udid = $1 AND d.lifecycle_state = $2 AND d.organization_id = $3
               AND d.connection_state = '${ConnectionState.CONNECTED}'
               AND d.cleanup_id IS NULL
@@ -908,6 +919,7 @@ export class LeaseService {
           request.reservedByType ?? null,
           request.reservedBy,
           request.team ?? null,
+          held?.teams ? JSON.stringify(held.teams) : null,
         );
         if (!candidates[0]) return null;
         checkCharge(candidates[0]);
