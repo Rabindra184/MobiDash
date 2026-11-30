@@ -1,5 +1,5 @@
 #!/bin/bash
-# S8: probe.sh <serial> [port]: TLS to srv.py (the leaf the spike CA signed) through adb reverse,
+# S9: probe.sh <serial> [port]: TLS to srv.py (the leaf the spike CA signed) through adb reverse,
 # from app_process (the shell's mount namespace) and from Chrome (an app zygote started). Chrome's
 # first-run screens are skipped with /data/local/tmp/chrome-command-line and
 # `am set-debug-app --persistent com.android.chrome`; headless API 33 needs `-gpu swiftshader_indirect`.

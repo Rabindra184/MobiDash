@@ -11,6 +11,27 @@ import {
   xpathLiteral,
   type XmlParser,
 } from '../../web/src/inspector/source';
+import {
+  testLocatorWith,
+  uiInventoryWith,
+  WebDriverError,
+  type WireFetch,
+} from '../../web/src/inspector/wire';
+
+/** A fake `/wd/hub` that answers one status and body, and keeps what it was sent. */
+function fakeHub(status: number, body: unknown) {
+  const sent: Array<{ path: string; method: string; body: any }> = [];
+  const fetcher: WireFetch = async (path, init) => {
+    sent.push({ path, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      text: async () => JSON.stringify(body),
+      headers: { get: () => null },
+    };
+  };
+  return { fetcher, sent };
+}
 
 const { DOMParser } = require('@xmldom/xmldom') as { DOMParser: new () => XmlParser };
 const parser = new DOMParser();
@@ -159,10 +180,97 @@ describe('Live inspector: page source, picking and locators (ADR-0042)', () => {
     });
 
     it('names an unknown strategy rather than writing Java that would not compile', () => {
-      expect(locatorCode(at('-custom:ai-text', 'Pay'), 'java')).to.match(/^\/\/ java-client has no By/);
+      expect(locatorCode(at('-custom:ai-text', 'Pay'), 'java')).to.match(
+        /^\/\/ java-client has no By/,
+      );
       expect(locatorCode(at('-custom:ai-text', 'Pay'), 'python')).to.equal(
         'driver.find_element("-custom:ai-text", "Pay")',
       );
+    });
+  });
+});
+
+describe('Live inspector: finds by text and description (ADR-0041, ADR-0042)', () => {
+  it("asks the Hub's test-locator with the strategy and selector, and reads rects in points", async () => {
+    const hub = fakeHub(200, {
+      value: [
+        {
+          id: 'omni_ocr_1',
+          text: 'Pay',
+          rect: { x: 10, y: 20, width: 40, height: 16 },
+          confidence: 0.93,
+        },
+        { id: 'omni_ocr_2', rect: { x: 100, y: 200, width: 40, height: 16 }, confidence: 0.7 },
+      ],
+    });
+    const matches = await testLocatorWith(hub.fetcher, 'abc', '-custom:ai-text', 'Pay');
+    expect(hub.sent).to.deep.equal([
+      {
+        path: '/session/abc/xenon/test-locator',
+        method: 'POST',
+        body: { strategy: '-custom:ai-text', selector: 'Pay' },
+      },
+    ]);
+    expect(matches).to.deep.equal([
+      {
+        id: 'omni_ocr_1',
+        text: 'Pay',
+        rect: { x: 10, y: 20, width: 40, height: 16 },
+        confidence: 0.93,
+      },
+      { id: 'omni_ocr_2', rect: { x: 100, y: 200, width: 40, height: 16 }, confidence: 0.7 },
+    ]);
+  });
+
+  it('answers no match with an empty list, not an error', async () => {
+    const hub = fakeHub(200, { value: [] });
+    expect(await testLocatorWith(hub.fetcher, 'abc', '-custom:ai-icon', 'gear')).to.deep.equal([]);
+  });
+
+  it("keeps the Hub's reason when a description find is refused", async () => {
+    const reason =
+      'This organisation does not let screenshots go to its AI provider (turn on "Send screenshots" in ' +
+      "the dashboard's AI settings), so nothing was sent.";
+    const hub = fakeHub(500, { value: { error: 'unsupported operation', message: reason } });
+    let caught: unknown;
+    try {
+      await testLocatorWith(hub.fetcher, 'abc', '-custom:ai-icon', 'settings gear');
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).to.be.instanceOf(WebDriverError);
+    expect((caught as WebDriverError).status).to.equal(500);
+    expect((caught as WebDriverError).error).to.equal('unsupported operation');
+    expect((caught as WebDriverError).message).to.equal(reason);
+  });
+
+  it('names the status when the Hub answers without a WebDriver error body', async () => {
+    const hub = fakeHub(502, null);
+    try {
+      await testLocatorWith(hub.fetcher, 'abc', '-custom:ai-text', 'Pay');
+      expect.fail('the find should fail');
+    } catch (err) {
+      expect((err as Error).message).to.equal('The Hub answered 502');
+    }
+  });
+
+  it('reads the words on screen once each, through ui-inventory', async () => {
+    const hub = fakeHub(200, {
+      value: [
+        { text: 'Pay', position: 'bottom center' },
+        { text: ' Pay ', position: 'top left' },
+        { text: 'Cancel', position: 'bottom left' },
+        { text: '' },
+      ],
+    });
+    expect(await uiInventoryWith(hub.fetcher, 'abc', 20)).to.deep.equal([
+      { text: 'Pay', position: 'bottom center' },
+      { text: 'Cancel', position: 'bottom left' },
+    ]);
+    expect(hub.sent[0]).to.deep.equal({
+      path: '/session/abc/xenon/ui-inventory',
+      method: 'POST',
+      body: { maxItems: 20 },
     });
   });
 });

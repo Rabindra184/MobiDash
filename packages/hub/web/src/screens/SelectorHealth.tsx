@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, Copy, Search, X } from 'lucide-react';
 import { Btn, EmptyState, FieldError, Skeleton, Status, useEscapeToClose } from '../primitives';
-import { locatorCode } from '../inspector/source';
+import { CODE_LANGUAGES, locatorCode } from '../inspector/source';
 import type { CodeLanguage } from '../inspector/source';
 import { copyWithToast } from '../toast';
 import type { StateTone } from '../primitives';
@@ -514,11 +514,7 @@ function DailyBars({ trend, days }: { trend: { t: string; heals: number }[]; day
 }
 
 /** The client languages a healed-to locator can be copied in. */
-const COPY_AS: [CodeLanguage, string][] = [
-  ['java', 'Java'],
-  ['python', 'Python'],
-  ['javascript', 'WebdriverIO'],
-];
+const COPY_AS: [CodeLanguage, string][] = CODE_LANGUAGES;
 
 function SelectorDrawer({
   item,

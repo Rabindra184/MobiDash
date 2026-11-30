@@ -451,6 +451,8 @@ function DeviceViewer({
   const inspector = useInspector(device.udid, device.platform === 'ios' ? 'ios' : 'android');
   const inspecting = !!inspector.session;
   const inputSession = control ?? inspector.session?.sessionId ?? null;
+  /** Library apps go under the session that holds the device: control, or the inspector's. */
+  const appsSession = inputSession;
   const selecting = inspecting && inspector.mode === 'select';
   /**
    * The room the phone has (the stage minus its padding), from 1024px up where the stage has a
@@ -1177,7 +1179,7 @@ function DeviceViewer({
       >
         {inspecting ? (
           <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col">
-            <InspectorPanel inspector={inspector} />
+            <InspectorPanel inspector={inspector} onOpenApps={() => setAppsOpen(true)} />
           </div>
         ) : (
           <>
@@ -1391,9 +1393,9 @@ function DeviceViewer({
           </>
         )}
       </aside>
-      {appsOpen && control && (device.platform === 'android' || device.platform === 'ios') && (
+      {appsOpen && appsSession && (device.platform === 'android' || device.platform === 'ios') && (
         <DeviceAppsDialog
-          sessionId={control}
+          sessionId={appsSession}
           platform={device.platform}
           deviceName={device.name ?? device.udid}
           onClose={() => setAppsOpen(false)}

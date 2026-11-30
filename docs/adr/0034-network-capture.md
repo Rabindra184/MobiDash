@@ -197,7 +197,7 @@ On an Android **emulator** the Node now puts its CA in the system trust store fo
 session, so apps that trust only the system store (Chrome, and any app without a
 `network_security_config`) are decrypted without a debug build.
 
-**Measured** (spike S8, `spikes/emulator-ca/`; arm64 images on an Apple-silicon Mac, headless):
+**Measured** (spike S9, `spikes/emulator-ca/`; arm64 images on an Apple-silicon Mac, headless):
 
 | Image                                  | API | `ro.build.type` | adbd  | `su` | Result                                                                 |
 | -------------------------------------- | --- | --------------- | ----- | ---- | ---------------------------------------------------------------------- |

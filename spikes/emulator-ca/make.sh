@@ -1,5 +1,5 @@
 #!/bin/bash
-# S8 setup: a throwaway CA shaped like the Node's ("Xenon capture CA"), a localhost leaf it signs,
+# S9 setup: a throwaway CA shaped like the Node's ("Xenon capture CA"), a localhost leaf it signs,
 # the CA as <subject_hash_old>.0, and TlsProbe.java as a dex for app_process. Needs OpenSSL 3
 # (for -subject_hash_old with -addext), a JDK and the Android SDK build-tools.
 set -e

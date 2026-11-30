@@ -97,7 +97,6 @@ Nothing changes on the Node or in the protocol.
 
 - Other AI providers.
 - Redaction rules for prompts. The prompts hold only the test's own text and fixed words.
-- The dashboard inspector: a follow-up on top of `verify-locator`.
 - OCR and AI self-healing tiers (ADR-0031 builds Fuzzy XML only).
 - Colour names on icons (`icon`, `icon_color` and `icon_category` are always null, as in the
   plugin).

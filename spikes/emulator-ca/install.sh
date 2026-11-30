@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# S8, on the emulator as root (`su 0 sh /data/local/tmp/install.sh <hash>`): mount a tmpfs copy
+# S9, on the emulator as root (`su 0 sh /data/local/tmp/install.sh <hash>`): mount a tmpfs copy
 # of the system CA store with /data/local/tmp/<hash>.0 added, labelled like the directory.
 # Undo: `su 0 umount /system/etc/security/cacerts`.
 set -e
