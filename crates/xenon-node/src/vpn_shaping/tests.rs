@@ -59,9 +59,10 @@ fn reads_tuns_rules_appops_uids_and_the_status_row() {
     assert!(
         uid_refusal("    userId=10250\n    sharedUser=SharedUserSetting{1 a.b/10250}").is_some()
     );
-    assert!(
-        uid_refusal("").is_some(),
-        "an unreadable uid is refused, not guessed"
+    assert_eq!(
+        uid_refusal(""),
+        None,
+        "an unreadable uid is the caller's error"
     );
     let row = "Row: 0 req=n7, state=shaped, reason=, app=com.example.app, profile=3G, shape=up1000/down2000/lat100/loss0, probe_ms=118, families=v4+v6, stats=tun_rx=5 tun_tx=1";
     let s = parse_status(row).unwrap();

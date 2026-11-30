@@ -331,6 +331,21 @@ const WITH_NETWORK = [...BASE, 'device.network'];
     ]);
   });
 
+  it('asks for the profile again when airplane mode would not go on', async () => {
+    await start([{ ...phone, capabilities: [...phone.capabilities, 'network.airplane'] }]);
+    node.networkAnswer = vpn;
+    // The Node switched it back, perhaps after its VPN went.
+    node.airplaneAnswer = () => 'airplane_not_changed';
+    const id = (await open({ 'xe:networkProfile': '3G' }).expect(200)).body.value.sessionId;
+    await script(id, 'setAirplaneMode', [true]).expect(500);
+    expect(
+      networkCommands().map((c) => c.params.profile ?? `airplane ${c.params.airplane}`),
+    ).to.deep.equal(['3G', 'airplane true', '3G']);
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.include({ appTraffic: 'shaped', via: 'vpn' });
+    await quit(id);
+  });
+
   it('a session that starts in airplane mode over a shaped profile does not claim shaping', async () => {
     await start([{ ...phone, capabilities: [...phone.capabilities, 'network.airplane'] }]);
     node.networkAnswer = vpn;

@@ -269,7 +269,8 @@ pub fn parse_shared_user(dumpsys_package: &str) -> bool {
 
 /// The VPN routes by uid (`addAllowedApplication`), so it takes every process of the app's uid:
 /// a system uid or a shared one would pull traffic of other packages (system_server for 1000)
-/// through the shaper. None when the app has a uid of its own.
+/// through the shaper. None when the app has a uid of its own, or none could be read (the
+/// caller's error, not a refusal).
 pub fn uid_refusal(dumpsys_package: &str) -> Option<String> {
     match parse_uid(dumpsys_package) {
         Some(uid) if uid < FIRST_APPLICATION_UID => Some(format!(
@@ -279,8 +280,7 @@ pub fn uid_refusal(dumpsys_package: &str) -> Option<String> {
             "the app shares its uid with other packages, which the VPN would take too; nothing is shaped"
                 .to_string(),
         ),
-        Some(_) => None,
-        None => Some("the app's uid could not be read; nothing is shaped".to_string()),
+        Some(_) | None => None,
     }
 }
 
@@ -615,6 +615,9 @@ impl VpnShaper {
                 &format!("dumpsys package {app} | grep -E '^ *(userId|sharedUser)='"),
             )
             .await?;
+        if parse_uid(&package).is_none() {
+            bail!("could not read {app}'s uid");
+        }
         if let Some(message) = uid_refusal(&package) {
             return Ok(Err(not("system_app", message)));
         }
