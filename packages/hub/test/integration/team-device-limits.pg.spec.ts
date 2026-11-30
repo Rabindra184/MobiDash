@@ -482,6 +482,29 @@ async function refusal<T extends Error>(
       expect((await sessions.get(s2.sessionId, ORG))!.status).to.equal('QUEUED');
     });
 
+    it('keeps a waiting group its team capacity against a reservation of the team', async () => {
+      await limit(payments, 2);
+      const s1: any = await sessions.create(alice, { 'xenon:pool': 'pay-pool' });
+      expect(s1.status).to.equal('ALLOCATED');
+      const group: any = await sessions.createGroup(alice, [
+        { role: 'a', capabilities: { 'xenon:pool': 'pay-pool' } },
+        { role: 'b', capabilities: { 'xenon:pool': 'pay-pool' } },
+      ]);
+      expect(group.status).to.equal('QUEUED');
+      expect(await heldTeams()).to.deep.equal([payments, payments]);
+      const manager = new ReservationManager(leases, db);
+      // One payments device is in use and the group waits for the other: none left to reserve.
+      await refusal(
+        manager.reserve(ORG, 'pay-2', alice.actor.id, '1h', undefined, 'user', null),
+        TeamQuotaError,
+      );
+      // A reservation charged to no team is not held back.
+      await manager.reserve(ORG, 'shared', alice.actor.id, '1h', undefined, 'user', null);
+      await sessions.end(s1.sessionId, ORG);
+      await sessions.dispatch();
+      expect((await sessions.getGroup(group.groupId, ORG))!.status).to.equal('ALLOCATED');
+    });
+
     it('never charges one device to two members of a waiting group', async () => {
       // pay-1 is free and charged to payments; shared is busy and charges nobody. One member
       // takes pay-1 now and the other waits for shared: one payments device, within its limit.

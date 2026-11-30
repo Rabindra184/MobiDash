@@ -76,9 +76,12 @@ same team and could wait forever. So a group (or an SDK lease) waiting on a limi
 records, per member, the team it would be charged to (`session_requests.held_team_id`). A request
 behind it in line counts those members against the team as if they held devices
 (`SessionQueue.heldTeamsAhead`, passed to the grant as `heldTeams`), as a waiting group's held
-devices are refused to requests behind it (ADR-0022). A request ahead of the group, or of another
-team, is not affected, and a group that can never fit keeps nothing. The record is cleared when the
-group is granted, holds devices instead, or leaves the line.
+devices are refused to requests behind it (ADR-0022). A reservation, or an SDK lease asked now,
+waits in no line, so it comes after every waiting group and counts all of them
+(`SessionQueue.heldTeamsInOrg`; `LeaseService.reserve` reads the same under its team locks). A
+request ahead of the group, or of another team, is not affected, and a group that can never fit
+keeps nothing. The record is cleared when the group is granted, holds devices instead, or leaves
+the line.
 
 A limit set after a grant read which teams to lock is not locked by that grant; the next grant is.
 Lowering a limit below what a team holds ends nothing: new grants wait until the team is back under
