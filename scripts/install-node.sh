@@ -496,7 +496,8 @@ payload_has_agent() {
   if [ -n "$PAYLOAD" ]; then
     has_agent_apks "$PAYLOAD/android-agent"
   elif [ -n "$ARCHIVE" ]; then
-    tar -tzf "$ARCHIVE" 2>/dev/null | grep -q "^xenon-node-$PLATFORM/android-agent/agent-debug.apk\$"
+    # Not `grep -q`: under pipefail, tar killed by SIGPIPE after an early match reads as a miss.
+    tar -tzf "$ARCHIVE" 2>/dev/null | grep "^xenon-node-$PLATFORM/android-agent/agent-debug.apk\$" >/dev/null
   else
     [ -z "$BINARY" ]
   fi
@@ -667,7 +668,10 @@ place() {
 # The Android agent's two APKs, swapped in whole beside the old ones (ADR-0049 shaping runs in
 # it). World-readable: on Linux the service user reads them, and they hold nothing secret.
 install_agent() {
-  [ -d "$PAYLOAD/android-agent" ] || return 0
+  if [ ! -d "$PAYLOAD/android-agent" ]; then
+    if [ -d "$AGENT_DEST" ]; then log "no agent APKs in this install; keeping the ones in $AGENT_DEST from an earlier one (--android-agent DIR replaces them)"; fi
+    return 0
+  fi
   local apk
   (umask 022 && mkdir -p "$(dirname "$AGENT_DEST")")
   rm -rf "$AGENT_DEST.new"
