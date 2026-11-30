@@ -1764,6 +1764,13 @@ export const fetchSelectorDetail = (
   days: number,
 ) => apiFetch<SelectorDetail>(`/v1/healing/selectors/detail?${selectorQuery(k)}&days=${days}`);
 
+/** Sends the Selector Health digest now to the webhooks that subscribe to it (ADR-0031). */
+export const sendSelectorDigest = (windowDays: number) =>
+  apiFetch<{ sent: number; windowDays: number; hotspotsIncluded: number }>(
+    '/v1/healing/digest/send',
+    jsonBody('POST', { windowDays }),
+  );
+
 export const actOnSelector = (
   k: { appId: string; strategy: string; selector: string },
   action: SelectorAction,

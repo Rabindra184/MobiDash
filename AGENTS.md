@@ -112,7 +112,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   so the Node takes no failure screenshot for them. Fingerprints never hold `value` or an
   editable field's text. Heals, selector states (`active`, `pending`, `resolved`, `muted`) and
   clean finds per build are in Postgres; routes at `/xenon/api/v1/healing` and the plugin's
-  `/xenon/api/healing`, plus two MCP tools. Only the plugin's Fuzzy XML tier is built.
+  `/xenon/api/healing`, plus two MCP tools. Hotspots and the CI gate are one SQL query that
+  leaves out heals on hidden devices inside it; the digest is the `selector_health_digest`
+  webhook, queued only through `xenon_webhook_enqueue`. Only the plugin's Fuzzy XML tier is built.
 - **AI provider** (ADR-0043, `packages/hub/src/ai/`): each organisation chooses Anthropic, OpenAI or
   compatible, Gemini or Ollama on the dashboard's AI settings (`/xenon/api/v1/ai`, `ai:manage`),
   else the Hub's `XENON_AI_PROVIDER` environment applies. Its key is stored encrypted

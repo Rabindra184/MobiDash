@@ -40,6 +40,7 @@ export type AuditAction =
   | 'selector.cancel_verification'
   | 'selector.mute'
   | 'selector.unmute'
+  | 'selector.digest_sent'
   | 'lab.alert_settings'
   | 'ai_settings.update'
   | 'ai_settings.test'
@@ -143,6 +144,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'selector.cancel_verification',
   'selector.mute',
   'selector.unmute',
+  'selector.digest_sent',
   'lab.alert_settings',
   'ai_settings.update',
   'ai_settings.test',

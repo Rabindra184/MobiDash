@@ -33,6 +33,11 @@ export interface McpToolDeps {
   /** Heals and Selector Health (ADR-0031); without it their two tools are not served. */
   healing?: Pick<SelectorHealthService, 'events' | 'selectorHealth' | 'hasSession'> | null;
   /**
+   * Whether a session heals unless it chooses (`XENON_SELF_HEALING`, ADR-0031), as
+   * `xenon_lab_info` reports it; false when self-healing did not load.
+   */
+  selfHealingDefault?: boolean;
+  /**
    * Appium sessions through `/wd/hub`; without it `xenon_execute_script` is not served. The tool
    * sends its script as the session's own command, so ownership, the lease, the timeline and the
    * answer are `/wd/hub`'s.
@@ -151,7 +156,11 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     async run(_args, { principal }) {
       return {
         version: deps.hubVersion,
-        features: { sdkLeases: true, sessionGroups: true, selfHealing: false },
+        features: {
+          sdkLeases: true,
+          sessionGroups: true,
+          selfHealing: deps.selfHealingDefault === true,
+        },
         organizationId: principal.orgId,
         userId: principal.actor.id,
         actorType: principal.actor.type,
@@ -534,11 +543,13 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     }),
     annotations: { readOnlyHint: true, destructiveHint: false },
     async run(args, { principal }) {
-      return healing.selectorHealth(principal.orgId, {
-        appId: args.appId,
-        selector: args.selector,
-        limit: args.limit,
-      });
+      // Heals on devices hidden from the caller (team pools, ADR-0038) are left out.
+      const hidden = db ? await new TeamVisibility(db).hiddenUdids(principal) : [];
+      return healing.selectorHealth(
+        principal.orgId,
+        { appId: args.appId, selector: args.selector, limit: args.limit },
+        hidden,
+      );
     },
   };
 
@@ -548,7 +559,7 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
 /** Only scripts under Xenon's prefix are looked at; anything else is refused unread. */
 const XE_PREFIX = /^\s*(xe|xenon)\s*:/;
 
-const EXECUTE_DESCRIPTION =
+export const EXECUTE_DESCRIPTION =
   'Run a Xenon hub command (xe:/xenon: prefix) as executeScript on an Appium session you own. ' +
   'Only the commands below, which the lab answers itself; any other script is refused and ' +
   'nothing is sent to the phone. sessionId is required: the id of the Appium session (the one ' +
@@ -567,14 +578,24 @@ const EXECUTE_DESCRIPTION =
   '  Network (the session must have asked for capture, xe:interceptor): ' +
   'xe:addMock {match:{url,method?},respondWith?...}; xe:removeMock {id}; xe:clearMocks; ' +
   'xe:getMocks; xe:getRequests; xe:exportHar.\n' +
+  '  On-screen text (OCR in the lab, no setup): xe:omniClick {text,index?}; ' +
+  'xe:smartTap {text}|{icon}; xe:uiInventory {maxItems?}; xe:uiScanExport (as uiInventory); ' +
+  'xe:analyzeScreen; xe:omniScan (as analyzeScreen).\n' +
+  "  AI vision (only when the lab's organisation has an AI provider and sends screenshots; " +
+  'otherwise unsupported operation, never a guess): xe:visualTap {icon}|{description}; ' +
+  'xe:smartTap {icon}; xe:assertVisualState "<condition>"|{instruction}; xe:analyzeScreen ' +
+  'adds a description.\n' +
+  '  Performance: xenon:assertPerformance {appCpu:{max:80},appMemMb:{p95:400},...} (or the ' +
+  "session's xenon:performanceThresholds) fails while the test runs when a limit is passed.\n" +
   'Errors: bad_request (not one of these commands); not_found (no such session of yours); ' +
   "otherwise the command's own WebDriver error.";
 
 /**
  * `xenon_execute_script` (docs/adr/0030), with the plugin's name, arguments and answer. Only a
- * command the Hub answers itself is run: anything else under the prefix would go on to Appium,
- * where `xe: document.title` in a webview is JavaScript, which this tool must never run. So the
- * plugin's vision and autowait commands, not built here, are refused rather than forwarded.
+ * command the Hub answers itself is run (`XENON_SCRIPT_KINDS`, vision and `assertPerformance`
+ * included): anything else under the prefix would go on to Appium, where `xe: document.title` in
+ * a webview is JavaScript, which this tool must never run. So the plugin's autowait commands, not
+ * built here, are refused rather than forwarded.
  */
 function executeScriptTool(automation: Pick<AutomationService, 'command'>): McpTool {
   const unknownSession = (id: string) =>
@@ -904,7 +925,7 @@ export function instructionsFor(tools: readonly McpTool[]): string {
   if (steps.length) lines.push('Order:', ...steps.map((s, i) => `${i + 1}. ${s}`));
   if (has('xenon_execute_script')) {
     lines.push(
-      "xenon_execute_script runs the lab's own xe:/xenon: commands on a session of yours (its name, verdict, tags, steps, bookmarks, network profile). It never runs any other script: use appium-mcp for those.",
+      "xenon_execute_script runs the lab's own xe:/xenon: commands on a session of yours (its name, verdict, tags, steps, bookmarks, network profile and capture, taps and reads by on-screen text, AI vision, performance limits). AI vision needs the organisation's AI provider and its permission to send screenshots; without them those commands answer unsupported. It never runs any other script: use appium-mcp for those.",
     );
   }
   if (has('xenon_start_recording')) {

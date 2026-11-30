@@ -138,42 +138,42 @@ engine or WDA screenshots.
 
 ## 6. Native automation engine (core differentiator — ADR-0009)
 
-| Id      | Feature                          | Pri | Status | Notes                                                                                                                                                |
-| ------- | -------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| AUT-001 | Native automation runtime        | P0  | 🟡     | native runtime in the Node (`xenon-node run-test`); not yet driven by the Hub; Appium path via ADR-0008 (Android and iOS)                            |
-| AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                                                                          |
-| AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                                                               |
-| AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                                                                  |
-| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, checked locators, OCR/AI finds, library apps; code in Java/Python/WebdriverIO; attaches read only to a running test |
-| AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                                                                   |
-| AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                                                                  |
-| AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                                                                |
-| AUT-009 | Coordinate actions               | P0  | 🟡     | via remote-control input                                                                                                                             |
-| AUT-010 | Tap, swipe, scroll, gestures     | P0  | 🟡     | native tap; swipe/scroll/gestures via remote-control input only                                                                                      |
-| AUT-011 | Text entry and keyboard          | P0  | 🟡     | native type into a field or the focused one; keys home/back/enter                                                                                    |
-| AUT-012 | Assertions                       | P0  | 🟡     | assertVisible, assertNotVisible, assertText, assertApp; soft assertions ⬜                                                                           |
-| AUT-013 | Explicit and implicit waits      | P0  | 🟡     | implicit waits (10 s, per-step override) and waitFor                                                                                                 |
-| AUT-014 | Visibility and state checks      | P0  | 🟡     | visible / not visible; enabled ⬜                                                                                                                    |
-| AUT-015 | App launch and termination       | P0  | ✅     | native launch and terminate on both platforms                                                                                                        |
-| AUT-016 | App lifecycle management         | P0  | ⬜     |                                                                                                                                                      |
-| AUT-017 | Hooks and custom actions         | P1  | ⬜     |                                                                                                                                                      |
-| AUT-018 | Test data and variables          | P1  | ⬜     |                                                                                                                                                      |
-| AUT-019 | Reusable workflows               | P1  | ⬜     |                                                                                                                                                      |
-| AUT-020 | Conditions and loops             | P1  | ⬜     |                                                                                                                                                      |
-| AUT-021 | Setup and teardown               | P0  | ⬜     |                                                                                                                                                      |
-| AUT-022 | Retry and recovery policies      | P1  | ⬜     |                                                                                                                                                      |
-| AUT-023 | Cancellation and timeout         | P0  | 🟡     | Appium path: lease expiry ends the session and Appium's helpers (XEN-056)                                                                            |
-| AUT-024 | Parallel execution               | P0  | 🟡     | Appium path: one Appium per session                                                                                                                  |
-| AUT-025 | Multi-device synchronisation     | P1  | ⬜     |                                                                                                                                                      |
-| AUT-026 | Execution history                | P0  | 🟡     | `Session` rows                                                                                                                                       |
-| AUT-027 | Step-level reporting             | P0  | 🟡     | native: step timeline JSON (local); Appium: `xenon: step` / `xenon: status` on the timeline, dashboard Sessions (ADR-0026)                           |
-| AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                                                                      |
-| AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                                                      |
-| AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                                                      |
-| AUT-031 | Self-healing locators            | P1  | 🟡     | in the Hub on `/wd/hub` from learnt fingerprints (XEN-186, ADR-0031); OCR, Visual AI and LLM tiers ⬜                                                |
-| AUT-032 | OCR and AI-description locators  | P1  | 🟡     | `-custom:ai-text` (local OCR) and `-custom:ai-icon` (Claude, opt-in), ADR-0041                                                                       |
-| AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                                                                          |
-| AUT-034 | Selector health report           | P1  | 🟡     | heals, states, verification by builds, page, routes, MCP tools, webhook (ADR-0031); hotspots, CI gate, digest ⬜                                     |
+| Id      | Feature                          | Pri | Status | Notes                                                                                                                                                                                 |
+| ------- | -------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AUT-001 | Native automation runtime        | P0  | 🟡     | native runtime in the Node (`xenon-node run-test`); not yet driven by the Hub; Appium path via ADR-0008 (Android and iOS)                                                             |
+| AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                                                                                                           |
+| AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                                                                                                |
+| AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                                                                                                   |
+| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, checked locators, OCR/AI finds, library apps; code in Java/Python/WebdriverIO (also copied on Selector Health); attaches read only to a running test |
+| AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                                                                                                    |
+| AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                                                                                                   |
+| AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                                                                                                 |
+| AUT-009 | Coordinate actions               | P0  | 🟡     | via remote-control input                                                                                                                                                              |
+| AUT-010 | Tap, swipe, scroll, gestures     | P0  | 🟡     | native tap; swipe/scroll/gestures via remote-control input only                                                                                                                       |
+| AUT-011 | Text entry and keyboard          | P0  | 🟡     | native type into a field or the focused one; keys home/back/enter                                                                                                                     |
+| AUT-012 | Assertions                       | P0  | 🟡     | assertVisible, assertNotVisible, assertText, assertApp; soft assertions ⬜                                                                                                            |
+| AUT-013 | Explicit and implicit waits      | P0  | 🟡     | implicit waits (10 s, per-step override) and waitFor                                                                                                                                  |
+| AUT-014 | Visibility and state checks      | P0  | 🟡     | visible / not visible; enabled ⬜                                                                                                                                                     |
+| AUT-015 | App launch and termination       | P0  | ✅     | native launch and terminate on both platforms                                                                                                                                         |
+| AUT-016 | App lifecycle management         | P0  | ⬜     |                                                                                                                                                                                       |
+| AUT-017 | Hooks and custom actions         | P1  | ⬜     |                                                                                                                                                                                       |
+| AUT-018 | Test data and variables          | P1  | ⬜     |                                                                                                                                                                                       |
+| AUT-019 | Reusable workflows               | P1  | ⬜     |                                                                                                                                                                                       |
+| AUT-020 | Conditions and loops             | P1  | ⬜     |                                                                                                                                                                                       |
+| AUT-021 | Setup and teardown               | P0  | ⬜     |                                                                                                                                                                                       |
+| AUT-022 | Retry and recovery policies      | P1  | ⬜     |                                                                                                                                                                                       |
+| AUT-023 | Cancellation and timeout         | P0  | 🟡     | Appium path: lease expiry ends the session and Appium's helpers (XEN-056)                                                                                                             |
+| AUT-024 | Parallel execution               | P0  | 🟡     | Appium path: one Appium per session                                                                                                                                                   |
+| AUT-025 | Multi-device synchronisation     | P1  | ⬜     |                                                                                                                                                                                       |
+| AUT-026 | Execution history                | P0  | 🟡     | `Session` rows                                                                                                                                                                        |
+| AUT-027 | Step-level reporting             | P0  | 🟡     | native: step timeline JSON (local); Appium: `xenon: step` / `xenon: status` on the timeline, dashboard Sessions (ADR-0026)                                                            |
+| AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                                                                                                       |
+| AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                                                                                       |
+| AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                                                                                       |
+| AUT-031 | Self-healing locators            | P1  | 🟡     | in the Hub on `/wd/hub` from learnt fingerprints (XEN-186, ADR-0031); OCR, Visual AI and LLM tiers ⬜                                                                                 |
+| AUT-032 | OCR and AI-description locators  | P1  | 🟡     | `-custom:ai-text` (local OCR) and `-custom:ai-icon` (organisation's AI provider, opt-in, ADR-0043), ADR-0041                                                                          |
+| AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                                                                                                           |
+| AUT-034 | Selector health report           | P1  | ✅     | heals, states, build verification, page, routes, MCP tools, webhooks, hotspots, CI gate, digest (ADR-0031)                                                                            |
 
 ## 7. App management
 
@@ -524,14 +524,14 @@ everything else it removed is listed in `CHANGELOG.md`.
 | DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                                            |
 | AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | built: XEN-186 (Fuzzy XML, learnt only)                                    |
 | AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           | built: XEN-186 (ADR-0041)                                                  |
-| AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             |                                                                            |
-| AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              |                                                                            |
+| AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             | built: ADR-0042; recorder in Java only                                     |
+| AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              | `xe:smartTap` built (ADR-0041); no autowait                                |
 | CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         | built for Android: ADR-0029; iOS refused                                   |
 | STR-014, STR-015          | Single-use, short-lived stream and download tickets                           | `services/token`                                 | built: ADR-0015                                                            |
 | IAM-013                   | Audit records, event and request logs                                         | `app/routers/audit.ts`, `EventLogService`        | built: ADR-0014                                                            |
 | IAM-004, SCH-012          | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          | built: ADR-0038 (teams on pools); no projects                              |
 | INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          | built: ADR-0030 (keys), ADR-0045 (OAuth); no on-demand recording (XEN-187) |
-| INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  | built: ADR-0028; no healing events                                         |
+| INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  | built: ADR-0028; healing event and digest                                  |
 | INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027                                                            |
 | SCH-008, MLT-001          | SDK leases: several phones leased with a heartbeat, sessions run on a lease   | `services/lease`, `app/routers/sdk-leases.ts`    | built: ADR-0030                                                            |
 | SCH-003                   | Device filters `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`, `iPadOnly`   | `XenonCapabilityManager`                         | built: ADR-0020 selectors                                                  |
@@ -576,7 +576,7 @@ Counts are maintained by hand; recount when statuses change.
 | 3 Scheduling        | 18       | 13     | 1      | 4       |
 | 4 Streaming         | 19       | 9      | 4      | 6       |
 | 5 Control           | 16       | 8      | 4      | 4       |
-| 6 Automation engine | 34       | 1      | 19     | 14      |
+| 6 Automation engine | 34       | 2      | 18     | 14      |
 | 7 Apps              | 18       | 7      | 1      | 10      |
 | 8 Configuration     | 21       | 2      | 8      | 11      |
 | 9 Execution         | 21       | 4      | 6      | 11      |
@@ -589,4 +589,4 @@ Counts are maintained by hand; recount when statuses change.
 | 16 Security         | 18       | 6      | 3      | 9       |
 | 17 Analytics        | 14       | 4      | 2      | 8       |
 | 18 Operations       | 16       | 0      | 7      | 9       |
-| **Total**           | **336**  | **87** | **89** | **160** |
+| **Total**           | **336**  | **88** | **88** | **160** |

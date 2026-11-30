@@ -8,7 +8,13 @@ import { BOOTSTRAP_PRINCIPAL, type Principal } from '../../src/auth/principal';
 import { SESSION_OWNED_BY_ANOTHER } from '../../src/auth/sessionOwnership';
 import { webdriverError, type WebDriverReply } from '../../src/automation/AutomationService';
 import { XENON_SCRIPT_KINDS, xenonScript } from '../../src/automation/pluginCompat';
-import { instructionsFor, makeMcpTools, ToolRefusal, type McpTool } from '../../src/mcp/tools';
+import {
+  EXECUTE_DESCRIPTION,
+  instructionsFor,
+  makeMcpTools,
+  ToolRefusal,
+  type McpTool,
+} from '../../src/mcp/tools';
 import { RecordingControlError } from '../../src/recordings/RecordingControl';
 
 const principal: Principal = { ...BOOTSTRAP_PRINCIPAL };
@@ -91,6 +97,16 @@ describe('MCP session tools', () => {
       expect(calls).to.have.length(XENON_SCRIPT_KINDS.length);
       // Each body is one the WebDriver path keeps for the Hub, never forwards to Appium.
       for (const call of calls) expect(xenonScript(call.body)).to.not.equal(null);
+    });
+
+    it('names every command it runs in its description, each after its prefix', () => {
+      const { tool } = toolsWith(() => ok(null));
+      const description = tool('xenon_execute_script').description;
+      expect(description).to.equal(EXECUTE_DESCRIPTION);
+      for (const kind of XENON_SCRIPT_KINDS) {
+        // `status` alone, not inside `setSessionStatus`.
+        expect(description, kind).to.match(new RegExp(`(?:xe|xenon):${kind}\\b`));
+      }
     });
 
     it('refuses any other script before anything runs', async () => {
@@ -267,6 +283,25 @@ describe('MCP session tools', () => {
         tool('xenon_start_recording').run({ udids: ['pixel'] }, caller),
       );
       expect(started.error).to.equal('unsupported');
+    });
+  });
+
+  describe('xenon_lab_info', () => {
+    it("reports self-healing as the Hub's default, off when it is not wired", async () => {
+      const info = (selfHealingDefault?: boolean) =>
+        makeMcpTools({
+          db: null,
+          sdkLeases: {} as any,
+          tokens: {} as any,
+          bootstrapKeySet: true,
+          hubVersion: 'test',
+          selfHealingDefault,
+        })
+          .find((t) => t.name === 'xenon_lab_info')!
+          .run({}, caller) as Promise<any>;
+      expect((await info(true)).features.selfHealing).to.equal(true);
+      expect((await info(false)).features.selfHealing).to.equal(false);
+      expect((await info()).features.selfHealing).to.equal(false);
     });
   });
 });

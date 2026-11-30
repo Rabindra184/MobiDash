@@ -23,6 +23,7 @@ import { CommandTimeline } from '../../src/automation/CommandTimeline';
 import { SelectorHealthService } from '../../src/healing/SelectorHealthService';
 import { SelfHealing, HEAL_COOLDOWN_MS } from '../../src/healing/SelfHealing';
 import { WebhookEndpointService } from '../../src/webhooks/v1/WebhookEndpointService';
+import { TeamVisibility } from '../../src/teams/TeamVisibility';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -538,5 +539,417 @@ function page(release: 1 | 2 | 'empty'): string {
       .post('/healing/selector/state')
       .send({ ...body, action: 'mute' })
       .expect(403);
+  });
+
+  // ── Hotspots, the CI gate, the digest and the plugin's older reads ──────────────────────────
+
+  const OTHER_ORG = 'org_hotspots_b';
+  const HIDDEN_UDID = 'team-phone';
+  const viewer: Principal = {
+    ...BOOTSTRAP_PRINCIPAL,
+    role: 'engineer',
+    platformAdmin: false,
+    actor: { type: 'user', id: 'engineer-1' },
+    via: 'key',
+  };
+
+  /** A heal straight to the table, `daysAgo` old. */
+  async function heal(
+    selector: string,
+    over: Record<string, unknown> = {},
+    daysAgo = 0,
+  ): Promise<void> {
+    await db.healingEvent.create({
+      data: {
+        organizationId: 'org_default',
+        sessionId: 's1',
+        appId: 'com.app',
+        platform: 'android',
+        deviceUdid: 'pixel',
+        command: 'findElement',
+        strategy: 'id',
+        selector,
+        healedStrategy: 'xpath',
+        healedSelector: '//x',
+        confidence: 0.8,
+        tier: 'Fuzzy XML',
+        durationMs: 10,
+        createdAt: new Date(Date.now() - daysAgo * 86_400_000),
+        ...over,
+      },
+    });
+  }
+
+  /** Both mounts, as the Hub has them, as whoever `who()` is. */
+  function healingApi(who: () => Principal) {
+    const app = express();
+    app.use(express.json());
+    app.use((req: any, _res, next) => {
+      req.principal = who();
+      next();
+    });
+    const visibility = new TeamVisibility(db);
+    app.use('/v1', makeHealingRouter(health, visibility));
+    app.use('/plugin', makeHealingRouter(health, visibility, { pluginAliases: true }));
+    return request(app);
+  }
+
+  async function otherOrg() {
+    await db.organization.upsert({
+      where: { id: OTHER_ORG },
+      create: { id: OTHER_ORG, name: 'Hotspots B', slug: 'hotspots-b' },
+      update: {},
+    });
+  }
+
+  /** A pool of `HIDDEN_UDID` that lets in one team only, which `viewer` is not in. */
+  async function teamPool(): Promise<() => Promise<void>> {
+    const team = await db.team.create({
+      data: { organizationId: 'org_default', name: `team-${Date.now()}` },
+    });
+    const pool = await db.devicePool.create({
+      data: { organizationId: 'org_default', name: `pool-${Date.now()}` },
+    });
+    await db.devicePoolDevice.create({
+      data: { organizationId: 'org_default', udid: HIDDEN_UDID, poolId: pool.id },
+    });
+    await db.devicePoolMember.create({
+      data: { poolId: pool.id, actorType: 'team', actorId: team.id },
+    });
+    return async () => {
+      await db.devicePool.delete({ where: { id: pool.id } });
+      await db.team.delete({ where: { id: team.id } });
+    };
+  }
+
+  it('ranks hotspots in one query: most healed first, with the suggestion, its share and the state filter', async () => {
+    await start(false);
+    await otherOrg();
+    await heal('a', { sessionId: 's1', healedSelector: '//x', confidence: 0.7 });
+    await heal('a', { sessionId: 's2', healedSelector: '//x', confidence: 0.8 });
+    await heal('a', { sessionId: 's2', healedSelector: '//y', confidence: 0.9 });
+    await heal('b');
+    await heal('c');
+    await heal('c');
+    await heal('old', {}, 40);
+    for (let i = 0; i < 5; i++) await heal('a', { organizationId: OTHER_ORG });
+    await health.act(
+      BOOTSTRAP_PRINCIPAL,
+      { appId: 'com.app', strategy: 'id', selector: 'c' },
+      'mute',
+      'noise',
+    );
+
+    const live = await health.hotspots('org_default', { windowDays: 30, limit: 20 });
+    // Every heal in the window counts, muted or not; only the rows are filtered.
+    expect(live).to.include({ totalHeals: 6, distinctSelectors: 3, sessionsTouched: 2 });
+    expect(live.hotspots.map((h) => h.originalSelector)).to.deep.equal(['a', 'b']);
+    const [a] = live.hotspots;
+    expect(a).to.include({
+      appId: 'com.app',
+      originalStrategy: 'id',
+      healCount: 3,
+      sessionCount: 2,
+      topTier: 'Fuzzy XML',
+      suggestedRewrite: '//x',
+      suggestedStrategy: 'xpath',
+      state: null,
+    });
+    expect(a.suggestedRewriteShare).to.be.closeTo(2 / 3, 1e-9);
+    expect(a.averageConfidence).to.be.closeTo(0.8, 1e-9);
+    expect(Date.parse(a.firstHealedAt)).to.be.at.most(Date.parse(a.lastHealedAt));
+
+    const muted = await health.hotspots('org_default', {
+      windowDays: 30,
+      limit: 20,
+      status: 'muted',
+    });
+    expect(muted.hotspots.map((h) => [h.originalSelector, h.state?.status])).to.deep.equal([
+      ['c', 'muted'],
+    ]);
+    // The plugin's SelectorState field names are a contract; the Hub's camelCase ones sit beside.
+    const cState: any = muted.hotspots[0].state;
+    expect(cState).to.include({
+      original_strategy: 'id',
+      original_selector: 'c',
+      status: 'muted',
+      regression_count: 0,
+      clean_builds_count: 0,
+      fixed_at: null,
+      fixed_by_api_key: null,
+      muted_by_api_key: null,
+      appId: 'com.app',
+      mute_reason: 'noise',
+      brokeAgain: 0,
+    });
+    expect(cState.muted_at).to.be.a('string');
+    expect(cState.last_event_at).to.be.a('string');
+    expect(cState.muted_by).to.deep.equal({ type: 'bootstrap', id: 'bootstrap' });
+    const all = await health.hotspots('org_default', { windowDays: 30, limit: 20, status: 'all' });
+    expect(all.hotspots.map((h) => h.originalSelector)).to.deep.equal(['a', 'c', 'b']);
+    // The state filter comes before the limit: a muted selector never takes a place.
+    const first = await health.hotspots('org_default', { windowDays: 30, limit: 2 });
+    expect(first.hotspots.map((h) => h.originalSelector)).to.deep.equal(['a', 'b']);
+    const often = await health.hotspots('org_default', {
+      windowDays: 30,
+      limit: 20,
+      minHealCount: 2,
+    });
+    expect(often.hotspots.map((h) => h.originalSelector)).to.deep.equal(['a']);
+    const year = await health.hotspots('org_default', { windowDays: 60, limit: 20 });
+    expect(year.hotspots.map((h) => h.originalSelector)).to.include('old');
+    const other = await health.hotspots(OTHER_ORG, { windowDays: 30, limit: 20 });
+    expect(other.hotspots.map((h) => [h.originalSelector, h.healCount])).to.deep.equal([['a', 5]]);
+    expect(other.totalHeals).to.equal(5);
+
+    const api = healingApi(() => BOOTSTRAP_PRINCIPAL);
+    const route = (await api.get('/v1/hotspots?status=nonsense').expect(200)).body;
+    expect(route).to.include({ windowDays: 30, totalScanned: 6 });
+    expect(route.filters).to.deep.equal({ tier: null, platform: null, status: 'active' });
+    expect(route.hotspots.map((h: any) => h.originalSelector)).to.deep.equal(['a', 'b']);
+    const ios = (await api.get('/v1/hotspots?platform=iOS').expect(200)).body;
+    expect(ios).to.include({ totalScanned: 0 });
+    expect(ios.hotspots).to.deep.equal([]);
+    const plugin = (await api.get('/plugin/hotspots?status=muted&limit=1').expect(200)).body;
+    expect(plugin.hotspots.map((h: any) => h.originalSelector)).to.deep.equal(['c']);
+  });
+
+  it("the CI gate counts one build's heals, and a team pool hides its heals from every number", async () => {
+    await start(false);
+    const build = await db.build.create({ data: { name: 'nightly-1' } });
+    await db.session.create({
+      data: {
+        id: 'sess-build',
+        buildId: build.id,
+        desiredCapabilities: '{}',
+        sessionCapabilities: '{}',
+        nodeId: 'n',
+        hasLiveVideo: false,
+        deviceUdid: 'pixel',
+        devicePlatform: 'android',
+        deviceVersion: '14',
+      },
+    });
+    await heal('a', { sessionId: 'sess-build' });
+    await heal('a', { sessionId: 'sess-build' });
+    await heal('a', { sessionId: 's-other' });
+    for (let i = 0; i < 3; i++) await heal('t', { sessionId: 's-team', deviceUdid: HIDDEN_UDID });
+    const dropPool = await teamPool();
+    try {
+      let who = BOOTSTRAP_PRINCIPAL;
+      const api = healingApi(() => who);
+
+      const gate = (await api.get('/v1/hotspots/violations').expect(200)).body;
+      // The plugin's defaults: seven days, five heals.
+      expect(gate).to.include({ windowDays: 7, minHealCount: 5, violationCount: 0 });
+      expect(gate).to.include({ totalHeals: 6, distinctSelectors: 2 });
+      const ofBuild = (
+        await api.get('/v1/hotspots/violations?minHealCount=2&build=nightly-1').expect(200)
+      ).body;
+      expect(ofBuild.filters).to.deep.equal({ tier: null, platform: null, buildId: 'nightly-1' });
+      expect(ofBuild).to.include({ violationCount: 1, totalHeals: 2, distinctSelectors: 1 });
+      expect(ofBuild.violations[0]).to.include({ originalSelector: 'a', healCount: 2 });
+      const byId = (
+        await api.get(`/v1/hotspots/violations?minHealCount=1&build=${build.id}`).expect(200)
+      ).body;
+      expect(byId.totalHeals).to.equal(2);
+      const none = (
+        await api.get('/v1/hotspots/violations?minHealCount=1&build=no-such').expect(200)
+      ).body;
+      expect(none).to.include({ violationCount: 0, totalHeals: 0 });
+      const both = (await api.get('/v1/hotspots/violations?minHealCount=3').expect(200)).body;
+      expect(both.violations.map((v: any) => v.originalSelector)).to.have.members(['a', 't']);
+
+      // Someone outside the pool's team: the team phone's heals are in no number.
+      who = viewer;
+      const hidden = (await api.get('/v1/hotspots/violations?minHealCount=1').expect(200)).body;
+      expect(hidden).to.include({ violationCount: 1, totalHeals: 3, distinctSelectors: 1 });
+      const hot = (await api.get('/v1/hotspots').expect(200)).body;
+      expect(hot.totalScanned).to.equal(3);
+      expect(hot.hotspots.map((h: any) => h.originalSelector)).to.deep.equal(['a']);
+      const pluginHot = (await api.get('/plugin/hotspots').expect(200)).body;
+      expect(pluginHot.totalScanned).to.equal(3);
+      const one = (await api.get('/plugin/selector?value=t').expect(200)).body;
+      expect(one).to.include({ healCount: 0, sessionCount: 0 });
+      who = BOOTSTRAP_PRINCIPAL;
+      expect((await api.get('/plugin/selector?value=t').expect(200)).body.healCount).to.equal(3);
+    } finally {
+      await dropPool();
+    }
+  });
+
+  it("Selector Health's other reads leave a team pool's heals out for an outsider, not for an org admin", async () => {
+    await start(false);
+    await heal('a', { sessionId: 's1' });
+    await heal('a', { sessionId: 's1' });
+    for (let i = 0; i < 3; i++) await heal('t', { sessionId: 's-team', deviceUdid: HIDDEN_UDID });
+    const dropPool = await teamPool();
+    const admin: Principal = {
+      ...BOOTSTRAP_PRINCIPAL,
+      role: 'org_admin',
+      platformAdmin: false,
+      actor: { type: 'user', id: 'admin-1' },
+      via: 'key',
+    };
+    try {
+      let who = viewer;
+      const api = healingApi(() => who);
+      const read = async (path: string) => (await api.get(path).expect(200)).body;
+      const q = (selector: string) => `strategy=id&appId=com.app&selector=${selector}`;
+      const seen = async () => ({
+        summary: (await read('/v1/summary?windowDays=7')).current,
+        trend: (await read('/v1/summary?windowDays=7')).trend.reduce(
+          (n: number, d: any) => n + d.heals,
+          0,
+        ),
+        fix: (await read('/v1/selectors?tab=fix')).total,
+        health: (await read('/v1/selector-health')).map((r: any) => r.selector).sort(),
+        events: await read('/v1/events'),
+        pluginHealth: (await read('/plugin/selector-health')).map((r: any) => r.selector).sort(),
+      });
+
+      const outsider = await seen();
+      expect(outsider.summary).to.include({ totalHeals: 2, distinctSelectors: 1 });
+      expect(outsider.trend).to.equal(2);
+      expect(outsider.fix).to.equal(1);
+      expect(outsider.health).to.deep.equal(['a']);
+      expect(outsider.pluginHealth).to.deep.equal(['a']);
+      expect(outsider.events.todayCount).to.equal(2);
+      expect(outsider.events.events.map((e: any) => e.originalSelector)).to.not.include('t');
+      // A selector healed only on the hidden phone is as unknown as one never healed.
+      await api.get(`/v1/selectors/detail?${q('t')}`).expect(404);
+      expect((await read(`/v1/selectors/detail?${q('a')}`)).heals).to.equal(2);
+
+      who = admin;
+      const inside = await seen();
+      expect(inside.summary).to.include({ totalHeals: 5, distinctSelectors: 2 });
+      expect(inside.trend).to.equal(5);
+      expect(inside.fix).to.equal(2);
+      expect(inside.health).to.deep.equal(['a', 't']);
+      expect(inside.events.todayCount).to.equal(5);
+      const t = await read(`/v1/selectors/detail?${q('t')}`);
+      expect(t).to.include({ heals: 3, sessions: 1 });
+      expect(t.recent).to.have.length(3);
+    } finally {
+      await dropPool();
+    }
+  });
+
+  it('sends the digest to each webhook that subscribes to it, in its organisation only, audited', async () => {
+    await start(false);
+    await otherOrg();
+    const hooks = new WebhookEndpointService(db, { allowPrivate: true });
+    const creator = { type: 'user', id: 'u1' };
+    const subscribe = (orgId: string, events: string[], format = 'json') =>
+      hooks.create(orgId, creator, { url: 'http://127.0.0.1:9/hook', events, format });
+    // Before ADR-0031's digest this event was refused.
+    await subscribe('org_default', ['selector_health_digest']);
+    await subscribe('org_default', ['selector_health_digest', 'healing_event'], 'slack');
+    await subscribe('org_default', ['healing_event']);
+    await subscribe(OTHER_ORG, ['selector_health_digest']);
+    for (let i = 0; i < 3; i++) await heal('a');
+    await heal('b');
+
+    let who = viewer;
+    const api = healingApi(() => who);
+    await api.post('/v1/digest/send').send({}).expect(403);
+    who = BOOTSTRAP_PRINCIPAL;
+    const sent = (await api.post('/v1/digest/send').send({}).expect(200)).body;
+    // The plugin's defaults: seven days, five selectors, at least two heals each.
+    expect(sent).to.deep.equal({ sent: 2, windowDays: 7, hotspotsIncluded: 1 });
+
+    const deliveries = await db.webhookEndpointDelivery.findMany({
+      where: { event: 'selector_health_digest' },
+    });
+    expect(deliveries).to.have.length(2);
+    expect(new Set(deliveries.map((d: any) => d.organizationId))).to.deep.equal(
+      new Set(['org_default']),
+    );
+    // One event: the same id for every endpoint.
+    expect(new Set(deliveries.map((d: any) => d.eventId)).size).to.equal(1);
+    const payload = deliveries[0].payload;
+    expect(payload).to.include({ windowDays: 7, totalHeals: 4, distinctSelectors: 2 });
+    expect(payload.hotspots.map((h: any) => [h.originalSelector, h.healCount])).to.deep.equal([
+      ['a', 3],
+    ]);
+    expect(
+      await db.webhookEndpointDelivery.count({ where: { organizationId: OTHER_ORG } }),
+    ).to.equal(0);
+
+    const audit = audited.filter((e) => e.action === 'selector.digest_sent');
+    expect(audit).to.have.length(1);
+    expect(audit[0]).to.include({ orgId: 'org_default', outcome: 'success' });
+    expect(audit[0].detail).to.include({ windowDays: 7, sent: 2, hotspots: 1 });
+
+    const wider = (
+      await api.post('/plugin/digest/send').send({ windowDays: 30, minHealCount: 1 }).expect(200)
+    ).body;
+    expect(wider).to.deep.equal({ sent: 2, windowDays: 30, hotspotsIncluded: 2 });
+  });
+
+  it("answers the plugin's older reads at its own path only: one selector, muted selectors, one state", async () => {
+    await start(false);
+    const selector = '//android.widget.Button[@text="50% off"]';
+    await heal(selector, { strategy: 'xpath', sessionId: 's-x', healedSelector: '//z' });
+    await heal('quiet', { strategy: 'id' });
+    await health.act(
+      BOOTSTRAP_PRINCIPAL,
+      { appId: 'com.app', strategy: 'xpath', selector },
+      'mute',
+      'flaky banner',
+    );
+    const api = healingApi(() => BOOTSTRAP_PRINCIPAL);
+
+    await api.get('/plugin/selector').expect(400);
+    const one = (
+      await api.get(`/plugin/selector?value=${encodeURIComponent(selector)}`).expect(200)
+    ).body;
+    expect(one).to.include({ originalSelector: selector, windowDays: 30, healCount: 1 });
+    expect(one.alternates).to.deep.equal([
+      {
+        healedSelector: '//z',
+        count: 1,
+        share: 1,
+        averageConfidence: 0.8,
+        tiers: ['Fuzzy XML'],
+      },
+    ]);
+    expect(one.byBuild).to.deep.equal([{ buildId: 'unattached', count: 1 }]);
+    expect(one.timeline[0]).to.include({ sessionId: 's-x', buildId: null, isSuccess: true });
+
+    const muted = (await api.get('/plugin/state/muted').expect(200)).body;
+    expect(muted).to.include({ total: 1, limit: 50, offset: 0 });
+    expect(muted.muted[0]).to.include({
+      original_strategy: 'xpath',
+      original_selector: selector,
+      muted_by_api_key: null,
+      regression_count: 0,
+      appId: 'com.app',
+      mute_reason: 'flaky banner',
+    });
+    expect(muted.muted[0].muted_by).to.deep.equal({ type: 'bootstrap', id: 'bootstrap' });
+    expect(muted.muted[0].last_healed_at).to.be.a('string');
+
+    // A selector's `/` and `%` arrive encoded in the path.
+    const state = (await api.get(`/plugin/state/xpath/${encodeURIComponent(selector)}`).expect(200))
+      .body;
+    expect(state.state).to.include({
+      original_strategy: 'xpath',
+      original_selector: selector,
+      status: 'muted',
+      clean_builds_count: 0,
+      appId: 'com.app',
+    });
+    const ofApp = (
+      await api.get(`/plugin/state/xpath/${encodeURIComponent(selector)}?appId=other`).expect(200)
+    ).body;
+    expect(ofApp).to.deep.equal({ state: null });
+    expect((await api.get('/plugin/state/id/quiet').expect(200)).body).to.deep.equal({
+      state: null,
+    });
+
+    // Not on v1.
+    await api.get('/v1/state/muted').expect(404);
+    await api.get(`/v1/selector?value=x`).expect(404);
   });
 });

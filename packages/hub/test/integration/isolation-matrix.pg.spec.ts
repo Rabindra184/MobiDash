@@ -1962,6 +1962,68 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await db.selectorState.deleteMany({ where: { selector: HEALED_SELECTOR } });
         },
       },
+      {
+        method: 'get',
+        path: `${V1}/healing/hotspots`,
+        kind: 'collection',
+        check: async () => {
+          await healOfA();
+          const hot = async (h: Headers) =>
+            (await call('get', `${V1}/healing/hotspots?status=all`, h).expect(200)).body;
+          expect((await hot(asA)).hotspots.map((r: any) => r.originalSelector)).to.include(
+            HEALED_SELECTOR,
+          );
+          const ofB = await hot(asB);
+          expect(ofB.hotspots).to.deep.equal([]);
+          expect(ofB.totalScanned).to.equal(0);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/healing/hotspots/violations`,
+        kind: 'collection',
+        check: async () => {
+          await healOfA();
+          const gate = async (h: Headers) =>
+            (
+              await call(
+                'get',
+                `${V1}/healing/hotspots/violations?minHealCount=1&windowDays=365`,
+                h,
+              ).expect(200)
+            ).body;
+          expect((await gate(asA)).violations.map((r: any) => r.originalSelector)).to.include(
+            HEALED_SELECTOR,
+          );
+          expect(await gate(asB)).to.include({ violationCount: 0, totalHeals: 0 });
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/healing/digest/send`,
+        kind: 'create',
+        check: async () => {
+          // B's digest holds B's heals and goes to B's webhooks: A's subscribed webhook gets none.
+          await healOfA();
+          const hook = await call('post', `${V1}/webhooks`, asA, {
+            url: 'http://127.0.0.1:9/digest',
+            events: ['selector_health_digest'],
+            name: `a-digest-${++n}`,
+          });
+          expect(hook.status, JSON.stringify(hook.body)).to.equal(201);
+          const endpointId = hook.body.webhook.id;
+          const body = { windowDays: 365, minHealCount: 1 };
+          const ofB = await call('post', `${V1}/healing/digest/send`, asB, body).expect(200);
+          expect(ofB.body).to.include({ sent: 0, hotspotsIncluded: 0 });
+          const queued = () => db.webhookEndpointDelivery.count({ where: { endpointId } });
+          expect(await queued()).to.equal(0);
+          const ofA = await call('post', `${V1}/healing/digest/send`, asA, body).expect(200);
+          expect(ofA.body.sent).to.equal(1);
+          expect(ofA.body.hotspotsIncluded).to.be.at.least(1);
+          expect(await queued()).to.equal(1);
+          await call('delete', `${V1}/webhooks/${endpointId}`, asA).expect(204);
+        },
+      },
 
       // ── session groups (ADR-0022) ───
       {
