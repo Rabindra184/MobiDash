@@ -42,15 +42,15 @@ A simulator's capabilities come from a list of its own, whatever else the Node i
 - `stream.open` and `screen.input`
 - `session.recording`
 - `device.screenshot`
-- `app.uninstall`, `app.launch` and `app.terminate`
+- `app.install` (simulator builds from the app library, XEN-188, only with
+  `XENON_SIMULATOR_APP_INSTALL=1`, below), `app.uninstall`,
+  `app.launch` and `app.terminate`
 - `device.logs.open`
 - `device.cleanup`
 - `device.appearance`, `device.locale` (XEN-188, below) and `device.location`
 
 Not offered:
 
-- `app.install`: the app library holds device-signed IPAs, which a simulator cannot run. Appium
-  still installs a simulator build named in `appium:app`.
 - The clipboard.
 - Network shaping and network capture.
 - Health samples and CPU and memory metrics: a simulator has no battery or instruments service of
@@ -73,7 +73,7 @@ Measured on this Mac (Xcode 26.6, iOS 18.2): a first session took 68 s, a later 
 
 - **Screenshots:** `simctl io screenshot` to a file. This Xcode takes `-` as a file name, not as
   standard output.
-- **App uninstall, launch and terminate:** `simctl`.
+- **App install, uninstall, launch and terminate:** `simctl` (install: below).
 - **Logs:** live logs and the session's device log come from
   `simctl spawn <udid> log stream --style compact`, parsed by `parse_simlog`. The process filter is
   a predicate passed as one argument.
@@ -134,12 +134,14 @@ lost on a restart.
 
 #### Without holding the device
 
-A simulator's grant does not hold the device lock through its boot, unlike a phone's. Nothing
-installs on a simulator except an Appium session: there is no `app.install`. Instead, a per-device
-"settling" lock is held from before the grant is answered until the baseline and settings are
-recorded.
+A simulator's grant does not hold the device lock through its boot, unlike a phone's. Instead, a
+per-device "settling" lock is held from before the grant is answered until the baseline and
+settings are recorded.
 
 - `automation.start` and cleanup wait for it, for at most 160 s.
+- The `app.*` commands wait for it too (XEN-188). An `app.install` still waiting after 160 s is
+  refused `device_busy` rather than run: an app installed before the baseline is listed would be
+  counted as already there and survive cleanup. The others go ahead.
 - `device.configure` does not wait. It records what it changes itself, and the grant's merge
   keeps that value.
 - A session waiting there already counts as starting. So the grant records the locale before
@@ -242,6 +244,100 @@ refusal keeps one rule for iPhones and simulators. Locale values are a parsed BC
 argument, never through a shell. Which languages a runtime offers is not checked: an unknown
 language falls back to English.
 
+### App library builds (XEN-188)
+
+A simulator runs a `.app` built for it, never a device-signed IPA. The app library now holds such
+builds as a zipped `.app` (`ditto -c -k --keepParent X.app X.zip`; the name may end in `.zip`).
+
+How the Hub tells builds apart, from the stored file only, by ranged reads:
+
+- `Payload/X.app/Info.plist`: an IPA, always a device build, with the profile checks of XEN-112.
+  An IPA without a profile is still refused (`no_profile`), its message pointing at the zipped
+  `.app`.
+- `X.app/Info.plist` at the top: a simulator build if `CFBundleSupportedPlatforms` names
+  `iPhoneSimulator`, else refused (`not_simulator_build`).
+- Refused as `invalid_app`: both layouts, two apps, one name twice, or anything beside the bundle
+  but `__MACOSX/`.
+- `library_apps.build_target` is `device` or `simulator` (a CHECK); signing is recorded as
+  `{ platform: ios, target: simulator, codeSigned }`. A simulator runs unsigned code, so
+  `_CodeSignature` is not required.
+- Install refuses a mismatch with 409 `wrong_target`, before the profile check: a simulator build
+  to a real iPhone, or an IPA to a simulator. Launch, terminate and uninstall go by bundle id and
+  are not checked. Cleanup's reinstall offers device builds only.
+
+**Trust boundary.** A simulator app runs as the Node's own macOS user, with that user's files,
+keychain and network. Installing library builds on simulators is therefore opt-in per Node:
+`XENON_SIMULATOR_APP_INSTALL=1`. Without it, simulators do not list `app.install` and the Node
+refuses it as `unsupported`. Run a Node that opts in under a dedicated macOS user with no other
+devices, credentials or secrets (`docs/spec/security.md`).
+
+Appium installs apps too, and the Node cannot tell. So on a simulator whose device does not list
+`app.install` (its Node did not opt in), the Hub itself:
+
+- refuses a session that sets `appium:app` or `appium:otherApps` (`session not created`), before
+  Appium starts;
+- refuses `mobile: installApp` (sync or async execute) and Appium's install route with
+  `unsupported operation`, without forwarding them.
+
+Refused before anything is downloaded:
+
+- A farm app (`dev.xenon.*`, `io.appium.*`, `com.facebook.WebDriverAgent*`, `*.xctrunner`) is
+  refused `protected_app`, by the Hub and by the Node, on every device. Cleanup keeps those ids, so
+  a library build under one would outlive the lease. `XENON_CLEANUP_KEEP` is not consulted: it says
+  what cleanup spares (`*` on a personal phone), not what may be installed.
+- On a simulator, a bundle id that was there at the grant (cleanup's baseline) is refused 409
+  `baseline_app`. Cleanup keeps it, so the session's build would stay. With no baseline recorded
+  the install is refused 409 `baseline_unknown`, never treated as an empty list.
+- The `app.*` commands wait for the grant's settling lock, as session starts do (below).
+
+The Node, for `app.install` on a simulator (`sim_install.rs`), security review XEN-188:
+
+1. It boots the simulator, then downloads and verifies size and SHA-256 as for phones.
+2. It never hands the archive to an extractor. `ditto -x -k` was used first and was dropped: it
+   follows what the archive says (local entries, modes, links) beyond what the checks saw. No zip,
+   inflate or Unicode crate is in the Node's dependencies, so the Node has a small inflater of its
+   own (after zlib's `puff.c`), checked by each entry's CRC-32.
+3. From the central directory, it refuses:
+   - an IPA (`wrong_target`);
+   - absolute names, `..`, `.` or empty components, backslashes;
+   - names over 1024 bytes or 64 components;
+   - non-ASCII names. Without Unicode normalisation, an NFC and an NFD spelling APFS treats as one
+     name could not be told apart;
+   - a name twice, compared case-insensitively;
+   - an entry under any entry not named as a directory (a link or a file);
+   - encrypted entries, methods other than stored and deflate;
+   - anything beside the bundle but `__MACOSX/`, which is checked and never unpacked;
+   - more than 8 GiB declared.
+4. The local entries must cover the file exactly from offset 0 to the central directory, in
+   order. Each local header must agree with its central entry (name, method, CRC, sizes, data
+   descriptor). The central directory must end exactly at the end record (or its zip64 record),
+   and the end record and its comment must end the file. Nothing can hide between listed entries.
+   A deflated entry may not have more compressed bytes than its size plus a 16 000th plus 1 KiB:
+   more is padding, such as empty blocks that cost decoding time and produce nothing.
+5. It refuses to start when the disk lacks what is declared plus 256 MiB. Then it unpacks into a
+   0700 directory beside the Node's downloads:
+   - every entry must inflate to exactly its declared size and CRC; a running count stops it at
+     the declared total;
+   - files are created `O_NOFOLLOW`, new, 0644, or 0755 when the entry has an execute bit (no
+     setuid, no world-writable);
+   - directories are 0755, created one component at a time, never through a link;
+   - a symlink whose target is absolute or contains `..` is refused, and every link must resolve
+     inside the canonical root;
+   - the tree is then walked again without following links.
+
+   The unpack has 120 s, checked inside the inflate loops, and stops when the command is
+   abandoned. That is well under cleanup's 180 s, since the unpack holds the device lock cleanup
+   waits for.
+
+6. The bundle's Info.plist must be a regular file of at most 4 MiB naming the bundle id the Hub
+   sent and `iPhoneSimulator`. Only those two top-level keys are read, from the plist crate's event
+   stream, at most 32 deep and 200 000 events, never as a whole value. Its whole-value parser
+   recursed without limit (40 000 nested arrays aborted the process) and expanded shared
+   references (a 338-byte binary plist took 2 GB). This runs off the async runtime.
+7. `xcrun simctl install <udid> <X.app>`. The zip and the directory are deleted however the
+   command ended; a read-only directory is made writable first and a failed removal is logged.
+   At start the Node sweeps unpacked trees (`*.d`) and downloads its last run left behind.
+
 ### Hub
 
 - `xenon:deviceType` (`real`, `emulator`, `simulator`) selects on what the Node reported, the
@@ -274,14 +370,28 @@ language falls back to English.
   - Locale and appearance were set, then put back by a cleanup on a second `Cleaner` read from the
     same files, as after a Node restart. The cleanup took 10.2 to 37.5 s.
   - Twice, neither locale key was set at the grant, and cleanup deleted them again.
+- Verified live (XEN-188, 2026-11-29, a new iPhone 16 simulator, iOS 18.2, Xcode 26.6, deleted
+  afterwards) by the opt-in test `simulator_live_install_from_a_zipped_app`
+  (`XENON_TEST_SIMULATOR=<udid>`, `--ignored`). It builds a tiny app with `swiftc` and zips it with
+  `ditto -c -k --keepParent`. Then it drives the Node's `app.install` from a served zip, without a
+  Hub.
+  - On the shut-down simulator the install, including its boot, took 78 s; on the booted one
+    1.7 s.
+  - `simctl listapps` then listed the app.
+  - An IPA was refused `wrong_target`.
+  - `app.uninstall` removed the app.
+  - Nothing was left in the download directory.
+  - A first run used a `dev.xenon.*` bundle id, and uninstall refused it as a farm app
+    (`protected_app`), as it should.
 - Not verified live:
+  - installing a library build through the Hub, and a build made by Xcode rather than `swiftc`;
+  - launching the installed app;
   - `device.locale` through the Hub;
   - with a real Appium session on the simulator;
   - on runtimes other than iOS 18.2;
   - whether `appium:language` and `appium:locale` write the preferences the record holds;
   - an owed restart after a real Node restart. Unit tests cover it with a fake `simctl`.
 - Not built:
-  - installing app-library builds on simulators;
   - a picture without a running session;
   - erasing simulators;
   - status-bar overrides;

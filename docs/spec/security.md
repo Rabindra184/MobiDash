@@ -293,6 +293,13 @@ Authorisation is enforced in the Hub at the API, in `LeaseService` (who may leas
   revocation without re-enrollment (Planned).
 - Strict command allow-list (already true for the protocol); no remote shell.
 - Secrets in the OS keychain where available.
+- iOS simulator app installs (ADR-0039, XEN-188) are off unless a Node sets
+  `XENON_SIMULATOR_APP_INSTALL=1`. A simulator app runs as the Node's macOS user, with its files,
+  keychain and network: run such a Node under a dedicated user with no other devices,
+  credentials or secrets. The Node unpacks the archive itself, never through `ditto`, and refuses
+  farm app ids and apps the simulator had before the lease. On a simulator without the opt-in the
+  Hub also refuses `appium:app`, `appium:otherApps` and `mobile: installApp`, which Appium would
+  otherwise install unchecked.
 
 ### Audit
 

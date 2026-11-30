@@ -177,26 +177,26 @@ engine or WDA screenshots.
 
 ## 7. App management
 
-| Id      | Feature                             | Pri | Status | Notes                                                                                                                  |
-| ------- | ----------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest                                                |
-| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                                                                        |
-| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist                                                          |
-| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111); also via Appium                                                       |
-| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                                                                         |
-| APP-006 | Launch and terminate                | P0  | ✅     | Node `app.launch` / `app.terminate`; iOS through instruments where a runner is configured (ADR-0019)                   |
-| APP-007 | Version management                  | P1  | ⬜     |                                                                                                                        |
-| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                                                                    |
-| APP-009 | Installation history                | P1  | ⬜     |                                                                                                                        |
-| APP-010 | Install several apps                | P1  | ⬜     |                                                                                                                        |
-| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                                                                        |
-| APP-012 | Clear app data                      | P1  | ⬜     |                                                                                                                        |
-| APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                        |
-| APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices |
-| APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                        |
-| APP-016 | Build metadata and SHA verification | P1  | 🟡     | v1 library: SHA-256 of the stored file, version read from the file (XEN-111); the legacy md5 library is gone (XEN-070) |
-| APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                        |
-| APP-018 | List installed apps                 | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                             |
+| Id      | Feature                             | Pri | Status | Notes                                                                                                                            |
+| ------- | ----------------------------------- | --- | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest                                                          |
+| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                                                                                  |
+| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist; zipped simulator `.app` builds too (XEN-188, ADR-0039)            |
+| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111), iOS simulators by `simctl` with matching builds only (XEN-188); also via Appium |
+| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                                                                                   |
+| APP-006 | Launch and terminate                | P0  | ✅     | Node `app.launch` / `app.terminate`; iOS through instruments where a runner is configured (ADR-0019)                             |
+| APP-007 | Version management                  | P1  | ⬜     |                                                                                                                                  |
+| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                                                                              |
+| APP-009 | Installation history                | P1  | ⬜     |                                                                                                                                  |
+| APP-010 | Install several apps                | P1  | ⬜     |                                                                                                                                  |
+| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                                                                                  |
+| APP-012 | Clear app data                      | P1  | ⬜     |                                                                                                                                  |
+| APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                                  |
+| APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices           |
+| APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                                  |
+| APP-016 | Build metadata and SHA verification | P1  | 🟡     | v1 library: SHA-256 of the stored file, version read from the file (XEN-111); the legacy md5 library is gone (XEN-070)           |
+| APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                                  |
+| APP-018 | List installed apps                 | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                                       |
 
 ## 8. Device configuration and real-world conditions
 
@@ -539,7 +539,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027                                                            |
 | SCH-008, MLT-001          | SDK leases: several phones leased with a heartbeat, sessions run on a lease   | `services/lease`, `app/routers/sdk-leases.ts`    | built: ADR-0030                                                            |
 | SCH-003                   | Device filters `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`, `iPadOnly`   | `XenonCapabilityManager`                         | built: ADR-0020 selectors                                                  |
-| DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | simulators: ADR-0039; cloud: won't build                                   |
+| DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | simulators: ADR-0039 (library builds install, XEN-188); cloud: won't build |
 | EXE-019, ANA-003          | Sessions and builds pages: totals, build page, CSV export, copy failed tests  | `app/routers/build-export.ts`, `dashboard`       | built: XEN-184; no trend chart                                             |
 | CTRL                      | Shell terminal on a controlled phone                                          | `app/routers/control.ts`                         | constitution 15: no shell                                                  |
 | OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | built: ADR-0040 (Hub and Node spans, logs, `/v1/events`, heals)            |

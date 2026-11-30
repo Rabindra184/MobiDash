@@ -21,8 +21,10 @@ futures-util = "0.3"
 idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "location_simulation", "sysmontap", "device_info"] }
 # kill(2) on process groups, so Appium's helpers end with it (XEN-056).
 libc = "0.2"
-# Property lists: lockdown values and `ideviceinstaller list --xml` (iOS cleanup).
-plist = "1"
+# Property lists: lockdown values and `ideviceinstaller list --xml` (iOS cleanup). Its event
+# stream reads an untrusted Info.plist with our own depth and size limits (sim_install.rs); the
+# crate gates that module behind a feature it may change in a minor release, hence the tilde.
+plist = { version = "~1.10", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 # Artifact uploads to S3/MinIO (docs/adr/0012). rustls with the OS trust store, so an on-premises
 # MinIO behind a private CA works once that CA is trusted by the host; no OpenSSL to link.
 # FFT cross-correlation for call-audio marker matching (ADR-0016).

@@ -177,6 +177,105 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(404);
     });
 
+    it('installs no app on a simulator whose Node did not opt in, at the start or by script (ADR-0039)', async () => {
+      await start();
+      const SIM_CAPS = [
+        'automation.start',
+        'stream.open',
+        'app.uninstall',
+        'app.launch',
+        'app.terminate',
+      ];
+      const reported = (extra: string[]) => {
+        const stored = once(gateway, 'inventory');
+        node.inventory([
+          { udid: 'pixel', os_version: '17' },
+          {
+            udid: 'sim-1',
+            platform: 'ios',
+            os_version: '18.2',
+            device_type: 'simulator',
+            capabilities: [...SIM_CAPS, ...extra],
+          },
+        ]);
+        return stored;
+      };
+      await reported([]);
+      const ios = (extra: Record<string, unknown> = {}) => ({
+        capabilities: {
+          alwaysMatch: { platformName: 'iOS', 'appium:udid': 'sim-1', ...extra },
+          firstMatch: [{}],
+        },
+      });
+      const refused = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ios({ 'appium:app': '/builds/Shop.app' }))
+        .expect(500);
+      expect(refused.body.value.error).to.equal('session not created');
+      expect(refused.body.value.message).to.contain('XENON_SIMULATOR_APP_INSTALL');
+      expect(commandsOf('automation.start'), 'Appium never started').to.have.length(0);
+      const otherApps = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ios({ 'appium:otherApps': '["/builds/Helper.app"]' }))
+        .expect(500);
+      expect(otherApps.body.value.error).to.equal('session not created');
+      // The same app asked for inside `appium:options`, or without the prefix, is refused too.
+      for (const spelled of [
+        { 'appium:options': { app: 'https://example.test/Evil.app.zip' } },
+        { app: '/builds/Shop.app' },
+      ]) {
+        const other = await wd()
+          .post('/wd/hub/session')
+          .set('Authorization', BASIC)
+          .send(ios(spelled))
+          .expect(500);
+        expect(other.body.value.error, JSON.stringify(spelled)).to.equal('session not created');
+      }
+      expect(commandsOf('automation.start'), 'Appium never started').to.have.length(0);
+      expect(await stateOf('sim-1')).to.not.equal(DeviceState.LEASED);
+
+      // Without an app it runs, but `mobile: installApp` and the install route never reach Appium.
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ios())
+        .expect(200);
+      const id = created.body.value.sessionId;
+      const sent = node.tunnelRequests.length;
+      const script = await wd()
+        .post(`/wd/hub/session/${id}/execute/sync`)
+        .set('Authorization', BASIC)
+        .send({ script: 'mobile: installApp', args: [{ app: '/builds/Shop.app' }] })
+        .expect(500);
+      expect(script.body.value.error).to.equal('unsupported operation');
+      await wd()
+        .post(`/wd/hub/session/${id}/appium/device/install_app`)
+        .set('Authorization', BASIC)
+        .send({ appPath: '/builds/Shop.app' })
+        .expect(500);
+      expect(node.tunnelRequests.length, 'nothing forwarded').to.equal(sent);
+      await wd().delete(`/wd/hub/session/${id}`).set('Authorization', BASIC).expect(200);
+
+      // A Node that opted in lists app.install for the simulator: Appium may install.
+      await reported(['app.install']);
+      const allowed = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ios({ 'appium:app': '/builds/Shop.app' }))
+        .expect(200);
+      const allowedId = allowed.body.value.sessionId;
+      await wd()
+        .post(`/wd/hub/session/${allowedId}/execute/sync`)
+        .set('Authorization', BASIC)
+        .send({ script: 'mobile: installApp', args: [{ app: '/builds/Shop.app' }] });
+      expect(node.tunnelRequests.map((r) => r.path)).to.include(
+        `/session/${allowedId}/execute/sync`,
+      );
+      await wd().delete(`/wd/hub/session/${allowedId}`).set('Authorization', BASIC).expect(200);
+    });
+
     it("waits longer for a simulator's automation.start than the Node's settle wait, and no longer for any other device", async () => {
       // The Rust Node holds a simulator's automation.start for up to SETTLE_WAIT (160 s,
       // crates/xenon-node/src/hub.rs) before it starts Appium (docs/adr/0039).

@@ -1093,7 +1093,7 @@ pub(crate) mod tests {
         }
     }
 
-    const FAKE_XCRUN_SCRIPT: &str = r#"#!/bin/bash
+    const FAKE_XCRUN_SCRIPT: &str = r#"#!/bin/sh
 ROOT="__ROOT__"
 shift # simctl
 cmd="$1"; shift
@@ -1150,24 +1150,12 @@ esac
         assert!(udid.starts_with("FAKESIM"));
         static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
         let root = ROOT.get_or_init(|| {
-            use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap().keep();
             let script = dir.join("xcrun");
-            // Written by a separate `cp`: a test thread forking while this process holds the
-            // script open for writing would make running it fail with ETXTBSY (see FakeAndroid).
-            let draft = dir.join("xcrun.draft");
-            std::fs::write(
-                &draft,
-                FAKE_XCRUN_SCRIPT.replace("__ROOT__", &dir.display().to_string()),
-            )
-            .unwrap();
-            assert!(std::process::Command::new("cp")
-                .arg(&draft)
-                .arg(&script)
-                .status()
-                .unwrap()
-                .success());
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_support::write_script(
+                &script,
+                &FAKE_XCRUN_SCRIPT.replace("__ROOT__", &dir.display().to_string()),
+            );
             let _ = FAKE_XCRUN.set(script.display().to_string());
             dir
         });

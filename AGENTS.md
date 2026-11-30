@@ -388,9 +388,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **App library** (XEN-111, `packages/hub/src/apps/AppLibraryService.ts`): `/xenon/api/v1/apps`.
   Uploads are `app` artifacts (presigned PUT, then `complete`); the Hub reads package/bundle id and
   version from the stored file with ranged reads (`apps/appIdentity.ts`), never from the name,
-  and refuses builds no test device can install (`apps/appSigning.ts`, XEN-112).
+  and refuses builds no test device can install (`apps/appSigning.ts`, XEN-112). A zipped
+  `X.app/` built for the simulator is a simulator build (`library_apps.build_target`, ADR-0039):
+  installed only on iOS simulators, and an IPA only on iPhones (409 `wrong_target`).
   `POST /:appId/install|uninstall|launch|terminate {sessionId}` sends the Node `app.*` commands with
-  the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs`. The legacy `App`
+  the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs` (on a simulator
+  `sim_install.rs` checks every entry and unpacks it itself, never through `ditto`, then runs `simctl install`; only with `XENON_SIMULATOR_APP_INSTALL=1`). Farm app ids are refused `protected_app` by both. The legacy `App`
   table and `/xenon/api/apps` were removed (XEN-070).
 - **Device configuration** (ADR-0024): `POST /xenon/api/v1/sessions/:id/device-config`
   (`DeviceConfigService`) sends the Node `device.configure` (`crates/xenon-node/src/device_config.rs`)
@@ -569,7 +572,9 @@ above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDIN
 `XENON_FFMPEG` (absolute path of the ffmpeg that burns marks into recordings, ADR-0048; else
 `ffmpeg` on PATH; without one with overlay, concat, png and H.264, burn-in answers 501).
 
-Node-side extras: `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
+Node-side extras: `XENON_SIMULATOR_APP_INSTALL=1` (library builds may be installed on this
+Node's iOS simulators; off by default: a simulator app runs as the Node's macOS user, so run
+such a Node under a dedicated user, ADR-0039); `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
 `XENON_ANDROID_SETTINGS_APK` (Appium Settings, for Android locale and mock location; default:
 the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on attach;

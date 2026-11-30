@@ -6,6 +6,7 @@ import { Btn, Dialog, EmptyState, IconApps, LoadError, Skeleton } from '../primi
 import { appAction, fetchApps, useResource } from '../api';
 import type { AppDeviceAction } from '../api';
 import { toast } from '../toast';
+import { buildFitsDevice } from '../buildTarget';
 
 const DONE: Record<AppDeviceAction, string> = {
   install: 'Installed',
@@ -30,12 +31,15 @@ const BUSY: Record<AppDeviceAction, string> = {
 export function DeviceAppsDialog({
   sessionId,
   platform,
+  deviceType,
   deviceName,
   onClose,
   onChanged,
 }: {
   sessionId: string;
   platform: 'android' | 'ios';
+  /** real, emulator or simulator: an iOS simulator installs only simulator builds (ADR-0039). */
+  deviceType?: 'real' | 'emulator' | 'simulator';
   deviceName: string;
   onClose: () => void;
   /** After an action changed what is on screen. */
@@ -99,20 +103,31 @@ export function DeviceAppsDialog({
                   {a.version ? ` ${a.version}` : ''}
                 </div>
               </div>
-              {(['install', 'launch', 'terminate', 'uninstall'] as AppDeviceAction[]).map((act) => (
-                <Btn
-                  key={act}
-                  type="button"
-                  size="sm"
-                  variant={
-                    act === 'install' ? 'secondary' : act === 'uninstall' ? 'danger' : 'ghost'
-                  }
-                  disabled={!!busy}
-                  onClick={() => void run(a.id, a.name, act)}
-                >
-                  {busy === `${a.id} ${act}` ? BUSY[act] : LABEL[act]}
-                </Btn>
-              ))}
+              {!buildFitsDevice(a.platform, a.buildTarget, deviceType) && (
+                // Open, close and remove go by bundle id; only installing needs the right build.
+                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  {a.buildTarget === 'simulator' ? 'Simulator build' : 'iPhone build'}
+                </span>
+              )}
+              {(['install', 'launch', 'terminate', 'uninstall'] as AppDeviceAction[])
+                .filter(
+                  (act) =>
+                    act !== 'install' || buildFitsDevice(a.platform, a.buildTarget, deviceType),
+                )
+                .map((act) => (
+                  <Btn
+                    key={act}
+                    type="button"
+                    size="sm"
+                    variant={
+                      act === 'install' ? 'secondary' : act === 'uninstall' ? 'danger' : 'ghost'
+                    }
+                    disabled={!!busy}
+                    onClick={() => void run(a.id, a.name, act)}
+                  >
+                    {busy === `${a.id} ${act}` ? BUSY[act] : LABEL[act]}
+                  </Btn>
+                ))}
             </li>
           ))}
         </ul>

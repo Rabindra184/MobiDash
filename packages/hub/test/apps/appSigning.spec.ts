@@ -5,9 +5,17 @@ import {
   appIdCovers,
   installRefusal,
   parseXmlPlist,
+  signingSummary,
   type AppSigning,
 } from '../../src/apps/appSigning';
-import { apk, bufferReader, ipa, TEST_IPHONE, type ProfileSpec } from '../support/appFixtures';
+import {
+  apk,
+  bufferReader,
+  ipa,
+  simulatorApp,
+  TEST_IPHONE,
+  type ProfileSpec,
+} from '../support/appFixtures';
 
 const inspect = (buf: Buffer, now?: Date) => inspectApp(bufferReader(buf), buf.length, now);
 
@@ -48,7 +56,7 @@ describe('app signing and provisioning (XEN-112)', () => {
     it('records a development profile with its devices and expiry', async () => {
       const { signing } = await inspect(iosApp({ devices: [TEST_IPHONE, 'OTHER'] }));
       expect(signing.platform).to.equal('ios');
-      const { profile } = signing as Extract<AppSigning, { platform: 'ios' }>;
+      const { profile } = signing as Extract<AppSigning, { profile: unknown }>;
       expect(profile).to.include({ kind: 'development', teamId: 'TEAMID1234' });
       expect(profile.devices).to.deep.equal([TEST_IPHONE, 'OTHER']);
       expect(Date.parse(profile.expiresAt)).to.be.greaterThan(Date.now());
@@ -65,7 +73,7 @@ describe('app signing and provisioning (XEN-112)', () => {
       expect((await refusal(iosApp({ getTaskAllow: false }))).code).to.equal('app_store_profile');
     });
 
-    it('refuses an expired profile, a profile for another app, a simulator build and an unsigned app', async () => {
+    it('refuses an expired profile, a profile for another app, an IPA without a profile and an unsigned app', async () => {
       const expired = await refusal(
         iosApp({ devices: [TEST_IPHONE], expires: new Date(Date.now() - DAY) }),
       );
@@ -83,6 +91,27 @@ describe('app signing and provisioning (XEN-112)', () => {
         'latin1',
       );
       expect((await refusal(unsigned)).code).to.equal('unsigned');
+    });
+
+    it('records a zipped simulator .app as target simulator instead of refusing it (XEN-188)', async () => {
+      const { identity, signing } = await inspect(simulatorApp('com.example.Shop'));
+      expect(identity.buildTarget).to.equal('simulator');
+      expect(signing).to.deep.equal({ platform: 'ios', target: 'simulator', codeSigned: true });
+      // Xcode's "sign to run locally" is not required: a simulator runs unsigned apps.
+      const unsigned = Buffer.from(
+        simulatorApp('com.example.Shop')
+          .toString('latin1')
+          .replace(/_CodeSignature\/CodeResources/g, '_CodeSignature/CodeResourceX'),
+        'latin1',
+      );
+      expect((await inspect(unsigned)).signing).to.deep.include({ codeSigned: false });
+      // No profile, so nothing to refuse at install: build targets are matched by the library.
+      expect(installRefusal(signing, TEST_IPHONE)).to.equal(null);
+      expect(signingSummary(signing)).to.equal('simulator');
+    });
+
+    it('still refuses an IPA without a profile, pointing at the zipped .app', async () => {
+      expect((await refusal(iosApp(null))).message).to.match(/zipped/);
     });
 
     it('accepts wildcard app ids that cover the bundle id', async () => {

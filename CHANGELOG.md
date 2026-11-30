@@ -47,11 +47,23 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - Cleanup's removal of apps a session installed on a simulator is now verified live, by an opt-in
   test (`XENON_TEST_SIMULATOR`).
 - A grant now boots a shut-down simulator to record its settings, without holding the device.
-  Appium session starts and cleanup wait for that recording, for at most 160 s.
+  Appium session starts, app commands and cleanup wait for that recording, for at most 160 s.
 - After a cold boot, a simulator's apps are listed only once its user apps show, for at most
   60 s. Before, a list taken too early could be empty, and cleanup then removed apps that had been
   there before the lease.
 - `device.locale` on a simulator also counts a session that is still starting as busy.
+- **App-library builds on iOS simulators** (XEN-188, ADR-0039): upload a simulator `.app` zipped
+  with `ditto -c -k --keepParent` (a `.zip`, also from the dashboard and `xenon apps upload`).
+  Apps now carry `buildTarget` (`device` or `simulator`), read from the file. Simulators list
+  `app.install` only on a Node with `XENON_SIMULATOR_APP_INSTALL=1` (a simulator app runs as the
+  Node's macOS user). The Node checks the archive and unpacks it itself, then runs `simctl install`.
+  Farm app ids are refused `protected_app` (403), and on a simulator an app it had before the lease
+  `baseline_app` (409); with no baseline recorded, `baseline_unknown` (409). On a simulator
+  without the opt-in the Hub refuses `app` and `otherApps` in any spelling (prefixed or not, or inside
+  `appium:options`) and `mobile: installApp`.
+  Installing a simulator build on an iPhone, or an IPA on a simulator, is refused with 409
+  `wrong_target`. The Apps page labels simulator builds and offers each build only on matching
+  devices. Migration `20261130010000_library_app_build_target` adds `library_apps.build_target`.
 - **Team device limits** (SCH-012, XEN-132, ADR-0046): `maxDevices` on
   `POST|PATCH /xenon/api/v1/teams[/:id]` caps how many devices a team holds at once, counting
   sessions, reservations and SDK leases charged to it (a device once); teams answer `maxDevices`
