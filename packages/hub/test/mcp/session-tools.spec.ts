@@ -278,6 +278,19 @@ describe('MCP session tools', () => {
       expect(calls).to.deep.equal([]);
     });
 
+    it("stop only the caller's own sessions, even for an admin, and stop none of a mixed group", async () => {
+      const { tool, calls } = recordingWith([]);
+      const stop = tool('xenon_stop_recording');
+      // The caller is the bootstrap key, which acts on others' sessions on the REST route.
+      expect((await refusal(stop.run({ groupId: 'theirs' }, caller))).error).to.equal('no_session');
+      expect((await refusal(stop.run({ groupId: 's-1,theirs' }, caller))).error).to.equal(
+        'no_session',
+      );
+      expect(calls).to.deep.equal([]);
+      await stop.run({ groupId: 's-1' }, caller);
+      expect(calls.map((c) => `${c.what} ${c.sessionId}`)).to.deep.equal(['stop s-1']);
+    });
+
     it('are shown to who may control a device, and the instructions say how to record', () => {
       const { tool, tools } = recordingWith([]);
       expect(tool('xenon_start_recording').permission).to.equal('devices:control');

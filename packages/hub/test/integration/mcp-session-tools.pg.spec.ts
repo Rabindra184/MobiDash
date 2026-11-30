@@ -280,6 +280,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(
         (await call(outsider, 'xenon_start_recording', { udids: ['pixel'] })).body.error,
       ).to.equal('unknown_device');
+      // An admin, who may act on the session through the REST route, cannot stop it here.
+      expect(
+        (await call(admin, 'xenon_stop_recording', { groupId: sessionId })).body.error,
+      ).to.equal('no_session');
       // A stop on a session whose Node cannot stop mid-session says so.
       const stopped = await call(owner, 'xenon_stop_recording', { groupId: sessionId });
       expect(stopped.isError).to.equal(true);
