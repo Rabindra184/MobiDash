@@ -482,6 +482,30 @@ async function refusal<T extends Error>(
       expect((await sessions.get(s2.sessionId, ORG))!.status).to.equal('QUEUED');
     });
 
+    it('never charges one device to two members of a waiting group', async () => {
+      // pay-1 is free and charged to payments; shared is busy and charges nobody. One member
+      // takes pay-1 now and the other waits for shared: one payments device, within its limit.
+      await limit(payments, 1);
+      await offline(['pay-2', 'pay-3', 'both-1', 'named-1']);
+      expect((await take(bob, { udid: 'shared' }))!.device.udid).to.equal('shared');
+      const member = { owner: { type: 'session', id: 'g' }, creator: alice.actor };
+      const group = await leases.acquireGroup({
+        organizationId: ORG,
+        ttlMs: 60_000,
+        members: [member, member],
+      });
+      expect(group).to.deep.include({ granted: null, feasible: true });
+      expect((group as any).quota).to.equal(undefined);
+
+      const sdk = new SdkLeaseService({ db, leases, queue });
+      const filters = { platform: 'android' };
+      const waiting = await sdk.create(alice, {
+        members: [{ filters }, { filters }],
+        waitMs: 30_000,
+      });
+      expect(waiting.status).to.equal('waiting');
+    });
+
     it('lets a reservation and an SDK lease name the team to charge', async () => {
       await limit(search, 5);
       const manager = new ReservationManager(leases, db);
