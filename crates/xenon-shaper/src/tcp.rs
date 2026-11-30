@@ -25,6 +25,8 @@ use crate::tun::Tun;
 pub const IFACE_V4: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 pub const IFACE_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x7865, 0x6e6f, 0, 0, 0, 0, 1);
 const CHUNK: usize = 16 * 1024;
+/// How long an aborted socket may wait for its RST to reach the tun before it is dropped anyway.
+const RST_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Key {
@@ -64,6 +66,8 @@ struct Conn {
     released_at: Instant,
     answered: bool,
     time_wait_since: Option<Instant>,
+    /// When smoltcp was first seen Closed with an RST still to send (see the removal below).
+    closed_since: Option<Instant>,
 }
 
 pub struct TcpRelay {
@@ -109,7 +113,13 @@ impl TcpRelay {
 
     /// Connections smoltcp keeps in TimeWait (their upstream already closed).
     pub fn time_wait(&self) -> usize {
-        self.conns.values().filter(|c| c.sock.is_none()).count()
+        self.conns
+            .values()
+            .filter(|c| {
+                c.sock.is_none()
+                    && self.sockets.get::<tcp::Socket>(c.handle).state() == tcp::State::TimeWait
+            })
+            .count()
     }
 
     pub fn held(&self) -> usize {
@@ -254,6 +264,7 @@ impl TcpRelay {
                         released_at: now,
                         answered: false,
                         time_wait_since: None,
+                        closed_since: None,
                     },
                 );
                 stats.tcp_opened += 1;
@@ -429,6 +440,8 @@ impl TcpRelay {
         let mut waiting: Vec<(Instant, SocketHandle)> = self
             .conns
             .values()
+            // Only those still in TimeWait: one ended here waits Closed for its RST to go.
+            .filter(|c| self.sockets.get::<tcp::Socket>(c.handle).state() == tcp::State::TimeWait)
             .filter_map(|c| c.time_wait_since.map(|t| (t, c.handle)))
             .collect();
         if waiting.len() > self.limits.max_time_wait {
@@ -441,14 +454,25 @@ impl TcpRelay {
         }
         // Drop connections smoltcp is finished with. TimeWait stays, so a retransmitted FIN is
         // re-ACKed rather than reset.
-        let gone: Vec<Key> = self
-            .conns
-            .iter()
-            .filter(|(_, c)| {
-                self.sockets.get::<tcp::Socket>(c.handle).state() == tcp::State::Closed
-            })
-            .map(|(k, _)| *k)
-            .collect();
+        //
+        // An aborted socket is Closed at once but sends its RST only at the interface's next
+        // poll, and forgets its endpoint once it has. Removing it before then would leave the
+        // app's side open with nothing to answer it, so a Closed socket stays until its
+        // endpoint is gone, or for RST_GRACE if the tun cannot take the packet.
+        let mut gone: Vec<Key> = Vec::new();
+        for (k, c) in self.conns.iter_mut() {
+            let s = self.sockets.get::<tcp::Socket>(c.handle);
+            if s.state() != tcp::State::Closed {
+                continue;
+            }
+            if s.remote_endpoint().is_none()
+                || now >= *c.closed_since.get_or_insert(now) + RST_GRACE
+            {
+                gone.push(*k);
+            } else {
+                soonest(now + Duration::from_millis(1));
+            }
+        }
         for k in gone {
             let c = self.conns.remove(&k).expect("conn key");
             self.sockets.remove(c.handle);

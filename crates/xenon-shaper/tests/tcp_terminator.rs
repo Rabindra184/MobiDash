@@ -213,9 +213,12 @@ fn an_app_reset_closes_the_upstream_and_an_upstream_reset_reaches_the_app() {
         drop(s);
     });
     let h = app.connect(far(port, false), 4096);
+    let ok = app.until(W, |a| a.state(h) == State::Closed);
     assert!(
-        app.until(W, |a| a.state(h) == State::Closed),
-        "the app's connection ends"
+        ok,
+        "the app's connection ends: {:?} {:?}",
+        app.state(h),
+        rig.stats()
     );
 }
 
