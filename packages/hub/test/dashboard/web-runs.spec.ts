@@ -159,10 +159,16 @@ describe('History sessions from GET /v1/sessions (runModel.ts)', () => {
       version: '14',
       tags: ['smoke'],
       performance: null,
+      mine: false,
     });
   });
 
   it('keeps the performance verdict of the row (docs/adr/0035)', () => {
     expect(runSessionOf(raw({ performance: 'breached' })).performance).to.equal('breached');
+  });
+
+  it("keeps whether the viewer started it, for the read-only inspector's entry (ADR-0042)", () => {
+    expect(runSessionOf(raw({ mine: true })).mine).to.equal(true);
+    expect(runSessionOf(raw({})).mine).to.equal(false);
   });
 });

@@ -16,7 +16,7 @@
  * Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import express from 'express';
 import http from 'http';
 import type { AddressInfo } from 'net';
@@ -289,6 +289,59 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           createdById: 'test',
         },
       });
+    }
+    const AGENT_REDIRECT = 'http://127.0.0.1:7777/callback';
+    /** An agent client (ADR-0045): global, it belongs to no organisation. */
+    async function agentClient(): Promise<string> {
+      const res = await call(
+        'post',
+        `${V1}/oauth/register`,
+        {},
+        { client_name: `agent-${++n}`, redirect_uris: [AGENT_REDIRECT] },
+      );
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body.client_id;
+    }
+    /** A consent request the agent's authorize step wrote, waiting for a person. */
+    async function consentRequest(clientId: string) {
+      const verifier = randomUUID() + randomUUID();
+      const res = await call(
+        'get',
+        `${V1}/oauth/authorize?${new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: AGENT_REDIRECT,
+          response_type: 'code',
+          code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+          code_challenge_method: 'S256',
+        })}`,
+        {},
+      ).expect(302);
+      return { id: String(res.headers.location).split('/').pop()!, verifier };
+    }
+    /** A live agent sign-in of an engineer of A, through the whole flow. */
+    async function agentGrantOfA(): Promise<{ grantId: string; owner: Headers }> {
+      const clientId = await agentClient();
+      const { id, verifier } = await consentRequest(clientId);
+      const owner = (await signIn((await member(ORG_A)).email)).headers;
+      await call('get', `${V1}/oauth/consent/${id}`, owner).expect(200);
+      const answer = await call('post', `${V1}/oauth/consent/${id}`, owner, { allow: true }).expect(
+        200,
+      );
+      const code = new URL(answer.body.redirectTo).searchParams.get('code')!;
+      await request(server)
+        .post(`${V1}/oauth/token`)
+        .type('form')
+        .send({
+          grant_type: 'authorization_code',
+          client_id: clientId,
+          code,
+          code_verifier: verifier,
+          // Named at authorize, so required here (RFC 6749 §4.1.3).
+          redirect_uri: AGENT_REDIRECT,
+        })
+        .expect(200);
+      const grant = await db.oAuthGrant.findFirst({ where: { clientId, rotatedFrom: null } });
+      return { grantId: grant.id, owner };
     }
     async function enrollmentTokenOf(headers: Headers): Promise<{ id: string; token: string }> {
       const res = await call('post', `${V1}/node-enrollment-tokens`, headers, { name: `t${++n}` });
@@ -1333,6 +1386,35 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await endSession(id);
         },
       },
+      ...(['start', 'stop'] as const).map((what) => ({
+        method: 'post' as const,
+        path: `${V1}/sessions/:sessionId/recording/${what}`,
+        kind: 'by-id' as const,
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/recording/${what}`, id, {});
+          // The fake Node of the matrix lists no recording commands: A reaches the Node check
+          // (409 unsupported, or 501 without storage), B never does.
+          const own = await call('post', `${V1}/sessions/${id}/recording/${what}`, asA, {});
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      })),
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/recording/burned`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/recording/burned`, id);
+          // No part was recorded: A learns that (404 not_found, or 501 without ffmpeg's
+          // probe being reached), B only that there is no session.
+          const own = await call('get', `${V1}/sessions/${id}/recording/burned`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.be.oneOf([404, 501]);
+          if (own.status === 404) expect(own.body.error).to.equal('not_found');
+          await endSession(id);
+        },
+      },
       {
         method: 'post',
         path: `${V1}/sessions/:sessionId/device-config`,
@@ -1365,6 +1447,51 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/sessions/:sessionId/inspect/source`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/inspect/source`, id);
+          // A plain v1 session runs no Appium: A reaches the running-test check (409), B never does.
+          const own = await call('get', `${V1}/sessions/${id}/inspect/source`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/inspect/window`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/inspect/window`, id);
+          // A plain v1 session runs no Appium: A reaches the running-test check (409), B never does.
+          const own = await call('get', `${V1}/sessions/${id}/inspect/window`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/inspect/find`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/inspect/find`, id, {
+            strategy: 'id',
+            selector: 'x',
+          });
+          // A plain v1 session runs no Appium: A reaches the running-test check (409), B never does.
+          const own = await call('post', `${V1}/sessions/${id}/inspect/find`, asA, {
+            strategy: 'id',
+            selector: 'x',
+          });
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/sessions/:sessionId/device-log/live`,
         kind: 'by-id',
         check: async () => {
@@ -1372,6 +1499,31 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/device-log/live`, id);
           // The fake Node does not stream logs: A reaches the Node check, B never does.
           const own = await call('get', `${V1}/sessions/${id}/device-log/live`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/network/requests`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/network/requests`, id);
+          // The fake Node does not capture: A reaches the Node check, B never does.
+          const own = await call('get', `${V1}/sessions/${id}/network/requests`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/network/requests/:requestId`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/network/requests/${x}-1`, id);
+          const own = await call('get', `${V1}/sessions/${id}/network/requests/${id}-1`, asA);
           expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
           await endSession(id);
         },
@@ -1808,6 +1960,68 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           );
           expect(own.status, JSON.stringify(own.body)).to.equal(200);
           await db.selectorState.deleteMany({ where: { selector: HEALED_SELECTOR } });
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/healing/hotspots`,
+        kind: 'collection',
+        check: async () => {
+          await healOfA();
+          const hot = async (h: Headers) =>
+            (await call('get', `${V1}/healing/hotspots?status=all`, h).expect(200)).body;
+          expect((await hot(asA)).hotspots.map((r: any) => r.originalSelector)).to.include(
+            HEALED_SELECTOR,
+          );
+          const ofB = await hot(asB);
+          expect(ofB.hotspots).to.deep.equal([]);
+          expect(ofB.totalScanned).to.equal(0);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/healing/hotspots/violations`,
+        kind: 'collection',
+        check: async () => {
+          await healOfA();
+          const gate = async (h: Headers) =>
+            (
+              await call(
+                'get',
+                `${V1}/healing/hotspots/violations?minHealCount=1&windowDays=365`,
+                h,
+              ).expect(200)
+            ).body;
+          expect((await gate(asA)).violations.map((r: any) => r.originalSelector)).to.include(
+            HEALED_SELECTOR,
+          );
+          expect(await gate(asB)).to.include({ violationCount: 0, totalHeals: 0 });
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/healing/digest/send`,
+        kind: 'create',
+        check: async () => {
+          // B's digest holds B's heals and goes to B's webhooks: A's subscribed webhook gets none.
+          await healOfA();
+          const hook = await call('post', `${V1}/webhooks`, asA, {
+            url: 'http://127.0.0.1:9/digest',
+            events: ['selector_health_digest'],
+            name: `a-digest-${++n}`,
+          });
+          expect(hook.status, JSON.stringify(hook.body)).to.equal(201);
+          const endpointId = hook.body.webhook.id;
+          const body = { windowDays: 365, minHealCount: 1 };
+          const ofB = await call('post', `${V1}/healing/digest/send`, asB, body).expect(200);
+          expect(ofB.body).to.include({ sent: 0, hotspotsIncluded: 0 });
+          const queued = () => db.webhookEndpointDelivery.count({ where: { endpointId } });
+          expect(await queued()).to.equal(0);
+          const ofA = await call('post', `${V1}/healing/digest/send`, asA, body).expect(200);
+          expect(ofA.body.sent).to.equal(1);
+          expect(ofA.body.hotspotsIncluded).to.be.at.least(1);
+          expect(await queued()).to.equal(1);
+          await call('delete', `${V1}/webhooks/${endpointId}`, asA).expect(204);
         },
       },
 
@@ -2570,6 +2784,133 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           );
           expect(res.headers.location).to.equal('/xenon/#/sso-denied?reason=bad_state');
           expect(String(res.headers['set-cookie'] ?? '')).to.not.contain('xenon_session');
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/oauth/register`,
+        kind: 'not-tenant-scoped',
+        why: 'public; an agent client is global, like a user (ADR-0045): a name and redirect URIs, no organisation’s data',
+        check: async () => {
+          const res = await call('post', `${V1}/oauth/register`, asB, {
+            client_name: 'matrix',
+            redirect_uris: [AGENT_REDIRECT],
+          }).expect(201);
+          expect(Object.keys(res.body)).to.not.include('organizationId');
+          expect(res.body).to.not.have.property('client_secret');
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/oauth/authorize`,
+        kind: 'not-tenant-scoped',
+        why: 'public; reads no credential, so it knows no organisation: the consent request belongs to nobody until a signed-in person opens it',
+        check: async () => {
+          const { id } = await consentRequest(await agentClient());
+          const row = await db.oAuthAuthorization.findUnique({ where: { id } });
+          expect(row.organizationId).to.equal(null);
+          expect(row.userId).to.equal(null);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/oauth/token`,
+        kind: 'not-tenant-scoped',
+        why: 'public; a code or refresh token names its own grant, and an organisation’s credential sent beside it is never read',
+        check: async () => {
+          const clientId = await agentClient();
+          const res = await request(server)
+            .post(`${V1}/oauth/token`)
+            .set(asB)
+            .type('form')
+            .send({
+              grant_type: 'authorization_code',
+              client_id: clientId,
+              code: 'x',
+              code_verifier: 'y',
+            })
+            .expect(400);
+          expect(res.body.error).to.equal('invalid_grant');
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/oauth/revoke`,
+        kind: 'not-tenant-scoped',
+        why: 'public; a token revokes only its own client’s grant, and anything else answers the same',
+        check: async () => {
+          const { grantId } = await agentGrantOfA();
+          const other = await agentClient();
+          const grant = await db.oAuthGrant.findUnique({ where: { id: grantId } });
+          // Another client naming A's grant by any value changes nothing.
+          await request(server)
+            .post(`${V1}/oauth/revoke`)
+            .type('form')
+            .send({ client_id: other, token: grant.refreshHash })
+            .expect(200);
+          expect((await db.oAuthGrant.findUnique({ where: { id: grantId } })).revokedAt).to.equal(
+            null,
+          );
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/oauth/consent/:authorizationId`,
+        kind: 'by-id',
+        check: async () => {
+          const { id } = await consentRequest(await agentClient());
+          const a = (await signIn((await member(ORG_A)).email)).headers;
+          await call('get', `${V1}/oauth/consent/${id}`, a).expect(200);
+          const b = (await signIn((await member(ORG_B)).email)).headers;
+          const onA = await call('get', `${V1}/oauth/consent/${id}`, b).expect(404);
+          const onNothing = await call('get', `${V1}/oauth/consent/missing-${id}`, b).expect(404);
+          expect(onA.body).to.deep.equal(onNothing.body);
+          await call('get', `${V1}/oauth/consent/${id}`, a).expect(200);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/oauth/consent/:authorizationId`,
+        kind: 'by-id',
+        check: async () => {
+          const { id } = await consentRequest(await agentClient());
+          const a = (await signIn((await member(ORG_A)).email)).headers;
+          await call('get', `${V1}/oauth/consent/${id}`, a).expect(200);
+          const b = (await signIn((await member(ORG_B)).email)).headers;
+          const onA = await call('post', `${V1}/oauth/consent/${id}`, b, { allow: true }).expect(
+            404,
+          );
+          const onNothing = await call('post', `${V1}/oauth/consent/missing-${id}`, b, {
+            allow: true,
+          }).expect(404);
+          expect(onA.body).to.deep.equal(onNothing.body);
+          const answer = await call('post', `${V1}/oauth/consent/${id}`, a, { allow: true }).expect(
+            200,
+          );
+          expect(new URL(answer.body.redirectTo).searchParams.get('code')).to.be.a('string');
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/oauth/grants`,
+        kind: 'collection',
+        check: async () => {
+          const { grantId, owner } = await agentGrantOfA();
+          const b = (await signIn((await member(ORG_B)).email)).headers;
+          const ofB = await call('get', `${V1}/oauth/grants`, b).expect(200);
+          expect(ofB.body.items.map((g: any) => g.id)).to.not.include(grantId);
+          const ofA = await call('get', `${V1}/oauth/grants`, owner).expect(200);
+          expect(ofA.body.items.map((g: any) => g.id)).to.include(grantId);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/oauth/grants/:grantId`,
+        kind: 'by-id',
+        check: async () => {
+          const { grantId } = await agentGrantOfA();
+          await expectHiddenFromB('delete', (id) => `${V1}/oauth/grants/${id}`, grantId);
+          await call('delete', `${V1}/oauth/grants/${grantId}`, asA).expect(204);
         },
       },
       {

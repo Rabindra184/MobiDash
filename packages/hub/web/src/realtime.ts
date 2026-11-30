@@ -4,22 +4,18 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { ACCESS_CHANGED_EVENT, clearApiKeyAndSignalUnauth, hubFetch } from './api';
-import { followLiveEvents, type LiveEventsHandle, type LiveState } from './liveEvents';
+import {
+  dashboardEventOf,
+  followLiveEvents,
+  type DashboardEventName,
+  type LiveEventsHandle,
+  type LiveState,
+} from './liveEvents';
 
 export type { LiveState } from './liveEvents';
+export { DashboardEvents } from './liveEvents';
 
-// The names the views read; the stream's own event types are mapped onto them below.
-export const DashboardEvents = {
-  SESSION_STARTED: 'session_started',
-  SESSION_STOPPED: 'session_stopped',
-  DEVICE_ADDED: 'device_added',
-  DEVICE_REMOVED: 'device_removed',
-  DEVICE_STATUS_CHANGED: 'device_status_changed',
-  NODE_CONNECTED: 'node_connected',
-  NODE_DISCONNECTED: 'node_disconnected',
-} as const;
-
-export type DashboardEvent = (typeof DashboardEvents)[keyof typeof DashboardEvents];
+export type DashboardEvent = DashboardEventName;
 
 export interface DashboardEnvelope<T = unknown> {
   event: DashboardEvent;
@@ -37,32 +33,8 @@ function emit(event: DashboardEvent, payload: unknown) {
 }
 
 function toDashboard(e: any): void {
-  if (e?.type === 'device.state') {
-    if (e.kind === 'connection' && e.to === 'CONNECTED') {
-      emit(DashboardEvents.DEVICE_ADDED, { udid: e.udid, platform: e.platform, host: e.host });
-    } else if (e.kind === 'connection' && e.to === 'DISCONNECTED') {
-      emit(DashboardEvents.DEVICE_REMOVED, { udid: e.udid, host: e.host });
-    } else if (e.kind === 'lifecycle') {
-      emit(DashboardEvents.DEVICE_STATUS_CHANGED, { udid: e.udid, status: e.to });
-    }
-  } else if (e?.type === 'session.started') {
-    emit(DashboardEvents.SESSION_STARTED, {
-      id: e.sessionId,
-      device_name: e.deviceName,
-      deviceUdid: e.udid,
-      build_name: e.build ?? '',
-    });
-  } else if (e?.type === 'node.online') {
-    emit(DashboardEvents.NODE_CONNECTED, { nodeId: e.node?.id, name: e.node?.name });
-  } else if (e?.type === 'node.offline') {
-    emit(DashboardEvents.NODE_DISCONNECTED, { nodeId: e.node?.id, name: e.node?.name });
-  } else if (e?.type === 'session.ended') {
-    emit(DashboardEvents.SESSION_STOPPED, {
-      id: e.sessionId,
-      status: e.status,
-      failure_reason: e.failureReason ?? '',
-    });
-  }
+  const mapped = dashboardEventOf(e);
+  if (mapped) emit(mapped.event, mapped.payload);
 }
 
 /** Follow `/v1/events` for as long as the page lives. */

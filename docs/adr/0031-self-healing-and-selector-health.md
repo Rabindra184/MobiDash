@@ -138,6 +138,44 @@ legacy guard):
 They keep the plugin's field names and add `appId`. `fingerprint` names the attributes it learnt,
 never their values.
 
+**Hotspots and the CI gate** (`devices:read`, both paths), from the plugin's `aggregateHotspots`:
+
+- `GET /hotspots?windowDays&limit&tier&platform&status`: selectors healed in the window, most
+  healed first, with the most frequent healed selector as `suggestedRewrite`, its share, the
+  average confidence and first and last heal. `status` is `active` (default: no state, or
+  `active`), `pending`, `resolved`, `muted` or `all`.
+- `GET /hotspots/violations?windowDays&minHealCount&tier&platform&build`: the same for a CI job,
+  seven days and five heals by default, `active` only, at most 100. Always 200: the pipeline
+  decides what a violation means. `build` is a build's name (or id), matched through the heal's
+  session.
+- One SQL query over `healing_events`, grouped by app, strategy and selector, joined to
+  `selector_states`. Unlike the plugin, the state filter applies before the limit, so a muted
+  selector never takes a place. As in the plugin, only the window's 5000 most recent heals are
+  read, and every count covers those. Heals on devices hidden from the caller (team pools, ADR-0038)
+  are excluded inside the query, so they are in no count either.
+
+**The digest.** `POST /healing/digest/send { windowDays, limit, minHealCount }` needs
+`webhooks:manage`. It takes the organisation's `active` hotspots, every team's, since the
+digest goes to the organisation's webhooks and not back to the caller. It queues one
+`selector_health_digest` event (ADR-0028) through `xenon_webhook_enqueue` in one transaction, is
+audited as `selector.digest_sent`, and answers `{ sent, windowDays, hotspotsIncluded }`. `sent`
+counts the deliveries queued, one per active webhook that subscribes and whose backlog is not
+full (1000 waiting). The payload is the plugin's: `windowDays`, `totalHeals`, `distinctSelectors`,
+`hotspots`, each hotspot's `state` in the plugin's snake_case fields with the Hub's camelCase
+ones beside them. Defaults are 7 days, 5 selectors and
+2 heals. The dashboard's Selector Health page has a "Send digest now" button for whoever may
+manage webhooks. Nothing sends it on a schedule; a CI job or cron calls the route.
+
+**The plugin's older reads**, at `/xenon/api/healing` only (`devices:read`), in its shapes:
+
+- `GET /selector?value&windowDays`: one selector by its text, any strategy or app.
+- `GET /state/muted?limit&offset`: the muted selectors.
+- `GET /state/:strategy/:value?appId`: one state, or `{ state: null }`. A state is per app here;
+  without `appId`, the app whose state changed last answers.
+
+The Hub records who acted, not with which key, so `muted_by_api_key` and `fixed_by_api_key` are
+null, and `muted_by` and `fixed_by` (`{ type, id }`) are added.
+
 The MCP tools `xenon_healing_events` and `xenon_selector_health` need `devices:read`. The
 dashboard's Selector Health page lists the tabs and their actions.
 
@@ -166,6 +204,4 @@ dashboard's Selector Health page lists the tabs and their actions.
 - Not built:
   - the plugin's tiers 3 to 5: OCR, Visual AI, LLM (XEN-186 continues);
   - `healed_` element ids, which only those tiers produced;
-  - hotspots and the CI gate (`/healing/hotspots`, `/violations`);
-  - the `selector_health_digest` webhook;
   - the plugin's lab-wide switch in the dashboard (the Hub's is `XENON_SELF_HEALING`).

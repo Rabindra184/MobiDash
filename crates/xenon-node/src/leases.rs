@@ -137,7 +137,9 @@ impl LeaseBook {
             | CommandType::DeviceScreenshot
             | CommandType::DeviceConfigure
             | CommandType::DeviceNetwork
-            | CommandType::NetworkCapture => {}
+            | CommandType::NetworkCapture
+            | CommandType::RecordingStart
+            | CommandType::RecordingStop => {}
         }
         changed
     }
