@@ -115,8 +115,30 @@ line), `organization_id` (cascade), `token_hash` (SHA-256 hex; the token is show
 once granted), `heartbeat_seconds`, `heartbeat_free` (an agent's lease, set only through
 `/xenon/mcp`), `duration_ms`, `reason`, `build_id`, `state` (`WAITING`, `GRANTED`, `ENDED`),
 `end_reason`, `created_at`, `heartbeat_at`, `wait_until`, `granted_at`, `ends_at` (never more than
-24 h after the grant), `ended_at`. Indexes: `organization_id`, `state`. Its devices' reservations
-expire at the nearer of `ends_at` and the last heartbeat plus three intervals.
+24 h after the grant), `ended_at`, `grant_id` (the agent's OAuth grant it was taken under, ADR-0045;
+revoking the grant ends the lease). Indexes: `organization_id`, `state`, `grant_id`. Its devices'
+reservations expire at the nearer of `ends_at` and the last heartbeat plus three intervals.
+
+### Agent sign-in (ADR-0045)
+
+- `oauth_clients` (`OAuthClient`): `id`, `name`, `redirect_uris` (text[]), `created_at`,
+  `last_used_at`. **Global, no `organization_id`** (like `users`): registered anonymously before
+  any organisation consents; holds no organisation's data. At most 500; forgotten after 30 days
+  unused.
+- `oauth_authorizations` (`OAuthAuthorization`): a pending sign-in. `client_id`, `redirect_uri`,
+  `code_challenge` (S256), `scopes`, `state`, `resource`, `expires_at` (10 minutes);
+  `organization_id` (nullable, cascade) and `user_id`, null until a signed-in person opens the
+  consent page; `decision`, `decided_at`, `granted_scopes`, `code_hash` (unique, SHA-256),
+  `code_expires_at` (60 s), `used_at`, `grant_id`. Indexes: `expires_at`, `organization_id`.
+- `oauth_grants` (`OAuthGrant`): `id`, `organization_id` (cascade), `user_id`, `client_id`,
+  `scopes`, `refresh_hash` (unique, SHA-256 of the current refresh token), `rotated_from` (null
+  for the grant; a spent refresh token's row names its grant), `created_at`, `last_used_at` (last
+  refresh), `expires_at`, `revoked_at`, `revoke_reason`. Indexes: `(organization_id, user_id)`,
+  `rotated_from`.
+- `oauth_access_tokens` (`OAuthAccessToken`): `token_hash` (primary key, SHA-256), `grant_id`,
+  `organization_id` (cascade), `scopes` (the grant's, or fewer after a narrowing refresh),
+  `created_at`, `expires_at` (an hour at most). Indexes: `grant_id`,
+  `expires_at`.
 
 ### Self-healing (ADR-0031)
 

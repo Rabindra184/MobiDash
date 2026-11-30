@@ -629,7 +629,6 @@ pub(crate) mod fake {
 
     impl FakeAndroid {
         pub fn new(dir: &Path) -> FakeAndroid {
-            use std::os::unix::fs::PermissionsExt;
             let store = dir.join("device");
             std::fs::create_dir_all(store.join("settings")).unwrap();
             let script = format!(
@@ -669,7 +668,12 @@ wm() {{
   echo "Physical density: 420"
   if [ "$(cat "$S/density")" != 420 ]; then echo "Override density: $(cat "$S/density")"; fi
 }}
-pm() {{ case "$1" in path) echo "package:/data/app/base.apk" ;; esac; }}
+pm() {{
+  case "$1 $2" in
+    "list packages") echo "package:io.appium.settings" ;;
+    path*) echo "package:/data/app/base.apk" ;;
+  esac
+}}
 appops() {{ :; }}
 am() {{
   case "$1" in
@@ -712,19 +716,9 @@ eval "$*"
                 std::fs::write(store.join(file), value).unwrap();
             }
             let adb = dir.join("adb");
-            // Written by a separate `cp`, never through a handle this process holds: on Linux a
-            // test thread forking while the script is open for writing hands that handle to its
-            // child, and running the script then fails with ETXTBSY ("Text file busy",
-            // rust-lang/rust#114554), which a cleanup sees only as settings it could not read.
-            let draft = dir.join("adb.draft");
-            std::fs::write(&draft, script).unwrap();
-            let copied = std::process::Command::new("cp")
-                .arg(&draft)
-                .arg(&adb)
-                .status()
-                .unwrap();
-            assert!(copied.success(), "copying the fake adb failed");
-            std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Through `write_script`'s `cp`: an ETXTBSY here would look to a cleanup like settings
+            // it could not read.
+            crate::test_support::write_script(&adb, &script);
             FakeAndroid { adb, store }
         }
 

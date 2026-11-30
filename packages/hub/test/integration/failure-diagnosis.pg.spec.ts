@@ -9,7 +9,10 @@ import type { AddressInfo } from 'net';
 import { randomUUID } from 'crypto';
 import { FailureDiagnosis, redact } from '../../src/failures/FailureDiagnosis';
 import { fixedAi } from '../../src/ai/AiSettingsService';
-import { DEFAULT_ANTHROPIC_MODEL as DEFAULT_AI_MODEL } from '../../src/ai/providers';
+import {
+  DEFAULT_ANTHROPIC_MODEL as DEFAULT_AI_MODEL,
+  type AiProviderName,
+} from '../../src/ai/providers';
 import { FailureAnalysis } from '../../src/failures/FailureAnalysis';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -136,15 +139,20 @@ describe('failure diagnosis redaction and opt-in', () => {
       return id;
     }
 
-    const diagnosis = () =>
+    const diagnosis = (
+      target: { provider: AiProviderName; model: string; base?: string } = {
+        provider: 'anthropic',
+        model: DEFAULT_AI_MODEL,
+      },
+    ) =>
       new FailureDiagnosis({
         db,
         ai: fixedAi({
           target: {
-            provider: 'anthropic',
+            provider: target.provider,
             apiKey: 'test-key',
-            model: DEFAULT_AI_MODEL,
-            baseUrl: baseURL,
+            model: target.model,
+            baseUrl: `${baseURL}${target.base ?? ''}`,
             allowPrivate: true,
           },
           source: 'environment',
@@ -176,6 +184,48 @@ describe('failure diagnosis redaction and opt-in', () => {
 
       const row = await db.session.findUnique({ where: { id } });
       expect(row.aiAnalysis).to.contain('Root cause:');
+      expect(audited.map((e) => [e.action, e.outcome])).to.deep.equal([
+        ['session.ai_diagnosis', 'success'],
+      ]);
+    });
+
+    it('asks an OpenAI-compatible server the same redacted question, and stores its answer', async () => {
+      answer = () => ({
+        status: 200,
+        json: {
+          id: 'chatcmpl-1',
+          object: 'chat.completion',
+          choices: [
+            {
+              index: 0,
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: 'Root cause: the id changed.' },
+            },
+          ],
+        },
+      });
+      const id = await failedSession('An element could not be located on the page');
+      const analysis = new FailureAnalysis({
+        db,
+        diagnoser: diagnosis({ provider: 'openai', model: 'local-model', base: '/v1' }),
+      });
+      expect(await analysis.analyse(id)).to.equal('ELEMENT_NOT_FOUND');
+
+      expect(received).to.have.length(1);
+      const { body, headers, path } = received[0];
+      expect(path).to.equal('/v1/chat/completions');
+      expect(headers.authorization).to.equal('Bearer test-key');
+      // Not api.openai.com: the field most compatible servers know.
+      expect(body).to.deep.include({ model: 'local-model' });
+      expect(body).to.have.property('max_tokens');
+      expect(body.messages.map((m: any) => m.role)).to.deep.equal(['system', 'user']);
+      const sent = JSON.stringify(body.messages);
+      expect(sent).to.contain('ELEMENT_NOT_FOUND');
+      expect(sent).to.contain('find element');
+      expect(sent).to.not.contain('a@b.com');
+
+      const row = await db.session.findUnique({ where: { id } });
+      expect(row.aiAnalysis).to.equal('Root cause: the id changed.');
       expect(audited.map((e) => [e.action, e.outcome])).to.deep.equal([
         ['session.ai_diagnosis', 'success'],
       ]);

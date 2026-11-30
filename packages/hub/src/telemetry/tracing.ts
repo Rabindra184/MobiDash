@@ -8,6 +8,7 @@ import {
   type Context,
   type Span,
   type TextMapGetter,
+  type TextMapSetter,
 } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 
@@ -164,6 +165,34 @@ export function startSessionSpan(
   return { span, context: trace.setSpan(parent, span) };
 }
 
+/** A span's W3C trace context, as the Node protocol carries it (`trace`). */
+// A type, not an interface, so it fits the protocol's open object types.
+export type NodeTraceContext = {
+  traceparent: string;
+  tracestate?: string;
+};
+
+const setter: TextMapSetter<Partial<NodeTraceContext>> = {
+  set: (carrier, key, value) => {
+    if (key === 'traceparent' || key === 'tracestate') carrier[key] = value;
+  },
+};
+
+/**
+ * The trace context to hand a Node with `automation.start` or a tunnel request, so the Node's
+ * spans join the same trace (docs/adr/0040). Only to Nodes, never to a client. Null when the span
+ * has no valid context (no SDK and no inbound `traceparent`): the Node then starts its own.
+ */
+export function nodeTraceOf(span: Span): NodeTraceContext | null {
+  if (!isSpanContextValid(span.spanContext())) return null;
+  const carrier: Partial<NodeTraceContext> = {};
+  propagator.inject(trace.setSpan(ROOT_CONTEXT, span), carrier, setter);
+  if (!carrier.traceparent) return null;
+  return carrier.tracestate
+    ? { traceparent: carrier.traceparent, tracestate: carrier.tracestate }
+    : { traceparent: carrier.traceparent };
+}
+
 export function traceIdOf(span: Span): string | null {
   const sc = span.spanContext();
   return isSpanContextValid(sc) ? sc.traceId : null;
@@ -198,6 +227,8 @@ export function endWithReply(span: Span, status: number, error?: string | null):
  * The WebDriver route of a path, without ids: `/session/:id/element/:id/click`. Span names and
  * metrics never carry an id.
  */
+const MAX_ROUTE_SEGMENT = 64;
+
 export function routeOf(rest: string): string {
   const path = rest.split('?')[0] || '/';
   return (
@@ -205,12 +236,16 @@ export function routeOf(rest: string): string {
       .split('/')
       .map((part, i, all) => {
         if (!part) return part;
+        const before = all[i - 1] ?? '';
+        // A cookie's, attribute's, property's or CSS property's name is the test's own.
+        if (['cookie', 'attribute', 'property', 'css'].includes(before)) return ':name';
         // An id follows these words in WebDriver routes.
-        const before = all[i - 1];
-        if (['element', 'elements', 'shadow', 'frame', 'window'].includes(before ?? '')) {
-          return /^[A-Za-z0-9._-]{8,}$/.test(part) ? ':id' : part;
-        }
-        return /^[0-9a-fA-F-]{16,}$/.test(part) ? ':id' : part;
+        const id = ['element', 'elements', 'shadow', 'frame', 'window'].includes(before)
+          ? /^[A-Za-z0-9._-]{8,}$/.test(part)
+          : /^[0-9a-fA-F-]{16,}$/.test(part);
+        if (id) return ':id';
+        // Anything this long is not a route word.
+        return part.length > MAX_ROUTE_SEGMENT ? ':seg' : part;
       })
       .join('/') || '/'
   );

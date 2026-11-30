@@ -43,7 +43,12 @@ export interface Principal {
    * mints never outlives it (ADR-0015).
    */
   credentialExpiresAt?: number;
-  via: 'cookie' | 'key' | 'bootstrap' | 'stream_token' | 'webdriver_token';
+  via: 'cookie' | 'key' | 'bootstrap' | 'stream_token' | 'webdriver_token' | 'oauth';
+  /**
+   * Set only for a principal resolved from an agent's OAuth access token (ADR-0045): the grant it
+   * belongs to. What the agent mints and the leases it takes stand on it.
+   */
+  grantId?: string;
   /** Set only for a principal resolved from a signed stream token (ADR-0015): what it may view. */
   stream?: StreamGrant;
 }
@@ -111,6 +116,17 @@ const PLATFORM_ADMIN_PERMISSIONS: Permission[] = [
   'nodes:manage',
   'orgs:manage',
   'legacy:access',
+];
+
+/**
+ * The scopes an agent may be granted through OAuth (ADR-0045), by their permission names: what the
+ * MCP tools need. Never an admin permission: an agent asks for everything listed, and a consent
+ * page would otherwise hand an admin's whole role to it.
+ */
+export const OAUTH_SCOPES: readonly Permission[] = [
+  'devices:read',
+  'reservations:own',
+  'sessions:create',
 ];
 
 /** Every permission; what a platform admin holds. */

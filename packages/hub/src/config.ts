@@ -41,6 +41,16 @@ export interface HubConfig {
   /** Tests only: the bound on SSO starts per address (by default 60 a minute). */
   ssoStartWindow?: Pick<SlidingWindowLimiter, 'take'>;
   /**
+   * XENON_MCP_REFRESH_IDLE_DAYS / XENON_MCP_REFRESH_MAX_DAYS (ADR-0045): an agent's sign-in ends
+   * when its refresh token is unused this many days (30), or this many days after it began (90).
+   */
+  mcpRefreshIdleDays?: number;
+  mcpRefreshMaxDays?: number;
+  /** Tests only: the OAuth routes' per-address limiters, by route (ADR-0045). */
+  oauthLimiters?: Partial<
+    Record<'register' | 'authorize' | 'token' | 'revoke', Pick<SlidingWindowLimiter, 'take'>>
+  >;
+  /**
    * True unless NODE_ENV is 'production'. With no API key, dev mode admits every request until
    * the first usable admin key or admin user exists; from then on it is closed for good.
    */
@@ -161,5 +171,25 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     ),
     healingRetentionDays: healingRetention(env.XENON_HEALING_RETENTION_DAYS),
     metricsRetentionDays: metricsRetention(env.XENON_METRICS_RETENTION_DAYS),
+    mcpRefreshIdleDays: positiveDays(
+      'XENON_MCP_REFRESH_IDLE_DAYS',
+      env.XENON_MCP_REFRESH_IDLE_DAYS,
+      30,
+    ),
+    mcpRefreshMaxDays: positiveDays(
+      'XENON_MCP_REFRESH_MAX_DAYS',
+      env.XENON_MCP_REFRESH_MAX_DAYS,
+      90,
+    ),
   };
+}
+
+/** A whole number of days above 0; unset is `fallback`, anything else refuses to start. */
+function positiveDays(name: string, raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`${name} must be a whole number of days above 0`);
+  }
+  return n;
 }

@@ -1,7 +1,12 @@
 /**
  * The live inspector on Remote control (docs/adr/0042): its own Appium session on the device, the
  * element tree beside the live screen, an element picked by a click on the screen or in the tree,
- * its attributes and locators checked live, and actions on it through the same session.
+ * its attributes and locators checked live, and actions on it through the same session. Also: finds
+ * by OCR text or AI description (ADR-0041), library apps installed and opened under the session,
+ * and code copied and recorded in Java, Python or WebdriverIO.
+ *
+ * Attached to a running test instead (ADR-0042, amended 2026-11-29), it reads the test's tree and
+ * checks locators, and nothing else: no actions, recorder, OCR or AI finds, apps or touches.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -13,21 +18,25 @@ import {
   RefreshCw,
   ScanSearch,
 } from 'lucide-react';
-import { Btn, IconChevDown, IconChevRight, IconCopy, Status } from '../primitives';
+import { Btn, IconApps, IconChevDown, IconChevRight, IconCopy, Status } from '../primitives';
 import type { StateTone } from '../primitives';
 import {
+  CODE_LANGUAGES,
+  codeLanguageOf,
   findByKey,
-  javaFor,
   labelOf,
+  locatorCode,
   nodeAt,
   parseSource,
   suggestLocators,
+  type CodeLanguage,
   type InspectorNode,
   type Locator,
   type Platform,
 } from '../inspector/source';
-import { javaFor as javaForSteps, type RecordedStep } from '../inspector/recorder';
+import { codeFor, type RecordedStep } from '../inspector/recorder';
 import {
+  attachInspection,
   back,
   elementText,
   endInspection,
@@ -35,11 +44,17 @@ import {
   pageSource,
   pointer,
   startInspection,
+  testLocator,
+  uiInventory,
   verifyLocator,
   windowSize,
   type InspectorSession,
+  type InventoryWord,
   type VerifyResult,
+  type VisionMatch,
+  type VisionStrategy,
 } from '../inspector/webdriver';
+import { readLater, testEnded } from '../inspector/wire';
 
 export type InspectMode = 'select' | 'interact';
 
@@ -59,6 +74,46 @@ const identityOf = (n: InspectorNode) =>
 const KEEP_ALIVE_MS = 30_000;
 /** After an action the screen settles before the tree is read again. */
 const SETTLE_MS = 700;
+/** A tap on a vision match holds as briefly as the Hub's own vision taps. */
+const MATCH_TAP_MS = 100;
+
+/** Said when the test an attached inspector reads from has ended. */
+export const TEST_ENDED = 'The test has ended. The inspector is no longer attached.';
+
+/**
+ * An attached read, tried again a few times when the Hub says "not now" (another read of the
+ * test running, or reads coming faster than it allows), never queued without end.
+ */
+async function politely<T>(read: () => Promise<T>, tries = 4): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await read();
+    } catch (err) {
+      if (!readLater(err) || i >= tries) throw err;
+      await new Promise((r) => setTimeout(r, 350 * i));
+    }
+  }
+}
+
+/** The client language copied and recorded in, kept in this browser. */
+const LANGUAGE_KEY = 'xenon.inspector.language';
+
+function storedLanguage(): CodeLanguage {
+  try {
+    return codeLanguageOf(globalThis.localStorage?.getItem(LANGUAGE_KEY));
+  } catch {
+    return 'java';
+  }
+}
+
+export const languageName = (l: CodeLanguage) =>
+  CODE_LANGUAGES.find(([k]) => k === l)?.[1] ?? 'Java';
+
+/** The last find by text or description, and what it matched on the screen. */
+export type VisionFind =
+  | { state: 'finding'; strategy: VisionStrategy; query: string }
+  | { state: 'done'; strategy: VisionStrategy; query: string; matches: VisionMatch[] }
+  | { state: 'refused'; strategy: VisionStrategy; query: string; message: string };
 
 /** The inspector's state and actions, shared by the panel and the overlay on the screen. */
 export function useInspector(udid: string, platform: Platform) {
@@ -74,8 +129,13 @@ export function useInspector(udid: string, platform: Platform) {
   const [checks, setChecks] = useState<Record<string, Check>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [language, setLanguageState] = useState<CodeLanguage>(storedLanguage);
+  const [visionFind, setVisionFind] = useState<VisionFind | null>(null);
+  const [words, setWords] = useState<InventoryWord[] | null>(null);
   const sessionRef = useRef<InspectorSession | null>(null);
   sessionRef.current = session;
+  /** Bumped by each find and each re-read: only the latest find's answer is shown. */
+  const findSeq = useRef(0);
   const treeRef = useRef<InspectorNode | null>(null);
   treeRef.current = tree;
 
@@ -83,7 +143,10 @@ export function useInspector(udid: string, platform: Platform) {
     if (!s) return;
     setLoading(true);
     try {
-      const [xml, size] = await Promise.all([pageSource(s), windowSize(s)]);
+      // Attached, one read at a time: the Hub runs one per test, so the test waits for one only.
+      const [xml, size] = s.attached
+        ? [await politely(() => pageSource(s)), await politely(() => windowSize(s))]
+        : await Promise.all([pageSource(s), windowSize(s)]);
       const root = parseSource(xml, new DOMParser());
       if (!root) throw new Error('The page source could not be read');
       // A key is a path of child positions: after the screen changed, the same path may be
@@ -94,9 +157,22 @@ export function useInspector(udid: string, platform: Platform) {
         return before && after && identityOf(before) === identityOf(after) ? key : null;
       });
       setTree(root);
+      // Matches and words were read from the screen before: they may no longer be where shown.
+      // A find still running was asked of that screen too, so its answer is dropped.
+      findSeq.current += 1;
+      setVisionFind(null);
+      setWords(null);
       setWindow(size.width > 0 && size.height > 0 ? size : null);
       setError(null);
     } catch (err: any) {
+      // Attached: an ended test, or one this viewer may not read, leaves nothing to show.
+      if (s.attached && (testEnded(err) || err?.status === 403)) {
+        setError(
+          testEnded(err) ? TEST_ENDED : (err?.message ?? 'Not allowed to inspect this test'),
+        );
+        setSession(null);
+        return;
+      }
       setError(err?.message ?? 'The page source could not be read');
     } finally {
       setLoading(false);
@@ -118,6 +194,27 @@ export function useInspector(udid: string, platform: Platform) {
     }
   }, [udid, platform, refresh]);
 
+  /**
+   * Attach to the running test of Xenon session `sessionId`, read only. The first read is the
+   * attach the Hub checks and audits; a refusal (someone else's test, an ended one) says why.
+   */
+  const attach = useCallback(
+    async (sessionId: string) => {
+      setStarting(true);
+      setError(null);
+      setNote(null);
+      setMode('select');
+      try {
+        const s = attachInspection(sessionId, platform);
+        setSession(s);
+        await refresh(s);
+      } finally {
+        setStarting(false);
+      }
+    },
+    [platform, refresh],
+  );
+
   const stop = useCallback(async () => {
     const s = sessionRef.current;
     setSession(null);
@@ -126,6 +223,9 @@ export function useInspector(udid: string, platform: Platform) {
     setHovered(null);
     setChecks({});
     setNote(null);
+    findSeq.current += 1;
+    setVisionFind(null);
+    setWords(null);
     // The steps stay to copy; a new session starts with the recorder off.
     setRecording(false);
     if (s) await endInspection(s);
@@ -136,7 +236,9 @@ export function useInspector(udid: string, platform: Platform) {
     if (!session) return;
     const timer = setInterval(() => {
       keepAlive(session).catch((err: any) => {
-        setError(err?.message ?? 'The inspector session ended');
+        // Attached, only the test's end detaches; anything else is a read to try again later.
+        if (session.attached && !testEnded(err)) return;
+        setError(session.attached ? TEST_ENDED : (err?.message ?? 'The inspector session ended'));
         setSession(null);
       });
     }, KEEP_ALIVE_MS);
@@ -173,8 +275,18 @@ export function useInspector(udid: string, platform: Platform) {
         if (cancelled) return;
         let check: Check;
         try {
-          check = { state: 'done', result: await verifyLocator(s, l) };
+          check = {
+            state: 'done',
+            result: s.attached
+              ? await politely(() => verifyLocator(s, l))
+              : await verifyLocator(s, l),
+          };
         } catch (err: any) {
+          if (s.attached && testEnded(err)) {
+            setError(TEST_ENDED);
+            setSession(null);
+            return;
+          }
           check = { state: 'error', message: err?.message ?? 'not checked' };
         }
         if (!cancelled) setChecks((c) => ({ ...c, [locatorKey(l)]: check }));
@@ -215,7 +327,8 @@ export function useInspector(udid: string, platform: Platform) {
       step?: RecordedStep,
     ) => {
       const s = sessionRef.current;
-      if (!s) return;
+      // Attached to a running test, nothing acts on its device (the buttons are disabled too).
+      if (!s || s.attached) return;
       setBusy(label);
       setNote(null);
       try {
@@ -233,11 +346,74 @@ export function useInspector(udid: string, platform: Platform) {
     [refresh],
   );
 
+  const setLanguage = useCallback((l: CodeLanguage) => {
+    setLanguageState(l);
+    try {
+      globalThis.localStorage?.setItem(LANGUAGE_KEY, l);
+    } catch {
+      // Storage off (a private window): the choice lasts for this page only.
+    }
+  }, []);
+
+  /**
+   * Find on the screen by OCR text or an AI description (ADR-0041). Run on request only: a
+   * description find sends a screenshot to the organisation's AI provider and is audited.
+   */
+  const findOnScreen = useCallback(async (strategy: VisionStrategy, query: string) => {
+    const s = sessionRef.current;
+    const q = query.trim();
+    if (!s || !q || s.attached) return;
+    const seq = ++findSeq.current;
+    setVisionFind({ state: 'finding', strategy, query: q });
+    try {
+      const matches = await testLocator(s, strategy, q);
+      if (seq !== findSeq.current) return;
+      setVisionFind({ state: 'done', strategy, query: q, matches });
+    } catch (err: any) {
+      if (seq !== findSeq.current) return;
+      setVisionFind({
+        state: 'refused',
+        strategy,
+        query: q,
+        message: err?.message ?? 'The Hub could not run the find',
+      });
+    }
+  }, []);
+
+  /** A tap at a match's centre; not recorded, as it names no element a client can find. */
+  const tapMatch = useCallback(
+    (match: VisionMatch, n: number) => {
+      const at = {
+        x: match.rect.x + match.rect.width / 2,
+        y: match.rect.y + match.rect.height / 2,
+      };
+      void act(`Tap match ${n}`, (s) => pointer(s, at, null, MATCH_TAP_MS));
+    },
+    [act],
+  );
+
+  const readWords = useCallback(async () => {
+    const s = sessionRef.current;
+    if (!s || s.attached) return;
+    // A re-read or stop while OCR runs bumps the sequence: the words were of the screen before.
+    const seq = findSeq.current;
+    setBusy('Reading the words on screen');
+    try {
+      const read = await uiInventory(s);
+      if (seq === findSeq.current) setWords(read);
+    } catch (err: any) {
+      if (seq === findSeq.current) setNote(`Words on screen: ${err?.message ?? 'failed'}`);
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
   // Input through the live stream changes the screen behind the tree: read it again once the
   // screen has settled, and only once for a burst of touches.
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const screenChanged = useCallback(() => {
-    if (!sessionRef.current) return;
+    // Attached, the test changes the screen all the time: the tree is read on Refresh only.
+    if (!sessionRef.current || sessionRef.current.attached) return;
     if (settleTimer.current) clearTimeout(settleTimer.current);
     settleTimer.current = setTimeout(() => void refresh(), SETTLE_MS * 2);
   }, [refresh]);
@@ -264,6 +440,9 @@ export function useInspector(udid: string, platform: Platform) {
     busy,
     note,
     start,
+    attach,
+    /** Attached to a running test: reads only. */
+    attached: !!session?.attached,
     stop,
     refresh: () => refresh(),
     act,
@@ -271,6 +450,17 @@ export function useInspector(udid: string, platform: Platform) {
     setRecording,
     steps,
     clearSteps: () => setSteps([]),
+    language,
+    setLanguage,
+    visionFind,
+    findOnScreen,
+    clearFind: () => {
+      findSeq.current += 1;
+      setVisionFind(null);
+    },
+    tapMatch,
+    words,
+    readWords,
   };
 }
 
@@ -304,10 +494,22 @@ type InspectorTab = 'details' | 'locators' | 'actions' | 'recorder';
  * The inspector beside the live screen: the element tree on one side, and on the other the picked
  * element's attributes, locators, actions and the recorder, a tab each so nothing is a long scroll.
  */
-export function InspectorPanel({ inspector }: { inspector: Inspector }) {
+export function InspectorPanel({
+  inspector,
+  onOpenApps,
+}: {
+  inspector: Inspector;
+  /** Opens the app library's dialog, under the inspector's Xenon session. */
+  onOpenApps: () => void;
+}) {
   const { tree, selected, locators, checks, unique, busy, mode, setMode, session } = inspector;
+  const attached = inspector.attached;
   const [text, setText] = useState('');
-  const [tab, setTab] = useState<InspectorTab>('details');
+  const [chosenTab, setTab] = useState<InspectorTab>('details');
+  // Attached, nothing acts and nothing is recorded: those tabs are disabled.
+  const tab: InspectorTab =
+    attached && (chosenTab === 'actions' || chosenTab === 'recorder') ? 'details' : chosenTab;
+  const langName = languageName(inspector.language);
   const platform = session?.platform ?? 'android';
   const disabled = !!busy || !selected;
   const swipe = (dx: number, dy: number, label: string) => {
@@ -335,7 +537,13 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
     <section aria-label="Inspector" className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-h-14 flex-none flex-wrap items-center gap-2 border-b border-line px-4 py-2">
         <h2 className="m-0 text-sm font-semibold text-ink">Inspector</h2>
+        {attached && (
+          <Status tone="busy" size="sm">
+            Attached to a running test — read only
+          </Status>
+        )}
         <div
+          hidden={attached}
           role="group"
           aria-label="What a click on the screen does"
           className="ml-auto inline-flex h-9 items-center rounded-control border border-line bg-inset p-0.5"
@@ -386,6 +594,35 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
             className={inspector.loading ? 'animate-spin' : ''}
           />
         </button>
+        <label className="flex items-center gap-1.5 text-xs text-text-muted">
+          Code
+          <select
+            aria-label="Language for copied and recorded code"
+            value={inspector.language}
+            onChange={(e) => inspector.setLanguage(e.target.value as CodeLanguage)}
+            className="h-9 rounded-control border border-line bg-raised px-2 text-xs text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          >
+            {CODE_LANGUAGES.map(([l, name]) => (
+              <option key={l} value={l}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Btn
+          variant="secondary"
+          size="md"
+          icon={<IconApps size={16} />}
+          disabled={!session || attached}
+          title={
+            attached
+              ? 'Read only while attached to a running test'
+              : 'Install or open a build from the app library'
+          }
+          onClick={onOpenApps}
+        >
+          Apps
+        </Btn>
       </div>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:overflow-hidden xl:grid-cols-2 xl:grid-rows-1">
@@ -394,11 +631,21 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
           <div className="flex-none px-4 pb-1 pt-3">
             <h3 className="m-0 text-sm font-semibold text-ink">Elements</h3>
             <p className="m-0 mt-0.5 text-xs leading-4 text-text-muted">
-              {mode === 'select'
-                ? 'Click the screen or a row to pick an element.'
-                : 'Clicks on the screen go to the device. Switch to Pick element to choose one.'}
+              {attached
+                ? "The test's screen when last read. Refresh reads it again; the test keeps running."
+                : mode === 'select'
+                  ? 'Click the screen or a row to pick an element.'
+                  : 'Clicks on the screen go to the device. Switch to Pick element to choose one.'}
             </p>
           </div>
+          {attached ? (
+            <p className="m-0 flex-none px-4 pb-2 text-xs leading-4 text-text-muted">
+              Finds by text or description are off while attached: they would run in the test&apos;s
+              session.
+            </p>
+          ) : (
+            <FindOnScreen inspector={inspector} />
+          )}
           <div
             data-tree
             className="max-h-[40vh] min-h-[160px] overflow-auto py-1 lg:max-h-none lg:min-h-0 lg:flex-1"
@@ -437,8 +684,14 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
                     type="button"
                     role="tab"
                     aria-selected={tab === key}
+                    disabled={attached && (key === 'actions' || key === 'recorder')}
+                    title={
+                      attached && (key === 'actions' || key === 'recorder')
+                        ? 'Read only while attached to a running test'
+                        : undefined
+                    }
                     onClick={() => setTab(key)}
-                    className={`relative flex h-10 items-center gap-1.5 px-2 text-[13px] font-medium transition-colors duration-150 ease-out ${
+                    className={`relative flex h-10 items-center gap-1.5 px-2 text-[13px] font-medium transition-colors duration-150 ease-out disabled:opacity-40 disabled:hover:text-text-muted ${
                       tab === key ? 'text-ink' : 'text-text-muted hover:text-ink'
                     }`}
                   >
@@ -471,8 +724,9 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
                 {tab === 'locators' && (
                   <>
                     <p className="m-0 mb-3 text-xs leading-4 text-text-muted">
-                      Each runs on the device. Actions use the first one that matches only this
-                      element.
+                      {attached
+                        ? "Each is found in the test's session, and nothing is done with it."
+                        : 'Each runs on the device. Actions use the first one that matches only this element.'}
                     </p>
                     <ul className="m-0 flex list-none flex-col gap-2 p-0">
                       {locators.map((l) => {
@@ -492,13 +746,17 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
                               </Status>
                               <button
                                 type="button"
-                                aria-label={`Copy ${l.label} as Java`}
-                                title="Copy as Java"
-                                onClick={() => void navigator.clipboard?.writeText(javaFor(l))}
+                                aria-label={`Copy ${l.label} as ${langName}`}
+                                title={`Copy as ${langName}`}
+                                onClick={() =>
+                                  void navigator.clipboard?.writeText(
+                                    locatorCode(l, inspector.language),
+                                  )
+                                }
                                 className="ml-auto inline-flex h-7 items-center gap-1 rounded-control px-2 text-xs text-text-secondary transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
                               >
                                 <IconCopy size={14} />
-                                Java
+                                {langName}
                               </button>
                             </div>
                             <div className="mono mt-1 break-all text-xs leading-5 text-text-secondary">
@@ -697,6 +955,155 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
   );
 }
 
+const FIND_STRATEGIES: [VisionStrategy, string, string][] = [
+  ['-custom:ai-text', 'Text', 'Words on the screen, read by OCR on the Hub'],
+  [
+    '-custom:ai-icon',
+    'Description',
+    "An icon or control described in words, located by the organisation's AI provider from a screenshot",
+  ],
+];
+
+/**
+ * Find by text (OCR) or by description (AI) on the screen, with the matches outlined on it and
+ * a tap for each (ADR-0041). The Hub's reason is shown when it refuses a find.
+ */
+function FindOnScreen({ inspector }: { inspector: Inspector }) {
+  const [strategy, setStrategy] = useState<VisionStrategy>('-custom:ai-text');
+  const [query, setQuery] = useState('');
+  const find = inspector.visionFind;
+  const finding = find?.state === 'finding';
+  const field =
+    'h-8 rounded-control border border-line bg-raised px-2 text-xs text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus';
+  const hint = FIND_STRATEGIES.find(([s]) => s === strategy)?.[2];
+  return (
+    <div className="flex-none border-b border-line px-4 pb-3 pt-2">
+      <form
+        className="flex flex-wrap items-center gap-2"
+        aria-label="Find on the screen"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void inspector.findOnScreen(strategy, query);
+        }}
+      >
+        <select
+          aria-label="Find by"
+          title={hint}
+          value={strategy}
+          onChange={(e) => setStrategy(e.target.value as VisionStrategy)}
+          className={field}
+        >
+          {FIND_STRATEGIES.map(([s, label]) => (
+            <option key={s} value={s}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <input
+          aria-label={strategy === '-custom:ai-text' ? 'Text to find' : 'Description to find'}
+          placeholder={strategy === '-custom:ai-text' ? 'Text on screen' : 'e.g. settings gear'}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          className={`${field} min-w-0 flex-1 basis-32 text-sm`}
+        />
+        <Btn
+          type="submit"
+          variant="secondary"
+          size="md"
+          disabled={!inspector.session || finding || !query.trim()}
+        >
+          {finding ? 'Finding…' : 'Find'}
+        </Btn>
+        {strategy === '-custom:ai-text' && (
+          <button
+            type="button"
+            disabled={!inspector.session || !!inspector.busy}
+            onClick={() => void inspector.readWords()}
+            className="text-xs text-text-secondary underline-offset-2 hover:text-ink hover:underline disabled:opacity-50"
+          >
+            Words on screen
+          </button>
+        )}
+      </form>
+      {inspector.words && strategy === '-custom:ai-text' && (
+        <div className="mt-2 flex max-h-24 flex-wrap gap-1 overflow-y-auto" aria-label="Words read">
+          {inspector.words.length === 0 ? (
+            <span className="text-xs text-text-muted">No words were read on the screen.</span>
+          ) : (
+            inspector.words.slice(0, 40).map((w) => (
+              <button
+                key={w.text}
+                type="button"
+                title={`Find "${w.text}"`}
+                disabled={finding}
+                onClick={() => {
+                  setQuery(w.text);
+                  void inspector.findOnScreen('-custom:ai-text', w.text);
+                }}
+                className="h-6 max-w-[12rem] truncate rounded-control border border-line px-1.5 text-xs text-text-secondary hover:bg-inset hover:text-ink disabled:opacity-50"
+              >
+                {w.text}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+      {find && find.state === 'refused' && (
+        <p role="alert" className="m-0 mt-2 flex items-start gap-2 text-xs leading-5 text-ink">
+          <Status tone="error" size="sm">
+            Refused
+          </Status>
+          <span className="min-w-0 break-words">{find.message}</span>
+        </p>
+      )}
+      {find && find.state === 'done' && (
+        <div className="mt-2">
+          <div className="flex items-center gap-2">
+            <p className="m-0 text-xs leading-5 text-text-muted" role="status">
+              {find.matches.length === 0
+                ? `Nothing on the screen matches "${find.query}".`
+                : `${find.matches.length} ${find.matches.length === 1 ? 'match' : 'matches'} for "${find.query}", outlined and numbered on the screen.`}
+            </p>
+            <button
+              type="button"
+              onClick={inspector.clearFind}
+              className="ml-auto text-xs text-text-secondary hover:text-ink hover:underline"
+            >
+              Clear
+            </button>
+          </div>
+          {find.matches.length > 0 && (
+            <ol className="m-0 mt-1 flex max-h-32 list-none flex-col overflow-y-auto p-0">
+              {find.matches.map((m, i) => (
+                <li key={m.id} className="flex items-center gap-2 py-1">
+                  <span className="tabnum w-5 flex-none text-xs font-semibold text-ink">
+                    {i + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-text-secondary">
+                    {m.text ?? find.query}
+                    <span className="tabnum mono ml-2 text-text-muted">
+                      {Math.round(m.rect.x)}, {Math.round(m.rect.y)} ·{' '}
+                      {Math.round(m.confidence * 100)}%
+                    </span>
+                  </span>
+                  <Btn
+                    variant="secondary"
+                    size="sm"
+                    disabled={!!inspector.busy}
+                    onClick={() => inspector.tapMatch(m, i + 1)}
+                  >
+                    Tap
+                  </Btn>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 async function runVerified(
   s: InspectorSession,
   locator: Locator,
@@ -832,8 +1239,47 @@ export function InspectorOverlay({
   ].filter(Boolean) as Array<{ node: InspectorNode; kind: 'hover' | 'selected' }>;
   const sx = shown.width / window.width;
   const sy = shown.height / window.height;
+  const found = inspector.visionFind?.state === 'done' ? inspector.visionFind.matches : [];
   return (
     <div aria-hidden style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+      {/* Vision matches: a numbered box each, the number as in the panel's list. */}
+      {found.map((m, i) => (
+        <div
+          key={m.id}
+          style={{
+            position: 'absolute',
+            left: m.rect.x * sx,
+            top: m.rect.y * sy,
+            width: m.rect.width * sx,
+            height: m.rect.height * sy,
+            outline: '2px dotted var(--text-primary)',
+            border: '1px solid var(--surface-raised)',
+            boxSizing: 'border-box',
+            borderRadius: 2,
+          }}
+        >
+          <span
+            className="tabnum"
+            style={{
+              position: 'absolute',
+              left: -2,
+              top: -18,
+              minWidth: 16,
+              height: 16,
+              padding: '0 4px',
+              borderRadius: 4,
+              background: 'var(--text-primary)',
+              color: 'var(--on-primary)',
+              fontSize: 11,
+              lineHeight: '16px',
+              fontWeight: 600,
+              textAlign: 'center',
+            }}
+          >
+            {i + 1}
+          </span>
+        </div>
+      ))}
       {boxes.map(({ node, kind }) =>
         node.rect ? (
           <div
@@ -869,7 +1315,8 @@ export function InspectorOverlay({
  */
 function Recorder({ inspector }: { inspector: Inspector }) {
   const { recording, steps } = inspector;
-  const code = javaForSteps(steps);
+  const code = codeFor(steps, inspector.language);
+  const langName = languageName(inspector.language);
   const [copied, setCopied] = useState(false);
   return (
     <div>
@@ -899,7 +1346,7 @@ function Recorder({ inspector }: { inspector: Inspector }) {
             setTimeout(() => setCopied(false), 1_500);
           }}
         >
-          {copied ? 'Copied' : 'Copy Java'}
+          {copied ? 'Copied' : `Copy ${langName}`}
         </Btn>
         <Btn variant="ghost" size="md" disabled={steps.length === 0} onClick={inspector.clearSteps}>
           Clear
@@ -914,13 +1361,13 @@ function Recorder({ inspector }: { inspector: Inspector }) {
         }}
       >
         {recording
-          ? 'Each action in this panel that succeeds is added as a step. Touches on the screen are not.'
-          : 'Record the actions you take here as Java for the Appium client.'}
+          ? 'Each action on the picked element that succeeds is added as a step. Touches on the screen and taps on found text are not.'
+          : `Record the actions you take here as ${langName} for Appium. Change the language with Code above.`}
       </p>
       {code ? (
         <pre
           className="mono"
-          aria-label={`${steps.length} recorded steps as Java`}
+          aria-label={`${steps.length} recorded steps as ${langName}`}
           style={{
             margin: 0,
             padding: 12,

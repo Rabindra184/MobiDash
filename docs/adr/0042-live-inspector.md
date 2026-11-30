@@ -1,6 +1,6 @@
 # ADR-0042: A live inspector on the Remote control page (XEN-186)
 
-Status: accepted, 2026-11-27
+Status: accepted, 2026-11-27; amended 2026-11-29 (attaching to a running test, read only)
 
 ## Context
 
@@ -60,28 +60,71 @@ runs no Appium, so it has no element tree.
   stream's keys already provide.
 - **After each action:** the tree is read again. So is it after touches or keys sent through
   the live stream, once the screen has settled.
-- **Copy as code:** each locator as a line of Java (`driver.findElement(AppiumBy...)`).
-- **Recorder:** while it runs, each action in the panel that succeeds becomes a step, written as
-  Java for the Appium client (`web/src/inspector/recorder.ts`).
+- **Code language:** the panel's "Code" select chooses Java (java-client), Python
+  (Appium-Python-Client) or WebdriverIO for both copy and the recorder. The choice is kept in this
+  browser (`xenon.inspector.language`); anything unreadable there means Java.
+- **Copy as code:** each locator as a find in the chosen client (`locatorCode` in
+  `web/src/inspector/source.ts`, shared with Selector Health).
+- **Recorder:** while it runs, each action in the panel that succeeds becomes a step, written in
+  the chosen language (`web/src/inspector/recorder.ts`, `codeFor`). Switching the language
+  rewrites the steps already recorded.
   - Element steps go through the locator the action used, which matched that element alone.
-  - Long press and swipe call small W3C `PointerInput` helpers, added once each.
+    WebdriverIO uses its `$` selector prefixes; a strategy with none (class name, name) goes
+    through the protocol find, whose reference `$` takes.
+  - Typing is `sendKeys` / `send_keys` / `addValue`: keys sent as the inspector sent them, without
+    clearing first.
+  - Long press and swipe call small W3C pointer-action helpers, added once each: `PointerInput`
+    in Java, Selenium's `ActionBuilder` in Python (its pause is in seconds), `driver.action` in
+    WebdriverIO (8 or later). A swipe moves as soon as the finger is down, in every language.
   - Their coordinates are in the driver's units (points on iOS).
   - Touches on the live screen are not recorded: they name no element.
+
+### Find by text or description (OCR and AI, ADR-0041)
+
+- **A field above the tree**, beside "Text" or "Description":
+  - Text is `-custom:ai-text`, OCR on the Hub; it never needs an AI provider.
+  - Description is `-custom:ai-icon`: the organisation's AI provider locates it in a screenshot.
+- **Sent only on Find**, never as the person types: a description find sends a screenshot to the
+  provider and is audited (`session.ai_vision`).
+- **Through the plugin's `test-locator`** (`POST /wd/hub/session/:id/xenon/test-locator`), which
+  answers each match's rect in the driver's units, so it is drawn like the tree's rects.
+- **The matches** are listed and outlined on the live screen, each with its number in both
+  places. A Tap on one is a short W3C pointer tap at its centre, through the inspector's session.
+  Matches are dropped whenever the tree is read again, since the screen may have moved.
+- **Refusals:** the Hub's own message is shown as it is, for example no AI provider, or the
+  organisation (or the session) withholding screenshots. No match is a plain "nothing matches".
+- **Words on screen** (Text only) asks `xe:uiInventory` for the words OCR reads; a click on one
+  finds it.
+- **Not recorded:** a tap on a match is a tap at a point, like a touch on the live screen. A Java
+  client has no `By` for `-custom:*`, so a step through it would be a comment.
+
+### Starting an app from the library
+
+- **Apps** in the inspector's header opens the same dialog as Remote control's Apps, under the
+  inspector's own Xenon session (`X-Xenon-Session-Id` from the create): install, open, close or
+  remove a library build with `POST /xenon/api/v1/apps/:appId/{action}` `{sessionId}`.
+- The tree is read again once the screen settles after each.
 
 ### Not built
 
 - Attaching to a running test. It was decided against, because the test owns the device.
-- Starting an app from the library: launch it before inspecting, or use the Apps page.
-- Recording touches made on the live screen, or other languages than Java.
-- OCR or AI finds from the inspector.
+  (Reversed on 2026-11-29, read only: see "Amended" below.)
+- Recording touches made on the live screen, or taps on OCR and AI matches.
 - Webviews: the tree shows the native context only.
 
 ## Consequences
 
 - Inspecting is a real Appium session: it takes 10 to 90 seconds to start, as a test's first
   session does, and the device is cleaned after it.
-- Nothing new on the Hub or the Node: `/wd/hub`, `verify-locator` (ADR-0041) and the stream already
-  carry everything. The work is in the dashboard.
+- Nothing new on the Hub or the Node: `/wd/hub`, `verify-locator`, `test-locator` and
+  `ui-inventory` (ADR-0041), the app library's actions and the stream already carry everything.
+  The work is in the dashboard.
+- **Tested without a device:** the WebDriver calls for finds go through
+  `web/src/inspector/wire.ts`, with the transport passed in, so the request shape and the Hub's
+  refusals are tested in Node; the recorder's three languages are tested as text.
+- **Not checked on a device or against the real clients:** finds by text and description, Tap on
+  a match, Apps under the inspector's session, and the Python and WebdriverIO output (not run
+  against Appium-Python-Client or WebdriverIO).
 - **Ending on unload:** the session's DELETE is sent with `keepalive`. A plain fetch from
   `pagehide` is cancelled with the page, and the device stayed leased.
 - **Checked** in the browser against a Samsung (Android 10) through a local Hub:
@@ -102,3 +145,113 @@ runs no Appium, so it has no element tree.
   - a swipe that held still first pressed the icon instead of flicking, so swipes move at once.
 - **Speed:** on the iOS home screen a page-source read takes several seconds, so actions there
   take as long to settle in the panel.
+
+## Amended 2026-11-29: attaching to a running test, read only
+
+**Approved by the product owner on 2026-11-29.** The original text above stands; this section
+says what changed and why.
+
+### What changed
+
+The decision that the inspector "does not attach to a running test" is reversed for reading only.
+People debugging a flaky test want to see the element tree the test is looking at while it runs,
+without stopping it and starting an inspector session of their own (10 to 90 seconds, and the
+screen has moved on by then). The reason for the original decision, that the test owns the device,
+still holds for everything that acts: an attached inspector never acts.
+
+### Decision
+
+- **Three read routes**, not a loosening of `/wd/hub` ownership:
+  `GET /xenon/api/v1/sessions/:sessionId/inspect/source`, `GET .../inspect/window` and
+  `POST .../inspect/find {strategy, selector}`. `/wd/hub` stays bound to the session's creator as
+  before (`auth/sessionOwnership.ts`).
+- **Through the test's own tunnel** (`AutomationService.inspectTarget`, like the Hub's own healing
+  and vision requests): `evidence: false`, so the Node takes no failure screenshot, and a timeout of
+  20 s of its own. It bypasses everything a test's command does: no lease renewal (a read is not the
+  test's activity, and cannot keep a finished test's device), no timeline entry, no
+  network-profile delay, no healing, no step screenshot.
+- **Find is find only.** `POST /elements`, then `GET /element/:id/rect` when exactly one matches;
+  the answer has the shape of `verify-locator` with `actionPerformed: "none"`. Anything else in the
+  body (`action`, `text`) is ignored. The Hub's `-custom:ai-text` / `-custom:ai-icon` locators are
+  refused (400): they keep virtual elements with the test's session and may send a screenshot to a
+  model.
+- **Not on the timeline.** The reads are not the test's commands, so they are not written to its
+  timeline, not even with a marker: a new timeline kind would need a schema change, and the
+  audit row already says who attached and when. A test made slower by an inspector shows that in
+  its command durations only.
+- **Who may attach** (`mayInspectSession`): the session's creator, with what `/wd/hub` already
+  asks of them (`sessions:create`); otherwise an org admin, platform admin or the bootstrap key
+  holding `devices:control` in its scopes. That is the allow-list of roles that act on others'
+  sessions, but with `devices:control` rather than `devices:maintain`: reading the screen of
+  someone else's test is watching with an element tree, not acting on their session, and
+  `devices:control` is what the dashboard already asks for anything beyond watching. An engineer
+  who did not start the test is refused 403; team pools apply (`TeamVisibility`, through the
+  session router's `router.param`), so a session on a device hidden from the caller, and another
+  organisation's, is 404.
+- **Audited** in the service, not the router: `session.inspector_attach`, once per viewer and
+  session at the first read allowed, with the device and whether the viewer is the creator; never
+  a locator, a selector or capabilities. Refusals (403) are audited too. The reads themselves are
+  not, or a viewer would write one row a second.
+- **Bounded, so a viewer cannot slow the test much.** Appium runs one session's commands one at a
+  time, so every read makes the test's next command wait behind it. One read of a session runs at
+  a time, whoever asks (a second is refused 429 `inspector_busy`, not queued); each viewer may make
+  1 source, 1 window and 4 finds a second per session (429 `rate_limited`, `Retry-After`); and each
+  read waits at most 20 s. All of it is in the Hub's memory, as the Appium session itself is.
+- **When the test ends** the reads answer 409 `session_not_running`; the same for a session that
+  is not an Appium session on this Hub (a plain control session).
+- **No new Node protocol message**: the tunnel's `http.request` already carries `evidence`.
+
+- **`-android uiautomator` is limited to plain `new UiSelector()` chains** (`plainUiSelector`):
+  UiAutomator2 evaluates the selector as code, and `UiScrollable` (`scrollIntoView`,
+  `flingToEnd`, ...) scrolls the screen while it "finds". A strict parse accepts only
+  `new UiSelector()` followed by UiSelector's own methods with a string, number, boolean or
+  nested UiSelector argument; anything else is 400 `invalid_selector` and nothing is sent. The
+  other strategies cannot act: XPath runs against a page-source snapshot, `-ios predicate string`
+  is an NSPredicate over attributes and `-ios class chain` a path of types and predicates.
+- **A read the Hub stopped waiting for still holds the session.** At its 20 s timeout the viewer
+  is answered 504, but Appium is still running it; the session stays busy until the tunnel's late
+  reply for that request arrives (or 3 minutes, `LATE_REPLY_CEILING_MS`), so reads cannot pile up
+  inside Appium.
+- **The lease decides, not the sweep.** Each read checks the session still holds its device in
+  Postgres (`LeasedSessionService.get` is `ALLOCATED`) before forwarding, so a session ended
+  through `DELETE /xenon/api/v1/sessions/:id` or a lapsed lease answers 409 at once, not after the
+  Hub's 15 s sweep ends the Appium session.
+- **Refusals are audited once in a while**: one `session.inspector_attach` failure row per viewer
+  and session in 10 minutes, so a page polling a refused read does not flood the audit log.
+
+### In the dashboard
+
+- **"Inspect (read only)"** on a running session's evidence panel (Sessions page) opens Remote
+  control on the test's device, attached. It is shown as the Hub decides: to the session's
+  creator (the listing's `mine`, from `session_requests`) holding `sessions:create`, or to an org
+  admin, platform admin or the bootstrap key holding `devices:control`. The stream is view only: no input session, no keys, no
+  text.
+- **The panel says so in words**: a status dot and "Attached to a running test — read only". The
+  tree, the picked element's attributes and its locators (checked with `inspect/find`) and Copy
+  as code work. Actions and the recorder (tabs disabled), Find by text or description, words on
+  screen, Apps, Touch device and Control or Inspect are off. "Detach" (or Watch) leaves; it sends
+  nothing to the test's session.
+- **Refresh only**: the tree is read when attaching and on Refresh, never after the test's own
+  touches. Reads go one at a time and are tried again a few times on 429.
+- **Whether the test still runs** is asked every 30 s of `GET /xenon/api/v1/sessions/:id`, not of
+  Appium; a 409 on any read or an ended session detaches with "The test has ended".
+- `web/src/inspector/client.ts` holds every inspector call with the transports passed in; each
+  call that would act throws `ReadOnlyError` for an attached session before anything is sent.
+
+### Consequences
+
+- A source read on an iPhone home screen takes several seconds, and the test's next command
+  waits that long. The rate and the single read per session bound this; they do not remove it.
+- A find with no match waits for the test's implicit wait, if it set one, with the test queued
+  behind it.
+- `GET /xenon/api/v1/sessions` rows carry `mine` (the caller started it) for that entry.
+- Reads count as commands for Appium's own `newCommandTimeout`, so an attached inspector can keep
+  an idle Appium session from timing out on the Node while its lease lasts.
+- The source is of whatever context the test is in, which may be a webview.
+- One Hub only: the rate limits, the single read and the audit-once memory are in-process, like
+  the Appium session they read from.
+- **Tested** with a fake Node (`test/integration/inspector-attach.pg.spec.ts`): creator and admin
+  read, an engineer who did not start the test 403, another organisation 404, a hidden team 404,
+  every read with `evidence: false` and only source, window, `/elements` and rect reaching the
+  device, the timeline and the lease's expiry unchanged, the rate limit, the audit row, 409 after
+  the test ends. **Not checked** on a real device, against real Appium, or in a browser.

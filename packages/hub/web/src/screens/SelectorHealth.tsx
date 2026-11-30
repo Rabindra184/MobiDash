@@ -4,7 +4,7 @@
  * fixed, waiting for three clean builds), fixed and muted.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronRight, Copy, Search, X } from 'lucide-react';
+import { ChevronRight, Copy, Search, Send, X } from 'lucide-react';
 import {
   Btn,
   EmptyState,
@@ -14,9 +14,10 @@ import {
   Switch,
   useEscapeToClose,
 } from '../primitives';
-import { locatorCode } from '../inspector/source';
+import { CODE_LANGUAGES, locatorCode } from '../inspector/source';
 import type { CodeLanguage } from '../inspector/source';
-import { copyWithToast } from '../toast';
+import { copyWithToast, toast } from '../toast';
+import { useMe } from '../LoginGate';
 import type { StateTone } from '../primitives';
 import { Page, compactFieldStyle, errText, sectionStyle } from './Account';
 import { relTime } from '../format';
@@ -27,8 +28,8 @@ import {
   fetchSelectorDetail,
   fetchSelectors,
   saveHealingSettings,
+  sendSelectorDigest,
 } from '../api';
-import { useMe } from '../LoginGate';
 import type {
   HealingSettings,
   HealingSummary,
@@ -210,7 +211,45 @@ function HealingDefault() {
   );
 }
 
+/**
+ * Sends the digest of selectors still to fix, over the page's window, to the organisation's
+ * webhooks that subscribe to `selector_health_digest`. Only for who manages webhooks.
+ */
+function SendDigest({ days, onError }: { days: number; onError: (e: string | null) => void }) {
+  const [sending, setSending] = useState(false);
+  const send = async () => {
+    setSending(true);
+    onError(null);
+    try {
+      const r = await sendSelectorDigest(days);
+      toast(
+        r.sent === 0
+          ? 'Nothing was queued: no webhook subscribes to the digest, or its backlog is full.'
+          : `Digest of ${r.hotspotsIncluded} ${r.hotspotsIncluded === 1 ? 'selector' : 'selectors'} sent to ${r.sent} ${r.sent === 1 ? 'webhook' : 'webhooks'}`,
+      );
+    } catch (err) {
+      onError(errText(err));
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <Btn
+      type="button"
+      variant="outline"
+      icon={<Send size={14} aria-hidden="true" />}
+      disabled={sending}
+      onClick={() => void send()}
+      title={`Send the selectors to fix over the last ${days} days to the webhooks that subscribe to the digest`}
+    >
+      {sending ? 'Sending…' : 'Send digest now'}
+    </Btn>
+  );
+}
+
 export const SelectorHealthScreen = () => {
+  const { can } = useMe();
+  const [digestError, setDigestError] = useState<string | null>(null);
   const [tab, setTab] = useState<SelectorTab>('fix');
   const [days, setDays] = useState(30);
   const [q, setQ] = useState('');
@@ -260,16 +299,20 @@ export const SelectorHealthScreen = () => {
       title="Selector health"
       subtitle="Locators that self-healing had to rescue on /wd/hub. A healed find is a test about to break: fix the locator in the test, then let three clean builds confirm it."
       right={
-        <WindowSwitch
-          days={days}
-          onChange={(d) => {
-            setDays(d);
-            setPage(1);
-          }}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          {can('webhooks:manage') && <SendDigest days={days} onError={setDigestError} />}
+          <WindowSwitch
+            days={days}
+            onChange={(d) => {
+              setDays(d);
+              setPage(1);
+            }}
+          />
+        </div>
       }
     >
       <HealingDefault />
+      {digestError && <FieldError>The digest was not sent: {digestError}</FieldError>}
       <section
         aria-label="Overview"
         className="grid overflow-hidden rounded-card border border-line bg-raised lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
@@ -616,11 +659,7 @@ function DailyBars({ trend, days }: { trend: { t: string; heals: number }[]; day
 }
 
 /** The client languages a healed-to locator can be copied in. */
-const COPY_AS: [CodeLanguage, string][] = [
-  ['java', 'Java'],
-  ['python', 'Python'],
-  ['javascript', 'WebdriverIO'],
-];
+const COPY_AS: [CodeLanguage, string][] = CODE_LANGUAGES;
 
 function SelectorDrawer({
   item,
