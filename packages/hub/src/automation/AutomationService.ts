@@ -100,6 +100,7 @@ import {
   NORMAL,
   OFFLINE_CAPABILITY,
   PROFILE_LIST,
+  afterAirplaneOn,
   airplaneArgument,
   airplaneRefusal,
   delayOnly,
@@ -107,6 +108,7 @@ import {
   offlineRefusal,
   requestedAirplane,
   requestedProfile,
+  reshapesAfterAirplane,
   stateOf,
   type NetworkProfile,
   type NetworkState,
@@ -606,6 +608,12 @@ export { xenonScript };
 
 const SCREENSHOT_COMMAND = 'device.screenshot';
 const STEP_SCREENSHOT_TIMEOUT_MS = 30_000;
+
+/** How shaped app traffic was shaped, for the timeline (docs/adr/0049). */
+export function viaNote(n: NetworkState): string {
+  if (n.appTraffic !== 'shaped' || !n.via) return '';
+  return n.via === 'vpn' ? ' (on-phone VPN)' : ' (emulator console)';
+}
 
 /**
  * Appium sessions through the Hub. A client opens a WebDriver session at the Hub; the Hub leases
@@ -1237,8 +1245,11 @@ export class AutomationService {
     if (airplane) {
       const session = this.active.get(appiumId)!;
       try {
-        session.airplane = await this.applyAirplane(session, true);
-        this.noteAirplane(session, new Date());
+        const startedAt = new Date();
+        const answer = await this.applyAirplane(session, true);
+        session.airplane = true;
+        this.noteAirplane(session, startedAt);
+        await this.networkAfterAirplane(session, false, answer, startedAt);
       } catch (err) {
         // A test that asked for airplane mode would pass for the wrong reason online.
         await this.finish(session, 'airplane mode not applied', 'failed');
@@ -2309,25 +2320,34 @@ export class AutomationService {
           );
       if (why) return webdriverError(400, 'invalid argument', why);
     }
+    const was = session.airplane;
+    let answer: any;
     try {
-      session.airplane = await this.applyAirplane(session, enabled);
+      answer = await this.applyAirplane(session, enabled);
     } catch (err) {
+      // A switch on that failed was switched back by the Node, possibly after its VPN went:
+      // ask for the profile again rather than keep saying it is shaped.
+      if (enabled && session.network.via === 'vpn') {
+        await this.reshape(session, startedAt, correlation);
+      }
       return webdriverError(
         500,
         'unknown error',
         `xenon: setAirplaneMode ${enabled} was not applied: ${(err as Error).message}`,
       );
     }
+    session.airplane = enabled;
     const headers = this.noteAirplane(session, startedAt, correlation);
+    await this.networkAfterAirplane(session, was, answer, startedAt, correlation);
     return { status: 200, body: JSON.stringify({ value: { enabled: session.airplane } }), headers };
   }
 
   /**
    * Airplane mode on the device, through its Node (`device.network` with `airplane`), under the
    * session's lease. Only the Node's read-back counts: an older Node, which knows profiles only,
-   * answers `invalid_params` rather than a value.
+   * answers `invalid_params` rather than a value. Returns the Node's answer.
    */
-  private async applyAirplane(session: AutomationSession, enabled: boolean): Promise<boolean> {
+  private async applyAirplane(session: AutomationSession, enabled: boolean): Promise<any> {
     const { device, fencingToken } = session.leaseSession;
     if (this.gateway.supports && !this.gateway.supports(device.nodeId, NETWORK_COMMAND)) {
       throw new NetworkProfileError("the device's Node cannot switch airplane mode");
@@ -2350,7 +2370,53 @@ export class AutomationService {
         `the device's Node did not report airplane mode ${enabled ? 'on' : 'off'}`,
       );
     }
-    return enabled;
+    return result;
+  }
+
+  /**
+   * The session's network after its airplane mode switched (docs/adr/0049): on, the Node may
+   * have stopped the agent's VPN and says so; off again, nothing shapes by itself, so the
+   * profile is asked for again. Either change goes on the timeline.
+   */
+  private async networkAfterAirplane(
+    session: AutomationSession,
+    was: boolean,
+    answer: any,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry> = {},
+  ): Promise<void> {
+    if (session.airplane) {
+      const next = afterAirplaneOn(session.network, answer);
+      if (next !== session.network) {
+        session.network = next;
+        this.noteNetwork(session, startedAt, correlation);
+      }
+      return;
+    }
+    if (was) await this.reshape(session, startedAt, correlation);
+  }
+
+  /**
+   * The session's profile asked of the device again. A failure is recorded as not applied,
+   * never a failed session: the test's command delay still holds.
+   */
+  private async reshape(
+    session: AutomationSession,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry> = {},
+  ): Promise<void> {
+    const profile = session.network.profile;
+    if (!reshapesAfterAirplane(session.network)) return;
+    try {
+      session.network = await this.applyNetwork(session, profile);
+    } catch (err) {
+      session.network = delayOnly(
+        profile,
+        'not_reapplied',
+        `the profile was not applied again after airplane mode: ${(err as Error).message.slice(0, 200)}`,
+      );
+    }
+    this.noteNetwork(session, startedAt, correlation);
   }
 
   /** Airplane mode as the session left it, on the timeline. */
@@ -2505,7 +2571,7 @@ export class AutomationService {
     return this.record(session.timeline, {
       kind: 'note',
       name: 'network profile',
-      detail: `${n.profile}: app traffic ${n.appTraffic}, commands delayed ${n.commandDelayMs} ms`,
+      detail: `${n.profile}: app traffic ${n.appTraffic}${viaNote(n)}, commands delayed ${n.commandDelayMs} ms`,
       message: n.notApplied?.message ?? null,
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),

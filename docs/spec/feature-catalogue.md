@@ -207,8 +207,8 @@ engine or WDA screenshots.
 | CFG-003 | Time zone                             | P1  | 🟡     |
 | CFG-004 | Orientation                           | P0  | ⬜     |
 | CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start and mid-session (`xenon: setNetworkProfile`, ADR-0032)     |
-| CFG-006 | Network throttling                    | P1  | 🟡     | emulators, through their console (ADR-0032); real phones ⬜: on-device VPN spike, ADR-0049        |
-| CFG-007 | Latency and packet loss               | P1  | 🟡     | per-command delay everywhere, emulator latency (ADR-0032); loss ⬜ (VPN relay measured, ADR-0049) |
+| CFG-006 | Network throttling                    | P1  | ✅     | emulators (console, ADR-0032); Android 10+ phones over USB (the agent's VPN, ADR-0049); iOS ⬜    |
+| CFG-007 | Latency and packet loss               | P1  | 🟡     | latency everywhere (ADR-0032, ADR-0049); UDP loss in the on-phone shaper not exposed; TCP loss ⬜ |
 | CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜     |
 | CFG-009 | Wi-Fi configuration                   | P1  | ⬜     |
 | CFG-010 | Cellular / SIM                        | P2  | ⬜     |
@@ -522,7 +522,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | STR-019                   | Marks drawn on screens while recording; downloadable proof bundle             | `services/recording`                             |                                                                            |
 | DBG-004, DBG-005, DBG-006 | Live, filtered device logs per session                                        | `services/logcat`                                | built: ADR-0029; iOS from syslog, not os_trace                             |
 | DBG-009–011, DBG-025      | Network capture through a proxy, request mocks, HAR export, live view, timing | `services/interceptor`                           | Android only                                                               |
-| CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | built: XEN-133 without the real-phone relay                                |
+| CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | built: XEN-133; phones by the agent VPN (ADR-0049)                         |
 | PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: no device memory; thresholds: Xenon's own                             |
 | DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                                            |
 | DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                                            |

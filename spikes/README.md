@@ -71,6 +71,8 @@ open -W -n $APP --stdout out.json --stderr err.log --args measure --seconds 20
   pre-consented `prepare()` revokes another app's VPN, so the Node must check first. Writing to the
   tun only delivers to the phone; a UDP relay over protected sockets shapes delay, loss and rate
   accurately, while TCP needs a userspace stack. `127.0.0.1` / `adb reverse` bypasses the VPN.
+  S8b terminated TCP on the phone with smoltcp (0BSD, about 330 KiB, `rust/`): HTTPS ran at Wi-Fi
+  speed, rate limits within 1%, delay on connect and first byte within about 10 ms.
   Results in `docs/adr/0049-on-phone-vpn-shaping-spike.md`.
 - **S9**: a tmpfs copy of `/system/etc/security/cacerts` with the CA added, mounted through `su 0`,
   is trusted by `app_process` and Chrome on API 30 and 33 `google_apis` emulators, reaches running

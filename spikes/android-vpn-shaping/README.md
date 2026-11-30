@@ -8,7 +8,13 @@ The app has no dependencies and builds offline. Every `establish()` adds only th
 
 ## Build
 
+The smoltcp TCP terminator (S8b, `rust/`) is a Rust `cdylib` with its own Cargo workspace, so the
+repository's root workspace never builds it. Build it first; the `.so` lands in
+`app/src/main/jniLibs/` (gitignored). It needs `cargo-ndk`, `rustup target add
+aarch64-linux-android` and NDK 27.1; only `arm64-v8a` is built.
+
 ```bash
+spikes/android-vpn-shaping/rust/build.sh                # fmt check, clippy -D warnings, release build
 ANDROID_HOME=~/Library/Android/sdk gradle -p spikes/android-vpn-shaping --offline assembleDebug
 # app/build/outputs/apk/spike/debug/app-spike-debug.apk  (dev.xenon.spike.vpnshaping)
 # app/build/outputs/apk/other/debug/app-other-debug.apk  (….other: "another VPN app", emulator only)
@@ -38,6 +44,29 @@ adb reverse tcp:18766 tcp:18766
 run --es exp loopback --es target <ip> --ei rport 18766 --ei settleMs 300
 adb reverse --remove tcp:18766
 ```
+
+TCP through smoltcp (S8b): `exp https` downloads a file direct (`path direct`) or through the VPN
+(`path vpn`, only `target`/32 routed into the tun, handed to Rust), optionally with `delayMs` (each
+way) and `rateKbps`. `client raw` (default) times TCP connect, TLS and first byte apart over a
+plain socket (also the only way to plain HTTP under targetSdk 33); `client url` uses
+HttpsURLConnection. The HTTPS certificate is trusted for that connection only (`certB64`, the DER
+in base64); hostname checking stays on. UDP is not relayed in this experiment: the Rust loop owns
+the tun and drops anything but IPv4 TCP.
+
+```bash
+# On the Mac (LAN address, never adb reverse: loopback bypasses the VPN), an RSA certificate with
+# an IP SAN (LibreSSL clients failed TLS 1.3 with a P-256 one), and random files f1m f4m f8m f64m:
+openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 3 \
+  -subj /CN=<mac ip> -addext subjectAltName=IP:<mac ip>
+openssl x509 -in cert.pem -outform der | base64 | tr -d '\n' > cert.b64
+python3 scripts/serve.py <dir with files> cert.pem key.pem    # HTTPS :8443, HTTP :8080
+run --es exp https --es path vpn --es target <mac ip> --ei settleMs 300 --es certB64 "$(cat cert.b64)" \
+  --es url https://<mac ip>:8443/f8m --ei rateKbps 5000 --ei delayMs 50 [--ei par 8] [--es client url]
+scripts/https-matrix.sh <serial> <mac ip> cert.b64 5          # the S8b table, interleaved
+```
+
+Each run logs `R https path=...` (bytes, seconds, Mbps, connect/TLS/TTFB ms, process CPU) and
+`R smolterm ...` (the Rust loop's counters, its own thread CPU and per-phase CPU).
 
 On the Mac, `scripts/echo.py` ran a UDP echo on `:9999` and a TCP line echo on
 `127.0.0.1:18766`; these were the targets. From the emulator, the Mac is `10.0.2.2`. The other
@@ -76,5 +105,6 @@ adb uninstall $P
 | UDP relay overhead, unshaped                  | +2.9 ms p50, −9% goodput, +40% CPU                | +1.8 ms p50, −38% (emulator NAT)       |
 | delay / loss / rate accuracy                  | +104 ms for 100; 11% for 9.75%; 1.06 for 1.0 Mbps | same within a few ms                   |
 | TCP without a stack                           | 3 SYNs, connect times out                         | same                                   |
+| TCP through smoltcp (S8b)                     | HTTPS 131 vs 136 Mbps direct; rate within 1%      | not run                                |
 | `127.0.0.1` / `adb reverse`                   | bypasses the VPN (0 tun packets)                  | bypasses the VPN                       |
 | restored after uninstall                      | identical to baseline                             | Wi-Fi netId changed; emulator killed   |

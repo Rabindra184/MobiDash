@@ -198,7 +198,163 @@ const WITH_NETWORK = [...BASE, 'device.network'];
     ]);
     const id = (await open({ 'xe:networkProfile': '3G' }).expect(200)).body.value.sessionId;
     const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
-    expect(now).to.deep.equal({ profile: '3G', appTraffic: 'shaped', commandDelayMs: 100 });
+    expect(now).to.deep.equal({
+      profile: '3G',
+      appTraffic: 'shaped',
+      via: 'console',
+      commandDelayMs: 100,
+    });
+    await quit(id);
+  });
+
+  // docs/adr/0049: a real phone's app traffic, shaped by the agent's VPN through its Node.
+  const phone = {
+    udid: 'galaxy',
+    capabilities: ['automation.start', 'network.offline', 'network.shaping'],
+  };
+  const vpn = (profile: string) =>
+    profile === 'Normal'
+      ? { profile, app_traffic: 'none' }
+      : { profile, app_traffic: 'shaped', via: 'vpn' };
+
+  it("shapes a real phone's app through its Node, and says so on the timeline", async () => {
+    await start([phone]);
+    node.networkAnswer = vpn;
+    const id = (
+      await open({ 'xe:networkProfile': '3G', 'appium:appPackage': 'com.example.app' }).expect(200)
+    ).body.value.sessionId;
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.deep.equal({
+      profile: '3G',
+      appTraffic: 'shaped',
+      via: 'vpn',
+      commandDelayMs: 100,
+    });
+    const [started] = node.commands.filter((c) => c.command_type === 'automation.start');
+    expect(started.params.app_package).to.equal('com.example.app');
+    await quit(id).expect(200);
+    const [note] = await db.sessionCommand.findMany({ where: { name: 'network profile' } });
+    expect(note.detail).to.equal('3G: app traffic shaped (on-phone VPN), commands delayed 100 ms');
+  });
+
+  it('delays commands only when the phone refuses its VPN, and says why', async () => {
+    await start([phone]);
+    node.networkAnswer = (profile) => ({
+      profile,
+      app_traffic: 'none',
+      // A Node never says how for traffic it did not shape; the Hub would not believe it.
+      via: 'vpn',
+      not_applied: { reason: 'vpn_present', message: 'another VPN is up on the phone' },
+    });
+    const id = (await open({ 'xe:networkProfile': 'Edge' }).expect(200)).body.value.sessionId;
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.deep.equal({
+      profile: 'Edge',
+      appTraffic: 'none',
+      commandDelayMs: 400,
+      notApplied: { reason: 'vpn_present', message: 'another VPN is up on the phone' },
+    });
+    const t = Date.now();
+    await wd().get(`/wd/hub/session/${id}/source`).set('Authorization', BASIC).expect(200);
+    expect(Date.now() - t).to.be.at.least(390);
+    await quit(id);
+  });
+
+  it("changes a real phone's profile mid-session: 3G, Edge, Normal, Offline, 3G", async () => {
+    await start([phone]);
+    node.networkAnswer = (profile) =>
+      profile === 'Offline' ? { profile, app_traffic: 'radios' } : vpn(profile);
+    const id = (await open({ 'xe:networkProfile': '3G' }).expect(200)).body.value.sessionId;
+    const set = async (profile: string) =>
+      (await script(id, 'setNetworkProfile', [{ profile }]).expect(200)).body.value;
+    expect(await set('Edge')).to.include({ profile: 'Edge', appTraffic: 'shaped', via: 'vpn' });
+    const normal = await set('Normal');
+    expect(normal).to.include({ profile: 'Normal', appTraffic: 'none' });
+    expect(normal).to.not.have.property('via');
+    expect(await set('Offline')).to.include({ profile: 'Offline', appTraffic: 'radios' });
+    expect(await set('3G')).to.include({ profile: '3G', appTraffic: 'shaped', via: 'vpn' });
+    expect(networkCommands().map((c) => c.params.profile)).to.deep.equal([
+      '3G',
+      'Edge',
+      'Normal',
+      'Offline',
+      '3G',
+    ]);
+    await quit(id);
+  });
+
+  it('says app traffic is no longer shaped once airplane mode took the VPN, and shapes it again after', async () => {
+    await start([{ ...phone, capabilities: [...phone.capabilities, 'network.airplane'] }]);
+    node.networkAnswer = vpn;
+    node.airplaneAnswer = (airplane) =>
+      airplane ? { airplane, shaping_stopped: true } : { airplane };
+    const id = (await open({ 'xe:networkProfile': '3G' }).expect(200)).body.value.sessionId;
+    const profile = async () => (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(await profile()).to.include({ appTraffic: 'shaped', via: 'vpn' });
+
+    await script(id, 'setAirplaneMode', [true]).expect(200);
+    const under = await profile();
+    expect(under).to.include({ profile: '3G', appTraffic: 'none', commandDelayMs: 100 });
+    expect(under).to.not.have.property('via');
+    expect(under.notApplied.reason).to.equal('airplane_on');
+
+    await script(id, 'setAirplaneMode', [false]).expect(200);
+    expect(await profile()).to.deep.equal({
+      profile: '3G',
+      appTraffic: 'shaped',
+      via: 'vpn',
+      commandDelayMs: 100,
+    });
+    expect(
+      networkCommands().map((c) => c.params.profile ?? `airplane ${c.params.airplane}`),
+    ).to.deep.equal(['3G', 'airplane true', 'airplane false', '3G']);
+
+    // The profile asked again and refused: not applied, and the session goes on.
+    await script(id, 'setAirplaneMode', [true]).expect(200);
+    node.networkAnswer = () => 'device_error';
+    await script(id, 'setAirplaneMode', [false]).expect(200);
+    const refused = await profile();
+    expect(refused).to.include({ profile: '3G', appTraffic: 'none', commandDelayMs: 100 });
+    expect(refused.notApplied.reason).to.equal('not_reapplied');
+    await wd().get(`/wd/hub/session/${id}/source`).set('Authorization', BASIC).expect(200);
+    await quit(id).expect(200);
+    const notes = await db.sessionCommand.findMany({
+      where: { name: 'network profile' },
+      orderBy: { seq: 'asc' },
+    });
+    expect(notes.map((n: any) => n.detail)).to.deep.equal([
+      '3G: app traffic shaped (on-phone VPN), commands delayed 100 ms',
+      '3G: app traffic none, commands delayed 100 ms',
+      '3G: app traffic shaped (on-phone VPN), commands delayed 100 ms',
+      '3G: app traffic none, commands delayed 100 ms',
+      '3G: app traffic none, commands delayed 100 ms',
+    ]);
+  });
+
+  it('asks for the profile again when airplane mode would not go on', async () => {
+    await start([{ ...phone, capabilities: [...phone.capabilities, 'network.airplane'] }]);
+    node.networkAnswer = vpn;
+    // The Node switched it back, perhaps after its VPN went.
+    node.airplaneAnswer = () => 'airplane_not_changed';
+    const id = (await open({ 'xe:networkProfile': '3G' }).expect(200)).body.value.sessionId;
+    await script(id, 'setAirplaneMode', [true]).expect(500);
+    expect(
+      networkCommands().map((c) => c.params.profile ?? `airplane ${c.params.airplane}`),
+    ).to.deep.equal(['3G', 'airplane true', '3G']);
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.include({ appTraffic: 'shaped', via: 'vpn' });
+    await quit(id);
+  });
+
+  it('a session that starts in airplane mode over a shaped profile does not claim shaping', async () => {
+    await start([{ ...phone, capabilities: [...phone.capabilities, 'network.airplane'] }]);
+    node.networkAnswer = vpn;
+    node.airplaneAnswer = (airplane) => ({ airplane, shaping_stopped: true });
+    const id = (await open({ 'xe:networkProfile': 'Edge', 'xenon:airplaneMode': true }).expect(200))
+      .body.value.sessionId;
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.include({ profile: 'Edge', appTraffic: 'none' });
+    expect(now.notApplied.reason).to.equal('airplane_on');
     await quit(id);
   });
 

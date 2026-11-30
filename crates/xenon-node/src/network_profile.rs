@@ -6,18 +6,21 @@
 //! back at the end of the lease too. Nothing is switched off that was not recorded first.
 //!
 //! On an emulator, `4G`, `3G` and `Edge` throttle it through its console and `Normal` unthrottles
-//! it; its shape before the first change is saved durably and restored at cleanup. A real phone's
-//! app traffic is never throttled here: the answer says `app_traffic: none`.
+//! it; its shape before the first change is saved durably and restored at cleanup (`via:
+//! console`). On a real phone they shape the session's app through the Android agent's VPN
+//! (`vpn_shaping`, ADR-0049; `via: vpn`), or answer `app_traffic: none` with the reason.
 //!
 //! `airplane` (`xenon:airplaneMode`) switches airplane mode with `cmd connectivity airplane-mode`
 //! (Android 11, API 30, and later), over USB only, and only when its state at the grant was
 //! recorded (`cleanup::RADIO_AIRPLANE`). Cleanup turns it back before the radios. While it is on,
-//! profiles leave Wi-Fi and data alone: `svc wifi enable` would turn Wi-Fi on under it.
+//! profiles leave Wi-Fi and data alone: `svc wifi enable` would turn Wi-Fi on under it, and the
+//! agent's VPN is stopped before it goes on and refused (`airplane_on`) while it is on.
 
 use crate::apps::DeviceLocks;
 use crate::cleanup::{Cleaner, RADIO_AIRPLANE, RADIO_DATA, RADIO_WIFI};
 use crate::device_config;
 use crate::leases::LeaseBook;
+use crate::vpn_shaping::{Figures, Outcome, VpnShaper};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -127,7 +130,9 @@ pub fn capabilities_of(platform: Platform, udid: &str, os_version: &str) -> Vec<
         return Vec::new();
     }
     let mut all = vec![OFFLINE];
-    if emulator_port(udid).is_some() {
+    // An emulator through its console; a real phone through the agent's VPN (ADR-0049), when
+    // it runs Android 10+ and the Node's agent APK carries the shaper for its ABI.
+    if emulator_port(udid).is_some() || crate::vpn_shaping::supported(udid) {
         all.push(SHAPING);
     }
     if release_major(os_version).is_some_and(|m| m >= 11) {
@@ -245,6 +250,8 @@ pub struct NetworkProfiles {
     /// Each throttled emulator's shape before its first change, until cleanup puts it back.
     path: PathBuf,
     saved: Mutex<BTreeMap<String, Shape>>,
+    /// Real phones: the agent's VPN (ADR-0049).
+    vpn: VpnShaper,
 }
 
 impl NetworkProfiles {
@@ -261,6 +268,7 @@ impl NetworkProfiles {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         NetworkProfiles {
+            vpn: VpnShaper::new(adb.clone(), state_path),
             adb,
             book,
             locks,
@@ -274,6 +282,21 @@ impl NetworkProfiles {
     pub fn with_console(mut self, console: Box<dyn Console>) -> Self {
         self.console = console;
         self
+    }
+
+    pub fn with_vpn(mut self, vpn: VpnShaper) -> Self {
+        self.vpn = vpn;
+        self
+    }
+
+    /// `automation.stop`: the session's VPN goes with it, so a next session under the same lease
+    /// (an SDK lease) never inherits the previous app's shaping.
+    pub async fn session_ended(&self, udid: &str) {
+        crate::vpn_shaping::forget_session(udid);
+        let _device = self.locks.lock(udid).await;
+        if let Err(e) = self.vpn.restore(udid).await {
+            warn!(device = udid, error = %e, "the session's shaping VPN did not stop; cleanup tries again");
+        }
     }
 
     fn save(&self) -> Result<()> {
@@ -387,9 +410,13 @@ impl NetworkProfiles {
                 }
             };
             return match switched {
-                Ok(on) => {
+                Ok((on, shaping_stopped)) => {
                     let mut result = Map::new();
                     result.insert("airplane".into(), json!(on));
+                    // The Hub's account of the session's network follows this, not a guess.
+                    if shaping_stopped {
+                        result.insert("shaping_stopped".into(), json!(true));
+                    }
                     CommandResult::ok(id, result)
                 }
                 Err(Refusal { code, message }) => CommandResult::error(id, code, message),
@@ -433,6 +460,35 @@ impl NetworkProfiles {
             Ok(result) => result.into_result(id),
             Err(Refusal { code, message }) => CommandResult::error(id, code, message),
         }
+    }
+
+    /// A real phone (or, under `XENON_ANDROID_VPN_EMULATORS=1`, an emulator): the agent's VPN.
+    async fn apply_vpn(&self, udid: &str, profile: Profile) -> Result<Applied, Refusal> {
+        let Some(shape) = profile.shape() else {
+            // Normal: our VPN, if any, goes.
+            self.vpn.restore(udid).await.map_err(io)?;
+            return Ok(Applied::new(profile, "none"));
+        };
+        if !self.vpn.supports(udid) {
+            return Ok(Applied::new(profile, "none").not_applied(
+                "real-device",
+                "this phone's app traffic cannot be shaped (it needs Android 10 or later over USB and \
+                 the Node's agent APK with the shaper): only commands are delayed",
+            ));
+        }
+        let figures = Figures {
+            profile: profile.name(),
+            up_kbps: shape.up_kbps,
+            down_kbps: shape.down_kbps,
+            latency_ms: shape.min_ms,
+        };
+        Ok(match self.vpn.apply(udid, figures).await {
+            Outcome::Shaped => Applied::new(profile, "shaped").via("vpn"),
+            Outcome::NotApplied(reason, message) => {
+                info!(device = udid, reason, "app traffic not shaped");
+                Applied::new(profile, "none").not_applied(reason, message)
+            }
+        })
     }
 
     async fn apply(&self, udid: &str, profile: Profile) -> Result<Applied, Refusal> {
@@ -484,6 +540,10 @@ impl NetworkProfiles {
                     "the device's Wi-Fi state was not recorded at the grant, so it could not be put back",
                 ));
             }
+            // The VPN first, then the radios (ADR-0049): it must not watch its network vanish.
+            if crate::vpn_shaping::uses_vpn(udid) {
+                self.vpn.restore(udid).await.map_err(io)?;
+            }
             // Only what can be put back is turned off.
             let mut script = vec!["svc wifi disable"];
             if data_then.is_some() {
@@ -503,19 +563,24 @@ impl NetworkProfiles {
             info!(device = udid, "network profile Offline: radios off");
             return Ok(Applied::new(profile, "radios"));
         }
+        // From Offline: the radios first, then the VPN.
         if !switched_on {
             self.restore_radios(udid, &wifi_then, &data_then)
                 .await
                 .map_err(io)?;
         }
+        if crate::vpn_shaping::uses_vpn(udid) {
+            if switched_on && profile.shape().is_some() {
+                self.vpn.restore(udid).await.map_err(io)?;
+                return Ok(Applied::new(profile, "none").not_applied(
+                    "airplane_on",
+                    "the device is in airplane mode the session turned on: there is no network to shape",
+                ));
+            }
+            return self.apply_vpn(udid, profile).await;
+        }
         let Some(port) = port else {
-            return Ok(match profile {
-                Profile::Normal => Applied::new(profile, "none"),
-                _ => Applied::new(profile, "none").not_applied(
-                    "real-device",
-                    "a real phone's app traffic is not throttled: only commands are delayed",
-                ),
-            });
+            return Ok(Applied::new(profile, "none"));
         };
         let shape = profile.shape();
         let shaped_before = self.saved.lock().unwrap().contains_key(udid);
@@ -545,14 +610,15 @@ impl NetworkProfiles {
             .run(port, &shape_commands(shape))
             .await
             .map_err(console)?;
-        Ok(Applied::new(
-            profile,
-            if shape.is_some() { "shaped" } else { "none" },
-        ))
+        Ok(match shape {
+            Some(_) => Applied::new(profile, "shaped").via("console"),
+            None => Applied::new(profile, "none"),
+        })
     }
 
     /// Airplane mode on or off, from its state at the grant; the answer is what it reads now.
-    async fn airplane(&self, udid: &str, on: bool) -> Result<bool, Refusal> {
+    /// Airplane mode switched as asked, and whether the agent's shaping VPN was stopped for it.
+    async fn airplane(&self, udid: &str, on: bool) -> Result<(bool, bool), Refusal> {
         if is_wireless(udid) {
             return Err(refuse(
                 "unsupported",
@@ -587,8 +653,12 @@ impl NetworkProfiles {
         }
         let want = if on { "on" } else { "off" };
         if self.airplane_now(udid).await.map_err(io)?.as_deref() == Some(want) {
-            return Ok(on);
+            return Ok((on, false));
         }
+        // The agent's VPN goes first (ADR-0049): it must not watch its network vanish. A later
+        // shaping profile is refused (`airplane_on`) until airplane mode is off again.
+        let shaping_stopped =
+            on && crate::vpn_shaping::uses_vpn(udid) && self.vpn.restore(udid).await.map_err(io)?;
         let verb = if on { "enable" } else { "disable" };
         self.shell(udid, &format!("cmd connectivity airplane-mode {verb}"))
             .await
@@ -602,7 +672,7 @@ impl NetworkProfiles {
             let wifi_off = !on || self.radios(udid).await.map_err(io)?.0.as_deref() != Some("on");
             if now.as_deref() == Some(want) && wifi_off {
                 info!(device = udid, airplane = on, "airplane mode switched");
-                return Ok(on);
+                return Ok((on, shaping_stopped));
             }
             if tokio::time::Instant::now() >= deadline {
                 if on {
@@ -685,11 +755,14 @@ impl NetworkProfiles {
         Ok(())
     }
 
-    /// At cleanup, before the settings: an emulator's shape back to what it was before the first
-    /// change. The record goes only once that worked.
+    /// At cleanup, before the settings: the agent's shaping VPN down and its consent back
+    /// (ADR-0049), and an emulator's shape back to what it was before the first change. Each
+    /// record goes only once that worked.
     pub async fn restore(&self, udid: &str) -> Result<Option<String>> {
+        crate::vpn_shaping::forget_session(udid);
+        let vpn = self.vpn.restore(udid).await?;
         let Some(prior) = self.saved.lock().unwrap().get(udid).copied() else {
-            return Ok(None);
+            return Ok(vpn.then(|| "the agent's shaping VPN stopped".to_string()));
         };
         let port = emulator_port(udid).ok_or_else(|| anyhow!("not an emulator: {udid}"))?;
         self.console.run(port, &shape_commands(Some(prior))).await?;
@@ -727,7 +800,9 @@ fn console(e: anyhow::Error) -> Refusal {
 struct Applied {
     profile: Profile,
     app_traffic: &'static str,
-    not_applied: Option<(&'static str, &'static str)>,
+    /// How app traffic is shaped: `console` (an emulator) or `vpn` (the agent's, ADR-0049).
+    via: Option<&'static str>,
+    not_applied: Option<(&'static str, String)>,
 }
 
 impl Applied {
@@ -735,17 +810,28 @@ impl Applied {
         Applied {
             profile,
             app_traffic,
+            via: None,
             not_applied: None,
         }
     }
 
-    fn not_applied(mut self, reason: &'static str, message: &'static str) -> Self {
-        self.not_applied = Some((reason, message));
+    fn via(mut self, via: &'static str) -> Self {
+        self.via = Some(via);
+        self
+    }
+
+    fn not_applied(mut self, reason: &'static str, message: impl Into<String>) -> Self {
+        self.not_applied = Some((reason, message.into()));
         self
     }
 
     fn into_result(self, id: &str) -> CommandResult {
-        answer(id, self.profile, self.app_traffic, self.not_applied)
+        let not_applied = self.not_applied.as_ref().map(|(r, m)| (*r, m.as_str()));
+        let mut result = answer(id, self.profile, self.app_traffic, not_applied);
+        if let (Some(via), Some(r)) = (self.via, result.result.as_mut()) {
+            r.insert("via".into(), json!(via));
+        }
+        result
     }
 }
 
@@ -1048,6 +1134,121 @@ eval "$*"
         assert_eq!(result["app_traffic"], "none");
         assert_eq!(result["not_applied"]["reason"], "real-device");
         assert!(rig.console.0.lock().unwrap().is_empty());
+    }
+
+    /// ADR-0049: a real phone with the agent is shaped through its VPN, which Normal, the end of
+    /// the session and cleanup each take down.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_real_phone_is_shaped_through_the_agents_vpn() {
+        let udid = "VPNPHONE";
+        let phone = crate::vpn_shaping::tests::Phone::new();
+        crate::vpn_shaping::note_device(udid, "10", "arm64-v8a,armeabi-v7a");
+        crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
+        let state = phone.dir.path().join("node.json");
+        let cleaner = Arc::new(Cleaner::new(
+            phone.adb.clone(),
+            "x".into(),
+            Vec::new(),
+            Cleaner::baseline_path(&state),
+        ));
+        let profiles = NetworkProfiles::new(
+            phone.adb.clone(),
+            granted(udid),
+            Arc::default(),
+            cleaner,
+            &state,
+        )
+        .with_console(Box::new(FakeConsole::default()))
+        .with_vpn(phone.shaper());
+        let run = |p: &'static str| {
+            let c = command(udid, p, 7);
+            let profiles = &profiles;
+            async move { profiles.run(&c, Some(Platform::Android)).await }
+        };
+
+        let g3 = run("3G").await.result.unwrap();
+        assert_eq!(g3["app_traffic"], "shaped");
+        assert_eq!(g3["via"], "vpn");
+        assert!(phone.vpn_up());
+        let normal = run("Normal").await.result.unwrap();
+        assert_eq!(normal["app_traffic"], "none");
+        assert!(!phone.vpn_up());
+        assert_eq!(phone.file("appop").as_deref(), Some("default"));
+
+        // The session ends: its VPN goes, and the next session's 3G has no app to shape.
+        assert_eq!(run("3G").await.result.unwrap()["app_traffic"], "shaped");
+        profiles.session_ended(udid).await;
+        assert!(!phone.vpn_up());
+        let next = run("3G").await.result.unwrap();
+        assert_eq!(next["not_applied"]["reason"], "no_app_package");
+
+        // Cleanup takes down one left behind.
+        crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
+        assert_eq!(run("Edge").await.result.unwrap()["app_traffic"], "shaped");
+        assert!(profiles.restore(udid).await.unwrap().is_some());
+        assert!(!phone.vpn_up());
+        crate::vpn_shaping::forget_device(udid);
+    }
+
+    /// ADR-0049 with airplane mode: the VPN goes before airplane mode goes on, and a shaping
+    /// profile under the session's airplane mode is refused `airplane_on`, with no VPN.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn airplane_mode_takes_the_vpn_down_and_refuses_shaping_while_on() {
+        let udid = "VPNAIR";
+        let phone = crate::vpn_shaping::tests::Phone::new();
+        phone.set("setting.airplane_mode_on", "0");
+        crate::vpn_shaping::note_device(udid, "13", "arm64-v8a");
+        crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
+        let state = phone.dir.path().join("node.json");
+        let cleaner = Arc::new(Cleaner::new(
+            phone.adb.clone(),
+            "x".into(),
+            Vec::new(),
+            Cleaner::baseline_path(&state),
+        ));
+        cleaner
+            .remember_settings(Some(Platform::Android), udid)
+            .await;
+        let profiles = NetworkProfiles::new(
+            phone.adb.clone(),
+            granted(udid),
+            Arc::default(),
+            cleaner,
+            &state,
+        )
+        .with_console(Box::new(FakeConsole::default()))
+        .with_vpn(phone.shaper());
+        let g3 = profiles
+            .run(&command(udid, "3G", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(g3.result.unwrap()["app_traffic"], "shaped");
+        let on = profiles
+            .run(&airplane(udid, true, 7), Some(Platform::Android))
+            .await;
+        assert_eq!(on.status, xenon_proto::CommandStatus::Ok, "{on:?}");
+        assert_eq!(
+            on.result.as_ref().unwrap()["shaping_stopped"],
+            true,
+            "the answer says shaping ended"
+        );
+        assert!(!phone.vpn_up(), "the VPN went first");
+        let log = phone.log();
+        assert!(
+            log.rfind("op stop").unwrap() < log.find("AIRPLANE-ON").unwrap(),
+            "{log}"
+        );
+        let refused = profiles
+            .run(&command(udid, "Edge", 7), Some(Platform::Android))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(refused["app_traffic"], "none");
+        assert_eq!(refused["not_applied"]["reason"], "airplane_on");
+        assert!(!phone.vpn_up());
+        crate::vpn_shaping::forget_session(udid);
+        crate::vpn_shaping::forget_device(udid);
     }
 
     #[cfg(unix)]

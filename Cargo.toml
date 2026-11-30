@@ -2,7 +2,7 @@
 # The pnpm/turbo workspace does not build these; run `cargo test` / `cargo build --release`.
 [workspace]
 resolver = "2"
-members = ["crates/xenon-proto", "crates/xenon-node"]
+members = ["crates/xenon-proto", "crates/xenon-node", "crates/xenon-shaper"]
 
 [workspace.package]
 edition = "2021"
@@ -21,6 +21,8 @@ futures-util = "0.3"
 idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "location_simulation", "sysmontap", "device_info"] }
 # kill(2) on process groups, so Appium's helpers end with it (XEN-056).
 libc = "0.2"
+# Portable non-blocking sockets for the on-phone shaper (ADR-0049); already in the lock.
+socket2 = { version = "0.6", features = ["all"] }
 # Property lists: lockdown values and `ideviceinstaller list --xml` (iOS cleanup). Its event
 # stream reads an untrusted Info.plist with our own depth and size limits (sim_install.rs); the
 # crate gates that module behind a feature it may change in a minor release, hence the tilde.
@@ -63,3 +65,15 @@ opentelemetry = { version = "0.31", default-features = false, features = ["trace
 opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace", "rt-tokio", "experimental_trace_batch_span_processor_with_async_runtime"] }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-client"] }
 tracing-opentelemetry = { version = "0.32", default-features = false }
+
+# The Android agent's libxenon_shaper.so (ADR-0049), built by `cargo ndk ... --profile
+# android-shaper`. A member's own [profile] is ignored, so it lives here. panic = "abort" only
+# here, never in `release` (the Node): an abort kills the agent, which closes the tun, so the VPN
+# goes away rather than carrying traffic unshaped.
+[profile.android-shaper]
+inherits = "release"
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

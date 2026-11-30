@@ -90,6 +90,10 @@ is used only once its Node also reports it `CONNECTED`.
    commands go only to `CONNECTED` devices; a device that comes back `CONNECTED` while in `CLEANUP`
    starts a new round (fresh `cleanup_id`), and a failure answered after the device went away keeps
    the round open rather than quarantining it.
+   On an Android phone the Node first stops the agent's shaping VPN, if a record or the agent
+   says one is its own, checks it is gone and its VPN consent is back to `default`
+   (ADR-0049); a VPN that stays up fails the cleanup, so the device is quarantined. A VPN that is
+   not the agent's is never touched.
 7. **Every change of either state is recorded** in `device_events` (below).
 
 ## Failure scenarios and expected outcomes

@@ -885,6 +885,50 @@
   },
   {
     "protocol_version": 1,
+    "seq": 68,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-airplane-vpn",
+      "status": "ok",
+      "result": {
+        "airplane": true,
+        "shaping_stopped": true
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 66,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-network-3g",
+      "status": "ok",
+      "result": {
+        "profile": "3G",
+        "app_traffic": "shaped",
+        "via": "vpn"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 67,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-network-3g-refused",
+      "status": "ok",
+      "result": {
+        "profile": "3G",
+        "app_traffic": "none",
+        "not_applied": {
+          "reason": "vpn_present",
+          "message": "another VPN is up on the phone; it is left alone and nothing is shaped"
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 47,
     "type": "session.metrics",
     "payload": {
@@ -956,7 +1000,10 @@
           "more": false,
           "log": {
             "version": "1.2",
-            "creator": { "name": "Xenon", "version": "0.1.0" },
+            "creator": {
+              "name": "Xenon",
+              "version": "0.1.0"
+            },
             "entries": [
               {
                 "_id": "3f1c2a9e-18",
@@ -967,8 +1014,18 @@
                   "method": "GET",
                   "url": "https://api.example.com/v1/items?page=2",
                   "httpVersion": "HTTP/1.1",
-                  "headers": [{ "name": "authorization", "value": "[redacted]" }],
-                  "queryString": [{ "name": "page", "value": "2" }],
+                  "headers": [
+                    {
+                      "name": "authorization",
+                      "value": "[redacted]"
+                    }
+                  ],
+                  "queryString": [
+                    {
+                      "name": "page",
+                      "value": "2"
+                    }
+                  ],
                   "cookies": [],
                   "headersSize": -1,
                   "bodySize": 0
@@ -977,9 +1034,17 @@
                   "status": 200,
                   "statusText": "",
                   "httpVersion": "HTTP/1.1",
-                  "headers": [{ "name": "content-type", "value": "application/json" }],
+                  "headers": [
+                    {
+                      "name": "content-type",
+                      "value": "application/json"
+                    }
+                  ],
                   "cookies": [],
-                  "content": { "size": 512, "mimeType": "application/json" },
+                  "content": {
+                    "size": 512,
+                    "mimeType": "application/json"
+                  },
                   "redirectURL": "",
                   "headersSize": -1,
                   "bodySize": 512
@@ -1011,7 +1076,10 @@
       "result": {
         "tunnel_id": "tun-7c1e",
         "appium_port": 4799,
-        "capture": { "ca": "not_installed", "reason": "no_root" }
+        "capture": {
+          "ca": "not_installed",
+          "reason": "no_root"
+        }
       }
     }
   },

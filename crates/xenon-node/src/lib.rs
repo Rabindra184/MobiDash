@@ -2,6 +2,7 @@
 //! built on it. See the binary's docs for the environment it reads.
 
 pub mod adb;
+pub mod android_agent;
 pub mod apps;
 pub mod artifacts;
 pub mod audio;
@@ -42,4 +43,5 @@ pub mod telemetry;
 #[cfg(all(test, unix))]
 pub(crate) mod test_support;
 pub mod tls;
+pub mod vpn_shaping;
 pub mod wda;

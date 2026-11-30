@@ -197,6 +197,12 @@ Both agents expose the same small command set (tree, find, act, app lifecycle, s
 device info); the Node runtime builds waits, scrolling-to-find, retries and assertions on top, so
 that logic exists once.
 
+The Android agent's main APK also hosts on-phone network shaping (ADR-0049): a `VpnService`
+whose engine is the Rust crate `crates/xenon-shaper` (`libxenon_shaper.so`), driven by the Node
+through a guarded control service and status provider, never through the agent protocol's
+socket. `run-test` and shaping each force-stop the other: `run-test` force-stops the package at
+its start and end, and never shares a device with a Hub session.
+
 ## Milestones
 
 1. ✅ **Native proof (P0, ADR-0010):** the example test above, plus its iOS equivalent, on a real Pixel and a

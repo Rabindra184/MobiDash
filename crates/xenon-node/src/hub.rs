@@ -603,7 +603,22 @@ impl Agent {
                                 )
                                 .await
                             }
-                            CommandType::AutomationStop => automation.stop(&command).await,
+                            CommandType::AutomationStop => {
+                                let (result, ended) = automation.stop(&command).await;
+                                // The session's shaping VPN ends with it (ADR-0049), after the
+                                // answer: the Hub is not kept waiting on the teardown, which
+                                // takes the device lock (cleanup after it finds it done). Only
+                                // for a stop that ended a session: a duplicate or late one would
+                                // otherwise take down the next session's VPN.
+                                if ended {
+                                    let profiles = profiles.clone();
+                                    let udid = command.device_udid.clone();
+                                    tokio::spawn(
+                                        async move { profiles.session_ended(&udid).await },
+                                    );
+                                }
+                                result
+                            }
                             CommandType::AppInstall
                             | CommandType::AppUninstall
                             | CommandType::AppLaunch
@@ -694,8 +709,9 @@ impl Agent {
                                 let _device = locks.lock(&command.device_udid).await;
                                 let stopped = automation.stop_device(&command.device_udid).await;
                                 let runners = streams.cleanup_runners(&command.device_udid);
-                                // An emulator's throttling first (docs/adr/0032); the radios come
-                                // back with the settings. A shape not put back fails the cleanup.
+                                // The agent's shaping VPN (ADR-0049) and an emulator's
+                                // throttling first (docs/adr/0032); the radios come back with
+                                // the settings. A shape not put back fails the cleanup.
                                 match profiles.restore(&command.device_udid).await {
                                     Ok(Some(shape)) => {
                                         info!(
@@ -713,9 +729,7 @@ impl Agent {
                                             let result = CommandResult::error(
                                                 &command.command_id,
                                                 "cleanup_failed",
-                                                format!(
-                                                    "putting back the emulator's network: {e:#}"
-                                                ),
+                                                format!("putting back the device's network: {e:#}"),
                                             );
                                             book.lock().unwrap().remember(result.clone());
                                             let _ = results.send(result).await;

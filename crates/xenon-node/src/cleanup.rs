@@ -279,7 +279,15 @@ pub const ANDROID_STATE: &[(&str, &str)] = &[
         RADIO_AIRPLANE,
         "s=$(getprop ro.build.version.sdk); if [ \"$s\" -ge 30 ] 2>/dev/null; then case $(settings get global airplane_mode_on) in (1) echo on;; (0) echo off;; (*) echo;; esac; else echo; fi",
     ),
+    // The agent's VPN consent (ADR-0049): `allow` only while a session is shaped, `off` (default,
+    // ignore, ...) otherwise; empty when the agent is not installed, so never compared. Put back
+    // after airplane mode and the radios, though it does not depend on them.
+    (
+        APPOP_AGENT_VPN,
+        "case \"$(appops get dev.xenon.agent ACTIVATE_VPN 2>&1)\" in (*'ACTIVATE_VPN: allow'*) echo allow;; (*ACTIVATE_VPN*|*'No operations'*) echo off;; (*) echo;; esac",
+    ),
 ];
+pub const APPOP_AGENT_VPN: &str = "appop/agent-vpn";
 /// Airplane mode, put back before Wi-Fi and data: turning it off brings the radios back by
 /// itself, and `svc` inside airplane mode would turn Wi-Fi on under it.
 pub const RADIO_AIRPLANE: &str = "radio/airplane";
@@ -339,6 +347,14 @@ pub fn android_differences(wanted: &Settings, now: &Settings) -> Vec<String> {
             continue;
         }
         let current = now.get(name).cloned().flatten();
+        // The agent's consent is never put back to `allow` (ADR-0049): whatever was recorded,
+        // it differs only while the agent holds one, even if the agent came after the grant.
+        if name == APPOP_AGENT_VPN {
+            if current.as_deref() == Some("allow") {
+                names.push(name.clone());
+            }
+            continue;
+        }
         let Some(value) = value.as_deref().filter(|v| !v.is_empty()) else {
             // Nothing recorded to put back. For the zone and locale, a value now means the
             // session set one: reported, so cleanup fails rather than hand the change on.
@@ -1061,6 +1077,9 @@ impl Cleaner {
                     device_config::android_set_density(adb, udid, dpi)
                         .await
                         .map_err(fail)?;
+                }
+                APPOP_AGENT_VPN => {
+                    shell("appops set dev.xenon.agent ACTIVATE_VPN default".into()).await?;
                 }
                 NIGHT => {
                     let night = value(NIGHT);
@@ -2508,6 +2527,26 @@ eval "$*"
             android_differences(&later, &now),
             [CLOCK_OFFSET.to_string()]
         );
+    }
+
+    /// ADR-0049: the agent's VPN consent is put back to `default` whenever it reads `allow`, and
+    /// `allow` itself is never put back, whatever was recorded at the grant.
+    #[test]
+    fn the_agents_vpn_consent_is_only_ever_taken_away() {
+        let set =
+            |v: &str| -> Settings { [(APPOP_AGENT_VPN.to_string(), Some(v.to_string()))].into() };
+        assert_eq!(
+            android_differences(&set("off"), &set("allow")),
+            [APPOP_AGENT_VPN.to_string()]
+        );
+        assert_eq!(
+            android_differences(&set(""), &set("allow")),
+            [APPOP_AGENT_VPN.to_string()],
+            "the agent was installed after the grant"
+        );
+        assert!(android_differences(&set("allow"), &set("off")).is_empty());
+        assert!(android_differences(&set("off"), &set("off")).is_empty());
+        assert!(settings_read_script().contains("appops get dev.xenon.agent ACTIVATE_VPN"));
     }
 
     fn command() -> Command {

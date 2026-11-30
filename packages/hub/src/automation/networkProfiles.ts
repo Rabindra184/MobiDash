@@ -1,8 +1,8 @@
 /**
  * Network profiles for Appium sessions (docs/adr/0032). The Hub delays every forwarded command by
  * the profile's latency; the Node applies what the device can take (`device.network`): radios
- * off for `Offline`, an emulator's throttling for the others. Every answer says what was really
- * shaped, in the plugin's words.
+ * off for `Offline`, and for the others an emulator's throttling or, on a real Android phone, the
+ * agent's VPN (docs/adr/0049). Every answer says what was really shaped, in the plugin's words.
  */
 
 export const NETWORK_COMMAND = 'device.network';
@@ -32,6 +32,8 @@ export const PROFILE_LIST = NETWORK_PROFILES.join(', ');
 export interface NetworkState {
   profile: NetworkProfile;
   appTraffic: 'shaped' | 'radios' | 'none';
+  /** How app traffic is shaped, when it is: an emulator's console or the agent's VPN. */
+  via?: 'console' | 'vpn';
   commandDelayMs: number;
   notApplied?: { reason: string; message: string };
 }
@@ -74,6 +76,10 @@ export function stateOf(profile: NetworkProfile, result: any): NetworkState {
     appTraffic: traffic === 'shaped' || traffic === 'radios' ? traffic : 'none',
     commandDelayMs: commandDelayMs(profile),
   };
+  // Only the Node says how, and only for traffic it says it shaped.
+  if (state.appTraffic === 'shaped' && (result?.via === 'console' || result?.via === 'vpn')) {
+    state.via = result.via;
+  }
   const missing = result?.not_applied;
   if (missing && typeof missing.reason === 'string') {
     state.notApplied = { reason: missing.reason, message: String(missing.message ?? '') };
@@ -90,6 +96,30 @@ export function delayOnly(profile: NetworkProfile, reason: string, message: stri
     ...(profile === 'Normal' ? {} : { notApplied: { reason, message } }),
   };
 }
+
+/**
+ * The session's network once airplane mode went on (docs/adr/0049): the Node stops the agent's
+ * VPN first and says so (`shaping_stopped`), and then app traffic is no longer shaped, whatever
+ * the profile. Only the Node's word changes it; console throttling is not affected.
+ */
+export function afterAirplaneOn(state: NetworkState, answer: any): NetworkState {
+  if (answer?.shaping_stopped !== true || state.appTraffic !== 'shaped' || state.via !== 'vpn') {
+    return state;
+  }
+  return delayOnly(
+    state.profile,
+    'airplane_on',
+    'airplane mode is on: the on-phone VPN that shaped app traffic was stopped, so commands are delayed only',
+  );
+}
+
+/**
+ * Whether the profile is asked of the device again once the session's airplane mode goes off:
+ * nothing on the phone shapes again by itself. Not Normal (nothing to shape) and not Offline,
+ * whose radios airplane mode leaves as they were.
+ */
+export const reshapesAfterAirplane = (state: NetworkState) =>
+  state.profile !== 'Normal' && state.profile !== 'Offline';
 
 /** The device capability airplane mode needs: Android 11 or later over USB (docs/adr/0032). */
 export const AIRPLANE_CAPABILITY = 'network.airplane';

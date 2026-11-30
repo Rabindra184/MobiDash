@@ -21,7 +21,7 @@ use crate::wda::{appium_args_with_wda, Wda, WdaConfig};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -145,9 +145,28 @@ struct Sessions {
     live: HashMap<String, Running>,
     /// Tunnel id, device, and a receiver that closes once that tree has gone.
     stopping: Vec<(String, String, watch::Receiver<()>)>,
+    /// Tunnels whose session was stopped and that no `automation.stop` has answered for yet
+    /// (the Hub closes the tunnel first, so its stop usually finds the tree already gone).
+    /// Only the first stop for a tunnel ends the session's shaping: a duplicate or very late
+    /// one must not end the next session's.
+    unclaimed: VecDeque<String>,
 }
 
+/// Enough for every session a Node runs at once, several times over.
+const UNCLAIMED_KEPT: usize = 256;
+
 impl Sessions {
+    /// True once for each stopped tunnel: the first stop to ask for it.
+    fn claim(&mut self, tunnel: &str) -> bool {
+        match self.unclaimed.iter().position(|t| t == tunnel) {
+            Some(i) => {
+                self.unclaimed.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Start stopping every live session `pick` (tunnel id, device) selects, and return how many
     /// trees it selects, live or already stopping, with a future that waits for all of them.
     fn stop_where(
@@ -251,6 +270,10 @@ impl Sessions {
                 }
                 .instrument(span),
             );
+            self.unclaimed.push_back(tunnel.clone());
+            if self.unclaimed.len() > UNCLAIMED_KEPT {
+                self.unclaimed.pop_front();
+            }
             self.stopping.push((tunnel, running.device, done));
         }
         let mut waiting: Vec<watch::Receiver<()>> = self
@@ -539,6 +562,15 @@ impl Automation {
         );
         // The app the session runs, stopped when it ends: only a plain package name or bundle id.
         let app_package = command.params.get("app_package").and_then(Value::as_str);
+        // What on-phone shaping needs to know (ADR-0049): the app to put inside the VPN, and
+        // whether its traffic goes through a proxy on 127.0.0.1, which the VPN cannot see.
+        if !ios {
+            crate::vpn_shaping::note_session(
+                &command.device_udid,
+                app_package.filter(|p| crate::metrics::valid_package(p)),
+                net.is_some() || capture.is_some(),
+            );
+        }
         {
             let mut apps = APPS_TO_STOP.lock().unwrap();
             let udid = command.device_udid.clone();
@@ -592,17 +624,25 @@ impl Automation {
         }
     }
 
-    pub async fn stop(&self, command: &Command) -> CommandResult {
+    /// `automation.stop`. Always ok; the flag is true only for the first stop of a session this
+    /// Node ran, while no other session is live on the device, so the caller may end what
+    /// belongs to the device's session (its shaping VPN) without touching a newer one's.
+    pub async fn stop(&self, command: &Command) -> (CommandResult, bool) {
         let tunnel_id = command
             .params
             .get("tunnel_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let (count, gone) = self
-            .running
-            .lock()
-            .unwrap()
-            .stop_where(|tunnel, _| tunnel == tunnel_id);
+        let (count, gone, ended) = {
+            let mut sessions = self.running.lock().unwrap();
+            let (count, gone) = sessions.stop_where(|tunnel, _| tunnel == tunnel_id);
+            let ended = sessions.claim(tunnel_id)
+                && !sessions
+                    .live
+                    .values()
+                    .any(|r| r.device == command.device_udid);
+            (count, gone, ended)
+        };
         gone.await;
         if count > 0 {
             info!(
@@ -610,7 +650,7 @@ impl Automation {
                 "Appium session stopped by Hub"
             );
         }
-        CommandResult::ok(&command.command_id, Map::new())
+        (CommandResult::ok(&command.command_id, Map::new()), ended)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1286,6 +1326,88 @@ mod tests {
             "the device stop returned before the helper exited"
         );
         assert_eq!(sessions.stop_where(|_, _| true).0, 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_the_first_stop_of_a_session_ends_what_belongs_to_it() {
+        use crate::process_tree::test_support;
+        let automation = Automation::new(
+            "/nonexistent/appium".into(),
+            Vec::new(),
+            None,
+            "ws://hub/ws/nodes",
+            crate::tls::HubTls::plain(),
+        );
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let live = |dir: &tempfile::TempDir| Running {
+            device: "dev".into(),
+            task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
+            trace: None,
+            appium: ProcessTree::spawn(
+                test_support::fake_appium(dir.path(), "plain"),
+                Duration::from_millis(800),
+            )
+            .unwrap(),
+            wda: None,
+            logs: None,
+            debug_log: None,
+            net: None,
+            capture: None,
+            metrics: None,
+        };
+        let stop = |tunnel: &str| Command {
+            command_id: "c".into(),
+            command_type: xenon_proto::CommandType::AutomationStop,
+            device_udid: "dev".into(),
+            fencing_token: "0".into(),
+            deadline: "2099-01-01T00:00:00Z".into(),
+            params: object(json!({ "tunnel_id": tunnel })),
+        };
+        automation
+            .running
+            .lock()
+            .unwrap()
+            .live
+            .insert("t1".into(), live(&dirs[0]));
+        // The Hub closes the tunnel before it sends the stop: the tree is already stopping.
+        let (_, gone) = automation
+            .running
+            .lock()
+            .unwrap()
+            .stop_where(|tunnel, _| tunnel == "t1");
+        gone.await;
+        let (result, ended) = automation.stop(&stop("t1")).await;
+        assert!(result.error.is_none());
+        assert!(ended, "the session's own stop ends it");
+        assert!(
+            !automation.stop(&stop("t1")).await.1,
+            "a duplicate stop ends nothing"
+        );
+        assert!(
+            !automation.stop(&stop("never-ran")).await.1,
+            "a stop for no session ends nothing"
+        );
+
+        // A stop that arrives only after the next session on the device has started.
+        automation
+            .running
+            .lock()
+            .unwrap()
+            .live
+            .insert("t2".into(), live(&dirs[1]));
+        let (_, gone) = {
+            let mut sessions = automation.running.lock().unwrap();
+            sessions.unclaimed.push_back("t0".into());
+            sessions.stop_where(|_, _| false)
+        };
+        gone.await;
+        assert!(
+            !automation.stop(&stop("t0")).await.1,
+            "a late stop leaves the live session's shaping alone"
+        );
+        let (_, ended) = automation.stop(&stop("t2")).await;
+        assert!(ended);
     }
 
     #[test]
