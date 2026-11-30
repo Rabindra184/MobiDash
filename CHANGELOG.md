@@ -18,6 +18,9 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **Heals in the live event stream** (ADR-0040, XEN-188): `GET /xenon/api/v1/events` also sends
+  `healing.healed` (session, udid, platform, command, both locators and the confidence), filtered
+  by team pools like device and session events; the dashboard's activity feed shows them.
 
 ## 0.2.0 (2026-11-29)
 
