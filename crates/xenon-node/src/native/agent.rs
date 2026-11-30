@@ -10,7 +10,6 @@
 use super::test::Platform;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
-use sha2::Digest;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -24,8 +23,6 @@ const IOS_DEVICE_PORT: u16 = 8300;
 const ANDROID_PACKAGE: &str = "dev.xenon.agent";
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
-/// SHA-256 of the agent APKs last installed on the device.
-const AGENT_DIGEST_FILE: &str = "/data/local/tmp/xenon-agent.sha256";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Agent {
@@ -136,41 +133,13 @@ impl Agent {
     }
 
     async fn start_android(&mut self) -> Result<()> {
-        let (app, test) = android_apks()?;
+        let (app, test) = crate::android_agent::apks()?;
         // Reinstall only when the APKs changed: each install can raise a Play Protect dialog
-        // that blocks `adb install` until someone answers it on the device.
-        let mut digest = sha2::Sha256::new();
-        for apk in [&app, &test] {
-            digest
-                .update(std::fs::read(apk).with_context(|| format!("reading {}", apk.display()))?);
-        }
-        let digest = format!("{:x}", digest.finalize());
-        let installed = self
-            .adb(&["shell", "cat", AGENT_DIGEST_FILE])
-            .await
-            .unwrap_or_default();
-        let present = self
-            .adb(&["shell", "pm", "path", &format!("{ANDROID_PACKAGE}.test")])
-            .await
-            .is_ok_and(|out| out.contains("package:"));
-        if installed.trim() != digest || !present {
-            for apk in [&app, &test] {
-                timeout(
-                    INSTALL_TIMEOUT,
-                    self.adb(&["install", "-r", "-t", &apk.to_string_lossy()]),
-                )
-                .await
-                .map_err(|_| {
-                    anyhow!(
-                        "installing {} took over {INSTALL_TIMEOUT:?} (a dialog on the device may be waiting)",
-                        apk.display()
-                    )
-                })?
-                .with_context(|| format!("installing {}", apk.display()))?;
-            }
-            self.adb(&["shell", &format!("echo {digest} > {AGENT_DIGEST_FILE}")])
-                .await?;
-        }
+        // that blocks `adb install` until someone answers it on the device. This also ends a
+        // shaping VPN the agent hosts (`install -r` and the force-stop below kill the package):
+        // `run-test` is not Hub-driven and never shares a device with a session (ADR-0049).
+        crate::android_agent::ensure_installed(&self.adb, &self.udid, &app, &test, INSTALL_TIMEOUT)
+            .await?;
         // A previous run may still hold the device port.
         let _ = self
             .adb(&["shell", "am", "force-stop", ANDROID_PACKAGE])
@@ -287,27 +256,5 @@ impl Agent {
             let _ = child.kill().await;
         }
         self.children.clear();
-    }
-}
-
-fn android_apks() -> Result<(PathBuf, PathBuf)> {
-    let dir = std::env::var("XENON_ANDROID_AGENT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("native/android-agent/agent/build/outputs/apk"));
-    let find = |name: &str| -> Option<PathBuf> {
-        [
-            dir.join(name),
-            dir.join("debug").join(name),
-            dir.join("androidTest/debug").join(name),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-    };
-    match (find("agent-debug.apk"), find("agent-debug-androidTest.apk")) {
-        (Some(app), Some(test)) => Ok((app, test)),
-        _ => bail!(
-            "Android agent APKs not found under {} (build native/android-agent, or set XENON_ANDROID_AGENT)",
-            dir.display()
-        ),
     }
 }

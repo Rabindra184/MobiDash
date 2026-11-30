@@ -75,6 +75,9 @@ async fn describe(adb_path: &str, serial: &str) -> Option<Facts> {
         async move { adb(&adb_path, &["-s", &serial, "shell", "getprop", prop]).await }
     };
     let os_version = getprop("ro.build.version.release").await?;
+    // Which ABIs the agent's shaper must be built for here (ADR-0049); kept Node-side.
+    let abilist = getprop("ro.product.cpu.abilist").await.unwrap_or_default();
+    crate::vpn_shaping::note_device(serial, &os_version, &abilist);
     let model = getprop("ro.product.model").await.filter(|s| !s.is_empty());
     let manufacturer = getprop("ro.product.manufacturer")
         .await
@@ -218,6 +221,7 @@ pub async fn discover(
                                     let keep = seen.contains(&serial);
                                     if !keep {
                                         crate::emulator_ca::forget(serial);
+                                        crate::vpn_shaping::forget_device(serial);
                                     }
                                     keep
                                 });

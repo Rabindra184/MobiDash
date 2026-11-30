@@ -572,7 +572,12 @@ impl Agent {
                         CommandType::StreamOpen => streams.open(&command).await,
                         CommandType::StreamClose => streams.close(&command),
                         CommandType::AutomationStart => automation.start(&command).await,
-                        CommandType::AutomationStop => automation.stop(&command).await,
+                        CommandType::AutomationStop => {
+                            let result = automation.stop(&command).await;
+                            // The session's shaping VPN ends with it (ADR-0049).
+                            profiles.session_ended(&command.device_udid).await;
+                            result
+                        }
                         CommandType::AppInstall
                         | CommandType::AppUninstall
                         | CommandType::AppLaunch
@@ -640,7 +645,8 @@ impl Agent {
                             let _device = locks.lock(&command.device_udid).await;
                             let stopped = automation.stop_device(&command.device_udid).await;
                             let runners = streams.cleanup_runners(&command.device_udid);
-                            // An emulator's throttling first (docs/adr/0032); the radios come
+                            // The agent's shaping VPN (ADR-0049) and an emulator's throttling
+                            // first (docs/adr/0032); the radios come
                             // back with the settings. A shape not put back fails the cleanup.
                             match profiles.restore(&command.device_udid).await {
                                 Ok(Some(shape)) => {
@@ -655,7 +661,7 @@ impl Agent {
                                         let result = CommandResult::error(
                                             &command.command_id,
                                             "cleanup_failed",
-                                            format!("putting back the emulator's network: {e:#}"),
+                                            format!("putting back the device's network: {e:#}"),
                                         );
                                         book.lock().unwrap().remember(result.clone());
                                         let _ = results.send(result).await;

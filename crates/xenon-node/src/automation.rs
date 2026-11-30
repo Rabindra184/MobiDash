@@ -471,6 +471,15 @@ impl Automation {
         let evidence = EvidenceRequest::from_params(&command.params);
         // The app the session runs, stopped when it ends: only a plain package name or bundle id.
         let app_package = command.params.get("app_package").and_then(Value::as_str);
+        // What on-phone shaping needs to know (ADR-0049): the app to put inside the VPN, and
+        // whether its traffic goes through a proxy on 127.0.0.1, which the VPN cannot see.
+        if !ios {
+            crate::vpn_shaping::note_session(
+                &command.device_udid,
+                app_package.filter(|p| crate::metrics::valid_package(p)),
+                net.is_some() || capture.is_some(),
+            );
+        }
         {
             let mut apps = APPS_TO_STOP.lock().unwrap();
             let udid = command.device_udid.clone();
