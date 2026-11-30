@@ -80,13 +80,17 @@ import {
 import { platformOf } from '../healing/locatorMatch';
 import { claimUpgrade } from '../http/upgradeClaim';
 import {
+  AIRPLANE_CAPABILITY,
   NETWORK_COMMAND,
   NORMAL,
   OFFLINE_CAPABILITY,
   PROFILE_LIST,
+  airplaneArgument,
+  airplaneRefusal,
   delayOnly,
   isNetworkProfile,
   offlineRefusal,
+  requestedAirplane,
   requestedProfile,
   stateOf,
   type NetworkProfile,
@@ -323,6 +327,8 @@ interface AutomationSession {
   vision: VisionSession;
   /** Its network profile (docs/adr/0032); every forwarded command waits its delay. */
   network: NetworkState;
+  /** Whether the device is in airplane mode by the session's asking (docs/adr/0032). */
+  airplane: boolean;
   /** Whether its traffic is captured (docs/adr/0034). */
   capturing: boolean;
   /** Its span (ADR-0040), ended with the session, and the context its commands start under. */
@@ -723,6 +729,26 @@ export class AutomationService {
           : [];
       requested['xenon:capabilities'] = [...new Set([...list, OFFLINE_CAPABILITY])];
     }
+    // Airplane mode (docs/adr/0032), checked before any device is leased.
+    const airplane = requestedAirplane(requested);
+    if (typeof airplane === 'object') {
+      return webdriverError(400, 'invalid argument', airplane.refusal);
+    }
+    if (airplane) {
+      const why = airplaneRefusal(
+        requested.platformName ?? requested['appium:platformName'],
+        requested['xenon:networkTunnel'],
+      );
+      if (why) return webdriverError(400, 'invalid argument', why);
+      // Only a device whose airplane mode can be switched, and put back, is chosen.
+      const listed = requested['xenon:capabilities'];
+      const list = Array.isArray(listed)
+        ? listed
+        : typeof listed === 'string'
+          ? listed.split(',').map((c) => c.trim())
+          : [];
+      requested['xenon:capabilities'] = [...new Set([...list, AIRPLANE_CAPABILITY])];
+    }
     // Network capture (docs/adr/0034), checked before any device is leased.
     const capture = requestedCapture(requested);
     if (capture && 'refusal' in capture) {
@@ -1029,6 +1055,7 @@ export class AutomationService {
         requested['xenon:aiVision'] === false || requested['xenon:aiVision'] === 'false',
       ),
       network: NORMAL,
+      airplane: false,
       capturing: !!capture,
       stepShots: stepScreenshotsRequested(requested) ? new StepShots() : null,
     });
@@ -1061,6 +1088,21 @@ export class AutomationService {
           500,
           'session not created',
           `Xenon could not apply the network profile ${profile}: ${(err as Error).message}`,
+        );
+      }
+    }
+    if (airplane) {
+      const session = this.active.get(appiumId)!;
+      try {
+        session.airplane = await this.applyAirplane(session, true);
+        this.noteAirplane(session, new Date());
+      } catch (err) {
+        // A test that asked for airplane mode would pass for the wrong reason online.
+        await this.finish(session, 'airplane mode not applied', 'failed');
+        return webdriverError(
+          500,
+          'session not created',
+          `Xenon could not turn airplane mode on: ${(err as Error).message}`,
         );
       }
     }
@@ -1285,6 +1327,9 @@ export class AutomationService {
     if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
       return this.networkScript(session, script.kind, script.args, startedAt, correlation);
     }
+    if (script.kind === 'setAirplaneMode') {
+      return this.airplaneScript(session, script.args, startedAt, correlation);
+    }
     if (script.kind === 'bookmark') {
       return this.bookmarkScript(session, script.args, startedAt, correlation);
     }
@@ -1451,6 +1496,7 @@ export class AutomationService {
       | 'status'
       | 'setNetworkProfile'
       | 'getNetworkProfile'
+      | 'setAirplaneMode'
       | 'assertPerformance'
       | CaptureScript
     >,
@@ -1691,6 +1737,18 @@ export class AutomationService {
           );
       if (why) return webdriverError(400, 'invalid argument', why);
     }
+    // Under airplane mode the session turned on, the Node leaves the radios alone (it refuses
+    // these too, `airplane_on`): Offline would change nothing now, and leaving it would answer
+    // online while its radios stay off once airplane mode ends (docs/adr/0032). Airplane mode
+    // that was on at the grant is the device's own, not `session.airplane`, and the Node puts
+    // the radios back under it as usual.
+    if (session.airplane && (asked === 'Offline') !== (session.network.profile === 'Offline')) {
+      return webdriverError(
+        400,
+        'invalid argument',
+        `xenon: setNetworkProfile cannot ${asked === 'Offline' ? 'enter' : 'leave'} Offline in airplane mode: turn airplane mode off first`,
+      );
+    }
     try {
       session.network = await this.applyNetwork(session, asked);
     } catch (err) {
@@ -1702,6 +1760,95 @@ export class AutomationService {
     }
     const headers = this.noteNetwork(session, startedAt, correlation);
     return { status: 200, body: JSON.stringify({ value: session.network }), headers };
+  }
+
+  /**
+   * `xenon: setAirplaneMode` (`{ enabled }` or a bare boolean, docs/adr/0032), Xenon's own. A
+   * change the device cannot take is a WebDriver error and changes nothing; answers `{ enabled }`.
+   */
+  private async airplaneScript(
+    session: AutomationSession,
+    args: unknown[],
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    const enabled = airplaneArgument(args);
+    if (enabled === null) {
+      return webdriverError(
+        400,
+        'invalid argument',
+        'xenon: setAirplaneMode needs { enabled: true | false }',
+      );
+    }
+    if (enabled) {
+      const why = session.capturing
+        ? 'Airplane mode cannot be used while the session captures its traffic'
+        : airplaneRefusal(
+            session.leaseSession.device.platform,
+            session.networkChannelId ?? undefined,
+          );
+      if (why) return webdriverError(400, 'invalid argument', why);
+    }
+    try {
+      session.airplane = await this.applyAirplane(session, enabled);
+    } catch (err) {
+      return webdriverError(
+        500,
+        'unknown error',
+        `xenon: setAirplaneMode ${enabled} was not applied: ${(err as Error).message}`,
+      );
+    }
+    const headers = this.noteAirplane(session, startedAt, correlation);
+    return { status: 200, body: JSON.stringify({ value: { enabled: session.airplane } }), headers };
+  }
+
+  /**
+   * Airplane mode on the device, through its Node (`device.network` with `airplane`), under the
+   * session's lease. Only the Node's read-back counts: an older Node, which knows profiles only,
+   * answers `invalid_params` rather than a value.
+   */
+  private async applyAirplane(session: AutomationSession, enabled: boolean): Promise<boolean> {
+    const { device, fencingToken } = session.leaseSession;
+    if (this.gateway.supports && !this.gateway.supports(device.nodeId, NETWORK_COMMAND)) {
+      throw new NetworkProfileError("the device's Node cannot switch airplane mode");
+    }
+    let result: any;
+    try {
+      result = await this.gateway.sendCommand(device.nodeId, {
+        commandType: NETWORK_COMMAND,
+        deviceUdid: device.udid,
+        fencingToken: BigInt(fencingToken),
+        // The Node bounds the whole switch, rollback included, at 40 s (AIRPLANE_BUDGET).
+        timeoutMs: 60_000,
+        params: { airplane: enabled },
+      });
+    } catch (err) {
+      throw new NetworkProfileError((err as Error).message.slice(0, 300));
+    }
+    if (result?.airplane !== enabled) {
+      throw new NetworkProfileError(
+        `the device's Node did not report airplane mode ${enabled ? 'on' : 'off'}`,
+      );
+    }
+    return enabled;
+  }
+
+  /** Airplane mode as the session left it, on the timeline. */
+  private noteAirplane(
+    session: AutomationSession,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry> = {},
+  ): Record<string, string> {
+    return this.record(session.timeline, {
+      kind: 'note',
+      name: 'airplane mode',
+      detail: session.airplane ? 'on' : 'off',
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      appiumSessionId: session.appiumId,
+      tunnelId: session.tunnel.id,
+      ...correlation,
+    });
   }
 
   /**

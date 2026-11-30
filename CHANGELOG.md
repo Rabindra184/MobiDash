@@ -18,6 +18,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **Airplane mode** (CFG-008, ADR-0032): `xenon:airplaneMode: true` and
+  `xenon: setAirplaneMode {enabled}` switch an Android 11+ device over USB into and out of airplane
+  mode; cleanup puts it back. Refused on iOS, wireless adb, and with a network tunnel or capture.
+  The Node reports the new device capability `network.airplane` and takes `device.network`
+  `{airplane}`; an older Node refuses it, so the Hub never reports it applied.
+
+### Fixed
+
+- Cleanup no longer fails on an Android device without Appium Settings: `pm path` exiting 1 for a
+  missing package was taken as an error (seen on an API 33 emulator).
 - **Bug reports cut the recording** (XEN-137, ADR-0036): a `slice` report carries each recording
   part the window touches cut to it in the Hub, from the keyframe at or before the window, without
   ffmpeg; the manifest adds `artifacts.recording.parts[]` (where each cut starts, its lead-in and

@@ -555,7 +555,8 @@ const EXECUTE_DESCRIPTION =
   '  Timeline and recording: xenon:step "<name>"|{name,screenshot?}; ' +
   'xenon:status {status:"passed"|"failed",reason?}; xenon:bookmark "<label>"|{label,note?}.\n' +
   '  Network profile: xe:setNetworkProfile {profile:"Normal"|"4G"|"3G"|"Edge"|"Offline"}; ' +
-  'xe:getNetworkProfile (no args).\n' +
+  'xe:getNetworkProfile (no args); ' +
+  'xenon:setAirplaneMode {enabled:true|false} (Android 11 or later over USB).\n' +
   '  Network (the session must have asked for capture, xe:interceptor): ' +
   'xe:addMock {match:{url,method?},respondWith?...}; xe:removeMock {id}; xe:clearMocks; ' +
   'xe:getMocks; xe:getRequests; xe:exportHar.\n' +

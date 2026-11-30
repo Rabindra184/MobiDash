@@ -120,9 +120,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `crates/xenon-node/src/network_profile.rs`): `xenon:networkProfile` (the plugin's
   `xe:networkProfile`) delays every forwarded `/wd/hub` command by the profile's latency;
   `device.network` takes an Android device over USB offline with `svc` (capability
-  `network.offline`) or throttles an emulator through its console (`network.shaping`). Radio state
-  is recorded at the grant with the other settings and put back by cleanup; nothing is switched
-  off that was not recorded. A real phone's app traffic is never routed through the lab.
+  `network.offline`) or throttles an emulator through its console (`network.shaping`).
+  `xenon:airplaneMode` and `xenon: setAirplaneMode {enabled}` switch airplane mode
+  (`device.network {airplane}`, `cmd connectivity airplane-mode`, Android 11+ over USB, capability
+  `network.airplane`; refused on iOS, wireless adb, with a tunnel or capture). Radio and airplane
+  state is recorded at the grant with the other settings and put back by cleanup, airplane mode
+  first; nothing is switched off that was not recorded, and while airplane mode the session
+  turned on is on, profiles leave the radios alone (`Offline` is refused). A real phone's app traffic is never routed through the lab.
 - **Session CPU and memory** (ADR-0035, `crates/xenon-node/src/metrics.rs`,
   `session/SessionMetricsService.ts`): `automation.start` carries `metrics {app_package?}` only to
   a Node listing `session.metrics`, unless `xenon:metrics: false`. The Node samples every 2 s

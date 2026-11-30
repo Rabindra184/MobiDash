@@ -835,6 +835,33 @@
   },
   {
     "protocol_version": 1,
+    "seq": 49,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-airplane",
+      "command_type": "device.network",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-29T12:00:00.000Z",
+      "params": {
+        "airplane": true
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 50,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-airplane",
+      "status": "ok",
+      "result": {
+        "airplane": true
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 47,
     "type": "session.metrics",
     "payload": {

@@ -213,6 +213,9 @@ const PEM =
     expect(captureCommands()[0].fencing_token).to.equal(grant.fencing_token);
     // Offline would not be offline while the capture proxy is up.
     await script(id, 'setNetworkProfile', ['Offline']).expect(400);
+    // Nor airplane mode (docs/adr/0032).
+    const airplane = await script(id, 'setAirplaneMode', [{ enabled: true }]).expect(400);
+    expect(airplane.body.value.message).to.contain('captures its traffic');
     await quit(id).expect(200);
     const notes = await db.sessionCommand.findMany({
       where: { name: { startsWith: 'network capture' } },
@@ -234,6 +237,8 @@ const PEM =
       400,
     );
     expect(offline.body.value.message).to.contain('Offline');
+    const airplane = await open({ 'xe:interceptor': {}, 'xenon:airplaneMode': true }).expect(400);
+    expect(airplane.body.value.message).to.contain('xenon:airplaneMode');
     const bad = await open({ 'xe:interceptor': { mocks: [{ match: { url: 'x' } }] } }).expect(400);
     expect(bad.body.value.message).to.contain('respondWith');
     expect(await db.sessionRequest.count()).to.equal(0);
