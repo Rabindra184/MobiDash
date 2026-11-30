@@ -6175,6 +6175,10 @@ components:
         viewers: { type: integer, description: Open live-screen viewers }
         model: { type: [string, 'null'] }
         manufacturer: { type: [string, 'null'] }
+        deviceType:
+          type: string
+          enum: [real, emulator, simulator]
+          description: As the Node reported it (ADR-0039); `real` for a row that names none
         tags: { type: array, items: { type: string } }
         metadata: { $ref: '#/components/schemas/DeviceMetadata' }
         pool: { description: 'The pool the device is in, or null (DeviceSetService.membershipOf)' }
