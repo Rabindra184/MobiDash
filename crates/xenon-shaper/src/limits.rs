@@ -18,6 +18,9 @@ pub struct Limits {
     /// smoltcp's buffers per connection, each way. The app's side of the tun is local, so a
     /// window of this size keeps up with Wi-Fi (S8b measured 512 KiB; see ADR-0049).
     pub tcp_buffer: usize,
+    /// Connections kept in TimeWait. Each still holds its two smoltcp buffers for smoltcp's
+    /// 10 s, so beyond this the oldest is ended early (its upstream is already closed).
+    pub max_time_wait: usize,
 }
 
 impl Limits {
@@ -58,6 +61,7 @@ impl Default for Limits {
             udp_queue: 256,
             tcp_queue: 1024 * 1024,
             tcp_buffer: 256 * 1024,
+            max_time_wait: 32,
         }
     }
 }

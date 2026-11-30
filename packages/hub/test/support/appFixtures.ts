@@ -99,9 +99,13 @@ export function binaryManifest(attrs: {
 }
 
 /** An XML Info.plist with these top-level strings (and a nested dict that must be ignored). */
-export function xmlPlist(values: Record<string, string>): Buffer {
+export function xmlPlist(values: Record<string, string | string[]>): Buffer {
+  const str = (v: string) => `<string>${v.replace(/&/g, '&amp;')}</string>`;
   const pairs = Object.entries(values)
-    .map(([k, v]) => `\t<key>${k}</key>\n\t<string>${v.replace(/&/g, '&amp;')}</string>`)
+    .map(
+      ([k, v]) =>
+        `\t<key>${k}</key>\n\t${Array.isArray(v) ? `<array>\n\t\t${v.map(str).join('\n\t\t')}\n\t</array>` : str(v)}`,
+    )
     .join('\n');
   return Buffer.from(
     `<?xml version="1.0" encoding="UTF-8"?>
@@ -124,7 +128,7 @@ ${pairs}
 }
 
 /** A bplist00 dictionary of ASCII strings. */
-export function binaryPlist(values: Record<string, string>): Buffer {
+export function binaryPlist(values: Record<string, string | string[]>): Buffer {
   const entries = Object.entries(values);
   const str = (s: string) => {
     const bytes = Buffer.from(s, 'latin1');
@@ -143,7 +147,16 @@ export function binaryPlist(values: Record<string, string>): Buffer {
     ]),
   );
   for (const [k] of entries) objects.push(str(k));
-  for (const [, v] of entries) objects.push(str(v));
+  // Array items come after the values: 2n+1 onwards.
+  const items: string[] = [];
+  for (const [, v] of entries) {
+    if (Array.isArray(v)) {
+      const refs = v.map((_, i) => 1 + 2 * n + items.length + i);
+      items.push(...v);
+      objects.push(Buffer.concat([Buffer.from([0xa0 | v.length]), Buffer.from(refs)]));
+    } else objects.push(str(v));
+  }
+  for (const item of items) objects.push(str(item));
   const header = Buffer.from('bplist00', 'latin1');
   const offsets: number[] = [];
   let at = header.length;
@@ -330,6 +343,45 @@ export function ipa(
       name: 'Payload/Shop.app/PlugIns/Widget.appex/Info.plist',
       data: xmlPlist({ CFBundleIdentifier: `${bundleId}.widget` }),
     },
+  ]);
+}
+
+/**
+ * A zipped simulator build as `ditto -c -k --keepParent Shop.app` makes it: `Shop.app/` at the
+ * top, no Payload, no profile, `CFBundleSupportedPlatforms` naming the platforms (XEN-188).
+ */
+export function simulatorApp(
+  bundleId: string,
+  {
+    version = '2.0',
+    build = '7',
+    binary = false,
+    platforms = ['iPhoneSimulator'],
+    extra = [],
+  }: {
+    version?: string;
+    build?: string;
+    binary?: boolean;
+    platforms?: string[];
+    extra?: { name: string; data: Buffer }[];
+  } = {},
+): Buffer {
+  const values = {
+    CFBundleIdentifier: bundleId,
+    CFBundleShortVersionString: version,
+    CFBundleSupportedPlatforms: platforms,
+    CFBundleVersion: build,
+  };
+  return zip([
+    { name: 'Shop.app/Shop', data: Buffer.from('macho pretend') },
+    { name: 'Shop.app/Info.plist', data: binary ? binaryPlist(values) : xmlPlist(values) },
+    { name: 'Shop.app/_CodeSignature/CodeResources', data: Buffer.from('<plist/>') },
+    {
+      name: 'Shop.app/PlugIns/Widget.appex/Info.plist',
+      data: xmlPlist({ CFBundleIdentifier: `${bundleId}.widget` }),
+    },
+    { name: '__MACOSX/Shop.app/._Shop', data: Buffer.alloc(16) },
+    ...extra,
   ]);
 }
 

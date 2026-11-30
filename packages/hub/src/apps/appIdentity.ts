@@ -1,23 +1,33 @@
 import { inflateRawSync } from 'zlib';
 import {
   APK_SIG_BLOCK_MAGIC,
+  AppSigningError,
   MAX_SIGNING_BLOCK_BYTES,
   androidSigning,
   iosSigning,
+  simulatorSigning,
   type AppSigning,
 } from './appSigning';
 
 /**
+ * Which devices a build installs on: `device` (an APK, or an IPA signed for iPhones) or
+ * `simulator` (a zipped `.app` built for the iOS simulator, docs/adr/0039).
+ */
+export type BuildTarget = 'device' | 'simulator';
+
+/**
  * What an uploaded app says it is (XEN-111), read from the stored file: an APK's binary
- * AndroidManifest.xml or an IPA's own Info.plist. Only the zip's central directory and that one
- * entry are read, through ranged reads, so the app's bytes never pass through the Hub (ADR-0012).
- * Nothing the client sent (file name, extension) decides the identity.
+ * AndroidManifest.xml, an IPA's own Info.plist, or the Info.plist of a zipped simulator `.app`.
+ * Only the zip's central directory and that one entry are read, through ranged reads, so the
+ * app's bytes never pass through the Hub (ADR-0012). Nothing the client sent (file name,
+ * extension) decides the identity or the build target.
  */
 export interface AppIdentity {
   platform: 'android' | 'ios';
   packageId: string;
   version: string | null;
   buildNumber: string | null;
+  buildTarget: BuildTarget;
 }
 
 /** Reads `length` bytes at `offset` of the stored object. */
@@ -257,6 +267,7 @@ export function manifestIdentity(buf: Buffer): AppIdentity {
           packageId,
           version: cleanVersion(attrs.versionName) ?? cleanVersion(attrs.versionCode),
           buildNumber: cleanVersion(attrs.versionCode),
+          buildTarget: 'device',
         };
       }
       at += chunkSize;
@@ -271,8 +282,11 @@ export function manifestIdentity(buf: Buffer): AppIdentity {
 
 // ── Info.plist, binary or XML ───
 
-/** Top-level string values of a binary property list (bplist00). */
-function binaryPlistStrings(buf: Buffer): Record<string, string> {
+/** Top-level string values, and arrays of strings, of a property list. */
+type PlistStrings = Record<string, string | string[]>;
+
+/** Top-level string values and arrays of strings of a binary property list (bplist00). */
+function binaryPlistStrings(buf: Buffer): PlistStrings {
   if (buf.length < 40) fail('broken Info.plist');
   const trailer = buf.length - 32;
   const offsetSize = buf[trailer + 6];
@@ -305,13 +319,28 @@ function binaryPlistStrings(buf: Buffer): Record<string, string> {
     }
     return null;
   };
+  /** An array whose items are all strings; null for anything else. */
+  const stringArrayAt = (ref: number): string[] | null => {
+    const at = offsetOf(ref);
+    if (buf[at] >> 4 !== 0xa) return null;
+    const [length, start] = lengthAt(at);
+    if (length > 64) return null;
+    const items: string[] = [];
+    for (let i = 0; i < length; i++) {
+      const item = stringAt(uint(start + i * refSize, refSize));
+      if (item === null) return null;
+      items.push(item);
+    }
+    return items;
+  };
   const at = offsetOf(top);
   if (buf[at] >> 4 !== 0xd) fail('Info.plist is not a dictionary');
   const [count, start] = lengthAt(at);
-  const out: Record<string, string> = {};
+  const out: PlistStrings = {};
   for (let i = 0; i < count; i++) {
     const key = stringAt(uint(start + i * refSize, refSize));
-    const value = stringAt(uint(start + (count + i) * refSize, refSize));
+    const valueRef = uint(start + (count + i) * refSize, refSize);
+    const value = stringAt(valueRef) ?? stringArrayAt(valueRef);
     if (key !== null && value !== null) out[key] = value;
   }
   return out;
@@ -333,34 +362,55 @@ function unescapeXml(s: string): string {
   });
 }
 
-/** Top-level `<key>`/`<string>` pairs of an XML property list; nested containers are skipped. */
-function xmlPlistStrings(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
+/**
+ * Top-level `<key>`/`<string>` pairs of an XML property list, and top-level arrays of strings;
+ * other nested containers are skipped.
+ */
+function xmlPlistStrings(text: string): PlistStrings {
+  const out: PlistStrings = {};
   const tags = /<(\/?)(dict|array|key|string|integer|real|date|data|true|false)\s*(\/?)>/g;
   let depth = 0;
   let key: string | null = null;
+  // A top-level array being read: its key and its strings (null once it holds anything else).
+  let array: { key: string; items: string[] | null } | null = null;
   let m: RegExpExecArray | null;
   while ((m = tags.exec(text))) {
     const [, closing, tag, selfClosing] = m;
     if (tag === 'dict' || tag === 'array') {
       if (selfClosing) {
-        if (depth === 1) key = null;
+        if (depth === 1) {
+          if (key !== null && tag === 'array') out[key] = [];
+          key = null;
+        } else if (depth === 2 && array) array.items = null;
       } else if (closing) {
         depth--;
+        if (depth === 1 && array) {
+          if (array.items) out[array.key] = array.items;
+          array = null;
+        }
       } else {
-        if (depth === 1) key = null;
+        if (depth === 1) {
+          if (key !== null && tag === 'array') array = { key, items: [] };
+          key = null;
+        } else if (depth === 2 && array) array.items = null;
         depth++;
       }
       continue;
     }
     if (closing || selfClosing) {
       if (depth === 1 && selfClosing) key = null;
+      if (depth === 2 && selfClosing && array) array.items = null;
       continue;
     }
     const end = text.indexOf(`</${tag}>`, tags.lastIndex);
     if (end < 0) fail('broken Info.plist');
     const value = unescapeXml(text.slice(tags.lastIndex, end));
     tags.lastIndex = end + tag.length + 3;
+    if (depth === 2 && array) {
+      if (tag === 'string' && array.items && array.items.length < 64) array.items.push(value);
+      else array.items = null;
+      continue;
+    }
     if (depth !== 1) continue;
     if (tag === 'key') key = value;
     else {
@@ -371,8 +421,12 @@ function xmlPlistStrings(text: string): Record<string, string> {
   return out;
 }
 
+/**
+ * The identity in an Info.plist. A build whose `CFBundleSupportedPlatforms` names
+ * `iPhoneSimulator` is a simulator build; anything else is taken for a device build.
+ */
 export function infoPlistIdentity(buf: Buffer): AppIdentity {
-  let values: Record<string, string>;
+  let values: PlistStrings;
   try {
     values =
       buf.subarray(0, 8).toString('latin1') === 'bplist00'
@@ -382,18 +436,82 @@ export function infoPlistIdentity(buf: Buffer): AppIdentity {
     if (err instanceof AppIdentityError) throw err;
     return fail('broken Info.plist');
   }
-  const packageId = (values.CFBundleIdentifier ?? '').trim();
+  const text = (v: string | string[] | undefined): string | undefined =>
+    typeof v === 'string' ? v : undefined;
+  const packageId = (text(values.CFBundleIdentifier) ?? '').trim();
   if (!validPackageId('ios', packageId)) fail('Info.plist names no valid bundle identifier');
+  const platforms = values.CFBundleSupportedPlatforms;
+  const simulator = Array.isArray(platforms)
+    ? platforms.includes('iPhoneSimulator')
+    : platforms === 'iPhoneSimulator';
   return {
     platform: 'ios',
     packageId,
-    version: cleanVersion(values.CFBundleShortVersionString),
-    buildNumber: cleanVersion(values.CFBundleVersion),
+    version: cleanVersion(text(values.CFBundleShortVersionString)),
+    buildNumber: cleanVersion(text(values.CFBundleVersion)),
+    buildTarget: simulator ? 'simulator' : 'device',
   };
 }
 
 /** The app's own Info.plist in an IPA, never a framework's, extension's or watch app's. */
 const OWN_INFO_PLIST = /^Payload\/[^/]+\.app\/Info\.plist$/;
+/** The Info.plist of a zipped `.app` (a simulator build): the bundle at the archive's top. */
+const BARE_APP_INFO_PLIST = /^[^/]+\.app\/Info\.plist$/;
+/** What macOS's own zipping adds beside the bundle (AppleDouble files); never installed. */
+const MACOS_METADATA = '__MACOSX/';
+
+/** Where an iOS app sits in the archive: an IPA's `Payload/X.app/` or a bare `X.app/`. */
+interface IosLayout {
+  kind: 'ipa' | 'app';
+  plist: ZipEntry;
+  /** `Payload/X.app/` or `X.app/`. */
+  appDir: string;
+}
+
+/**
+ * The one iOS app in `entries`, as an IPA or a zipped `.app`, or why there is none: one rule
+ * for identity and signing. A zipped `.app` holds nothing but the bundle and macOS's own
+ * metadata. Two entries of one name are refused: which one an extractor keeps is its choice.
+ */
+function iosLayout(entries: ZipEntry[]): IosLayout {
+  const names = new Set<string>();
+  for (const e of entries) {
+    if (names.has(e.name)) fail(`the archive holds ${e.name} twice`);
+    names.add(e.name);
+  }
+  const ipa = entries.filter((e) => OWN_INFO_PLIST.test(e.name));
+  const bare = entries.filter((e) => BARE_APP_INFO_PLIST.test(e.name));
+  if (ipa.length > 0 && bare.length > 0) fail('the archive holds both an IPA and a bare .app');
+  if (ipa.length > 1 || bare.length > 1) fail('the archive holds more than one app');
+  if (ipa.length === 1) {
+    return { kind: 'ipa', plist: ipa[0], appDir: ipa[0].name.slice(0, -'Info.plist'.length) };
+  }
+  if (bare.length === 0) fail('neither an APK, an IPA nor a zipped .app');
+  const appDir = bare[0].name.slice(0, -'Info.plist'.length);
+  const stray = entries.find(
+    (e) => !e.name.startsWith(appDir) && !e.name.startsWith(MACOS_METADATA),
+  );
+  if (stray) fail(`a zipped .app must hold only the app, not ${stray.name}`);
+  return { kind: 'app', plist: bare[0], appDir };
+}
+
+/** The identity of the iOS app at `layout`, checked against how it is packaged. */
+async function iosIdentity(
+  read: RangeReader,
+  size: number,
+  layout: IosLayout,
+): Promise<AppIdentity> {
+  const identity = infoPlistIdentity(await entryBytes(read, size, layout.plist));
+  // A bare .app installs only through simctl; an iPhone takes an IPA.
+  if (layout.kind === 'app' && identity.buildTarget !== 'simulator') {
+    throw new AppSigningError(
+      'not_simulator_build',
+      'a zipped .app installs only on a simulator, and this one is not built for it (no iPhoneSimulator in CFBundleSupportedPlatforms); upload an IPA for iPhones',
+    );
+  }
+  // An IPA is always taken for iPhones: a simulator installs only a zipped .app.
+  return layout.kind === 'ipa' ? { ...identity, buildTarget: 'device' } : identity;
+}
 
 /** The APK Signing Block just before the central directory, or null when there is none. */
 async function apkSigningBlock(read: RangeReader, cdOffset: number): Promise<Buffer | null> {
@@ -408,9 +526,9 @@ async function apkSigningBlock(read: RangeReader, cdOffset: number): Promise<Buf
 }
 
 /**
- * The identity and signing of the APK or IPA held in a stored object of `size` bytes. Throws
- * AppIdentityError when it is neither or names no valid id, and AppSigningError when it can never
- * install on a test device.
+ * The identity and signing of the APK, IPA or zipped simulator `.app` held in a stored object of
+ * `size` bytes. Throws AppIdentityError when it is none of these or names no valid id, and
+ * AppSigningError when it can never install on a test device.
  */
 export async function inspectApp(
   read: RangeReader,
@@ -427,12 +545,13 @@ export async function inspectApp(
     );
     return { identity, signing };
   }
-  const plists = entries.filter((e) => OWN_INFO_PLIST.test(e.name));
-  if (plists.length > 1) fail('the IPA holds more than one app');
-  if (plists.length === 0) fail('neither an APK nor an IPA');
-  const identity = infoPlistIdentity(await entryBytes(read, size, plists[0]));
-  const appDir = plists[0].name.slice(0, -'Info.plist'.length);
+  const layout = iosLayout(entries);
+  const identity = await iosIdentity(read, size, layout);
+  const { appDir } = layout;
   const hasCodeSignature = entries.some((e) => e.name === `${appDir}_CodeSignature/CodeResources`);
+  if (identity.buildTarget === 'simulator') {
+    return { identity, signing: simulatorSigning(hasCodeSignature) };
+  }
   const profileEntry = entries.find((e) => e.name === `${appDir}embedded.mobileprovision`);
   const profile = profileEntry ? await entryBytes(read, size, profileEntry) : null;
   return { identity, signing: iosSigning(identity.packageId, hasCodeSignature, profile, now) };
@@ -443,8 +562,5 @@ export async function readAppIdentity(read: RangeReader, size: number): Promise<
   const { entries } = await centralDirectory(read, size);
   const manifest = entries.find((e) => e.name === 'AndroidManifest.xml');
   if (manifest) return manifestIdentity(await entryBytes(read, size, manifest));
-  const plists = entries.filter((e) => OWN_INFO_PLIST.test(e.name));
-  if (plists.length === 1) return infoPlistIdentity(await entryBytes(read, size, plists[0]));
-  if (plists.length > 1) fail('the IPA holds more than one app');
-  return fail('neither an APK nor an IPA');
+  return iosIdentity(read, size, iosLayout(entries));
 }

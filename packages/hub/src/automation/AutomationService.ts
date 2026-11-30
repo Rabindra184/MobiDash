@@ -46,6 +46,8 @@ import { PoolAccessError, SelectorError } from '../device/selection';
 import { SdkLeaseError } from '../lease/SdkLeaseService';
 import type { SessionHistory } from '../session/SessionHistory';
 import {
+  asksAppInstall,
+  installsApp,
   pluginText,
   pluginVerdict,
   translatePluginCapabilities,
@@ -98,6 +100,7 @@ import {
   NORMAL,
   OFFLINE_CAPABILITY,
   PROFILE_LIST,
+  afterAirplaneOn,
   airplaneArgument,
   airplaneRefusal,
   delayOnly,
@@ -105,6 +108,7 @@ import {
   offlineRefusal,
   requestedAirplane,
   requestedProfile,
+  reshapesAfterAirplane,
   stateOf,
   type NetworkProfile,
   type NetworkState,
@@ -129,6 +133,7 @@ import {
   type Thresholds,
 } from '../session/SessionPerformance';
 import { validPackageId } from '../apps/appIdentity';
+import { parseCapabilities } from '../device/capabilities';
 
 /**
  * The app the Node stops when the session ends: `appium:appPackage` on Android when it is a plain
@@ -249,6 +254,16 @@ const CA_REASONS: ReadonlySet<string> = new Set([
   'no_root',
   'install_failed',
 ]);
+
+/**
+ * The Node holds a simulator's `automation.start` until its grant has recorded the simulator's
+ * baseline and settings, up to `SETTLE_WAIT` (160 s, `crates/xenon-node/src/hub.rs`), and only
+ * then starts Appium (docs/adr/0039). The Hub waits that much longer for a simulator, with a
+ * margin, so a cold simulator's first session is not refused as `appium_start_failed`. Keep it
+ * above the Node's `SETTLE_WAIT`. A real device, an emulator and an older Node (which does not
+ * wait) are unaffected: only a slow start of a simulator is waited on longer.
+ */
+export const SIMULATOR_SETTLE_ALLOWANCE_MS = 180_000;
 import type { AuditSink } from '../audit/AuditService';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
 import type { HealingDefaults } from '../healing/HealingSettings';
@@ -310,7 +325,10 @@ export interface AutomationOptions {
   recording?: Pick<import('../recordings/RecordingControl').RecordingControl, 'start' | 'stop'>;
   /** How long a new session may wait for a device. */
   queueTimeoutMs?: number;
-  /** Appium start-up plus the Node opening its tunnel. */
+  /**
+   * Appium start-up plus the Node opening its tunnel. A simulator gets
+   * `SIMULATOR_SETTLE_ALLOWANCE_MS` more for `automation.start` (docs/adr/0039).
+   */
   startTimeoutMs?: number;
   /** One WebDriver command, end to end. Appium session creation can take minutes. */
   requestTimeoutMs?: number;
@@ -359,6 +377,11 @@ interface AutomationSession {
   spanContext?: Context;
   /** Screenshots after each command that changes the screen (`xenon:screenshotOnEveryCommand`). */
   stepShots: StepShots | null;
+  /**
+   * False on a simulator whose Node did not opt in to app installs (docs/adr/0039): an app it
+   * installs runs as the Node's macOS user, so `mobile: installApp` is refused.
+   */
+  appInstalls: boolean;
   /** Its implicit wait (catalogue AUT-013): `xenon:autowait`, changed by the test's scripts. */
   autowait: AutowaitProps;
   /** Whether a failed command gets a screenshot (`xenon:failureScreenshots`, ADR-0026). */
@@ -767,7 +790,7 @@ export class AutomationService {
       }
     }
     endWithReply(create, reply.status, errorOf(reply.status, reply.body)?.error);
-    countSessionStart(platform, session ? 'started' : 'failed', Date.now() - began);
+    countSessionStart(platform, session ? 'started' : 'failed', Date.now() - began, 'webdriver');
     return reply;
   }
 
@@ -980,6 +1003,22 @@ export class AutomationService {
       });
     }
 
+    // A simulator app runs as its Node's macOS user: Appium installs one only on a Node that
+    // opted in, which its device then lists as `app.install` (docs/adr/0039).
+    const appInstalls = await this.appInstallsAllowed(outcome.device.id);
+    if (!appInstalls && asksAppInstall(requested)) {
+      if (channel) this.networkTunnels!.closeChannel(channel.channelId, 'session not started');
+      await this.sessions.end(outcome.sessionId, orgId, 'app_install_not_allowed', 'failed');
+      const reply = started(
+        webdriverError(
+          500,
+          'session not created',
+          "Xenon could not install appium:app or appium:otherApps: this simulator's Node does not install apps (XENON_SIMULATOR_APP_INSTALL)",
+        ),
+      );
+      await this.timeline?.flush();
+      return reply;
+    }
     // A Node that cannot capture never runs the session uncaptured.
     if (
       capture &&
@@ -1039,7 +1078,10 @@ export class AutomationService {
         commandType: 'automation.start',
         deviceUdid: outcome.device.udid,
         fencingToken: BigInt(outcome.fencingToken),
-        timeoutMs: this.startTimeoutMs,
+        timeoutMs:
+          outcome.device.deviceType === 'simulator'
+            ? this.startTimeoutMs + SIMULATOR_SETTLE_ALLOWANCE_MS
+            : this.startTimeoutMs,
         params: {
           tunnel_id: appiumTunnel.id,
           platform: outcome.device.platform,
@@ -1164,6 +1206,7 @@ export class AutomationService {
       airplane: false,
       capturing: !!capture,
       stepShots: stepScreenshotsRequested(requested) ? new StepShots() : null,
+      appInstalls,
       autowait: mergeAutowait(AUTOWAIT_DEFAULTS, autowait.props),
       failureScreenshots: evidenceFor(requested).failure_screenshots,
     });
@@ -1202,8 +1245,11 @@ export class AutomationService {
     if (airplane) {
       const session = this.active.get(appiumId)!;
       try {
-        session.airplane = await this.applyAirplane(session, true);
-        this.noteAirplane(session, new Date());
+        const startedAt = new Date();
+        const answer = await this.applyAirplane(session, true);
+        session.airplane = true;
+        this.noteAirplane(session, startedAt);
+        await this.networkAfterAirplane(session, false, answer, startedAt);
       } catch (err) {
         // A test that asked for airplane mode would pass for the wrong reason online.
         await this.finish(session, 'airplane mode not applied', 'failed');
@@ -1335,6 +1381,13 @@ export class AutomationService {
         await this.finish(session, 'lease lost', 'failed');
         return reply;
       }
+    }
+    if (!session.appInstalls && installsApp(method, rest, body)) {
+      return webdriverError(
+        500,
+        'unsupported operation',
+        'Xenon does not install apps on this simulator: its Node did not opt in (XENON_SIMULATOR_APP_INSTALL)',
+      );
     }
     if (method === 'POST' && rest === '/execute/sync') {
       const script = xenonScript(body);
@@ -2267,25 +2320,34 @@ export class AutomationService {
           );
       if (why) return webdriverError(400, 'invalid argument', why);
     }
+    const was = session.airplane;
+    let answer: any;
     try {
-      session.airplane = await this.applyAirplane(session, enabled);
+      answer = await this.applyAirplane(session, enabled);
     } catch (err) {
+      // A switch on that failed was switched back by the Node, possibly after its VPN went:
+      // ask for the profile again rather than keep saying it is shaped.
+      if (enabled && session.network.via === 'vpn') {
+        await this.reshape(session, startedAt, correlation);
+      }
       return webdriverError(
         500,
         'unknown error',
         `xenon: setAirplaneMode ${enabled} was not applied: ${(err as Error).message}`,
       );
     }
+    session.airplane = enabled;
     const headers = this.noteAirplane(session, startedAt, correlation);
+    await this.networkAfterAirplane(session, was, answer, startedAt, correlation);
     return { status: 200, body: JSON.stringify({ value: { enabled: session.airplane } }), headers };
   }
 
   /**
    * Airplane mode on the device, through its Node (`device.network` with `airplane`), under the
    * session's lease. Only the Node's read-back counts: an older Node, which knows profiles only,
-   * answers `invalid_params` rather than a value.
+   * answers `invalid_params` rather than a value. Returns the Node's answer.
    */
-  private async applyAirplane(session: AutomationSession, enabled: boolean): Promise<boolean> {
+  private async applyAirplane(session: AutomationSession, enabled: boolean): Promise<any> {
     const { device, fencingToken } = session.leaseSession;
     if (this.gateway.supports && !this.gateway.supports(device.nodeId, NETWORK_COMMAND)) {
       throw new NetworkProfileError("the device's Node cannot switch airplane mode");
@@ -2308,7 +2370,53 @@ export class AutomationService {
         `the device's Node did not report airplane mode ${enabled ? 'on' : 'off'}`,
       );
     }
-    return enabled;
+    return result;
+  }
+
+  /**
+   * The session's network after its airplane mode switched (docs/adr/0049): on, the Node may
+   * have stopped the agent's VPN and says so; off again, nothing shapes by itself, so the
+   * profile is asked for again. Either change goes on the timeline.
+   */
+  private async networkAfterAirplane(
+    session: AutomationSession,
+    was: boolean,
+    answer: any,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry> = {},
+  ): Promise<void> {
+    if (session.airplane) {
+      const next = afterAirplaneOn(session.network, answer);
+      if (next !== session.network) {
+        session.network = next;
+        this.noteNetwork(session, startedAt, correlation);
+      }
+      return;
+    }
+    if (was) await this.reshape(session, startedAt, correlation);
+  }
+
+  /**
+   * The session's profile asked of the device again. A failure is recorded as not applied,
+   * never a failed session: the test's command delay still holds.
+   */
+  private async reshape(
+    session: AutomationSession,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry> = {},
+  ): Promise<void> {
+    const profile = session.network.profile;
+    if (!reshapesAfterAirplane(session.network)) return;
+    try {
+      session.network = await this.applyNetwork(session, profile);
+    } catch (err) {
+      session.network = delayOnly(
+        profile,
+        'not_reapplied',
+        `the profile was not applied again after airplane mode: ${(err as Error).message.slice(0, 200)}`,
+      );
+    }
+    this.noteNetwork(session, startedAt, correlation);
   }
 
   /** Airplane mode as the session left it, on the timeline. */
@@ -2538,6 +2646,7 @@ export class AutomationService {
     countSessionEnd(
       String(session.leaseSession.device.platform ?? 'unknown').toLowerCase(),
       result,
+      'webdriver',
     );
     if (session.networkChannelId)
       this.networkTunnels?.closeChannel(session.networkChannelId, reason);
@@ -2679,6 +2788,19 @@ export class AutomationService {
       socket.send(JSON.stringify(request));
     });
     return answered.then((reply) => ({ reply, requestId: id }));
+  }
+
+  /**
+   * Whether Appium may install apps on the device: always, except on a simulator whose Node does
+   * not list `app.install` for it (`XENON_SIMULATOR_APP_INSTALL`, docs/adr/0039).
+   */
+  private async appInstallsAllowed(deviceId: string): Promise<boolean> {
+    const row = await this.db.device.findUnique({
+      where: { id: deviceId },
+      select: { deviceType: true, reportedCapabilities: true },
+    });
+    if (row?.deviceType !== 'simulator') return true;
+    return parseCapabilities(row.reportedCapabilities)?.includes('app.install') === true;
   }
 
   private refuse(socket: any, status: number, message: string): void {

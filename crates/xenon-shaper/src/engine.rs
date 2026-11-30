@@ -33,6 +33,10 @@ pub struct Stats {
     pub tcp_timeouts: u64,
     pub tcp_capped: u64,
     pub tcp_max_open: u64,
+    /// Listeners ended because the app reset (or never finished) their handshake.
+    pub tcp_abandoned: u64,
+    /// TimeWait connections ended early beyond `Limits::max_time_wait`.
+    pub tcp_time_wait_dropped: u64,
     pub syn_dup: u64,
     pub protect_failed: u64,
     pub upstream_errors: u64,
@@ -165,7 +169,7 @@ fn render(s: &Stats, tun: &Tun, tcp: &TcpRelay, udp: &UdpRelay) -> String {
     let _ = write!(
         o,
         "tun_rx={} tun_tx={} tun_tx_eagain={} tcp_open={} tcp_time_wait={} tcp_held={} tcp_opened={} \
-         tcp_refused={} tcp_timeouts={} tcp_capped={} tcp_max_open={} syn_dup={} protect_failed={} \
+         tcp_refused={} tcp_timeouts={} tcp_capped={} tcp_max_open={} tcp_abandoned={} tcp_time_wait_dropped={} syn_dup={} protect_failed={} \
          upstream_errors={} tcp_bytes_up={} tcp_bytes_down={} udp_open={} udp_flows={} \
          udp_evicted={} udp_expired={} udp_bytes_up={} udp_bytes_down={} udp_dropped={} \
          udp_lost={} udp_errors={} drop_malformed={} drop_fragment={} drop_protocol={} probes={}",
@@ -180,6 +184,8 @@ fn render(s: &Stats, tun: &Tun, tcp: &TcpRelay, udp: &UdpRelay) -> String {
         s.tcp_timeouts,
         s.tcp_capped,
         s.tcp_max_open,
+        s.tcp_abandoned,
+        s.tcp_time_wait_dropped,
         s.syn_dup,
         s.protect_failed,
         s.upstream_errors,

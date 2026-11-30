@@ -2,6 +2,8 @@
 
 Status: accepted, 2026-11-27
 
+Extended 2026-11-29 (XEN-188): lease-only sessions are traced too ("Lease-only sessions" below).
+
 Superseded in part by XEN-070 (2026-11-29): the Socket.io live activity is gone;
 `/xenon/api/v1/events` is the dashboard's only live feed and also carries `node.online` /
 `node.offline`.
@@ -50,10 +52,38 @@ The session's trace id is written to `Session.trace_id`. With no SDK running, th
 still carry the test's own context, so the joined trace id is recorded even when nothing is
 exported, as in the plugin.
 
+### Lease-only sessions (`POST /v1/sessions`, `/v1/session-groups`)
+
+A lease-only request may wait in the queue and be served, or ended, by another Hub process, a
+sweep or a Hub after a restart. So no span is held in memory; each is written once, afterwards,
+with explicit times:
+
+- **Intake:** the routes read `traceparent` with the same helper as `/wd/hub` (`inboundContext`).
+  The request row stores `traced = true` and the `traceparent` in its normalised form
+  (`trace_parent`, null when unreadable or absent). `tracestate` is ignored on this path: it is
+  not stored, so no span of a lease-only session carries it.
+  `/wd/hub` passes no trace option, so its requests are `traced = false` and the queue writes no
+  span for them: its own spans stay as above, with no duplicates.
+- **`xenon.session.create`** (SERVER, `xenon.session.path = lease`): written by whoever settles
+  the request, from its `queued_at` to the settle: `ALLOCATED`, `FAILED` (selectors, team, grants
+  refused), `TIMED_OUT` (an error) or `CANCELLED` (not an error), in
+  `xenon.session.request_outcome`. Parented by the stored context, else a new root.
+- **`xenon.session`** (INTERNAL): written after the end commits, only by the call that closed the
+  `Session` row (`SessionHistory.ended`, and startup recovery), from `Session.startTime` to
+  `endTime`, with result and stop reason. Its parent is `Session.trace_parent`, written at the
+  grant: the inbound context (so it is a sibling of the create, as on `/wd/hub`), else the create
+  span itself, so a request without a header still has one trace from intake to end.
+  `Session.trace_id` is that trace.
+- Clocks: `queued_at` is the database's; a span never ends before it starts.
+
 **Metrics.** The counters and histograms carry no id as an attribute:
 
-- `xenon.sessions.started` and `xenon.sessions.ended` (platform, outcome or result);
-- `xenon.session.start_ms`;
+- `xenon.sessions.started` and `xenon.sessions.ended` (platform, outcome or result, and `path`:
+  `lease` or `webdriver`, added with lease-only sessions). The platform label is `android`,
+  `ios` or `other`, never the client's free text. On the lease path a request refused before it
+  is queued (400 or 403) is not counted, unlike a refused `/wd/hub` create, and neither is a
+  cancelled one;
+- `xenon.session.start_ms` (platform, `path`; on the lease path the queue wait included);
 - `xenon.commands` and `xenon.command.duration_ms` (status class);
 - `xenon.healing.heals`.
 
@@ -61,7 +91,7 @@ Prometheus at `/xenon/api/v1/metrics` (ADR-0033) is unchanged.
 
 **Not traced:**
 
-- `POST /v1/sessions` leases without Appium;
+- a lease-only session's commands (screenshots, device config, app installs);
 - recordings.
 
 ### OTLP logs (`packages/core/src/telemetry`, XEN-188, 2026-11-29)
@@ -221,9 +251,13 @@ than a WebSocket, so it goes through the normal authentication.
 - Node spans were checked with an in-memory exporter (the start's parent, a command's parent and
   attributes, nothing but the Node's spans exported) and by exporting to a local listener. They
   were not checked against a real collector or with a real device.
+- Lease-only spans were checked against a real Postgres with an in-memory exporter
+  (`test/session/lease-session-tracing.pg.spec.ts`): ends by DELETE, the lease-expiry sweep and
+  startup recovery from another service instance, a queued request served after a "restart",
+  timeouts, cancels, groups, an unreadable header, grants refused by the Node, a claim requeued by
+  another Hub (no span from the loser) and a DELETE racing the sweep (one session span).
 - Not built:
   - spans of the native agents and the `run-test` runtime;
-  - spans on lease-only sessions;
   - heal and recording metrics beyond the heal counter.
 - The session poll reads from its cursor inclusive and remembers what it already said about each
   session, so an update written in the cursor's millisecond is neither lost nor repeated. The heal

@@ -1,7 +1,8 @@
 /**
  * Signing and provisioning of an uploaded app (XEN-112), read from the stored file like its
  * identity (appIdentity.ts): an APK's signature scheme, an IPA's code signature and its
- * `embedded.mobileprovision`. Decides what can never install on a test device (unsigned, App
+ * `embedded.mobileprovision`. A zipped simulator `.app` (XEN-188) is recorded as
+ * `target: simulator` with no profile. Decides what can never install on a test device (unsigned, App
  * Store or expired profile, profile for another bundle id) at upload, and which device a profile
  * allows at install. The profile's CMS signature is not verified here: iOS does that on install;
  * this is about refusing early with a clear reason.
@@ -27,7 +28,28 @@ export type AppSigning =
         /** The devices a development or ad hoc profile names; `all` for enterprise. */
         devices: string[] | 'all';
       };
+    }
+  | {
+      platform: 'ios';
+      /**
+       * A zipped `.app` built for the iOS simulator (docs/adr/0039): no profile, installed only
+       * on simulators.
+       */
+      target: 'simulator';
+      /** Whether it has `_CodeSignature/CodeResources` (Xcode signs to run locally); not required. */
+      codeSigned: boolean;
     };
+
+/** A simulator build's signing: nothing to check, since a simulator runs unsigned apps. */
+export function simulatorSigning(hasCodeSignature: boolean): AppSigning {
+  return { platform: 'ios', target: 'simulator', codeSigned: hasCodeSignature };
+}
+
+/** The kind of signing, for audit details: APK schemes, the profile's kind, or `simulator`. */
+export function signingSummary(signing: AppSigning): string {
+  if (signing.platform === 'android') return signing.schemes.join(',');
+  return 'profile' in signing ? signing.profile.kind : 'simulator';
+}
 
 export class AppSigningError extends Error {
   constructor(
@@ -186,7 +208,8 @@ const str = (v: PlistValue | undefined): string | null =>
 /**
  * What an IPA's profile allows, or why it can never install on a test device. `hasCodeSignature`
  * says whether the app has `_CodeSignature/CodeResources`; `profile` is the embedded profile's
- * bytes, or null when there is none (a simulator build).
+ * bytes, or null when there is none. A simulator build comes as a zipped `.app`
+ * (`simulatorSigning`), never here.
  */
 export function iosSigning(
   bundleId: string,
@@ -200,7 +223,7 @@ export function iosSigning(
   if (!profile) {
     fail(
       'no_profile',
-      'the IPA has no embedded.mobileprovision, so it cannot install on a device (a simulator build?)',
+      'the IPA has no embedded.mobileprovision, so it cannot install on a device; for a simulator, upload the .app zipped (ditto -c -k --keepParent X.app X.zip)',
     );
   }
   const p = profilePlist(profile!);
@@ -260,7 +283,8 @@ export function installRefusal(
   udid: string,
   now: Date = new Date(),
 ): { code: string; message: string } | null {
-  if (!signing || signing.platform !== 'ios') return null;
+  // A simulator build has no profile to check; build targets are matched by the caller.
+  if (!signing || signing.platform !== 'ios' || !('profile' in signing)) return null;
   const { profile } = signing;
   if (Date.parse(profile.expiresAt) <= now.getTime()) {
     return {

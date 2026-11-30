@@ -66,7 +66,7 @@ Lengths of time are written with a unit: `90s`, `10m`, `2h`.
 | `xenon sessions commands <id> [--all] [--failed]`                         | The command timeline of an Appium session                 |
 | `xenon sessions failure <id>`                                             | Why a session failed: category and likely cause           |
 | `xenon apps list [--platform ios] [--package <id>]`                       | The app library                                           |
-| `xenon apps upload <file.apk\|file.ipa>`                                  | Upload an app (nothing is sent if it is already there)    |
+| `xenon apps upload <file.apk\|file.ipa\|app.zip>`                         | Upload an app (nothing is sent if it is already there)    |
 | `xenon apps install\|uninstall\|launch\|terminate <appId> --session <id>` | Act on the device a session holds                         |
 | `xenon apps delete <appId>`                                               | Remove an app and its file                                |
 | `xenon artifacts list [--session <id>] [--kind video]`                    | Screenshots, videos, logs                                 |

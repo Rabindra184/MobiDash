@@ -3,7 +3,7 @@ import type { Request, Response } from 'express';
 import { requirePermission } from '../auth/middleware';
 import { SESSION_OWNED_BY_ANOTHER, mayActOnSession } from '../auth/sessionOwnership';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
-import { PoolAccessError, SelectorError } from '../device/selection';
+import { PoolAccessError, SelectorError, TeamRequiredError } from '../device/selection';
 import { SdkLeaseError } from '../lease/SdkLeaseService';
 import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
 import { ScreenshotError, type ScreenshotService } from '../session/ScreenshotService';
@@ -72,7 +72,8 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /summary          totals for the filters: pass rate, failed, running now, median length
  *   GET    /export           the filtered sessions as CSV or JSON (?format=csv|json), at most 5000
  *                            Filters: ?status=passed|failed|running|other&build=&tag=&q=&since=&until=
- *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }
+ *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }; a W3C
+ *                            `traceparent` header puts its spans in the caller's trace (ADR-0040)
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
  *   POST   /:sessionId/screenshots  capture the session's device; a screenshot artifact
@@ -314,11 +315,16 @@ export function makeV1SessionRouter(
         queueTimeoutMs: optionalNumber(body.queueTimeoutMs),
         priority: optionalNumber(body.priority),
         waitMs: waitMs === undefined ? undefined : Math.min(waitMs, MAX_WAIT_MS),
+        // Unreadable trace context is no context, never a refusal (ADR-0040).
+        trace: { traceparent: req.headers.traceparent, tracestate: req.headers.tracestate },
       });
       res.status(HTTP_STATUS[outcome.status]).json(outcome);
     } catch (err: any) {
       if (err instanceof ReservationOwnerError || err instanceof PoolAccessError) {
         return res.status(403).json({ error: err.message });
+      }
+      if (err instanceof TeamRequiredError) {
+        return res.status(400).json({ error: err.code, message: err.message });
       }
       if (err instanceof SelectorError) {
         return res.status(400).json({ error: 'invalid_selector', message: err.message });

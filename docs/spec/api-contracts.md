@@ -231,6 +231,13 @@ an allocated session then carries `recording`: `{ "state": "on" }`, or
 starts either way. The recording arrives after the session ends as one or more artifacts of kind
 `video` (`GET /xenon/api/v1/artifacts?sessionId=…&kind=video`).
 
+Tracing (ADR-0040): a W3C `traceparent` header, read with OpenTelemetry's
+propagator, puts the request's `xenon.session.create` span (intake to grant, or to its failure or
+timeout) and the session's `xenon.session` span (written when it ends) in the caller's trace; the
+trace id is kept as `Session.trace_id`. The normalised `traceparent` is stored with the request, so
+it holds through the queue and a Hub restart; `tracestate` is ignored. An unreadable header is no
+context, never a refusal: the spans then start a trace of their own.
+
 | Status | Body                                                                                                                             |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
 | `201`  | `{ status: "ALLOCATED", sessionId, leaseId, fencingToken: "<decimal>", expiresAt, device: { id, udid, nodeId, platform, sdk } }` |
@@ -428,7 +435,8 @@ sessions.
 characters. Each member's capabilities follow `POST /sessions` (selection, pools, reservations,
 `xenon:record`) and are refused the same way before anything is queued; a malformed group is
 `400 { error: "invalid_group", message }`. A queued group is one place in line; while it waits,
-the free devices it would take are held back from requests behind it.
+the free devices it would take are held back from requests behind it. A `traceparent` header
+puts every member's spans in the caller's trace, as for one session (ADR-0040).
 
 | Status | Body                                                                                          |
 | ------ | --------------------------------------------------------------------------------------------- |
@@ -860,10 +868,13 @@ upload through the control channel (`node-protocol.md`), not through REST.
 
 ## v1 app library — `/xenon/api/v1/apps` (Built, XEN-111)
 
-APKs and IPAs uploaded once per organisation and installed on devices a session holds. The file is
-an `app` artifact (ADR-0012); its identity (platform, package or bundle id, version, build) is read
-by the Hub from the stored file (`AndroidManifest.xml`, or the app's own `Payload/*.app/Info.plist`),
-never from the file name or the client. Reading needs `artifacts:read`, uploading and deleting
+APKs, IPAs and zipped simulator `.app`s uploaded once per organisation and installed on devices a
+session holds. The file is an `app` artifact (ADR-0012); its identity (platform, package or bundle
+id, version, build) and build target are read by the Hub from the stored file
+(`AndroidManifest.xml`, the app's own `Payload/*.app/Info.plist`, or `X.app/Info.plist` of a zipped
+`.app`), never from the file name or the client. `buildTarget` is `simulator` for a zipped `.app`
+whose `CFBundleSupportedPlatforms` names `iPhoneSimulator` (installed only on iOS simulators,
+ADR-0039) and `device` for an APK or IPA. Reading needs `artifacts:read`, uploading and deleting
 `apps:manage` (engineer and up), device actions `devices:control`. Another organisation's app,
 upload or session is `404`.
 
@@ -882,12 +893,13 @@ upload or session is `404`.
   "sha256": "9f86d0…",
   "artifactId": "…",
   "signing": { "platform": "android", "schemes": ["v2", "v3"] },
+  "buildTarget": "device",
   "createdBy": { "type": "user", "id": "…" },
   "createdAt": "…"
 }
 ```
 
-- `POST /uploads` `{ fileName (.apk|.ipa), sizeBytes, sha256 (hex) }` → `201 { uploadId, upload:
+- `POST /uploads` `{ fileName (.apk|.ipa|.zip), sizeBytes, sha256 (hex) }` → `201 { uploadId, upload:
 { url, method: "PUT", headers, expiresAt } }`; PUT the file to `url` with exactly `headers` (size,
   type, checksum and encryption are signed). The same bytes already in the library answer
   `200 { app, upload: null }`. `400` invalid request, `413` over `XENON_ARTIFACT_MAX_BYTES`, `503`
@@ -895,13 +907,16 @@ upload or session is `404`.
   (PUT with `content-type`, `x-amz-checksum-sha256`, `x-amz-server-side-encryption`).
 - Signing (XEN-112), read from the file at upload: an APK's `schemes` (`v1`, `v2`, `v3`, `v3.1`);
   an IPA's `profile` `{ name, uuid, teamId, kind: development | ad_hoc | enterprise, expiresAt,
-devices: [udid] | "all" }`. `null` for apps uploaded before XEN-112. The profile's CMS signature
+devices: [udid] | "all" }`; a simulator build's `{ platform: "ios", target: "simulator",
+  codeSigned }` (no profile: a simulator runs unsigned apps). `null` for apps uploaded before XEN-112. The profile's CMS signature
   is not verified by the Hub (iOS does that on install).
 - `POST /uploads/:uploadId/complete` → `201 { app }` (`200` if already completed). `409
 not_uploaded` before the PUT; `422 verification_failed` (size, checksum or encryption differ) or
-  `422 invalid_app` (not an APK or IPA, or no valid id), or a signing refusal with a reason that
-  says what to do: `unsigned` (APK without a signature, IPA without `_CodeSignature`), `no_profile`
-  (no `embedded.mobileprovision`: a simulator build), `app_store_profile`, `profile_expired`,
+  `422 invalid_app` (not an APK, IPA or zipped `.app`, more than one app, a zipped `.app` with
+  anything beside it but `__MACOSX/`, a name twice, or no valid id), or a signing refusal with a
+  reason that says what to do: `unsigned` (APK without a signature, IPA without `_CodeSignature`),
+  `no_profile` (an IPA without `embedded.mobileprovision`; a simulator build goes up as a zipped
+  `.app`), `not_simulator_build` (a zipped `.app` not built for the simulator), `app_store_profile`, `profile_expired`,
   `profile_mismatch` (profile for another bundle id), `invalid_profile`. Refused files are deleted. Audited `app.upload`.
 - `GET /:appId/download` → `{ url, expiresAt }`, a short-lived signed GET like artifacts.
 - `DELETE /:appId` → `204`; the artifact row and the object go too. Audited `app.delete`.
@@ -909,7 +924,15 @@ not_uploaded` before the PUT; `422 verification_failed` (size, checksum or encry
 sessionId, udid, action, result }`. Runs the Node command `app.*` on the device the session's
   lease holds, with that lease's fencing token; bound to the session's creator like renew and end
   (`403` otherwise). `404` unknown app or session, `409 lease_not_held` (session over),
-  `422 platform_mismatch`, `422 device_not_provisioned` / `profile_expired` (an iOS install on a
+  `422 platform_mismatch`, `409 wrong_target` (install only: an iOS simulator build to an iPhone
+  or an IPA to a simulator, with `buildTarget` and `deviceType`; checked before the profile),
+  `409 device_busy` (install on a simulator whose grant is still listing its apps after 160 s),
+  `403 protected_app` (install of a farm app id: `dev.xenon.*`, `io.appium.*`,
+  `com.facebook.WebDriverAgent*`, `*.xctrunner`), `409 baseline_app` (a simulator app that was
+  there at the grant), `409 baseline_unknown` (the simulator's apps at the grant are not recorded),
+  `501 unsupported` (a simulator on a Node without
+  `XENON_SIMULATOR_APP_INSTALL=1`),
+  `422 device_not_provisioned` / `profile_expired` (an iOS install on a
   device the profile does not name, or after it expired; checked before the Node is asked), `501
   not_supported_by_node` (Node does not list the command), `503
 node_offline`. Node refusals keep their code: `422 install_failed`, `409 not_installed` /

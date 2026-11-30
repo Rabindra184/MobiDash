@@ -256,6 +256,34 @@ pub fn parse_uid(dumpsys_package: &str) -> Option<u32> {
         .and_then(|v| v.parse().ok())
 }
 
+/// Android's first uid for ordinary apps (`Process.FIRST_APPLICATION_UID`); below it are system
+/// uids such as system_server's 1000.
+pub const FIRST_APPLICATION_UID: u32 = 10000;
+
+/// Whether `dumpsys package <pkg>` shows the package sharing its uid with others.
+pub fn parse_shared_user(dumpsys_package: &str) -> bool {
+    dumpsys_package
+        .lines()
+        .any(|l| l.trim_start().starts_with("sharedUser="))
+}
+
+/// The VPN routes by uid (`addAllowedApplication`), so it takes every process of the app's uid:
+/// a system uid or a shared one would pull traffic of other packages (system_server for 1000)
+/// through the shaper. None when the app has a uid of its own, or none could be read (the
+/// caller's error, not a refusal).
+pub fn uid_refusal(dumpsys_package: &str) -> Option<String> {
+    match parse_uid(dumpsys_package) {
+        Some(uid) if uid < FIRST_APPLICATION_UID => Some(format!(
+            "the app runs as system uid {uid}, which the VPN would take whole; nothing is shaped"
+        )),
+        Some(_) if parse_shared_user(dumpsys_package) => Some(
+            "the app shares its uid with other packages, which the VPN would take too; nothing is shaped"
+                .to_string(),
+        ),
+        Some(_) | None => None,
+    }
+}
+
 /// The agent's status row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
@@ -581,6 +609,18 @@ impl VpnShaper {
                 format!("{app} is not installed for user 0"),
             )));
         }
+        let package = self
+            .shell(
+                udid,
+                &format!("dumpsys package {app} | grep -E '^ *(userId|sharedUser)='"),
+            )
+            .await?;
+        if parse_uid(&package).is_none() {
+            bail!("could not read {app}'s uid");
+        }
+        if let Some(message) = uid_refusal(&package) {
+            return Ok(Err(not("system_app", message)));
+        }
         Ok(Ok(tuns))
     }
 
@@ -870,6 +910,7 @@ fn reason_code(reason: &str) -> &'static str {
         "no_dns" => "no_dns",
         "no_network" => "no_network",
         "revoked" => "revoked",
+        "system_app" => "system_app",
         _ => "probe_failed",
     }
 }
@@ -883,6 +924,10 @@ fn refusal_message(reason: &str) -> String {
         "revoked" => "the VPN was revoked as it started".into(),
         "no_network" => "the phone has no validated network to shape (Wi-Fi and data off?)".into(),
         "no_dns" => "the phone's network names no DNS server".into(),
+        "system_app" => {
+            "the app runs as a system or shared uid, which the VPN would take whole; nothing is shaped"
+                .into()
+        }
         "" => "the agent did not confirm the VPN".into(),
         other => format!("the agent refused: {other}"),
     }

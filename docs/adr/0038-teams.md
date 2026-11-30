@@ -116,10 +116,12 @@ of two shared copies completed at once, the first stays.
 
 - Visibility is computed on each request from pool and team rows. It costs one small query per
   request.
+- Team device limits were added later: see ADR-0046 (SCH-012, XEN-132).
 - Not built:
-  - projects, since the plugin's projects are unused;
-  - team and project quotas and fair scheduling across teams (SCH-012, SCH-013), which the plugin
-    does not have either;
+  - projects, since the plugin's projects are a name and a team that nothing reads: a `projects`
+    table would be a table nothing reads. They wait for executions (XEN-122);
+  - project quotas and fair scheduling across teams (SCH-013), which the plugin does not have
+    either;
   - per-team roles (a member has their organisation role) and fine-grained policies (IAM-015);
   - IP allowlists (IAM-014);
   - pool editing in the dashboard.

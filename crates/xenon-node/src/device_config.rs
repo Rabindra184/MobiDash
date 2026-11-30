@@ -13,6 +13,7 @@
 
 use crate::apps::DeviceLocks;
 use crate::capabilities::{self, Features};
+use crate::cleanup::SettingsStore;
 use crate::ios_device::{IosDevice, LANGUAGE, LANGUAGE_SETTLE, REGION};
 use crate::ios_location::LocationSim;
 use crate::leases::LeaseBook;
@@ -286,26 +287,71 @@ pub fn unsupported(
         .collect()
 }
 
-/// `device.configure` on a simulator (docs/adr/0039): appearance and location through simctl.
-/// The appearance before the first change is kept for cleanup to put back; a simulated
-/// location is always cleared by cleanup.
-async fn simulator_configure(
+/// `device.configure` on a simulator (docs/adr/0039): appearance, locale and location through
+/// simctl. Cleanup puts back the appearance and locale recorded at the grant and always clears
+/// a simulated location.
+///
+/// The locale is written to the simulator's global preferences and the home screen restarted,
+/// which kills every running app, WebDriverAgent included: refused with `device_busy` while
+/// an Appium session runs or is starting, unless the simulator already has that locale.
+///
+/// Before the first change of the appearance or locale, the value it replaces is recorded in
+/// `store` when the grant's record lacks it (the grant's read failed or timed out), so cleanup
+/// always has something to put back; a locale that cannot be read then is refused instead.
+pub(crate) async fn simulator_configure(
     udid: &str,
     request: &Request,
+    busy: bool,
+    store: &crate::cleanup::SettingsStore,
     applied: &mut Vec<&'static str>,
 ) -> Result<(), Failure> {
     use crate::simulator;
     let failed = |e: anyhow::Error| fail("configure_failed", format!("{e:#}"));
+    let recorded = |name: &str| store.get(udid).is_some_and(|r| r.contains_key(name));
+    // simctl spawn and ui need a running simulator; a grant can come before Appium boots it.
+    if request.locale.is_some() || request.dark.is_some() {
+        simulator::boot(udid).await.map_err(failed)?;
+    }
     for name in request.names() {
         match name {
+            "locale" => {
+                let wanted = simulator::SimLocale::of(request.locale.as_ref().unwrap());
+                if !simulator::writable(&wanted) {
+                    return Err(fail("invalid_params", "not a locale a simulator takes"));
+                }
+                if let Some(work) = simulator::locale_work(udid, &wanted, store).await {
+                    if busy {
+                        return Err(fail(
+                            "device_busy",
+                            "changing a simulator's locale restarts its home screen and every app, including the running WebDriverAgent; set it before starting automation",
+                        ));
+                    }
+                    if !recorded(simulator::LANGUAGES_SETTING) {
+                        let Some(before) = work.current.clone() else {
+                            return Err(fail(
+                                "configure_failed",
+                                "the simulator's locale cannot be read, so it could not be put back after the lease",
+                            ));
+                        };
+                        store.update(udid, |r| simulator::insert_locale(r, before));
+                    }
+                    simulator::apply_locale(udid, &wanted, &work, store)
+                        .await
+                        .map_err(failed)?;
+                }
+            }
             "appearance" => {
-                let before = simulator::appearance(udid).await.map_err(failed)?;
-                simulator::remember_appearance(udid, before);
                 let mode = if request.dark.unwrap() {
                     "dark"
                 } else {
                     "light"
                 };
+                if !recorded(simulator::APPEARANCE_SETTING) {
+                    let before = simulator::appearance(udid).await.map_err(failed)?;
+                    store.update(udid, |r| {
+                        r.insert(simulator::APPEARANCE_SETTING.into(), before);
+                    });
+                }
                 simulator::set_appearance(udid, mode)
                     .await
                     .map_err(failed)?;
@@ -742,7 +788,13 @@ pub struct DeviceConfig {
     ios: Box<dyn IosDevice>,
     locations: Arc<dyn LocationSim>,
     language_settle: Duration,
+    /// Simulators' settings records, the Cleaner's (docs/adr/0039).
+    simulator_records: Arc<SettingsStore>,
 }
+
+/// A simulator's whole `device.configure`, inside the Hub's 120 s: a boot, a locale write and
+/// a home-screen restart. A restart cut short is owed and done by the next call or cleanup.
+const SIMULATOR_CONFIGURE_TIMEOUT: Duration = Duration::from_secs(100);
 
 impl DeviceConfig {
     pub fn new(
@@ -763,7 +815,15 @@ impl DeviceConfig {
             ios,
             locations,
             language_settle: LANGUAGE_SETTLE,
+            simulator_records: Arc::new(SettingsStore::in_memory()),
         }
+    }
+
+    /// Share the Cleaner's settings records, so a simulator's value is recorded before a change
+    /// the grant did not record, and an owed home-screen restart is known to cleanup.
+    pub fn with_settings_store(mut self, store: Arc<SettingsStore>) -> Self {
+        self.simulator_records = store;
+        self
     }
 
     /// How long to wait for an iPhone's home screen after a language write (tests: none).
@@ -772,13 +832,15 @@ impl DeviceConfig {
         self
     }
 
-    /// Carry out `device.configure`. `busy`: a WebDriver session or a stream's input runner is
-    /// running on the device, which an iOS language change would kill.
+    /// Carry out `device.configure`. `busy` says whether a WebDriver session (running or
+    /// starting) or a stream's input runner is on the device, which an iOS language change
+    /// would kill; it is asked once the device's lock is held, so a session that started while
+    /// this waited counts.
     pub async fn run(
         &self,
         command: &Command,
         platform: Option<Platform>,
-        busy: bool,
+        busy: &(dyn Fn() -> bool + Send + Sync),
     ) -> CommandResult {
         let id = &command.command_id;
         let udid = &command.device_udid;
@@ -807,11 +869,23 @@ impl DeviceConfig {
         {
             return CommandResult::error(id, "lease_not_current", "the lease has ended");
         }
+        let busy = busy();
         let mut applied = Vec::new();
         let outcome = match platform {
-            Platform::Ios if crate::simulator::is_simulator(udid) => {
-                simulator_configure(udid, &request, &mut applied).await
-            }
+            Platform::Ios if crate::simulator::is_simulator(udid) => tokio::time::timeout(
+                SIMULATOR_CONFIGURE_TIMEOUT,
+                simulator_configure(udid, &request, busy, &self.simulator_records, &mut applied),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                Err(fail(
+                    "configure_failed",
+                    format!(
+                        "the simulator did not finish within {} s",
+                        SIMULATOR_CONFIGURE_TIMEOUT.as_secs()
+                    ),
+                ))
+            }),
             Platform::Android => self.android(udid, &request, &mut applied).await,
             Platform::Ios => self.ios(udid, &request, busy, &mut applied).await,
         };
@@ -1163,7 +1237,7 @@ pub(crate) mod tests {
                     7,
                 ),
                 Some(Platform::Android),
-                false,
+                &|| false,
             )
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
@@ -1184,7 +1258,7 @@ pub(crate) mod tests {
             .run(
                 &configure(json!({"location": null}), 7),
                 Some(Platform::Android),
-                false,
+                &|| false,
             )
             .await;
         assert_eq!(stop.status, xenon_proto::CommandStatus::Ok, "{stop:?}");
@@ -1201,7 +1275,7 @@ pub(crate) mod tests {
             .run(
                 &configure(json!({"time_zone": "UTC"}), 6),
                 Some(Platform::Android),
-                false,
+                &|| false,
             )
             .await;
         assert_eq!(stale.error.as_ref().unwrap().code, "lease_not_current");
@@ -1210,7 +1284,7 @@ pub(crate) mod tests {
             .run(
                 &configure(json!({"time_zone": "UTC", "locale": "de-DE"}), 7),
                 Some(Platform::Ios),
-                false,
+                &|| false,
             )
             .await;
         let error = ios.error.unwrap();
@@ -1237,7 +1311,7 @@ pub(crate) mod tests {
             .run(
                 &configure(json!({"appearance": "dark"}), 7),
                 Some(Platform::Android),
-                false,
+                &|| false,
             )
             .await;
         assert_eq!(result.error.unwrap().code, "unsupported");
@@ -1316,11 +1390,11 @@ pub(crate) mod tests {
         .with_language_settle(Duration::ZERO);
         let de = configure(json!({"locale": "de-DE"}), 7);
         // A runner or WebDriver session is up: the language would kill it.
-        let busy = config.run(&de, Some(Platform::Ios), true).await;
+        let busy = config.run(&de, Some(Platform::Ios), &|| true).await;
         assert_eq!(busy.error.unwrap().code, "device_busy");
         assert!(writes.lock().unwrap().is_empty());
         // Free: region first, then the language the phone lists (de, not de-DE).
-        let ok = config.run(&de, Some(Platform::Ios), false).await;
+        let ok = config.run(&de, Some(Platform::Ios), &|| false).await;
         assert_eq!(ok.status, xenon_proto::CommandStatus::Ok, "{ok:?}");
         assert_eq!(
             *writes.lock().unwrap(),
@@ -1334,7 +1408,7 @@ pub(crate) mod tests {
             .run(
                 &configure(json!({"locale": "xx-QQ"}), 7),
                 Some(Platform::Ios),
-                false,
+                &|| false,
             )
             .await;
         assert_eq!(bad.error.unwrap().code, "invalid_params");
@@ -1344,10 +1418,124 @@ pub(crate) mod tests {
             .run(
                 &configure(json!({"locale": "de-DE"}), 7),
                 Some(Platform::Ios),
-                true,
+                &|| true,
             )
             .await;
         assert_eq!(unchanged.status, xenon_proto::CommandStatus::Ok);
         assert!(writes.lock().unwrap().is_empty());
+    }
+
+    /// A simulator `udid` under the lease with token 7, configured through `DeviceConfig`.
+    fn simulator_config(
+        udid: &str,
+        locks: Arc<DeviceLocks>,
+        store: Arc<SettingsStore>,
+    ) -> (Arc<DeviceConfig>, Command) {
+        let mut grant = configure(json!({"lease_id": "l7"}), 7);
+        grant.command_type = xenon_proto::CommandType::LeaseGrant;
+        grant.device_udid = udid.into();
+        let mut book = LeaseBook::default();
+        book.apply(&grant);
+        let config = DeviceConfig::new(
+            "adb".into(),
+            None,
+            Features::default(),
+            Arc::new(Mutex::new(book)),
+            locks,
+            Box::new(crate::ios_device::Usb),
+            Arc::new(crate::ios_location::IosLocations::default()),
+        )
+        .with_settings_store(store);
+        let mut command = configure(json!({"locale": "de-DE"}), 7);
+        command.device_udid = udid.into();
+        (Arc::new(config), command)
+    }
+
+    fn english(sim: &crate::simulator::tests::FakeSim) {
+        sim.set("AppleLanguages", "(\n    en\n)");
+        sim.set("AppleLocale", "en_US");
+        sim.set("appearance", "light");
+    }
+
+    #[tokio::test]
+    async fn a_simulator_session_that_started_while_configure_waited_makes_it_busy() {
+        let udid = "FAKESIM-cfg-busy";
+        let sim = crate::simulator::tests::fake(udid);
+        english(&sim);
+        let locks: Arc<DeviceLocks> = Arc::default();
+        let (config, command) =
+            simulator_config(udid, locks.clone(), Arc::new(SettingsStore::in_memory()));
+        let session = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = locks.lock(udid).await;
+        let task = tokio::spawn({
+            let session = session.clone();
+            async move {
+                let busy = move || session.load(std::sync::atomic::Ordering::SeqCst);
+                config.run(&command, Some(Platform::Ios), &busy).await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // A session starts while configure waits for the device: it counts.
+        session.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(held);
+        let result = task.await.unwrap();
+        assert_eq!(result.error.unwrap().code, "device_busy");
+        assert_eq!(sim.get("AppleLocale").as_deref(), Some("en_US"));
+        assert!(!sim.calls().contains("respring"));
+    }
+
+    #[tokio::test]
+    async fn a_simulator_change_the_grant_did_not_record_is_recorded_before_it_is_made() {
+        let udid = "FAKESIM-cfg-record";
+        let sim = crate::simulator::tests::fake(udid);
+        english(&sim);
+        let store = Arc::new(SettingsStore::in_memory());
+        let (config, mut command) = simulator_config(udid, Arc::default(), store.clone());
+        command.params = json!({"locale": "de-DE", "appearance": "dark"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        assert_eq!(sim.get("AppleLocale").as_deref(), Some("de_DE\n"));
+        assert_eq!(sim.get("appearance").as_deref(), Some("dark\n"));
+        let record = store.get(udid).unwrap();
+        let before = [
+            (crate::simulator::APPEARANCE_SETTING, Some("light")),
+            (crate::simulator::LANGUAGES_SETTING, Some("en")),
+            (crate::simulator::REGION_SETTING, Some("en_US")),
+        ];
+        for (name, value) in before {
+            assert_eq!(record[name].as_deref(), value, "{name}");
+        }
+        assert!(!record.contains_key(crate::simulator::RESPRING_PENDING));
+        // A second change keeps the first value as the one to put back.
+        command.params = json!({"locale": "fr-FR"}).as_object().unwrap().clone();
+        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        assert_eq!(
+            store.get(udid).unwrap()[crate::simulator::LANGUAGES_SETTING].as_deref(),
+            Some("en")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_simulator_locale_that_could_not_be_put_back_is_refused() {
+        let udid = "FAKESIM-cfg-unreadable";
+        let sim = crate::simulator::tests::fake(udid);
+        english(&sim);
+        sim.set("AppleLanguages", "garbage");
+        let store = Arc::new(SettingsStore::in_memory());
+        let (config, command) = simulator_config(udid, Arc::default(), store.clone());
+        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        assert_eq!(result.error.unwrap().code, "configure_failed");
+        assert_eq!(sim.get("AppleLocale").as_deref(), Some("en_US"));
+        // With a value recorded at the grant, the same change goes ahead.
+        store.update(udid, |r| {
+            crate::simulator::insert_locale(r, crate::simulator::SimLocale::default())
+        });
+        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        assert_eq!(sim.get("AppleLocale").as_deref(), Some("de_DE\n"));
     }
 }

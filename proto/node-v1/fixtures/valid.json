@@ -885,6 +885,19 @@
   },
   {
     "protocol_version": 1,
+    "seq": 68,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-airplane-vpn",
+      "status": "ok",
+      "result": {
+        "airplane": true,
+        "shaping_stopped": true
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 66,
     "type": "command.result",
     "payload": {

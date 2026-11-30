@@ -13,8 +13,8 @@ import {
 } from '../auth/sessionOwnership';
 import type { LeaseService } from '../lease/LeaseService';
 import { CommandError, type NodeGateway } from '../node-gateway/NodeGateway';
-import { AppIdentityError, inspectApp } from './appIdentity';
-import { AppSigningError, installRefusal, type AppSigning } from './appSigning';
+import { AppIdentityError, inspectApp, type BuildTarget } from './appIdentity';
+import { AppSigningError, installRefusal, signingSummary, type AppSigning } from './appSigning';
 
 const log = createLogger('AppLibrary');
 
@@ -39,6 +39,16 @@ const TIMEOUT_MS: Record<AppAction, number> = {
 
 const SHA256 = /^[0-9a-f]{64}$/;
 
+/**
+ * The farm's own apps, which cleanup always keeps (the Node's `is_kept` built-ins): installing a
+ * library build under one of these ids would leave it on the device for every later lease.
+ */
+const FARM_APP_PREFIXES = ['dev.xenon.', 'io.appium.', 'com.facebook.WebDriverAgent'];
+
+export function isFarmApp(packageId: string): boolean {
+  return FARM_APP_PREFIXES.some((p) => packageId.startsWith(p)) || packageId.endsWith('.xctrunner');
+}
+
 export interface AppView {
   id: string;
   platform: 'android' | 'ios';
@@ -51,6 +61,11 @@ export interface AppView {
   artifactId: string;
   /** How the file is signed (XEN-112); null for apps uploaded before it was recorded. */
   signing: AppSigning | null;
+  /**
+   * `simulator` for a zipped `.app` built for the iOS simulator (installed only on simulators),
+   * `device` for everything else (docs/adr/0039).
+   */
+  buildTarget: BuildTarget;
   createdBy: { type: string; id: string };
   createdAt: string;
   /** The team whose members may see and install it (ADR-0038); null: the whole organisation. */
@@ -92,6 +107,11 @@ const NODE_CODE_STATUS: Record<string, number> = {
   platform_mismatch: 422,
   install_failed: 422,
   checksum_mismatch: 502,
+  wrong_target: 409,
+  invalid_app: 422,
+  device_busy: 409,
+  baseline_app: 409,
+  baseline_unknown: 409,
 };
 
 export interface AppLibraryOptions {
@@ -192,8 +212,9 @@ export class AppLibraryService {
     if (spec.sizeBytes > this.maxBytes) {
       throw new AppLibraryError(413, 'too_large', `apps are limited to ${this.maxBytes} bytes`);
     }
-    if (typeof spec.fileName !== 'string' || !/\.(apk|ipa)$/i.test(spec.fileName.trim())) {
-      throw new AppLibraryError(400, 'invalid_request', 'fileName must end in .apk or .ipa');
+    // .zip: a zipped simulator .app (docs/adr/0039). Only a hint for people: the bytes decide.
+    if (typeof spec.fileName !== 'string' || !/\.(apk|ipa|zip)$/i.test(spec.fileName.trim())) {
+      throw new AppLibraryError(400, 'invalid_request', 'fileName must end in .apk, .ipa or .zip');
     }
     const teamId = await this.uploadTeam(p, spec.teamId);
     const existing = await this.db.libraryApp.findFirst({
@@ -207,7 +228,9 @@ export class AppLibraryService {
         // The extension only picks the stored media type; what the file is comes from its bytes.
         contentType: /\.apk$/i.test(spec.fileName.trim())
           ? 'application/vnd.android.package-archive'
-          : 'application/octet-stream',
+          : /\.zip$/i.test(spec.fileName.trim())
+            ? 'application/zip'
+            : 'application/octet-stream',
         size: spec.sizeBytes,
         sha256,
       });
@@ -293,7 +316,10 @@ export class AppLibraryService {
           version: identity.version,
           buildNumber: identity.buildNumber,
           signing: signing as any,
-          name: row.name ?? `${identity.packageId}.${identity.platform === 'ios' ? 'ipa' : 'apk'}`,
+          buildTarget: identity.buildTarget,
+          name:
+            row.name ??
+            `${identity.packageId}.${identity.platform === 'android' ? 'apk' : identity.buildTarget === 'simulator' ? 'zip' : 'ipa'}`,
           sizeBytes: row.sizeBytes,
           sha256: row.sha256,
           createdByType: p.actor.type,
@@ -309,8 +335,8 @@ export class AppLibraryService {
           version: identity.version,
           teamId,
           sizeBytes: Number(row.sizeBytes),
-          signing:
-            signing.platform === 'android' ? signing.schemes.join(',') : signing.profile.kind,
+          signing: signingSummary(signing),
+          buildTarget: identity.buildTarget,
         },
       });
       // Shared apps (no team) have no unique index (nulls are distinct): of two completed at once,
@@ -428,6 +454,40 @@ export class AppLibraryService {
       return refuse(
         new AppLibraryError(422, 'platform_mismatch', `the app is for ${app.platform}`),
       );
+    }
+    if (action === 'install' && isFarmApp(app.packageId)) {
+      return refuse(
+        new AppLibraryError(
+          403,
+          'protected_app',
+          `${app.packageId} is one of the farm's own apps; it is never installed from the library`,
+        ),
+      );
+    }
+    if (action === 'install') {
+      // A simulator runs only a simulator build, an iPhone only a device-signed IPA (ADR-0039).
+      // Checked before the profile, which would otherwise name the wrong reason.
+      const kind = await this.db.device.findUnique({
+        where: { id: device.id },
+        select: { deviceType: true },
+      });
+      const deviceTarget: BuildTarget = kind?.deviceType === 'simulator' ? 'simulator' : 'device';
+      const appTarget: BuildTarget = app.buildTarget === 'simulator' ? 'simulator' : 'device';
+      if (app.platform === 'ios' && deviceTarget !== appTarget) {
+        return refuse(
+          new AppLibraryError(
+            409,
+            'wrong_target',
+            appTarget === 'simulator'
+              ? 'this is a simulator build; it installs only on an iOS simulator'
+              : 'this IPA is built for iPhones; a simulator installs only a zipped .app built for it',
+            {
+              buildTarget: appTarget,
+              deviceType: deviceTarget === 'simulator' ? 'simulator' : 'real',
+            },
+          ),
+        );
+      }
     }
     const nodeId = device.nodeId;
     if (!nodeId || !this.devices.gateway.isConnected(nodeId)) {
@@ -591,6 +651,7 @@ function view(row: any): AppView {
     sha256: row.sha256,
     artifactId: row.artifactId,
     signing: row.signing ?? null,
+    buildTarget: row.buildTarget === 'simulator' ? 'simulator' : 'device',
     createdBy: { type: row.createdByType, id: row.createdById },
     createdAt: row.createdAt.toISOString(),
     teamId: row.teamId ?? null,

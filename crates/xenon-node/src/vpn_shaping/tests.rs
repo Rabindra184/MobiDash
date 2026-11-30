@@ -54,6 +54,16 @@ fn reads_tuns_rules_appops_uids_and_the_status_row() {
     );
     assert_eq!(parse_appop("Error: No UID for x in user 0"), None);
     assert_eq!(parse_uid("    userId=10250\n    userId=10250"), Some(10250));
+    assert_eq!(uid_refusal("    userId=10250"), None);
+    assert!(uid_refusal("    userId=1000").is_some());
+    assert!(
+        uid_refusal("    userId=10250\n    sharedUser=SharedUserSetting{1 a.b/10250}").is_some()
+    );
+    assert_eq!(
+        uid_refusal(""),
+        None,
+        "an unreadable uid is the caller's error"
+    );
     let row = "Row: 0 req=n7, state=shaped, reason=, app=com.example.app, profile=3G, shape=up1000/down2000/lat100/loss0, probe_ms=118, families=v4+v6, stats=tun_rx=5 tun_tx=1";
     let s = parse_status(row).unwrap();
     assert_eq!(
@@ -93,7 +103,7 @@ pub(crate) fn fake_adb(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(&s).unwrap();
     std::fs::write(
         s.join("apps"),
-        "dev.xenon.agent\ndev.xenon.agent.test\ncom.example.app\n",
+        "dev.xenon.agent\ndev.xenon.agent.test\ncom.example.app\ncom.android.settings\ncom.example.shared\n",
     )
     .unwrap();
     let script = format!(
@@ -154,6 +164,8 @@ dumpsys() {{
       case "$2" in
         dev.xenon.agent) echo "    userId=10100" ;;
         com.example.app) echo "    userId=10101" ;;
+        com.android.settings) echo "    userId=1000"; echo "    sharedUser=SharedUserSetting{{1 android.uid.system/1000}}" ;;
+        com.example.shared) echo "    userId=10150"; echo "    sharedUser=SharedUserSetting{{2 com.example.family/10150}}" ;;
       esac ;;
   esac
 }}
@@ -299,6 +311,17 @@ async fn refuses_without_touching_consent_and_never_leaves_a_vpn_up() {
     phone.set("setting.always_on_vpn_lockdown", "1");
     assert_eq!(reason(shaper.apply("R1", G3).await), "always_on_vpn");
     phone.unset("setting.always_on_vpn_lockdown");
+
+    // The VPN takes a whole uid: never a system one or one shared with other packages.
+    for app in ["com.android.settings", "com.example.shared"] {
+        note_session("R1", Some(app), false);
+        assert_eq!(reason(shaper.apply("R1", G3).await), "system_app", "{app}");
+    }
+    assert_eq!(phone.file("appop"), None);
+    assert!(
+        !phone.log().contains("install"),
+        "refused before the install"
+    );
 
     note_session("R1", Some("com.example.missing"), false);
     assert_eq!(reason(shaper.apply("R1", G3).await), "app_not_installed");

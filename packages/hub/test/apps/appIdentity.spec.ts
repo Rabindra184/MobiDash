@@ -5,7 +5,16 @@ import {
   readAppIdentity,
   validPackageId,
 } from '../../src/apps/appIdentity';
-import { apk, binaryManifest, bufferReader, ipa, xmlPlist, zip } from '../support/appFixtures';
+import { AppSigningError } from '../../src/apps/appSigning';
+import {
+  apk,
+  binaryManifest,
+  bufferReader,
+  ipa,
+  simulatorApp,
+  xmlPlist,
+  zip,
+} from '../support/appFixtures';
 
 async function identify(buf: Buffer) {
   return readAppIdentity(bufferReader(buf), buf.length);
@@ -28,6 +37,7 @@ describe('app identity from the stored file', () => {
       packageId: 'com.example.shop',
       version: '1.2.3',
       buildNumber: '42',
+      buildTarget: 'device',
     });
   });
 
@@ -48,6 +58,7 @@ describe('app identity from the stored file', () => {
         packageId: 'com.example.Shop-Beta',
         version: '2.0',
         buildNumber: '7',
+        buildTarget: 'device',
       });
     }
   });
@@ -62,7 +73,7 @@ describe('app identity from the stored file', () => {
   it('refuses what is not an app, whatever the file was called', async () => {
     expect(await refusal(Buffer.from('not a zip at all'))).to.match(/not a zip/);
     expect(await refusal(zip([{ name: 'readme.txt', data: Buffer.from('hi') }]))).to.match(
-      /neither an APK nor an IPA/,
+      /neither an APK, an IPA nor a zipped .app/,
     );
     const two = zip([
       { name: 'Payload/A.app/Info.plist', data: xmlPlist({ CFBundleIdentifier: 'a.a' }) },
@@ -111,6 +122,103 @@ describe('app identity from the stored file', () => {
     };
     await readAppIdentity(reader, big.length);
     expect(read).to.be.below(80 * 1024);
+  });
+
+  describe('zipped simulator .app (XEN-188)', () => {
+    it('reads a zipped .app built for the simulator, XML or binary, as a simulator build', async () => {
+      for (const binary of [false, true]) {
+        expect(await identify(simulatorApp('com.example.Shop', { binary }))).to.deep.equal({
+          platform: 'ios',
+          packageId: 'com.example.Shop',
+          version: '2.0',
+          buildNumber: '7',
+          buildTarget: 'simulator',
+        });
+      }
+    });
+
+    it('reads CFBundleSupportedPlatforms among other platforms, and never a nested array', async () => {
+      const both = simulatorApp('com.example.Shop', {
+        binary: true,
+        platforms: ['iPhoneOS', 'iPhoneSimulator'],
+      });
+      expect((await identify(both)).buildTarget).to.equal('simulator');
+      // An array inside a nested dict is not the app's own key.
+      const nested = zip([
+        {
+          name: 'Shop.app/Info.plist',
+          data: Buffer.from(
+            `<plist><dict><key>CFBundleIdentifier</key><string>a.b</string><key>X</key><dict><key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array></dict></dict></plist>`,
+          ),
+        },
+      ]);
+      const err = await identify(nested).catch((e) => e);
+      expect(err).to.be.instanceOf(AppSigningError);
+      expect(err.code).to.equal('not_simulator_build');
+    });
+
+    it('takes an IPA for a device build whatever its plist says', async () => {
+      const ipaSim = zip([
+        {
+          name: 'Payload/Shop.app/Info.plist',
+          data: xmlPlist({
+            CFBundleIdentifier: 'a.b',
+            CFBundleSupportedPlatforms: ['iPhoneSimulator'],
+          }),
+        },
+      ]);
+      expect((await identify(ipaSim)).buildTarget).to.equal('device');
+    });
+
+    it('refuses a zipped .app built for iPhones, with a reason', async () => {
+      const err = await identify(
+        simulatorApp('com.example.Shop', { platforms: ['iPhoneOS'] }),
+      ).catch((e) => e);
+      expect(err).to.be.instanceOf(AppSigningError);
+      expect(err.code).to.equal('not_simulator_build');
+    });
+
+    it('refuses anything beside the bundle, two bundles, both layouts and a name twice', async () => {
+      const stray = simulatorApp('a.b', {
+        extra: [{ name: 'evil.sh', data: Buffer.from('#!/bin/sh') }],
+      });
+      expect(await refusal(stray)).to.match(/only the app, not evil\.sh/);
+      const plist = xmlPlist({
+        CFBundleIdentifier: 'a.b',
+        CFBundleSupportedPlatforms: ['iPhoneSimulator'],
+      });
+      expect(
+        await refusal(
+          zip([
+            { name: 'A.app/Info.plist', data: plist },
+            { name: 'B.app/Info.plist', data: plist },
+          ]),
+        ),
+      ).to.match(/more than one app/);
+      expect(
+        await refusal(
+          zip([
+            { name: 'A.app/Info.plist', data: plist },
+            { name: 'Payload/A.app/Info.plist', data: plist },
+          ]),
+        ),
+      ).to.match(/both an IPA and a bare .app/);
+      expect(
+        await refusal(
+          zip([
+            { name: 'A.app/Info.plist', data: plist },
+            { name: 'A.app/Info.plist', data: xmlPlist({ CFBundleIdentifier: 'c.d' }) },
+          ]),
+        ),
+      ).to.match(/twice/);
+    });
+
+    it('reads a macOS app (Contents/Info.plist) as no app at all', async () => {
+      const mac = zip([
+        { name: 'Shop.app/Contents/Info.plist', data: xmlPlist({ CFBundleIdentifier: 'a.b' }) },
+      ]);
+      expect(await refusal(mac)).to.match(/neither an APK, an IPA nor a zipped .app/);
+    });
   });
 
   it('accepts only package names and bundle ids', () => {

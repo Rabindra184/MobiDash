@@ -99,7 +99,7 @@ The Hub keeps the newest values and derives a Node's `degraded` state from `host
 | `device.logs.open`  | `stream_id`, optional `min_level`, `process`, `contains` (ADR-0029); answers `stream_id`, `source`                                                                                                                                                                                                                                                                                      | token must equal the device's **current** lease        |
 | `device.logs.close` | `stream_id`                                                                                                                                                                                                                                                                                                                                                                             | not fenced                                             |
 | `device.clipboard`  | none; answers `text`, `truncated` (at most 64 KiB)                                                                                                                                                                                                                                                                                                                                      | token must equal the device's **current** lease        |
-| `device.network`    | `profile` (`Normal`, `4G`, `3G`, `Edge`, `Offline`); answers `profile`, `app_traffic` (`shaped`, `radios`, `none`), `via?` (`console`, `vpn`), `not_applied?`; a real phone through the agent's VPN for the `automation.start` `app_package` (ADR-0049). Or `airplane` (bool) alone, `network.airplane`: answers `airplane` read back; an older Node: `invalid_params` (ADR-0032)       | token must equal the device's **current** lease        |
+| `device.network`    | `profile` (`Normal`, `4G`, `3G`, `Edge`, `Offline`); answers `profile`, `app_traffic` (`shaped`, `radios`, `none`), `via?` (`console`, `vpn`), `not_applied?`; a real phone through the agent's VPN for the `automation.start` `app_package` (ADR-0049). Or `airplane` (bool) alone, `network.airplane`: answers `airplane` read back, and `shaping_stopped: true` when it stopped the agent's VPN for it; an older Node: `invalid_params` (ADR-0032)       | token must equal the device's **current** lease        |
 | `network.capture`   | `action` (`add_mock` with `rule`, `remove_mock` with `id`, `clear_mocks`, `get_mocks`, `get_requests`, `export_har`, `list_since` with `since`, `limit`, `get_entry` with `id`); answers `value` (ADR-0034; `list_since` `{seq, dropped, more, log}`, `get_entry` `{entry}`, null when gone)                                                                                            | token must equal the device's **current** lease        |
 | `recording.start`   | `lease_id`, `owner_id`, `recording` (below; ADR-0048); answers `state` (`started`, `already_recording`)                                                                                                                                                                                                                                                                                 | token must equal the device's **current** lease        |
 | `recording.stop`    | `lease_id`; answers `state` (`stopped`, `not_recording`)                                                                                                                                                                                                                                                                                                                                | token must equal the device's **current** lease        |
@@ -168,7 +168,17 @@ stop any recording.
     `platform_mismatch`, `download_failed`, `checksum_mismatch`, `install_failed`,
     `uninstall_failed`, `not_installed`, `not_launchable`, `protected_app`, `lease_not_current`,
     `tool_missing`, `unsupported` (iOS launch and terminate: `idevicedebug` needs a developer disk
-    image and does not work from iOS 17, `devicectl` drops the capture device per ADR-0006).
+    image and does not work from iOS 17, `devicectl` drops the capture device per ADR-0006),
+    `wrong_target` (an IPA sent to a simulator), `invalid_app` (a zipped `.app` that fails the
+    entry checks), `protected_app` (a farm app, also on install), `baseline_unknown` (no baseline
+    recorded yet), `baseline_app` (a simulator app
+    that was there at the grant). On an iOS simulator (ADR-0039), only with
+    `XENON_SIMULATOR_APP_INSTALL=1`, the binary is a zipped `.app` built for it. The Node never hands
+    it to an extractor: it checks the central directory and that the local entries cover the file
+    exactly. It unpacks it itself (a CRC-checked inflater, fixed file modes, no link with `..` or an
+    absolute target, the declared size enforced while writing), checks the bundle, runs
+    `simctl install` and deletes the directory. Uninstall, launch and terminate go through `simctl`
+    there.
 
 ## Hub rules
 

@@ -30,6 +30,9 @@
 //!                            shaper (ADR-0049); default native/android-agent/agent/build/outputs/apk
 //!   XENON_ANDROID_VPN_EMULATORS  1 shapes emulators through the agent's VPN instead of their
 //!                            console (tests of the real-phone path only)
+//!   XENON_SIMULATOR_APP_INSTALL  1 lets the Hub's app library install builds on this Node's iOS
+//!                            simulators (ADR-0039); off by default, since a simulator app runs as
+//!                            the Node's macOS user: run such a Node under a dedicated user
 //!   RUST_LOG                 log filter, default "info"
 //!   OTEL_EXPORTER_OTLP_ENDPOINT  export OpenTelemetry spans of Appium sessions, commands,
 //!                            cleanups and uploads over OTLP HTTP/protobuf to this collector (e.g.
@@ -47,7 +50,9 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use xenon_node::{adb, config, hub, ios, native, renewal, simulator, state, telemetry};
+use xenon_node::{
+    adb, config, hub, ios, native, renewal, sim_install, simulator, state, telemetry,
+};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -107,6 +112,11 @@ async fn main() -> Result<()> {
 async fn run_agent() -> Result<()> {
     let config = config::Config::from_env()?;
     let state = state::State::load(&config.state_path)?;
+    sim_install::enable_installs(
+        std::env::var("XENON_SIMULATOR_APP_INSTALL").is_ok_and(|v| v.trim() == "1"),
+    );
+    // What a Node that died mid-install left behind: unpacked apps and downloads.
+    sim_install::sweep(&config.state_path.with_extension("apps"));
     info!(
         name = config.name,
         hub = config.hub_url,

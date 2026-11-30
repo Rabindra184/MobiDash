@@ -283,6 +283,81 @@ const WITH_NETWORK = [...BASE, 'device.network'];
     await quit(id);
   });
 
+  it('says app traffic is no longer shaped once airplane mode took the VPN, and shapes it again after', async () => {
+    await start([{ ...phone, capabilities: [...phone.capabilities, 'network.airplane'] }]);
+    node.networkAnswer = vpn;
+    node.airplaneAnswer = (airplane) =>
+      airplane ? { airplane, shaping_stopped: true } : { airplane };
+    const id = (await open({ 'xe:networkProfile': '3G' }).expect(200)).body.value.sessionId;
+    const profile = async () => (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(await profile()).to.include({ appTraffic: 'shaped', via: 'vpn' });
+
+    await script(id, 'setAirplaneMode', [true]).expect(200);
+    const under = await profile();
+    expect(under).to.include({ profile: '3G', appTraffic: 'none', commandDelayMs: 100 });
+    expect(under).to.not.have.property('via');
+    expect(under.notApplied.reason).to.equal('airplane_on');
+
+    await script(id, 'setAirplaneMode', [false]).expect(200);
+    expect(await profile()).to.deep.equal({
+      profile: '3G',
+      appTraffic: 'shaped',
+      via: 'vpn',
+      commandDelayMs: 100,
+    });
+    expect(
+      networkCommands().map((c) => c.params.profile ?? `airplane ${c.params.airplane}`),
+    ).to.deep.equal(['3G', 'airplane true', 'airplane false', '3G']);
+
+    // The profile asked again and refused: not applied, and the session goes on.
+    await script(id, 'setAirplaneMode', [true]).expect(200);
+    node.networkAnswer = () => 'device_error';
+    await script(id, 'setAirplaneMode', [false]).expect(200);
+    const refused = await profile();
+    expect(refused).to.include({ profile: '3G', appTraffic: 'none', commandDelayMs: 100 });
+    expect(refused.notApplied.reason).to.equal('not_reapplied');
+    await wd().get(`/wd/hub/session/${id}/source`).set('Authorization', BASIC).expect(200);
+    await quit(id).expect(200);
+    const notes = await db.sessionCommand.findMany({
+      where: { name: 'network profile' },
+      orderBy: { seq: 'asc' },
+    });
+    expect(notes.map((n: any) => n.detail)).to.deep.equal([
+      '3G: app traffic shaped (on-phone VPN), commands delayed 100 ms',
+      '3G: app traffic none, commands delayed 100 ms',
+      '3G: app traffic shaped (on-phone VPN), commands delayed 100 ms',
+      '3G: app traffic none, commands delayed 100 ms',
+      '3G: app traffic none, commands delayed 100 ms',
+    ]);
+  });
+
+  it('asks for the profile again when airplane mode would not go on', async () => {
+    await start([{ ...phone, capabilities: [...phone.capabilities, 'network.airplane'] }]);
+    node.networkAnswer = vpn;
+    // The Node switched it back, perhaps after its VPN went.
+    node.airplaneAnswer = () => 'airplane_not_changed';
+    const id = (await open({ 'xe:networkProfile': '3G' }).expect(200)).body.value.sessionId;
+    await script(id, 'setAirplaneMode', [true]).expect(500);
+    expect(
+      networkCommands().map((c) => c.params.profile ?? `airplane ${c.params.airplane}`),
+    ).to.deep.equal(['3G', 'airplane true', '3G']);
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.include({ appTraffic: 'shaped', via: 'vpn' });
+    await quit(id);
+  });
+
+  it('a session that starts in airplane mode over a shaped profile does not claim shaping', async () => {
+    await start([{ ...phone, capabilities: [...phone.capabilities, 'network.airplane'] }]);
+    node.networkAnswer = vpn;
+    node.airplaneAnswer = (airplane) => ({ airplane, shaping_stopped: true });
+    const id = (await open({ 'xe:networkProfile': 'Edge', 'xenon:airplaneMode': true }).expect(200))
+      .body.value.sessionId;
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.include({ profile: 'Edge', appTraffic: 'none' });
+    expect(now.notApplied.reason).to.equal('airplane_on');
+    await quit(id);
+  });
+
   it('starts no session on a network the device refused, and frees the device', async () => {
     await start([{ udid: 'pixel', capabilities: ['automation.start', 'network.offline'] }]);
     node.networkAnswer = () => 'no_record';

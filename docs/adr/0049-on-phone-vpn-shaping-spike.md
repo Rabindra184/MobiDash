@@ -407,7 +407,10 @@ measured argues for it.
   revoked: `prepare()` by a pre-consented app does exactly that.
 
 - **Scope:** `addAllowedApplication(<app under test>)` only. The phone's other apps, the
-  tester's own on a personal phone included, are never inside it.
+  tester's own on a personal phone included, are never inside it. The VPN takes a whole uid, so
+  an app with a system uid (below 10000; Settings runs as system_server's 1000) or a
+  `sharedUserId` is refused `system_app`, by the Node before anything is installed and by the
+  agent again.
 - **Traffic stays on the phone:** every packet leaves by the phone's own network through
   protected sockets. ADR-0032's rule, "a real phone's app traffic is never routed through the
   lab", holds. The Node stays out of the data path.
@@ -599,9 +602,19 @@ Both mean the default mode; the history entry stays until the package is uninsta
   `allow` even without a record; a record that survived a restart is torn down when the session's
   app is unknown.
 - **Airplane mode** (ADR-0032 amendment of 2026-11-29): the VPN is stopped before airplane mode
-  goes on, and a shaping profile under the session's airplane mode answers `airplane_on`.
-- **Engine:** TimeWait keeps no upstream and does not count against the connection cap; a DNS
-  flow closes with its answer.
+  goes on, and a shaping profile under the session's airplane mode answers `airplane_on`. The
+  airplane answer carries `shaping_stopped` then, so the Hub stops reporting app traffic shaped,
+  and it asks for the profile again once the session turns airplane mode off (ADR-0032).
+- **Stop:** only the first `automation.stop` of a session the Node ran, with no other session
+  live on the device, ends the device's shaping VPN, so a duplicate or late stop cannot end the
+  next session's.
+- **Engine:** TimeWait keeps no upstream and does not count against the connection cap, but
+  at most 32 TimeWait connections are kept (each still holds smoltcp's two buffers), the oldest
+  ended early beyond that; a DNS flow closes with its answer. A listener the app reset in
+  SynReceived (smoltcp takes it back to Listen) or that has not finished its handshake 10 s
+  after its SYN is ended with its upstream, so a cancelled connect cannot hold back later SYNs
+  to the same endpoint; a SYN held back that long by another listener is dropped (the app's
+  retransmission starts afresh).
 - After these changes the S9+ shaped HTTPS again at 3G (1.75–1.83 Mbps over the whole 1 MiB
   transfer, connect 113–187 ms) and reshaped to Edge in 0.9 s.
 
