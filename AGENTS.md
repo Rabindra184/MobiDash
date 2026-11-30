@@ -82,10 +82,25 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `sdk_lease`, served in one line with sessions; session reads take kind `session` only. A session
   names a lease with `xenon:lease` (pluginCompat translates `xe:options.leaseId`) and runs only
   for the lease's creator, pinned to the member's `Device.id`. `/xenon/mcp` (outside `/xenon/api`)
-  takes an API key only, never the cookie; its `xenon_session_capabilities` puts a WebDriver token
-  (`xwd1.`, `/wd/hub` only, re-resolved from the minting key) in `remoteServerUrl`, the one
-  credential the Hub writes into a URL (signed with `XENON_STREAM_TOKEN_SECRET`: unset, it ends at
-  a restart). Only an MCP call takes a heartbeat-free lease; session intake drops `leaseToken`.
+  takes an API key or an agent's OAuth access token, never the cookie; its
+  `xenon_session_capabilities` puts a WebDriver token (`xwd1.`, `/wd/hub` only, re-resolved from
+  the minting key or grant) in `remoteServerUrl`, the one credential the Hub writes into a URL
+  (signed with `XENON_STREAM_TOKEN_SECRET`: unset, it ends at a restart). Only an MCP call takes a
+  heartbeat-free lease; session intake drops `leaseToken`.
+- **Agent sign-in (OAuth 2.1)** (ADR-0045, `packages/hub/src/oauth/`,
+  `routers/v1-oauth.router.ts`, dashboard `web/src/screens/OAuthConsent.tsx`): MCP clients find
+  `/.well-known/oauth-protected-resource/xenon/mcp` from `/xenon/mcp`'s 401, register themselves
+  (RFC 7591; `oauth_clients` is global, https or loopback redirects only) and get consent on the
+  dashboard (`#/oauth/consent/:id`, the cookie only; the request binds to its first viewer and
+  their session's organisation). PKCE S256, single-use 60 s codes (a replay revokes the grant).
+  `xoa_` access tokens (an hour, hashed, checked every request) are a credential only as Bearer on
+  `/xenon/mcp` (`credentials.ts`: anywhere else an invalid credential, never open dev mode);
+  `xor_` refresh tokens rotate, and reuse revokes the grant. A grant is the person's membership:
+  role read every use ∩ scopes (`devices:read`, `reservations:own`, `sessions:create`), no team,
+  never platform admin. Revoking it ends its WebDriver tokens (`g:<id>`) and agent leases
+  (`sdk_leases.grant_id`, `grant_revoked`); a person who leaves an organisation or is disabled
+  loses their grants and agent leases there (`OAuthService.reconcileUser`). Public routes
+  (register, authorize, token, revoke) sit before the guard like `/login`.
   `xenon_execute_script` runs only the scripts the Hub answers itself (`XENON_SCRIPT_KINDS` in
   `pluginCompat.ts`, one list with `/wd/hub`) through `AutomationService.command`, never one that
   would reach Appium; the two recording tools record the caller's own session on each phone
@@ -517,6 +532,9 @@ screenshots (ADR-0041). Organisations can choose their own on the dashboard (ADR
 store, and `XENON_AI_ALLOW_PRIVATE=1` lets the Hub call a local or private address (an Ollama on
 the LAN).
 `XENON_METRICS_RETENTION_DAYS` (session CPU and memory, default 30; 0 keeps forever).
+`XENON_MCP_REFRESH_IDLE_DAYS` (30) and `XENON_MCP_REFRESH_MAX_DAYS` (90): an agent's OAuth sign-in
+ends when its refresh token goes unused that long, or that long after it began (ADR-0045; an SSO
+member's at most the organisation's `apiKeyMaxDays`).
 `OTEL_EXPORTER_OTLP_ENDPOINT` sends traces and metrics to a collector; with `otlp` in
 `OTEL_LOGS_EXPORTER` (a comma list) as well, the Hub's redacted log lines go there too (ADR-0040;
 off otherwise, never from `admin`; `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` is not read).

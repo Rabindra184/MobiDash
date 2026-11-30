@@ -111,6 +111,11 @@ const UNAUTHENTICATED = new Set([
   'GET /xenon/api/v1/auth/sso/options',
   'GET /xenon/api/v1/auth/sso/start',
   'GET /xenon/api/v1/auth/sso/callback',
+  // Agent sign-in (ADR-0045): an agent holds nothing but its PKCE verifier until it has a token.
+  'POST /xenon/api/v1/oauth/register',
+  'GET /xenon/api/v1/oauth/authorize',
+  'POST /xenon/api/v1/oauth/token',
+  'POST /xenon/api/v1/oauth/revoke',
 ]);
 const isUnauthenticated = (p: Probe) => UNAUTHENTICATED.has(`${p.method.toUpperCase()} ${p.path}`);
 
@@ -194,8 +199,9 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       const mounts = new Set<string>();
       walk(app._router.stack, '', probes, mounts);
       // /xenon is the dashboard redirect, /xenon/health is open by design, /wd/hub and /xenon/mcp
-      // authenticate themselves (WebDriver- and MCP-shaped 401s; mcp-endpoint.spec.ts). Anything
-      // else must sit under the /xenon/api guard.
+      // authenticate themselves (WebDriver- and MCP-shaped 401s; test/mcp/mcp-endpoint.spec.ts),
+      // and the OAuth discovery documents (RFC 9728, RFC 8414; ADR-0045) are public by design and
+      // hold nothing of any organisation. Anything else must sit under the /xenon/api guard.
       const allowed = (p: string) =>
         p === '/xenon' ||
         p.startsWith('/xenon/api/') ||
@@ -203,7 +209,10 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         p.startsWith('/xenon/health') ||
         p === '/xenon/mcp' ||
         p.startsWith('/xenon/mcp/') ||
-        p.startsWith('/wd/hub');
+        p.startsWith('/wd/hub') ||
+        p === '/.well-known/oauth-protected-resource' ||
+        p === '/.well-known/oauth-protected-resource/xenon/mcp' ||
+        p === '/.well-known/oauth-authorization-server';
       const outside = [...mounts, ...probes.map((x) => x.path)].filter((p) => !allowed(p));
       expect(outside).to.deep.equal([]);
     });
@@ -230,6 +239,22 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         'post /xenon/api/v1/auth/token',
         'post /xenon/api/v1/auth/accept-invite',
         'post /xenon/api/v1/auth/reset-password',
+        'post /xenon/api/v1/oauth/register',
+        'get /xenon/api/v1/oauth/authorize',
+        'post /xenon/api/v1/oauth/token',
+        'post /xenon/api/v1/oauth/revoke',
+      ]);
+      // Agent sign-in's public routes refuse a request that names no client before anything else.
+      await request(base).post('/xenon/api/v1/oauth/register').send({}).expect(400);
+      await request(base).get('/xenon/api/v1/oauth/authorize').expect(401);
+      await request(base).post('/xenon/api/v1/oauth/token').expect(401);
+      await request(base).post('/xenon/api/v1/oauth/revoke').expect(401);
+      // Consent and grants need a principal, like every other route.
+      await expectAllRefused(base, [
+        { method: 'get', path: '/xenon/api/v1/oauth/consent/some-id' },
+        { method: 'post', path: '/xenon/api/v1/oauth/consent/some-id' },
+        { method: 'get', path: '/xenon/api/v1/oauth/grants' },
+        { method: 'delete', path: '/xenon/api/v1/oauth/grants/some-id' },
       ]);
       // Without a body each is refused before anything else happens.
       await request(base).post('/xenon/api/v1/auth/login').expect(400);

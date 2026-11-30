@@ -27,13 +27,15 @@ export type MintedVia =
   | { kind: 'session'; sessionId: string }
   | { kind: 'user' }
   | { kind: 'bootstrap' }
-  | { kind: 'open' };
+  | { kind: 'open' }
+  /** An agent's OAuth grant (ADR-0045): revoking it, or its user leaving, refuses the token. */
+  | { kind: 'grant'; grantId: string };
 
 export interface StreamTokenClaims {
   kid: string;
   org: string;
   act: { t: Principal['actor']['type']; id: string };
-  /** `k:<keyId>`, `s:<sessionId>`, `u`, `b` or `o`. */
+  /** `k:<keyId>`, `s:<sessionId>`, `g:<grantId>`, `u`, `b` or `o`. */
   via: string;
   tgt: StreamGrant['target'];
   dev?: string;
@@ -79,12 +81,15 @@ export function encodeVia(v: MintedVia): string {
       return 'b';
     case 'open':
       return 'o';
+    case 'grant':
+      return `g:${v.grantId}`;
   }
 }
 
 export function decodeVia(s: string): MintedVia | null {
   if (s.startsWith('k:') && s.length > 2) return { kind: 'key', keyId: s.slice(2) };
   if (s.startsWith('s:') && s.length > 2) return { kind: 'session', sessionId: s.slice(2) };
+  if (s.startsWith('g:') && s.length > 2) return { kind: 'grant', grantId: s.slice(2) };
   if (s === 'u') return { kind: 'user' };
   if (s === 'b') return { kind: 'bootstrap' };
   if (s === 'o') return { kind: 'open' };

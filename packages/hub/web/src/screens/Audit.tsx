@@ -114,6 +114,9 @@ const ACTION_GROUPS: [string, [string, string][]][] = [
       ['permission.denied', 'Permission denied'],
       ['legacy.access', 'Legacy route used'],
       ['audit.export', 'Audit exported'],
+      ['oauth.consent', 'Agent sign-in answered'],
+      ['oauth.grant_revoke', 'Agent signed out'],
+      ['oauth.refresh_reuse', 'Agent token reused'],
     ],
   ],
 ];
