@@ -920,8 +920,8 @@ answer, a redirect included, fails at once.
 | OIDC sign-in                                            | enterprise (Entra built, ADR-0044) |
 
 Built since this list was written: `GET /xenon/api/v1/nodes` (Node inventory) and
-`GET /xenon/api/v1/events` (live device-state, session and Node events as NDJSON, ADR-0040),
-which replaced the dashboard's Socket.io feed; both are in `packages/cli/openapi/xenon-v1.yaml`.
+`GET /xenon/api/v1/events` (live device-state, session, Node and heal events as NDJSON,
+ADR-0040), which replaced the dashboard's Socket.io feed; both are in `packages/cli/openapi/xenon-v1.yaml`.
 
 New endpoints go under `/api/v1` (or `/xenon/api/v1` while the dashboard prefix remains); a
 breaking change needs `/v2`.

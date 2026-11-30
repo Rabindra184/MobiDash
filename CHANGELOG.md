@@ -22,6 +22,9 @@ version, set from the release tag (`.github/workflows/release.yml`).
   kept in the browser); find on the screen by text (OCR) or by description (the organisation's AI
   provider), with the matches outlined and a tap for each, and the Hub's reason shown when it
   refuses; install and open library apps under the inspector's session.
+- **Heals in the live event stream** (ADR-0040, XEN-188): `GET /xenon/api/v1/events` also sends
+  `healing.healed` (session, udid, platform, command, both locators and the confidence), filtered
+  by team pools like device and session events; the dashboard's activity feed shows them.
 
 ## 0.2.0 (2026-11-29)
 
