@@ -275,6 +275,11 @@ pub fn spawn_attach_probe<T: Send + Sync + 'static>(
 /// store is never left (a store missing certificates is worse than one missing ours); and since
 /// our file goes in first, a mount the script could not undo (killed, or `umount` failing) is
 /// still recognisably ours to [`uninstall`].
+///
+/// The pushed certificate is also the go-ahead: killing the local adb does not stop the script
+/// on the device, so a Node that gave up removes it ([`cancel`]) and the script, checking for it
+/// last, unmounts what it made. A mount made before the cancel is there for the [`take_down`]
+/// that follows it; one made after is undone by the script itself.
 fn install_script(file: &str) -> String {
     let d = SYSTEM_STORE;
     let s = STAGE;
@@ -292,6 +297,7 @@ fn install_script(file: &str) -> String {
          cp {s}/store/* {d}/ || undo copy; \
          [ \"$(ls {d} | wc -l)\" = \"$n\" ] || undo count; \
          chown root:root {d}/* && chmod 644 {d}/* && chcon \"$ctx\" {d} {d}/* || undo label; \
+         [ -f {s}/{file} ] || undo cancelled; \
          rm -rf {s}; echo \"xenon-ca: installed $n\"",
         min = MIN_STORE + 1,
         src = MOUNT_SOURCE,
@@ -385,8 +391,10 @@ where
         Err(e) => Err(e),
     };
     if let Err(e) = installed {
-        // The pushed certificate is the shell user's; the script removed what root made.
-        let _ = adb(adb_path, serial, &["shell", &format!("rm -rf {STAGE}")]).await;
+        // A script that timed out may still be running on the device: tell it to stand down.
+        if let Err(c) = cancel(adb_path, serial).await {
+            warn!(serial, error = %c, "could not cancel the CA install on the device");
+        }
         return Err(e);
     }
     info!(
@@ -394,6 +402,21 @@ where
         file, "capture CA mounted on the emulator's trust store"
     );
     Ok(mount)
+}
+
+/// Withdraw the go-ahead of an install that may still be running on the device: remove the
+/// pushed certificate, which the install script checks for last. Run before [`take_down`]
+/// whenever an install did not answer `installed`.
+pub async fn cancel(adb_path: &str, serial: &str) -> Result<()> {
+    if !emulator_serial(serial) {
+        return Ok(());
+    }
+    adb(adb_path, serial, &["shell", &format!("rm -f {STAGE}/*.0")])
+        .await
+        .context("removing the pushed CA certificate")?;
+    // The shell user cannot remove what root staged under it; the next install or take-down does.
+    let _ = adb(adb_path, serial, &["shell", &format!("rm -rf {STAGE}")]).await;
+    Ok(())
 }
 
 /// Take our mount down. Done when no `xenon-ca` mount is on the store (a rebooted emulator has
@@ -567,7 +590,13 @@ IQDVSMKI3tUuLsBnCsH/ovQtRuSrZJqYXNo7lxhLhDFv8w==
             .split("mount -t tmpfs -o mode=755 xenon-ca ")
             .nth(1)
             .unwrap();
-        assert_eq!(after_mount.matches("|| undo").count(), 4);
+        assert_eq!(after_mount.matches("|| undo").count(), 5);
+        // The last check before it answers: a cancelled install undoes its own mount.
+        let cancelled = after_mount
+            .find("[ -f /data/local/tmp/xenon-ca/409489f0.0 ] || undo cancelled")
+            .unwrap();
+        assert!(!after_mount[cancelled..].contains("cp "));
+        assert!(after_mount[cancelled..].contains("installed"));
         // Our file is the first thing in the tmpfs, so a half-built mount is recognisably ours.
         let first_copy = after_mount.find("cp ").unwrap();
         assert!(after_mount[first_copy..].starts_with("cp /data/local/tmp/xenon-ca/409489f0.0"));
@@ -615,6 +644,12 @@ IQDVSMKI3tUuLsBnCsH/ovQtRuSrZJqYXNo7lxhLhDFv8w==
         Ok,
         Fails,
         LeavesAMount,
+        /// Mounts at once, then never answers.
+        Hangs,
+        /// Answers nothing for long, and mounts a second in, as a script the killed client
+        /// left running would: then, like the real script, undoes it when the pushed
+        /// certificate is gone.
+        MountsLate,
     }
 
     impl FakeAdb {
@@ -638,8 +673,10 @@ case "$*" in
      if [ -f "{mounts}" ]; then
        while read src; do echo "$src /system/etc/security/cacerts tmpfs rw,seclabel 0 0"; done < "{mounts}"
      fi ;;
-  shell\ mkdir*|shell\ rm\ -rf*) ;;
-  push*|reverse*) ;;
+  shell\ mkdir*) ;;
+  shell\ rm\ *) rm -f "{flags}/cert" ;;
+  push*) touch "{flags}/cert" ;;
+  reverse*) ;;
   "shell settings get global http_proxy") echo null ;;
   shell\ settings\ put*) ;;
   *"mount -t tmpfs"*) {install} ;;
@@ -674,6 +711,19 @@ esac
                     Install::LeavesAMount => format!(
                         "echo xenon-ca >> \"{}\"; echo \"xenon-ca: count\"; exit 1",
                         mounts.display()
+                    ),
+                    Install::Hangs => format!(
+                        "echo xenon-ca >> \"{}\"; sleep 5; echo \"xenon-ca: installed 140\"",
+                        mounts.display()
+                    ),
+                    Install::MountsLate => format!(
+                        "( sleep 1; echo xenon-ca >> \"{m}\"; \
+                           if [ ! -f \"{f}/cert\" ]; then \
+                             n=$(wc -l < \"{m}\"); head -n $((n - 1)) \"{m}\" > \"{m}.tmp\"; mv \"{m}.tmp\" \"{m}\"; \
+                           fi ) >/dev/null 2>&1 & \
+                         sleep 5; echo \"xenon-ca: installed 140\"",
+                        m = mounts.display(),
+                        f = flags.display(),
                     ),
                 },
             );
@@ -890,6 +940,8 @@ esac
         .unwrap_err();
         assert!(format!("{err:#}").contains("count"), "{err:#}");
         assert!(!fake.is_mounted());
+        // The go-ahead is withdrawn too.
+        assert!(!fake.dir.path().join("cert").exists());
     }
 
     /// On a real emulator with root, end to end with the Node's own CA: a process trusting the
@@ -963,7 +1015,7 @@ esac
             records.clone(),
             crate::net_tunnel::DEFAULT_DEVICE_PROXY_PORT,
         );
-        let answer = network.install_ca(&serial, &ca).await;
+        let answer = network.install_ca(&serial, &ca).await.answer;
         assert_eq!(
             answer.ca,
             xenon_proto::CaptureCaStatus::Installed,

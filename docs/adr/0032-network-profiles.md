@@ -166,7 +166,14 @@ Airplane mode is Xenon's own; the plugin has none.
   airplane mode brings Wi-Fi back by itself (`wifi_on` 3 to 1), and `svc wifi enable` inside
   airplane mode turns Wi-Fi on under it (`wifi_on` 2). Wi-Fi and data are compared again only
   after airplane mode is back, so a radio that it moved, even one that matched before, is put
-  back too, and one it already put back gets no `svc`.
+  back too, and one it already put back gets no `svc`. A real phone's SIM can take many seconds
+  after airplane mode goes off to report ready again (`gsm.sim.state` `UNKNOWN` or `ABSENT`
+  meanwhile; `NOT_READY` already counts), and until then `radio/data` reads unknown. With
+  airplane mode verifiably off, cleanup (and a profile putting the radios back) then judges
+  mobile data by its `mobile_data` setting alone, the value `svc data` writes and the one
+  recorded: a SIM still registering is not a cleanup failure, a setting that did not take
+  still is (amended 2026-11-30). A grant taken while the SIM registers records data as unknown,
+  never compared.
 - **Profiles under airplane mode.** Airplane mode on at the grant is the device's own state:
   profiles put the radios back under it as usual. Airplane mode the session turned on (off at
   the grant, on now) is different: the radios follow it, so profiles leave them alone, and the
