@@ -233,12 +233,18 @@ export function makeHealingRouter(
     const body = (req.body ?? {}) as Record<string, unknown>;
     const pick = (name: string) => body[name] ?? req.query[name];
     try {
+      // Held to a team-limited key even for an admin: the digest leaves for the caller's webhooks.
+      const hidden = (await visibility?.hiddenUdidsHeldToTeam(req.principal!)) ?? [];
       res.json(
-        await health.sendDigest(req.principal!, {
-          windowDays: intIn(pick('windowDays'), 1, 365, 7),
-          limit: intIn(pick('limit'), 1, 20, 5),
-          minHealCount: intIn(pick('minHealCount'), 1, 1000, 2),
-        }),
+        await health.sendDigest(
+          req.principal!,
+          {
+            windowDays: intIn(pick('windowDays'), 1, 365, 7),
+            limit: intIn(pick('limit'), 1, 20, 5),
+            minHealCount: intIn(pick('minHealCount'), 1, 1000, 2),
+          },
+          hidden,
+        ),
       );
     } catch (err) {
       fail(res, err, 'digest');

@@ -87,6 +87,9 @@ in and `{proofBundleUrl}` out for stop. Here a recording belongs to a session (A
   names phones, and an agent must not start recording another person's run by naming one);
 - every phone is resolved before any recording starts;
 - `groupId` is those session ids joined by commas;
+- stop holds every session of the group to the same rule (`no_session` for one the caller did
+  not create, an admin included) and checks them all before any stops; the REST route keeps
+  its rule that a role acting on others' sessions may stop theirs;
 - `proofBundleUrl` is the first session's `POST …/proof-bundle`, with each session's in
   `sessions`.
 

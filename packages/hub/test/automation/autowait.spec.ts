@@ -6,6 +6,7 @@ import {
   autowaitAnswer,
   enabledCheckedAction,
   enabledTimeoutMessage,
+  findLook,
   mergeAutowait,
   parseAutowait,
 } from '../../src/automation/autowait';
@@ -100,6 +101,40 @@ describe('Autowait settings (catalogue AUT-013)', () => {
     expect(enabledCheckedAction('GET', '/element/el-1/click')).to.equal(null);
     expect(enabledCheckedAction('POST', '/element/el-1/text')).to.equal(null);
     expect(enabledCheckedAction('POST', '/element')).to.equal(null);
+  });
+
+  it('looks again at least once whenever the timeout is above 0, even when it is no longer than the interval', () => {
+    /**
+     * The times a find looks, as `findWithAutowait` paces them: the deadline set at 0, the first
+     * check `lateMs` after it (the clock moved on), each look taking `lookMs`.
+     */
+    const looks = (timeoutMs: number, intervalMs: number, lateMs = 0, lookMs = 0): number[] => {
+      const props = { timeoutMs, intervalMs };
+      const at: number[] = [];
+      let now = lateMs;
+      for (let looked = 0; ; looked++) {
+        at.push(now);
+        if (findLook(props, looked, now, timeoutMs).last) return at;
+        now += lookMs;
+        now += findLook(props, looked, now, timeoutMs).pauseMs;
+      }
+    };
+    expect(looks(500, 500)).to.deep.equal([0, 500]);
+    expect(looks(300, 500)).to.deep.equal([0, 300]);
+    expect(looks(1, 50)).to.deep.equal([0, 1]);
+    expect(looks(0, 500)).to.deep.equal([0]);
+    expect(looks(200, 50)).to.deep.equal([0, 50, 100, 150, 200]);
+    expect(looks(10_000, 500)).to.have.length(21);
+    // The clock moved on before the first look, or a look outlived the deadline: still two.
+    expect(looks(500, 500, 3)).to.deep.equal([3, 500]);
+    expect(looks(500, 500, 0, 700)).to.deep.equal([0, 700]);
+    expect(looks(300, 500, 400)).to.deep.equal([400, 400]);
+    // After the first, a look is the last once the next would come after the deadline.
+    expect(findLook({ timeoutMs: 500, intervalMs: 50 }, 3, 460, 500).last).to.equal(true);
+    expect(findLook({ timeoutMs: 500, intervalMs: 50 }, 3, 440, 500)).to.deep.equal({
+      last: false,
+      pauseMs: 50,
+    });
   });
 
   it('times out with the message the failure categories read as a timeout', () => {

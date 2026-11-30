@@ -36,9 +36,22 @@ function toolsWith(reply?: (call: Call) => WebDriverReply) {
       calls.push(call);
       return reply(call);
     },
+    // Appium session `s` is the caller's Xenon session; `theirs` is a colleague's.
+    activeSessions: () => [
+      { appiumId: 's', udid: 'pixel', sessionId: 'xs-mine' },
+      { appiumId: 'theirs', udid: 'iphone', sessionId: 'xs-theirs' },
+    ],
+  };
+  const db = {
+    sessionRequest: {
+      findFirst: async ({ where }: any) =>
+        where.id === 'xs-mine'
+          ? { createdByType: 'bootstrap', createdById: 'bootstrap' }
+          : { createdByType: 'user', createdById: 'someone-else' },
+    },
   };
   const tools = makeMcpTools({
-    db: null,
+    db,
     sdkLeases: {} as any,
     tokens: {} as any,
     automation,
@@ -97,6 +110,19 @@ describe('MCP session tools', () => {
       expect(calls).to.have.length(XENON_SCRIPT_KINDS.length);
       // Each body is one the WebDriver path keeps for the Hub, never forwards to Appium.
       for (const call of calls) expect(xenonScript(call.body)).to.not.equal(null);
+    });
+
+    it("refuses the recording scripts on a colleague's session, even for an admin", async () => {
+      const { tool, calls } = toolsWith(() => ok(null));
+      for (const script of ['xe:startRecording', 'xenon: stopRecording']) {
+        const refused = await refusal(
+          tool('xenon_execute_script').run({ script, sessionId: 'theirs' }, caller),
+        );
+        expect(refused.error, script).to.equal('not_found');
+      }
+      // Other scripts on it are /wd/hub's to decide.
+      await tool('xenon_execute_script').run({ script: 'xe:addTag', sessionId: 'theirs' }, caller);
+      expect(calls.map((c) => c.sessionId)).to.deep.equal(['theirs']);
     });
 
     it('names every command it runs in its description, each after its prefix', () => {
@@ -276,6 +302,19 @@ describe('MCP session tools', () => {
         'bad_request',
       );
       expect(calls).to.deep.equal([]);
+    });
+
+    it("stop only the caller's own sessions, even for an admin, and stop none of a mixed group", async () => {
+      const { tool, calls } = recordingWith([]);
+      const stop = tool('xenon_stop_recording');
+      // The caller is the bootstrap key, which acts on others' sessions on the REST route.
+      expect((await refusal(stop.run({ groupId: 'theirs' }, caller))).error).to.equal('no_session');
+      expect((await refusal(stop.run({ groupId: 's-1,theirs' }, caller))).error).to.equal(
+        'no_session',
+      );
+      expect(calls).to.deep.equal([]);
+      await stop.run({ groupId: 's-1' }, caller);
+      expect(calls.map((c) => `${c.what} ${c.sessionId}`)).to.deep.equal(['stop s-1']);
     });
 
     it('are shown to who may control a device, and the instructions say how to record', () => {

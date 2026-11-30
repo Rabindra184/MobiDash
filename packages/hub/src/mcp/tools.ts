@@ -40,9 +40,12 @@ export interface McpToolDeps {
   /**
    * Appium sessions through `/wd/hub`; without it `xenon_execute_script` is not served. The tool
    * sends its script as the session's own command, so ownership, the lease, the timeline and the
-   * answer are `/wd/hub`'s.
+   * answer are `/wd/hub`'s. `activeSessions` names the Xenon session of an Appium one, for the
+   * recording scripts' own-session rule; without it those two scripts are refused.
    */
-  automation?: Pick<AutomationService, 'command'> | null;
+  automation?:
+    | (Pick<AutomationService, 'command'> & Partial<Pick<AutomationService, 'activeSessions'>>)
+    | null;
   /** On-demand recording (docs/adr/0048); without it the recording tools answer unsupported. */
   recording?: Pick<RecordingControl, 'start' | 'stop'> | null;
   /** Signs the WebDriver token `xenon_session_capabilities` hands out. */
@@ -490,7 +493,7 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     releaseDevice,
     extendDevice,
     sessionCapabilities,
-    ...(deps.automation ? [executeScriptTool(deps.automation)] : []),
+    ...(deps.automation ? [executeScriptTool(db, deps.automation)] : []),
     ...recordingTools(db, deps.recording),
   ];
   const healing = deps.healing;
@@ -608,7 +611,7 @@ export const EXECUTE_DESCRIPTION =
  * `xe: document.title` in a webview is JavaScript, which this tool must never run. Any other
  * name is refused rather than forwarded.
  */
-function executeScriptTool(automation: Pick<AutomationService, 'command'>): McpTool {
+function executeScriptTool(db: any, automation: NonNullable<McpToolDeps['automation']>): McpTool {
   const unknownSession = (id: string) =>
     new ToolRefusal('not_found', `Session with id ${id} not found`);
   return {
@@ -640,13 +643,22 @@ function executeScriptTool(automation: Pick<AutomationService, 'command'>): McpT
           `script must start with "xe:" or "xenon:" (got: ${JSON.stringify(script).slice(0, 200)})`,
         );
       }
-      if (!xenonScriptKind(script)) {
+      const kind = xenonScriptKind(script);
+      if (!kind) {
         throw new ToolRefusal(
           'bad_request',
           `Unknown Xenon command "${script.trim().slice(0, 200)}". This lab's execute commands ` +
             `are: ${XENON_SCRIPT_KINDS.join(', ')}. Name one alone after its prefix, such as ` +
             'xe:setSessionName.',
         );
+      }
+      // Recording through MCP is the caller's own sessions only (ADR-0048), as for the two
+      // recording tools, though `/wd/hub` lets an admin record a colleague's session.
+      if (kind === 'startRecording' || kind === 'stopRecording') {
+        const active = automation.activeSessions?.().find((s) => s.appiumId === args.sessionId);
+        if (!active || !(await isOwnSession(db, principal, active.sessionId))) {
+          throw unknownSession(args.sessionId);
+        }
       }
       const reply = await automation.command(
         principal,
@@ -698,6 +710,19 @@ function recordingRefusal(err: unknown): never {
   throw err;
 }
 
+/**
+ * The caller started `sessionId` themselves. Both recording tools ask this, even for an admin:
+ * ADR-0048 has them record the caller's own sessions, and an agent must not start or stop
+ * someone else's run by naming its phone or session. The REST route keeps the admin rule.
+ */
+async function isOwnSession(db: any, principal: Principal, sessionId: string): Promise<boolean> {
+  const owner = await db.sessionRequest.findFirst({
+    where: { id: sessionId, organizationId: principal.orgId },
+    select: { createdByType: true, createdById: true },
+  });
+  return owner?.createdByType === principal.actor.type && owner?.createdById === principal.actor.id;
+}
+
 function recordingTools(db: any, control: McpToolDeps['recording']): [McpTool, McpTool] {
   const startRecording: McpTool = {
     name: 'xenon_start_recording',
@@ -741,19 +766,7 @@ function recordingTools(db: any, control: McpToolDeps['recording']): [McpTool, M
           );
         }
         const sessionId = found[0]!.sessionId;
-        // The caller's own session only, as ADR-0048 says, even for an admin: the tool names a
-        // phone, and an agent must not start recording someone else's run by naming it.
-        const owner = sessionId
-          ? await db.sessionRequest.findFirst({
-              where: { id: sessionId, organizationId: principal.orgId },
-              select: { createdByType: true, createdById: true },
-            })
-          : null;
-        if (
-          !sessionId ||
-          owner?.createdByType !== principal.actor.type ||
-          owner?.createdById !== principal.actor.id
-        ) {
+        if (!sessionId || !(await isOwnSession(db, principal, sessionId))) {
           throw new ToolRefusal(
             'no_session',
             `No session of yours runs on ${udid}. Start an Appium session on it ` +
@@ -783,7 +796,8 @@ function recordingTools(db: any, control: McpToolDeps['recording']): [McpTool, M
       'and get where the proof bundle is. Params: groupId. Returns {proofBundleUrl, sessions}: ' +
       "the first session's proof bundle ZIP (and each session's in sessions), fetched with " +
       'POST and your own API key; the parts are uploaded within moments of the stop. Stopping ' +
-      'what is not recording changes nothing.',
+      'what is not recording changes nothing. Errors: no_session (a session in the group is ' +
+      'not one of yours).',
     params: z.object({
       authToken: AUTH_TOKEN,
       groupId: z.string().describe('The groupId xenon_start_recording answered.'),
@@ -794,6 +808,12 @@ function recordingTools(db: any, control: McpToolDeps['recording']): [McpTool, M
       const ids = String(args.groupId).split(',');
       if (ids.length > MAX_RECORDED_SESSIONS || !ids.every((id) => SESSION_ID.test(id))) {
         throw new ToolRefusal('bad_request', 'groupId is not one xenon_start_recording answered.');
+      }
+      // Every session is checked before any stops, so a group naming another's stops nothing.
+      for (const sessionId of ids) {
+        if (!(await isOwnSession(db, principal, sessionId))) {
+          throw new ToolRefusal('no_session', `No session of yours is ${sessionId}.`);
+        }
       }
       const sessions: { sessionId: string; state: string; proofBundleUrl: string }[] = [];
       for (const sessionId of ids) {

@@ -719,13 +719,15 @@ export class SelectorHealthService {
   }
 
   /**
-   * The plugin's `POST /healing/digest/send`: the organisation's hotspots still to fix, every
-   * team's (the digest goes to the organisation's webhooks, not back to the caller), queued for
-   * each webhook that subscribes to `selector_health_digest` in one transaction, and audited.
+   * The plugin's `POST /healing/digest/send`: the organisation's hotspots still to fix, queued
+   * for each webhook that subscribes to `selector_health_digest` in one transaction, and audited.
+   * Heals on `hidden` devices are left out: the caller's team pools (ADR-0038), held to a key's
+   * team even for an admin, since the caller can point the webhooks anywhere.
    */
   async sendDigest(
     principal: Principal,
     options: { windowDays: number; limit: number; minHealCount: number },
+    hidden: Iterable<string> = [],
   ): Promise<{ sent: number; windowDays: number; hotspotsIncluded: number }> {
     const orgId = principal.orgId;
     const asked = {
@@ -743,7 +745,7 @@ export class SelectorHealthService {
         detail: asked,
       },
       async () => {
-        const agg = await this.hotspots(orgId, { ...options, status: 'active' });
+        const agg = await this.hotspots(orgId, { ...options, status: 'active' }, hidden);
         const sent: number = await this.db.$transaction((tx: any) =>
           enqueueWebhook(tx, orgId, 'selector_health_digest', {
             windowDays: options.windowDays,

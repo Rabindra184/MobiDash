@@ -26,6 +26,7 @@ import {
   ATTR,
   countSessionStart,
   inboundContext,
+  platformLabel,
   recordLeaseSessionCreate,
   traceparentOf,
 } from '../telemetry/tracing';
@@ -554,9 +555,10 @@ export class LeasedSessionService {
   ): string | null {
     if (!request.traced || request.kind !== 'session') return null;
     try {
-      const platform = String(
-        device?.platform ?? request.capabilities.platformName ?? 'unknown',
-      ).toLowerCase();
+      // A client's platformName is free text (and may not be a string): the span gets the same
+      // bounded label as the metrics, never what the client wrote.
+      const asked = device?.platform ?? request.capabilities.platformName;
+      const platform = platformLabel(typeof asked === 'string' ? asked : null);
       const parent = recordLeaseSessionCreate({
         traceParent: request.traceParent,
         queuedAt: request.queuedAt,

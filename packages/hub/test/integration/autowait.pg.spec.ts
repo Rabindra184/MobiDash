@@ -285,6 +285,15 @@ const fast = (extra: Record<string, unknown> = {}) => ({
     await quit(id);
   });
 
+  it('looks a second time when the timeout is no longer than the interval', async () => {
+    const id = await newSession(fast({ timeoutMs: 300, intervalMs: 500 }));
+    lateFoundAt = 1_000;
+    await find(id, LATE_ID).expect(404);
+    const looks = sent(/^\/element$/);
+    expect(looks.map((r) => r.evidence)).to.deep.equal([false, undefined]);
+    await quit(id);
+  });
+
   it('stops asking once the client hangs up, and sends no last look', async () => {
     const id = await newSession(fast({ timeoutMs: 5_000 }));
     lateFoundAt = 1_000;

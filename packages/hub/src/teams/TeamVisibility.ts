@@ -21,6 +21,21 @@ export class TeamVisibility {
   /** Udids of the organisation hidden from `p`; empty for someone who sees everything. */
   async hiddenUdids(p: Who): Promise<Set<string>> {
     if (seesEverything(p)) return new Set();
+    return this.udidsNotAllowed(p);
+  }
+
+  /**
+   * As `hiddenUdids`, except that a key limited to a team is held to it even when its role is
+   * org admin. Used where what is read leaves the caller's hands (the Selector Health digest
+   * goes to webhooks the caller chooses), so a team-limited admin key cannot carry other teams'
+   * data out. Without a team the admin sees everything, as everywhere else.
+   */
+  async hiddenUdidsHeldToTeam(p: Who): Promise<Set<string>> {
+    if (!p.teamId && seesEverything(p)) return new Set();
+    return this.udidsNotAllowed(p);
+  }
+
+  private async udidsNotAllowed(p: Who): Promise<Set<string>> {
     const rows: { udid: string }[] = await this.db.$queryRawUnsafe(
       `SELECT pd.udid FROM device_pool_devices pd
         WHERE pd.organization_id = $1

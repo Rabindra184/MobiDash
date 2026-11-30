@@ -155,8 +155,13 @@ never their values.
   are excluded inside the query, so they are in no count either.
 
 **The digest.** `POST /healing/digest/send { windowDays, limit, minHealCount }` needs
-`webhooks:manage`. It takes the organisation's `active` hotspots, every team's, since the
-digest goes to the organisation's webhooks and not back to the caller. It queues one
+`webhooks:manage`. It takes the organisation's `active` hotspots that the caller could read:
+heals on devices hidden from them (team pools, ADR-0038) are left out, and a key limited to a
+team is held to that team even when its role is org admin (`hiddenUdidsHeldToTeam`), since
+whoever manages webhooks can point one anywhere and must not carry other teams' selectors out
+through it. An org admin or platform admin without a team limit gets every team's: a recorded
+choice, as they can read all of it anyway; a digest ever sent with no caller (a schedule) would
+be organisation-wide for the same reason. It queues one
 `selector_health_digest` event (ADR-0028) through `xenon_webhook_enqueue` in one transaction, is
 audited as `selector.digest_sent`, and answers `{ sent, windowDays, hotspotsIncluded }`. `sent`
 counts the deliveries queued, one per active webhook that subscribes and whose backlog is not

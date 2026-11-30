@@ -87,6 +87,24 @@ export function parseAutowait(
   return { props };
 }
 
+/**
+ * How a find under autowait is paced. `last`: whether the look about to be made at `now`, after
+ * `looked` earlier ones, is the last, because the next, one interval later, would come after
+ * the deadline (a look exactly at the deadline still counts). The first look is never the last
+ * when the timeout is above 0, whatever the clock did meanwhile: otherwise a timeout no longer
+ * than the interval (both 500 ms, say) would look once and autowait would be quietly off. A timeout of 0 looks once. `pauseMs`: how long to wait
+ * after a look that missed, never past the deadline, so a second look lands at the deadline.
+ */
+export function findLook(
+  props: Pick<AutowaitProps, 'timeoutMs' | 'intervalMs'>,
+  looked: number,
+  now: number,
+  deadline: number,
+): { last: boolean; pauseMs: number } {
+  const last = looked === 0 && props.timeoutMs > 0 ? false : now + props.intervalMs > deadline;
+  return { last, pauseMs: Math.min(props.intervalMs, Math.max(0, deadline - now)) };
+}
+
 /** A session's settings with a change applied; the defaults where neither says. */
 export function mergeAutowait(
   current: AutowaitProps,

@@ -1309,6 +1309,81 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     expect(wider).to.deep.equal({ sent: 2, windowDays: 30, hotspotsIncluded: 2 });
   });
 
+  it("leaves a team pool's heals out of a digest sent with an admin key limited to another team", async () => {
+    await start(false);
+    const hooks = new WebhookEndpointService(db, { allowPrivate: true });
+    await hooks.create(
+      'org_default',
+      { type: 'user', id: 'u1' },
+      { url: 'http://127.0.0.1:9/hook', events: ['selector_health_digest'], format: 'json' },
+    );
+    for (let i = 0; i < 3; i++) await heal('a');
+    for (let i = 0; i < 3; i++) await heal('t', { sessionId: 's-team', deviceUdid: HIDDEN_UDID });
+    const admin = { type: 'user' as const, id: 'admin-1' };
+    const stamp = Date.now();
+    const poolTeam = await db.team.create({
+      data: { organizationId: 'org_default', name: `pool-team-${stamp}` },
+    });
+    const otherTeam = await db.team.create({
+      data: { organizationId: 'org_default', name: `other-team-${stamp}` },
+    });
+    const pool = await db.devicePool.create({
+      data: { organizationId: 'org_default', name: `pool-${stamp}` },
+    });
+    try {
+      await db.devicePoolDevice.create({
+        data: { organizationId: 'org_default', udid: HIDDEN_UDID, poolId: pool.id },
+      });
+      await db.devicePoolMember.create({
+        data: { poolId: pool.id, actorType: 'team', actorId: poolTeam.id },
+      });
+      // The admin is in both teams: only the key's limit keeps the pool's phone out.
+      for (const team of [poolTeam, otherTeam]) {
+        await db.teamMember.create({
+          data: { teamId: team.id, actorType: admin.type, actorId: admin.id },
+        });
+      }
+      const orgAdmin: Principal = {
+        ...BOOTSTRAP_PRINCIPAL,
+        role: 'org_admin',
+        platformAdmin: false,
+        actor: admin,
+        via: 'key',
+      };
+      let who: Principal = { ...orgAdmin, teamId: otherTeam.id };
+      const api = healingApi(() => who);
+      const payloadOf = async () => {
+        const [delivery] = await db.webhookEndpointDelivery.findMany({
+          where: { event: 'selector_health_digest' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        });
+        return delivery.payload;
+      };
+
+      const limited = (await api.post('/v1/digest/send').send({}).expect(200)).body;
+      expect(limited).to.include({ sent: 1, hotspotsIncluded: 1 });
+      const narrow = await payloadOf();
+      expect(narrow).to.include({ totalHeals: 3, distinctSelectors: 1 });
+      expect(narrow.hotspots.map((h: any) => h.originalSelector)).to.deep.equal(['a']);
+
+      // The same admin through the pool's team, or with no team limit, gets the team's selector.
+      who = { ...orgAdmin, teamId: poolTeam.id };
+      expect((await api.post('/v1/digest/send').send({}).expect(200)).body).to.include({
+        hotspotsIncluded: 2,
+      });
+      who = orgAdmin;
+      expect((await api.post('/v1/digest/send').send({}).expect(200)).body).to.include({
+        hotspotsIncluded: 2,
+      });
+      const wide = await payloadOf();
+      expect(wide).to.include({ totalHeals: 6, distinctSelectors: 2 });
+    } finally {
+      await db.devicePool.delete({ where: { id: pool.id } });
+      await db.team.deleteMany({ where: { id: { in: [poolTeam.id, otherTeam.id] } } });
+    }
+  });
+
   it("answers the plugin's older reads at its own path only: one selector, muted selectors, one state", async () => {
     await start(false);
     const selector = '//android.widget.Button[@text="50% off"]';
