@@ -1,6 +1,6 @@
 import type * as http from 'http';
 import { createLogger } from '@xenon/core';
-import { extractCredential, type Credential } from './credentials';
+import { extractCredential, isOAuthToken, type Credential } from './credentials';
 import { BOOTSTRAP_PRINCIPAL, can, type Permission, type Principal } from './principal';
 import { safeEqual } from './secrets';
 import {
@@ -41,6 +41,13 @@ export interface StreamTokenMinters {
   keyById(keyId: string): Promise<Principal | null>;
   sessionById(sessionId: string): Promise<Principal | null>;
   user(userId: string, orgId: string, issuedAt: Date): Promise<Principal | null>;
+  /** An agent's OAuth grant (ADR-0045), live and its user still a member; else null. */
+  grantById?(grantId: string): Promise<Principal | null>;
+}
+
+/** Resolves an agent's OAuth access token (`xoa_…`, ADR-0045); implemented by the OAuth service. */
+export interface OAuthTokenVerifier {
+  verifyAccessToken(token: string): Promise<Principal | null>;
 }
 
 /** Resolves a session cookie token to its principal; implemented by the session service. */
@@ -69,6 +76,8 @@ export interface PrincipalResolverOptions {
   /** Signed stream tokens; without them a `?token=` resolves to nothing. */
   streamTokens?: StreamTokens;
   minters?: StreamTokenMinters;
+  /** Agents' OAuth access tokens; without it one resolves to nothing. */
+  oauth?: OAuthTokenVerifier;
 }
 
 export class PrincipalResolver {
@@ -136,6 +145,11 @@ export class PrincipalResolver {
     }
     if (c.kind === 'stream_token') return this.resolveStreamToken(c.token, c.target, opts);
     if (c.kind === 'webdriver_token') return this.resolveWebDriverToken(c.token);
+    // Only `/xenon/mcp` reads an access token (`extractCredential`).
+    if (c.kind === 'oauth_token') return this.opts.oauth?.verifyAccessToken(c.token) ?? null;
+    // An OAuth token offered as a key (a stream socket's `{type: 'auth'}`, say) is never one, and
+    // never falls through to open dev mode.
+    if (isOAuthToken(c.key)) return null;
     if (bootstrapKey && safeEqual(c.key, bootstrapKey)) return BOOTSTRAP_PRINCIPAL;
     if (c.key.startsWith('xk_')) return keys ? keys.verify(c.key, opts) : null;
     const found = keys ? await keys.verify(c.key, opts) : null;
@@ -169,6 +183,7 @@ export class PrincipalResolver {
       // A key limited to a team stays limited through what it mints (ADR-0038).
       ...(minter.teamId ? { teamId: minter.teamId } : {}),
       ...(minter.sessionId ? { sessionId: minter.sessionId } : {}),
+      ...(minter.grantId ? { grantId: minter.grantId } : {}),
       credentialExpiresAt: claims.exp,
       via: 'webdriver_token',
     };
@@ -193,6 +208,8 @@ export class PrincipalResolver {
         return bootstrapKey ? BOOTSTRAP_PRINCIPAL : null;
       case 'open':
         return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
+      case 'grant':
+        return minters?.grantById ? minters.grantById(via.grantId) : null;
     }
   }
 
@@ -233,6 +250,10 @@ export class PrincipalResolver {
         break;
       case 'open':
         minter = (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
+        break;
+      case 'grant':
+        // An agent's grant mints WebDriver tokens only, never a stream token.
+        minter = null;
         break;
     }
     if (!minter || minter.orgId !== claims.org) return null;

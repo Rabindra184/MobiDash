@@ -69,12 +69,15 @@ cascade), `occurred_at`, `kind` (`lifecycle` / `connection`), `from_state`, `to_
 | `note`                                                                     | free text, e.g. reservation reason                                                                               |
 | `organization_id`                                                          | FK → `organizations`, required, no default (the caller's organisation)                                           |
 | `group_id`                                                                 | shared by the leases of one multi-device grant (ADR-0022); null otherwise; indexed                               |
+| `team_id`                                                                  | the team the device is charged to while the lease is live (ADR-0046); null for none; set at the grant only       |
 
 Constraints:
 
 - **Partial unique index** `device_leases_one_active_per_device_kind` on `(device_id, kind) WHERE
 state = 'ACTIVE'` — at most one active lease of each kind per device. Defined only in migration SQL
   (Prisma cannot express it).
+- **Partial index** `device_leases_team_id_active_idx` on `(team_id) WHERE state = 'ACTIVE'`, for
+  a team's device count (ADR-0046). Also migration SQL only.
 - Indexes on `(state, expires_at)`, `(device_id, state)`, `(owner_type, owner_id)`.
 
 Invariants (enforced by `LeaseService`):
@@ -84,6 +87,8 @@ Invariants (enforced by `LeaseService`):
 - Expiry is applied inside `acquire` as well as by the sweep, so an overdue lease never blocks a grant.
 - The leases of one `group_id` are created in one transaction and renewed and ended together; a
   lease whose group has lost a member is not live, and the sweep ends it (`group_member_ended`).
+- A grant charged to a team with `max_devices` takes the team's advisory lock and counts the
+  team's live devices in the same transaction; it never takes the team over its limit (ADR-0046).
 
 ### `session_requests` (`SessionRequest`)
 
@@ -102,7 +107,10 @@ lease's `owner_id`.
 | `created_by_type`, `created_by_id`      | the principal that made the request (nullable)                                               |
 | `group_id`, `group_index`, `group_role` | a multi-device request is one row per member sharing `group_id` (ADR-0022); index 0 leads    |
 | `held_device_id`                        | the free device a waiting group would take for this member; refused to requests behind it    |
+| `held_team_id`                          | the team this member of a group waiting on its team's limit would be charged to (ADR-0046)   |
 | `kind`                                  | `session`, or `sdk_lease`: a waiting SDK lease's place in line (ADR-0030); never a session   |
+| `traced`                                | the queue writes its spans: a lease-only session (ADR-0040); false on `/wd/hub`              |
+| `trace_parent`                          | its inbound W3C `traceparent`, normalised (nullable); `tracestate` is not kept               |
 
 Index: `(state, priority, queued_at)`, `held_device_id`; unique `(group_id, group_index)` and
 `(group_id, group_role)`. A group's members always share state, priority, queue time and deadline.
@@ -115,8 +123,30 @@ line), `organization_id` (cascade), `token_hash` (SHA-256 hex; the token is show
 once granted), `heartbeat_seconds`, `heartbeat_free` (an agent's lease, set only through
 `/xenon/mcp`), `duration_ms`, `reason`, `build_id`, `state` (`WAITING`, `GRANTED`, `ENDED`),
 `end_reason`, `created_at`, `heartbeat_at`, `wait_until`, `granted_at`, `ends_at` (never more than
-24 h after the grant), `ended_at`. Indexes: `organization_id`, `state`. Its devices' reservations
-expire at the nearer of `ends_at` and the last heartbeat plus three intervals.
+24 h after the grant), `ended_at`, `grant_id` (the agent's OAuth grant it was taken under, ADR-0045;
+revoking the grant ends the lease). Indexes: `organization_id`, `state`, `grant_id`. Its devices'
+reservations expire at the nearer of `ends_at` and the last heartbeat plus three intervals.
+
+### Agent sign-in (ADR-0045)
+
+- `oauth_clients` (`OAuthClient`): `id`, `name`, `redirect_uris` (text[]), `created_at`,
+  `last_used_at`. **Global, no `organization_id`** (like `users`): registered anonymously before
+  any organisation consents; holds no organisation's data. At most 500; forgotten after 30 days
+  unused.
+- `oauth_authorizations` (`OAuthAuthorization`): a pending sign-in. `client_id`, `redirect_uri`,
+  `code_challenge` (S256), `scopes`, `state`, `resource`, `expires_at` (10 minutes);
+  `organization_id` (nullable, cascade) and `user_id`, null until a signed-in person opens the
+  consent page; `decision`, `decided_at`, `granted_scopes`, `code_hash` (unique, SHA-256),
+  `code_expires_at` (60 s), `used_at`, `grant_id`. Indexes: `expires_at`, `organization_id`.
+- `oauth_grants` (`OAuthGrant`): `id`, `organization_id` (cascade), `user_id`, `client_id`,
+  `scopes`, `refresh_hash` (unique, SHA-256 of the current refresh token), `rotated_from` (null
+  for the grant; a spent refresh token's row names its grant), `created_at`, `last_used_at` (last
+  refresh), `expires_at`, `revoked_at`, `revoke_reason`. Indexes: `(organization_id, user_id)`,
+  `rotated_from`.
+- `oauth_access_tokens` (`OAuthAccessToken`): `token_hash` (primary key, SHA-256), `grant_id`,
+  `organization_id` (cascade), `scopes` (the grant's, or fewer after a narrowing refresh),
+  `created_at`, `expires_at` (an hour at most). Indexes: `grant_id`,
+  `expires_at`.
 
 ### Self-healing (ADR-0031)
 
@@ -132,6 +162,9 @@ strategy, selector)`; `node_name`, `attributes` (JSONB: identity attributes and 
 - `selector_events` (`SelectorEvent`): a state's changes, cascade.
 - `selector_finds` (`SelectorFind`): `(state_id, build_id)`, a build that found a `pending`
   selector with no heal.
+- `healing_settings` (`HealingSettings`): one row per organisation (`organization_id` primary key,
+  cascade), `enabled`, `updated_by`, `updated_at`. This is the organisation's self-healing
+  default. With no row, `XENON_SELF_HEALING` applies.
 
 ### Lab alerts (ADR-0033)
 
@@ -148,6 +181,9 @@ One row per allocated v1 session (`SessionHistory`): device fields inline, `stat
 `success` / `failed`, `failure_reason`, `desired_capabilities`, `session_capabilities` (Appium's
 reply for automation sessions), `build_id` from `xenon:build`, `name` from `xenon:name` or the
 test's `xenon: setSessionName`, `tags` a JSON list filled by `xenon: addTag` (ADR-0027).
+`trace_id` is the session's trace (ADR-0040); `trace_parent` is, for a lease-only session, the
+`traceparent` its `xenon.session` span is parented by when it ends: the request's own, else its
+`xenon.session.create` span. Null on `/wd/hub`, whose spans live in the process running Appium.
 
 ### `session_commands` (`SessionCommand`, ADR-0026)
 
@@ -252,6 +288,13 @@ Both reference their set by `(id, organization_id)`, so a row cannot name anothe
 set. `device_pool_members` holds `(pool_id, actor_type, actor_id)`: who a pooled device may be
 granted to. Deleting a pool or group deletes its rows.
 
+### `teams`, `team_members` (`Team`, `TeamMember`)
+
+ADR-0038. A team is named per organisation (`(organization_id, name)` unique) and has `members`
+(`(team_id, actor_type, actor_id)`: users and service accounts). A pool member of `actor_type`
+`team` names one. `max_devices` (nullable, checked `>= 0`) caps the distinct devices the team holds
+at once through live leases charged to it (`device_leases.team_id`, ADR-0046); null is unlimited.
+
 ### `artifacts` (`Artifact`)
 
 Files in object storage (ADR-0012): `id` (UUID), `organization_id` (FK, required), `kind`
@@ -291,12 +334,12 @@ secrets, stored as written), `format` (`json` / `slack`), `template`, `events` (
 
 ## Planned entities
 
-| Table               | Purpose                                   |
-| ------------------- | ----------------------------------------- |
-| `teams`, `projects` | finer tenancy inside an organisation      |
-| `executions`        | a test run grouping sessions and evidence |
-| `node_heartbeats`   | health history (CPU, memory, USB)         |
-| `policies`          | allocation and access rules               |
+| Table             | Purpose                                   |
+| ----------------- | ----------------------------------------- |
+| `projects`        | grouping of runs inside an organisation   |
+| `executions`      | a test run grouping sessions and evidence |
+| `node_heartbeats` | health history (CPU, memory, USB)         |
+| `policies`        | allocation and access rules               |
 
 Every new table carries `organization_id` from the start.
 
@@ -337,6 +380,10 @@ to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); th
 | `20261128100000_ai_settings`             | `ai_settings`                                                                               |
 | `20261128200000_entra_sso`               | `sso_configs`, `sso_login_states`, `user_identities`; `memberships` `break_glass`, `source` |
 | `20261129093458_drop_legacy_tables`      | drops the legacy tables and columns (XEN-070, above)                                        |
+| `20261129220000_team_device_limits`      | `teams.max_devices`; `device_leases.team_id` and its partial index (ADR-0046)               |
+| `20261129230000_team_quota_holds`        | `session_requests.held_team_id` (ADR-0046)                                                  |
+| `20261130020000_session_trace_parent`    | `session_requests.traced`, `trace_parent`; `Session.trace_parent` (ADR-0040)                |
+| `20261130030000_healing_settings`        | `healing_settings` (an organisation's self-healing default, ADR-0031)                       |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

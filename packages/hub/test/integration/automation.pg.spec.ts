@@ -263,6 +263,19 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         const [element] = named('xenon.command /element');
         expect(source.parentSpanId).to.equal(session.spanContext().spanId);
         expect(element.attributes['xenon.webdriver.error']).to.equal('no such element');
+        // The Node is handed the create's context with automation.start, and each command's
+        // with its tunnel request, so its own spans join the same trace.
+        const startCmd = node.commands.find((c) => c.command_type === 'automation.start')!;
+        expect(startCmd.params.trace).to.deep.equal({
+          traceparent: `00-${trace0}-${create.spanContext().spanId}-01`,
+        });
+        const sent = (path: string) => node.tunnelRequests.find((r) => r.path === path)?.trace;
+        expect(sent('/session')?.traceparent).to.equal(
+          `00-${trace0}-${create.spanContext().spanId}-01`,
+        );
+        expect(sent(`/session/appium-1/source`)?.traceparent).to.equal(
+          `00-${trace0}-${source.spanContext().spanId}-01`,
+        );
         // The session's history keeps the trace it joined.
         const history = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
         expect(history.traceId).to.equal(trace0);

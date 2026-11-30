@@ -18,8 +18,9 @@ export const ENDED_ACCESS_CHANGED = 'access changed';
 
 /**
  * What happened in an organisation, as it happens (docs/adr/0040): device state changes,
- * sessions starting and ending, and Nodes coming up and going down, read from Postgres
- * (`device_events`, the `Session` table, `nodes`), so a viewer sees what every Hub process did,
+ * sessions starting and ending, Nodes coming up and going down, and heals (ADR-0031), read from
+ * Postgres (`device_events`, the `Session` table, `nodes`, `healing_events`), so a viewer sees
+ * what every Hub process did,
  * not only this one. One poll per organisation with
  * viewers, every second; each viewer gets only what it may see.
  */
@@ -49,6 +50,23 @@ export type LiveEvent =
       platform: string;
       status: string;
       failureReason: string | null;
+    }
+  | {
+      /**
+       * A root `find element` self-healing answered with another locator (ADR-0031). Only the
+       * locators and the score: never a fingerprint, a typed value or capabilities.
+       */
+      type: 'healing.healed';
+      at: string;
+      sessionId: string;
+      udid: string;
+      platform: string;
+      command: string;
+      strategy: string;
+      selector: string;
+      healedStrategy: string;
+      healedSelector: string;
+      confidence: number;
     }
   | {
       /** By `nodeIsUp`, the lab's one rule: a heartbeat going stale is `node.offline` too. */
@@ -84,10 +102,26 @@ interface OrgPoll {
    * changes no row, so Node events come from comparing against this, not from a cursor.
    */
   nodes: Map<string, { name: string; up: boolean }>;
+  /** When the poll began: no heal stamped before it is announced. */
+  healFloor: Date;
+  /**
+   * The newest `created_at` read so far, never later than the read that saw it (the floor until a
+   * heal is read).
+   */
+  healNewest: Date;
+  /** Heals already said, by id, kept while their `created_at` is inside the read window. */
+  healSeen: Map<string, Date>;
   polling: boolean;
 }
 
 const BATCH = 500;
+/**
+ * How far behind the newest heal read each round reads again. A heal's `created_at` is stamped
+ * inside its transaction (`recordHeal`) but becomes visible only at its commit, so another heal
+ * committing in between must not move the window past it. Ids already said are skipped, so
+ * nothing is said twice; a heal stamped in the future moves the window no later than now.
+ */
+export const HEAL_LAG_MS = 5_000;
 
 export class LiveEvents {
   private readonly orgs = new Map<string, OrgPoll>();
@@ -142,6 +176,9 @@ export class LiveEvents {
     for (const n of await this.readNodes(orgId)) {
       nodes.set(n.id, { name: n.name, up: nodeIsUp(n) });
     }
+    // Prisma stamps `healing_events.created_at` in the Hub that writes it, as it does the
+    // `Session` table's `updatedAt`, so the floor is a Hub clock too, like the session cursor.
+    const healFloor = new Date();
     return {
       viewers: new Set(),
       timer: undefined as unknown as NodeJS.Timeout,
@@ -150,6 +187,9 @@ export class LiveEvents {
       openedAt: new Date(),
       reported: new Map(),
       nodes,
+      healFloor,
+      healNewest: healFloor,
+      healSeen: new Map(),
       polling: false,
     };
   }
@@ -229,6 +269,9 @@ export class LiveEvents {
     poll: OrgPoll,
   ): Promise<{ event: LiveEvent; creator?: { type: string; id: string } }[]> {
     const out: { event: LiveEvent; creator?: { type: string; id: string } }[] = [];
+    // A heal stamped ahead of this Hub's clock (another Hub's clock ahead, an NTP step back)
+    // never moves the heal window past now, or the heals stamped in between would be skipped.
+    const readAt = Date.now();
     // Every read first, then every cursor and remembered state moves: a read that fails leaves
     // the poll as it was, so the next round says what this one could not.
     const nodes = await this.readNodes(orgId);
@@ -253,6 +296,19 @@ export class LiveEvents {
         ORDER BY s."updatedAt" LIMIT ${BATCH}`,
       orgId,
       since,
+    );
+    const healSince = this.healSince(poll);
+    const heals: any[] = await this.db.$queryRawUnsafe(
+      `SELECT h.id, h.session_id, h.device_udid, h.platform, h.command, h.strategy, h.selector,
+              h.healed_strategy, h.healed_selector, h.confidence, h.created_at,
+              r.created_by_type, r.created_by_id
+         FROM healing_events h
+         LEFT JOIN session_requests r ON r.id = h.session_id AND r.organization_id = h.organization_id
+        WHERE h.organization_id = $1 AND h.created_at >= $2 AND NOT (h.id = ANY($3::text[]))
+        ORDER BY h.created_at, h.id LIMIT ${BATCH}`,
+      orgId,
+      healSince,
+      [...poll.healSeen.keys()],
     );
     for (const r of devices) {
       poll.deviceCursor = BigInt(r.id);
@@ -316,8 +372,42 @@ export class LiveEvents {
     for (const [id, said] of poll.reported) {
       if (said.ended && said.updatedAt < poll.sessionCursor) poll.reported.delete(id);
     }
+    for (const h of heals) {
+      const at = new Date(h.created_at);
+      poll.healSeen.set(h.id, at);
+      const newest = at.getTime() > readAt ? new Date(readAt) : at;
+      if (newest > poll.healNewest) poll.healNewest = newest;
+      out.push({
+        event: {
+          type: 'healing.healed',
+          at: at.toISOString(),
+          sessionId: h.session_id,
+          udid: h.device_udid,
+          platform: h.platform,
+          command: h.command,
+          strategy: h.strategy,
+          selector: h.selector,
+          healedStrategy: h.healed_strategy,
+          healedSelector: h.healed_selector,
+          confidence: Number(h.confidence),
+        },
+        creator:
+          h.created_by_type && h.created_by_id
+            ? { type: h.created_by_type, id: h.created_by_id }
+            : undefined,
+      });
+    }
+    // Ids older than the next round's window cannot be read again: forget them.
+    const nextSince = this.healSince(poll);
+    for (const [id, at] of poll.healSeen) if (at < nextSince) poll.healSeen.delete(id);
     for (const event of this.nodeChanges(nodes, poll)) out.push({ event });
     return out;
+  }
+
+  /** Where this round's heal read starts: a while behind the newest heal, never before the floor. */
+  private healSince(poll: OrgPoll): Date {
+    const lagged = new Date(poll.healNewest.getTime() - HEAL_LAG_MS);
+    return lagged > poll.healFloor ? lagged : poll.healFloor;
   }
 
   private async readNodes(

@@ -21,7 +21,25 @@ export type Credential =
   | KeyCredential
   | InvalidCredential
   | StreamTokenCredential
-  | WebDriverTokenCredential;
+  | WebDriverTokenCredential
+  | OAuthTokenCredential;
+
+/**
+ * An agent's OAuth access token (ADR-0045), read only as a Bearer token on `/xenon/mcp`; anywhere
+ * else, and in any other header, it is an invalid credential.
+ */
+export type OAuthTokenCredential = { kind: 'oauth_token'; token: string };
+
+/** OAuth access tokens (`xoa_…`) and refresh tokens (`xor_…`), ADR-0045. */
+export const OAUTH_ACCESS_TOKEN_PREFIX = 'xoa_';
+export const OAUTH_REFRESH_TOKEN_PREFIX = 'xor_';
+
+/** True for a string shaped like an OAuth access or refresh token: never an API key. */
+export function isOAuthToken(value: string): boolean {
+  return (
+    value.startsWith(OAUTH_ACCESS_TOKEN_PREFIX) || value.startsWith(OAUTH_REFRESH_TOKEN_PREFIX)
+  );
+}
 
 /** A signed stream token (ADR-0015) and the media path it was presented on. */
 export type StreamTokenCredential = { kind: 'stream_token'; token: string; target: StreamTarget };
@@ -122,6 +140,18 @@ export function extractCredential(req: http.IncomingMessage): Credential | null 
       ? { kind: 'webdriver_token', token: key.key }
       : { kind: 'invalid', source: key.source === 'header' ? 'header' : 'authorization' };
   }
+  if (key?.kind === 'key' && isOAuthToken(key.key)) {
+    // An agent's access token is good as a Bearer token on `/xenon/mcp` and nowhere else; a
+    // refresh token is never a credential (it goes to the token endpoint, in a form body).
+    if (
+      key.source === 'bearer' &&
+      key.key.startsWith(OAUTH_ACCESS_TOKEN_PREFIX) &&
+      onMcpPath(req)
+    ) {
+      return { kind: 'oauth_token', token: key.key };
+    }
+    return { kind: 'invalid', source: key.source === 'header' ? 'header' : 'authorization' };
+  }
   if (key) return key;
   const cookie = cookieValue(headerValue((req.headers ?? {}).cookie), SESSION_COOKIE);
   return cookie ? { kind: 'cookie', token: cookie } : null;
@@ -132,6 +162,13 @@ function onWebDriverPath(req: http.IncomingMessage): boolean {
   const url = fullUrl(req) ?? '';
   const path = url.split('?')[0];
   return path === '/wd/hub' || path.startsWith('/wd/hub/');
+}
+
+/** `/xenon/mcp` itself or below it, as the router sees the raw path. */
+function onMcpPath(req: http.IncomingMessage): boolean {
+  const url = fullUrl(req) ?? '';
+  const path = url.split('?')[0];
+  return path === '/xenon/mcp' || path.startsWith('/xenon/mcp/');
 }
 
 function extractKey(

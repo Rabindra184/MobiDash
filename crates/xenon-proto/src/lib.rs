@@ -283,6 +283,49 @@ pub struct CommandError {
     pub message: String,
 }
 
+/// The `result` of a successful `automation.start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationStartResult {
+    pub tunnel_id: String,
+    pub appium_port: u16,
+    /// Only when the start carried `capture` (docs/adr/0034); absent from older Nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<CaptureStartAnswer>,
+}
+
+/// Whether the Node put its capture CA in the device's system trust store (XEN-136).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureStartAnswer {
+    pub ca: CaptureCaStatus,
+    /// Why not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<CaptureCaReason>,
+}
+
+/// Why the capture CA was not installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptureCaReason {
+    /// A real phone: nothing is installed on one.
+    #[serde(rename = "real_device")]
+    RealDevice,
+    /// Android 14 or later: the store is in the Conscrypt APEX.
+    #[serde(rename = "android_14_or_later")]
+    Android14OrLater,
+    /// Neither adbd as root nor `su`.
+    #[serde(rename = "no_root")]
+    NoRoot,
+    /// Root was there and the install did not complete.
+    #[serde(rename = "install_failed")]
+    InstallFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureCaStatus {
+    Installed,
+    NotInstalled,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandResult {
     pub command_id: String,
@@ -388,11 +431,17 @@ pub enum CommandType {
     /// The plugin's capture scripts on a running capture (docs/adr/0034).
     #[serde(rename = "network.capture")]
     NetworkCapture,
+    /// Start recording the device for the session holding its lease, mid-lease (docs/adr/0048).
+    #[serde(rename = "recording.start")]
+    RecordingStart,
+    /// Stop that recording; its parts are uploaded as for one asked for at the grant.
+    #[serde(rename = "recording.stop")]
+    RecordingStop,
 }
 
 impl CommandType {
     /// Every command type, in protocol order.
-    pub const ALL: [CommandType; 18] = [
+    pub const ALL: [CommandType; 20] = [
         CommandType::LeaseGrant,
         CommandType::LeaseEnd,
         CommandType::StreamOpen,
@@ -411,6 +460,8 @@ impl CommandType {
         CommandType::DeviceClipboard,
         CommandType::DeviceNetwork,
         CommandType::NetworkCapture,
+        CommandType::RecordingStart,
+        CommandType::RecordingStop,
     ];
 
     /// Lease commands and cleanup move the device's fencing token. Stream commands carry token 0
@@ -440,6 +491,8 @@ impl CommandType {
                 | CommandType::DeviceClipboard
                 | CommandType::DeviceNetwork
                 | CommandType::NetworkCapture
+                | CommandType::RecordingStart
+                | CommandType::RecordingStop
         )
     }
 
@@ -463,6 +516,8 @@ impl CommandType {
             CommandType::DeviceClipboard => "device.clipboard",
             CommandType::DeviceNetwork => "device.network",
             CommandType::NetworkCapture => "network.capture",
+            CommandType::RecordingStart => "recording.start",
+            CommandType::RecordingStop => "recording.stop",
         }
     }
 }
@@ -674,6 +729,33 @@ pub struct TunnelRequest {
     /// for them. Absent means true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<bool>,
+    /// The W3C trace context of the Hub's span for this command (docs/adr/0040), so the Node's
+    /// span joins the same trace. Absent when the Hub has none; an older Node ignores it. One
+    /// that is not an object with a string `traceparent` reads as absent: it never costs the
+    /// command.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_trace"
+    )]
+    pub trace: Option<TraceContext>,
+}
+
+fn lenient_trace<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<TraceContext>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// A W3C trace context (`traceparent`, `tracestate`) the Hub hands a Node with
+/// `automation.start` and each tunnel request (docs/adr/0040). Only ids and sampling flags: a
+/// Node that cannot read it starts its spans in a trace of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceContext {
+    pub traceparent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracestate: Option<String>,
 }
 
 /// Appium's answer to the TunnelRequest with the same id.

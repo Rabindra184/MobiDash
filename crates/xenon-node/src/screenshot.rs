@@ -388,15 +388,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_capture_that_is_not_a_png_fails_cleanly() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let adb = dir.path().join("adb");
-        std::fs::write(
+        crate::test_support::write_script(
             &adb,
             "#!/bin/sh\necho 'error: no devices/emulators found'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let shots = Screenshots::new(adb.display().to_string(), Arc::new(Uploads::new().unwrap()));
         let result = shots
             .run(

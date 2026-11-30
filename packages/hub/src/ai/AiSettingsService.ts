@@ -49,6 +49,8 @@ export interface ResolvedAi {
   source: 'organisation' | 'environment';
   diagnosis: boolean;
   sendScreenshots: boolean;
+  /** Whether the LLM healing tier may send a redacted page source (ADR-0047). Off by default. */
+  sendPageSource: boolean;
 }
 
 export type Resolution = { ai: ResolvedAi } | { off: string };
@@ -66,6 +68,9 @@ export function fixedAi(ai: ResolvedAi | null): AiResolver {
 export const NOT_CONFIGURED =
   'No AI provider is configured, so nothing was sent. An organisation admin chooses one in the ' +
   "dashboard's AI settings, or the lab's operator sets XENON_AI_PROVIDER (docs/adr/0043).";
+
+export const SETTINGS_UNREADABLE =
+  "This organisation's AI settings could not be read just now, so nothing was sent.";
 
 const ENV_KEYS: Record<AiProviderName, string[]> = {
   anthropic: ['XENON_ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY'],
@@ -107,6 +112,7 @@ export function aiFromEnv(env: NodeJS.ProcessEnv): ResolvedAi | null {
     source: 'environment',
     diagnosis: true,
     sendScreenshots: (env.XENON_AI_SCREENSHOTS ?? '').trim().toLowerCase() === 'send',
+    sendPageSource: (env.XENON_AI_PAGE_SOURCE ?? '').trim().toLowerCase() === 'send',
   };
 }
 
@@ -116,6 +122,7 @@ export interface AiSettingsView {
   baseUrl: string | null;
   diagnosis: boolean;
   sendScreenshots: boolean;
+  sendPageSource: boolean;
   /** `organisation` when saved here, `environment` when the Hub's environment decides, else null. */
   source: 'organisation' | 'environment' | null;
   key: { set: boolean; hint: string | null; from: 'organisation' | 'environment' | null };
@@ -174,7 +181,9 @@ export class AiSettingsService {
       row = await this.db.aiSettings.findUnique({ where: { organizationId } });
     } catch (err) {
       log.warn(`AI settings could not be read: ${(err as Error).message}`);
-      return this.env ? { ai: this.env } : { off: NOT_CONFIGURED };
+      // Never the environment's provider instead: the organisation may have chosen another, or
+      // turned sending off, and an outage must not send its data where it did not choose.
+      return { off: SETTINGS_UNREADABLE };
     }
     if (!row) return this.env ? { ai: this.env } : { off: NOT_CONFIGURED };
     const provider = row.provider as AiProviderName;
@@ -214,6 +223,7 @@ export class AiSettingsService {
         source: 'organisation',
         diagnosis: row.diagnosis !== false,
         sendScreenshots: row.sendScreenshots === true,
+        sendPageSource: row.sendPageSource === true,
       },
     };
   }
@@ -230,6 +240,7 @@ export class AiSettingsService {
       baseUrl: row ? (row.baseUrl ?? null) : (this.env?.target.baseUrl ?? null),
       diagnosis: row ? row.diagnosis !== false : (this.env?.diagnosis ?? true),
       sendScreenshots: row ? row.sendScreenshots === true : (this.env?.sendScreenshots ?? false),
+      sendPageSource: row ? row.sendPageSource === true : (this.env?.sendPageSource ?? false),
       source: row ? 'organisation' : this.env ? 'environment' : null,
       key: row?.apiKeyEnc
         ? { set: true, hint: row.apiKeyHint ?? null, from: 'organisation' }
@@ -296,7 +307,7 @@ export class AiSettingsService {
       const why = baseUrlProblemFor(provider, baseUrl, this.allowPrivate);
       if (why) throw new AiSettingsError(`baseUrl ${why}`, 400, 'baseUrl');
     }
-    for (const flag of ['diagnosis', 'sendScreenshots'] as const) {
+    for (const flag of ['diagnosis', 'sendScreenshots', 'sendPageSource'] as const) {
       if (has(flag) && typeof body[flag] !== 'boolean') {
         throw new AiSettingsError(`${flag} must be true or false`, 400, flag);
       }
@@ -342,6 +353,7 @@ export class AiSettingsService {
       ...(baseUrl !== undefined ? { baseUrl } : {}),
       ...(has('diagnosis') ? { diagnosis: body.diagnosis as boolean } : {}),
       ...(has('sendScreenshots') ? { sendScreenshots: body.sendScreenshots as boolean } : {}),
+      ...(has('sendPageSource') ? { sendPageSource: body.sendPageSource as boolean } : {}),
       ...(newKey !== undefined
         ? { apiKeyEnc: this.sealKey(newKey, orgId), apiKeyHint: newKey.slice(-4) }
         : keepKey
@@ -379,12 +391,19 @@ export class AiSettingsService {
                   : 'none',
           diagnosis: (data as any).diagnosis ?? existing?.diagnosis ?? true,
           sendScreenshots: (data as any).sendScreenshots ?? existing?.sendScreenshots ?? false,
+          sendPageSource: (data as any).sendPageSource ?? existing?.sendPageSource ?? false,
         },
       },
       () =>
         this.db.aiSettings.upsert({
           where: { organizationId: orgId },
-          create: { organizationId: orgId, diagnosis: true, sendScreenshots: false, ...data },
+          create: {
+            organizationId: orgId,
+            diagnosis: true,
+            sendScreenshots: false,
+            sendPageSource: false,
+            ...data,
+          },
           update: data,
         }),
     );

@@ -5,6 +5,7 @@ import {
   AiSettingsError,
   AiSettingsService,
   aiFromEnv,
+  SETTINGS_UNREADABLE,
   type ResolvedAi,
 } from '../../src/ai/AiSettingsService';
 import { AiProviderError, complete, type AiTarget } from '../../src/ai/providers';
@@ -239,6 +240,15 @@ describe('AiSettingsService', () => {
     return { db, service };
   };
 
+  it("is off, not the environment's provider, when the organisation's settings cannot be read", async () => {
+    const env = aiFromEnv({ XENON_AI_PROVIDER: 'openai', OPENAI_API_KEY: 'k' } as any);
+    const { db, service } = make({ env });
+    db.aiSettings.findUnique = async () => {
+      throw new Error('connection lost');
+    };
+    expect(await service.resolve(ORG)).to.deep.equal({ off: SETTINGS_UNREADABLE });
+  });
+
   it('is off with nothing set, and says what to do', async () => {
     const { service } = make();
     const view = await service.view(ORG);
@@ -268,6 +278,14 @@ describe('AiSettingsService', () => {
     const found: any = await service.resolve(ORG);
     expect(found.ai.target).to.deep.include({ provider: 'openai', apiKey: 'sk-abcdef123456' });
     expect(found.ai.sendScreenshots).to.equal(true);
+    // The page source is a separate choice, off until an admin turns it on (ADR-0047).
+    expect(found.ai.sendPageSource).to.equal(false);
+    expect(view.sendPageSource).to.equal(false);
+    const on = await service.update(admin(), { sendPageSource: true });
+    expect(on.sendPageSource).to.equal(true);
+    expect(((await service.resolve(ORG)) as any).ai.sendPageSource).to.equal(true);
+    const refused = await service.update(admin(), { sendPageSource: 'yes' }).catch((e) => e);
+    expect(refused).to.include({ status: 400, field: 'sendPageSource' });
     expect(JSON.stringify(audits)).to.not.contain('sk-abcdef');
     expect(audits[0].detail).to.deep.include({ provider: 'openai', key: 'set' });
   });

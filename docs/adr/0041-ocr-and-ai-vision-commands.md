@@ -54,9 +54,11 @@ Nothing changes on the Node or in the protocol.
 
 ### AI (off unless turned on)
 
-- **Provider:** Anthropic only, with the same configuration as failure diagnosis (ADR-0036):
-  `XENON_AI_PROVIDER=anthropic`, a key, and an optional `XENON_AI_MODEL`.
-- **Screenshots:** a screenshot is sent only when `XENON_AI_SCREENSHOTS=send` is also set.
+- **Provider:** the organisation's own (ADR-0043, which superseded "Anthropic only"):
+  Anthropic, OpenAI or compatible, Gemini or Ollama, chosen on the dashboard's AI settings, else
+  the Hub's `XENON_AI_PROVIDER` with its key and optional `XENON_AI_MODEL`.
+- **Screenshots:** a screenshot is sent only when the organisation's "send screenshots" is on
+  (or the Hub's `XENON_AI_SCREENSHOTS=send`).
   - Turning diagnosis on must not start sending phone screens.
   - The plugin sends by default; this lab withholds by default.
 - **Per session:** `xenon:aiVision: false` withholds screenshots for that session.
@@ -95,9 +97,7 @@ Nothing changes on the Node or in the protocol.
 
 ### Not built
 
-- Other AI providers.
 - Redaction rules for prompts. The prompts hold only the test's own text and fixed words.
-- The dashboard inspector: a follow-up on top of `verify-locator`.
 - OCR and AI self-healing tiers (ADR-0031 builds Fuzzy XML only).
 - Colour names on icons (`icon`, `icon_color` and `icon_category` are always null, as in the
   plugin).
@@ -111,3 +111,15 @@ Nothing changes on the Node or in the protocol.
 - Checked on an iPhone (440 by 956 points) through the Hub: `uiInventory` read the screen in
   1.4 s, a `-custom:ai-text` find answered its text and rect in points, a text tap landed, and
   an icon tap was refused with the reason. The AI calls were not run against the provider.
+
+## Amended 2026-11-29
+
+Decided with the owner; the full decision is ADR-0047. The text above stands as it was decided.
+
+- **"No page source"** no longer holds for one caller: the LLM healing tier (5). It sends a page
+  source rebuilt from an attribute allow-list, never `value` or typed text. It runs only for a
+  session that lists tier 5, and only when the organisation turns on "send page source", a
+  separate AI setting that is off by default. The vision commands themselves still send none.
+- **OCR and AI self-healing tiers are built** (ADR-0047). They share this ADR's OCR reader,
+  screenshot rules, audit (`session.ai_vision`, kinds `heal` and `heal_llm`) and virtual elements.
+- **Other AI providers** are built (ADR-0043). The "Anthropic only" line above predates it.

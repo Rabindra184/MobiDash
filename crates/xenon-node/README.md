@@ -136,6 +136,26 @@ XENON_TEST_SIMULATOR=<udid> XENON_TEST_SIMULATOR_APPS=<kept.app>,<added.app> \
   cargo test -p xenon-node simulator_live -- --ignored --nocapture
 ```
 
+## Tracing (ADR-0040)
+
+Off by default. With `OTEL_EXPORTER_OTLP_ENDPOINT` set (e.g. `http://collector:4318`), the Node
+exports OpenTelemetry spans over OTLP HTTP/protobuf to that collector, and nowhere else. It covers
+an Appium session's start (Appium, WebDriverAgent), each WebDriver command, the session's end,
+cleanups and artifact uploads.
+
+The spans join the Hub's traces through the `trace` the Hub sends with `automation.start` and each
+tunnel request, so a test's trace runs from its client through the Hub to the device's Node.
+
+The standard variables apply:
+
+- `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS`;
+- `OTEL_SERVICE_NAME`, default `xenon-node`, and `OTEL_RESOURCE_ATTRIBUTES`;
+- `OTEL_TRACES_SAMPLER` (parent-based by default) and `OTEL_SDK_DISABLED`.
+
+The protocol is always http/protobuf. Spans never carry credentials, signed URLs, bodies or
+command parameters. At shutdown the Node waits at most 3 s for the last batch. A collector that
+cannot be reached loses spans silently: the SDK's own logs are off, so check the collector side.
+
 ## Private-network tunnels (ADR-0025)
 
 An Appium session with `xenon:networkTunnel` reaches hosts on the tester's own network through the
