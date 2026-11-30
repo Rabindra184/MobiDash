@@ -24,7 +24,7 @@ plugin's MCP recording tools only to refuse them.
 
 - `recording.start {lease_id, owner_id, recording {max_size, max_bytes, max_seconds}}` answers
   `state: started` once the capture runs, or `already_recording` (nothing changes) while that
-  lease is recorded. A capture that does not start within 20 s is refused `capture_failed`
+  lease is recorded. A capture that does not start within 25 s is refused `capture_failed`
   (amended 2026-12-01, see Verification);
 - `recording.stop {lease_id}` answers `stopped` or `not_recording`.
 

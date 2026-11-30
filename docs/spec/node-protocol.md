@@ -123,7 +123,7 @@ before it acts on `device.cleanup`, before it answers a newer `lease.grant`, and
 `lease_id`, `owner_id` (the session) and `recording` as on `lease.grant`; it answers
 `{ state: "started" }` only once the capture runs, or `{ state: "already_recording" }` when that
 lease is being recorded (nothing changes). It is refused `unsupported` for a device the Node cannot
-record, and `capture_failed` when the capture does not start (within 20 s). An iPhone's capture
+record, and `capture_failed` when the capture does not start (within 25 s). An iPhone's capture
 takes seconds to come up; a start answered before then let a stop end the take empty.
 `recording.stop` carries `lease_id` and answers `{ state: "stopped" }` or
 `{ state: "not_recording" }`; the parts are uploaded as for a recording asked for at the grant.

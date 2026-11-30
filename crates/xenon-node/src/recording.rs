@@ -37,8 +37,9 @@ pub const CAPABILITY: &str = "session.recording";
 /// How long `stop` waits for the capture source to go away before killing the task.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a mid-lease `recording.start` waits for its capture to run: an iPhone's took 3.6 to
-/// 5.3 s on a real device (2026-12-01). Under the Hub's 30 s wait for the answer.
-const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// 5.3 s on a real device (2026-12-01). Under the Hub's 30 s wait for the answer, with room for
+/// the refusal to reach it: a capture still not up by then is dropped at once, not stopped.
+const START_TIMEOUT: Duration = Duration::from_secs(25);
 /// A finished file nobody could upload is dropped after this long.
 const SPOOL_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 /// Refusals that will not change by trying again.
@@ -185,6 +186,8 @@ pub struct Recorder {
     /// How long a fake source takes to open, as an iPhone's capture does, for tests.
     #[cfg(test)]
     fake_source_delay: Mutex<Option<Duration>>,
+    /// `START_TIMEOUT`, shorter in tests.
+    start_timeout: Duration,
 }
 
 /// Where a Node with this state file keeps recordings until they are uploaded. Named after the
@@ -240,6 +243,7 @@ impl Recorder {
             fake_sources: Mutex::default(),
             #[cfg(test)]
             fake_source_delay: Mutex::default(),
+            start_timeout: START_TIMEOUT,
         }
     }
 
@@ -265,6 +269,7 @@ impl Recorder {
             fake_sources: Mutex::default(),
             #[cfg(test)]
             fake_source_delay: Mutex::default(),
+            start_timeout: START_TIMEOUT,
         }
     }
 
@@ -407,18 +412,26 @@ impl Recorder {
         // come up, and a stop that landed meanwhile used to end a take with nothing in it while
         // every answer said it was recording. A stop now waits here and finds the capture running.
         let up = self.begin(device, take, limits).await;
-        match timeout(START_TIMEOUT, up).await {
+        match timeout(self.start_timeout, up).await {
             Ok(Ok(Ok(()))) => Ok(Started::Started),
             Ok(Ok(Err(e))) => Err(("capture_failed", e)),
             Ok(Err(_)) => Err(("capture_failed", "the capture ended as it started".into())),
             Err(_) => {
-                self.stop_inner(&udid, None, "the capture did not start in time")
-                    .await;
+                // Still opening its source, the capture would not see a stop for STOP_TIMEOUT
+                // more: drop it now, so the refusal reaches the Hub before it gives up.
+                let stuck = self.active.lock().unwrap().remove(&udid);
+                if let Some(stuck) = stuck {
+                    warn!(
+                        device = udid,
+                        "the capture did not start in time; abandoning it"
+                    );
+                    stuck.task.abort();
+                }
                 Err((
                     "capture_failed",
                     format!(
                         "the capture did not start within {} s",
-                        START_TIMEOUT.as_secs()
+                        self.start_timeout.as_secs()
                     ),
                 ))
             }
@@ -1291,6 +1304,27 @@ mod tests {
         send_frames(&mut device).await;
         assert!(recorder.stop(UDID, Some(LEASE), "stopped on request").await);
         assert_eq!(queued(&dir.path().join("spool"), 1).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_capture_that_never_comes_up_is_dropped_and_refused_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut recorder = on_demand_recorder(dir.path());
+        Arc::get_mut(&mut recorder).unwrap().start_timeout = Duration::from_millis(200);
+        // Far longer than the stop's own wait: the refusal must not wait for it.
+        *recorder.fake_source_delay.lock().unwrap() = Some(Duration::from_secs(60));
+        let _device = give_source(&recorder);
+        let asked = Instant::now();
+        let started = recorder
+            .start_on_demand(&start_command("cmd-a", json!({})), || true)
+            .await;
+        assert_eq!(started.unwrap_err().0, "capture_failed");
+        assert!(
+            asked.elapsed() < Duration::from_secs(2),
+            "refused at its own timeout, not after a stop's wait: {:?}",
+            asked.elapsed()
+        );
+        assert!(!recorder.records(UDID, LEASE));
     }
 
     #[tokio::test]

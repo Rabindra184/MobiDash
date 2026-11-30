@@ -452,6 +452,21 @@ describe('burn-in with a real ffmpeg', function () {
     expect(burned.length).to.be.within(source.length, source.length + 2);
   });
 
+  it("finds a long part's end past the output ffmpeg's runner keeps", async () => {
+    // 30 000 packets: their listing is over 1 MiB, the most of an output kept from its start.
+    const ran = await runFfmpeg(
+      ffmpeg!.path,
+      [
+        ...['-nostdin', '-loglevel', 'error', '-f', 'lavfi'],
+        ...['-i', 'color=c=black:s=16x16:r=1000:d=30', '-f', 'framecrc', '-'],
+      ],
+      { cwd: dir, stdoutTail: true },
+    );
+    expect(ran.code, ran.stderr).to.equal(0);
+    expect(ran.stdout.length).to.be.above(1024 * 1024);
+    expect(parsePartEndMs(ran.stdout)).to.be.closeTo(30_000, 1);
+  });
+
   it('reads how long a part lasts from ffmpeg', () => {
     const stderr = "Input #0, mov,mp4, from 'in.mp4':\n  Duration: 00:01:04.29, start: 0.000000\n";
     expect(parseDurationMs(stderr)).to.equal(64_290);

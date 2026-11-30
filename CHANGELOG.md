@@ -11,7 +11,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   `xenon: startRecording`, `POST .../recording/start` and the MCP tool) now answers once the capture
   runs, not before. An iPhone's capture takes seconds to come up, and a stop in that time ended
   the take with nothing recorded while every answer said otherwise. A first iPhone start now
-  takes about 6 s. A capture that does not start within 20 s is refused `capture_failed` (502).
+  takes about 6 s. A capture that does not start within 25 s is refused `capture_failed` (502).
 - **Burned-in recordings keep their timing** (ADR-0048): a part that ends on a still screen came
   out seconds short (4.29 s as 1.1 s), and marks that change after a part's last frame added
   frames past its end (0.3 s as 13 s). Every frame now keeps its moment and the copy ends where

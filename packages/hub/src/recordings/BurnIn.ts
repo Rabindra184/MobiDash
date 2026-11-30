@@ -398,11 +398,20 @@ interface Ran {
   stdout: string;
 }
 
-/** Run ffmpeg with `args` in `cwd`, killed at `timeoutMs` or when `signal` aborts. */
+/** The most of ffmpeg's standard output kept, from its start (or with `stdoutTail`, also its end). */
+const MAX_STDOUT = 1024 * 1024;
+/** With `stdoutTail`, how much of the output's end is kept. */
+const STDOUT_TAIL = 64 * 1024;
+
+/**
+ * Run ffmpeg with `args` in `cwd`, killed at `timeoutMs` or when `signal` aborts. With
+ * `stdoutTail`, output past `MAX_STDOUT` keeps its last `STDOUT_TAIL` characters too, from a line
+ * start: a part's packet listing is longer than the cap, and its last packet is what counts.
+ */
 export function runFfmpeg(
   ffmpeg: string,
   args: string[],
-  opts: { cwd?: string; timeoutMs?: number; signal?: AbortSignal } = {},
+  opts: { cwd?: string; timeoutMs?: number; signal?: AbortSignal; stdoutTail?: boolean } = {},
 ): Promise<Ran> {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpeg, args, {
@@ -413,11 +422,13 @@ export function runFfmpeg(
     });
     let stderr = '';
     let stdout = '';
+    let tail = '';
     child.stderr.on('data', (d: Buffer) => {
       if (stderr.length < MAX_STDERR) stderr += d.toString('utf8');
     });
     child.stdout.on('data', (d: Buffer) => {
-      if (stdout.length < 1024 * 1024) stdout += d.toString('utf8');
+      if (stdout.length < MAX_STDOUT) stdout += d.toString('utf8');
+      else if (opts.stdoutTail) tail = (tail + d.toString('utf8')).slice(-STDOUT_TAIL * 2);
     });
     const kill = () => child.kill('SIGKILL');
     // A signal already aborted never fires its event: the client left before this started.
@@ -431,7 +442,14 @@ export function runFfmpeg(
     child.on('close', (code) => {
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', kill);
-      resolve({ code, stderr: stderr.slice(0, MAX_STDERR), stdout });
+      // The tail starts at a whole line: the first one is most likely cut.
+      const end = tail.slice(-STDOUT_TAIL);
+      const lines = tail ? end.slice(end.indexOf('\n') + 1) : '';
+      resolve({
+        code,
+        stderr: stderr.slice(0, MAX_STDERR),
+        stdout: lines ? `${stdout}\n${lines}` : stdout,
+      });
     });
   });
 }
@@ -455,7 +473,13 @@ export async function probeFfmpeg(ffmpeg: string): Promise<Ffmpeg | null> {
     }
     const encoder = ENCODERS.find((e) => listed(encoders!, e));
     if (!encoder) return null;
-    return { path: ffmpeg, encoder, inputTimeBase: await inputTimeBaseOf(ffmpeg) };
+    const inputTimeBase = await inputTimeBaseOf(ffmpeg);
+    if (!inputTimeBase) {
+      log.warn(
+        'ffmpeg takes neither -enc_time_base demux nor -1: burned copies are timed to the frame rate',
+      );
+    }
+    return { path: ffmpeg, encoder, inputTimeBase };
   } catch {
     return null;
   }
@@ -518,9 +542,17 @@ export async function burn(
     );
   }
   // Where the part ends, exactly when ffmpeg lists its packets, else from its rounded length.
-  const listed = await runFfmpeg(ffmpeg.path, PACKET_ARGS, { cwd: dir, timeoutMs: 60_000, signal });
-  const lasts =
-    (listed.code === 0 ? parsePartEndMs(listed.stdout) : null) ?? parseDurationMs(probe.stderr);
+  const listed = await runFfmpeg(ffmpeg.path, PACKET_ARGS, {
+    cwd: dir,
+    timeoutMs: 60_000,
+    signal,
+    stdoutTail: true,
+  });
+  const exact = listed.code === 0 ? parsePartEndMs(listed.stdout) : null;
+  // ffmpeg's own length is in hundredths, rounded: a little more keeps a last frame that starts
+  // in its final milliseconds (a real iPhone part of 0.651 s reads 0.65).
+  const rounded = parseDurationMs(probe.stderr);
+  const lasts = exact ?? (rounded === null ? null : rounded + 10);
   // A mark is clipped to the next part's start, not to this part's last frame. A change of what
   // shows after that frame made ffmpeg add frames there, past the part (a real 0.3 s part became
   // 13 s, 2026-12-01). What shows at the end stays on until the copy ends.
