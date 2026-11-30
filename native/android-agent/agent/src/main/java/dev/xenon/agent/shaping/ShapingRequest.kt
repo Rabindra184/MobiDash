@@ -22,7 +22,7 @@ data class Shape(val upKbps: Int, val downKbps: Int, val latencyMs: Int, val los
 }
 
 /** One request from the guarded control service to the VPN service, handed over in-process. */
-data class ShapingRequest(val app: String, val shape: Shape, val profile: String)
+data class ShapingRequest(val req: String, val app: String, val shape: Shape, val profile: String)
 
 /**
  * State shared by the control service, the VPN service and the status provider, all in this
@@ -32,10 +32,17 @@ object Shaping {
     /** Queued by [ShapingControlService]; only [ShapingVpnService] takes it. */
     val pending = AtomicReference<ShapingRequest?>(null)
 
-    /** The Node's id for the last request handled, echoed in the status row. */
+    /**
+     * The Node's id for the last request handled, echoed in the status row. It changes only
+     * through [answer], together with that request's state, so a row never pairs a new id with
+     * an older request's state.
+     */
     @Volatile var req: String = ""
+        private set
     @Volatile var state: String = "idle"
+        private set
     @Volatile var reason: String = ""
+        private set
     @Volatile var app: String = ""
     @Volatile var shape: String = ""
     @Volatile var profile: String = ""
@@ -46,11 +53,30 @@ object Shaping {
     /** The running VPN service, if any; the control service sends `shape` and `stop` to it. */
     @Volatile var service: ShapingVpnService? = null
 
+    /** A new request: its id with its first state (`starting`, `reshaping`, or a refusal). */
+    @Synchronized
+    fun answer(req: String, state: String, reason: String = "") {
+        this.req = req
+        this.state = state
+        this.reason = reason
+    }
+
+    /** The current request moves on: its id stays. */
     @Synchronized
     fun set(state: String, reason: String = "") {
         this.state = state
         this.reason = reason
     }
+
+    /** The current request moves on, unless a newer one has taken over meanwhile. */
+    @Synchronized
+    fun setFor(req: String, state: String, reason: String = "") {
+        if (this.req == req) set(state, reason)
+    }
+
+    /** req, state and reason read together. */
+    @Synchronized
+    fun snapshot(): Triple<String, String, String> = Triple(req, state, reason)
 
     private val PACKAGE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
 

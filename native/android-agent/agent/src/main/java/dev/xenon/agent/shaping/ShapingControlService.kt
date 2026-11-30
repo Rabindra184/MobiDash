@@ -3,6 +3,7 @@ package dev.xenon.agent.shaping
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.AppOpsManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -10,7 +11,9 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.os.Build
 import android.os.IBinder
+import android.os.Process
 
 /**
  * The Node's way in (ADR-0049). Exported, but guarded by INTERACT_ACROSS_USERS_FULL, which the
@@ -38,59 +41,60 @@ class ShapingControlService : Service() {
     }
 
     private fun handle(intent: Intent?) {
-        // Set first, so that even a refusal answers the request that caused it: the Node reads
-        // only a status row carrying its own id, never an older request's answer.
-        Shaping.req = intent?.getStringExtra("req")?.takeIf(Shaping::validReq) ?: ""
+        // Each request's id is set together with its first state, under one lock: the Node reads
+        // only a row carrying its own id, and that row never shows an older request's state.
+        val req = intent?.getStringExtra("req")?.takeIf(Shaping::validReq) ?: ""
         when (intent?.getStringExtra("op")) {
-            "start" -> start(intent)
+            "start" -> start(req, intent)
             "shape" -> {
-                val shape = shapeOf(intent) ?: return Shaping.set(Shaping.state, "bad_request")
-                val svc = Shaping.service
-                if (svc == null) {
-                    Shaping.set("refused", "not_running")
-                } else {
-                    svc.reshape(shape, intent.getStringExtra("profile")?.takeIf(Shaping::validProfile) ?: "")
-                }
+                val shape = shapeOf(intent) ?: return Shaping.answer(req, "refused", "bad_request")
+                val svc = Shaping.service ?: return Shaping.answer(req, "refused", "not_running")
+                Shaping.answer(req, "reshaping")
+                svc.reshape(req, shape, intent.getStringExtra("profile")?.takeIf(Shaping::validProfile) ?: "")
             }
             "stop" -> {
                 Shaping.pending.set(null)
                 val svc = Shaping.service
                 if (svc == null) {
-                    if (Shaping.state != "idle") Shaping.set("stopped")
+                    Shaping.answer(req, "stopped")
                 } else {
-                    svc.stopShaping("stopped")
+                    Shaping.answer(req, "stopping")
+                    svc.stopShaping(req, "stopped")
                 }
             }
-            else -> Shaping.set(Shaping.state, "bad_request")
+            else -> Shaping.answer(req, "refused", "bad_request")
         }
     }
 
-    private fun start(intent: Intent) {
+    private fun start(req: String, intent: Intent) {
         val app = intent.getStringExtra("app")
         val profile = intent.getStringExtra("profile") ?: ""
         val shape = shapeOf(intent)
         if (!Shaping.validApp(app) || shape == null || !Shaping.validProfile(profile)) {
-            return refuse("bad_request")
+            return Shaping.answer(req, "refused", "bad_request")
         }
-        if (Shaping.service != null) return refuse("already_running")
-        if (!installed(app!!)) return refuse("app_not_installed")
+        if (Shaping.service != null) return Shaping.answer(req, "refused", "already_running")
+        if (!installed(app!!)) return Shaping.answer(req, "refused", "app_not_installed")
         // Measured (ADR-0049): prepare() by a consented app revokes another app's VPN. Look first,
         // and never call prepare() while any VPN exists.
-        if (anyVpn(this)) return refuse("vpn_present")
-        if (VpnService.prepare(this) != null) return refuse("no_consent")
+        if (anyVpn(this)) return Shaping.answer(req, "refused", "vpn_present")
+        val consented = consented(this)
+        // Only now, with no VPN up: prepare() by a pre-consented app could revoke one.
+        val prepared = VpnService.prepare(this) == null
+        if (!consented || !prepared) {
+            // Both, for the device checks: prepare() alone can say yes without consent.
+            Shaping.stats = "appop_allowed=$consented prepare_null=$prepared"
+            return Shaping.answer(req, "refused", "no_consent")
+        }
         Shaping.app = app
         Shaping.shape = shape.label()
         Shaping.profile = profile
         Shaping.probeMs = -1
         Shaping.families = ""
         Shaping.stats = ""
-        Shaping.set("starting")
-        Shaping.pending.set(ShapingRequest(app, shape, profile))
+        Shaping.answer(req, "starting")
+        Shaping.pending.set(ShapingRequest(req, app, shape, profile))
         startForegroundService(Intent(this, ShapingVpnService::class.java))
-    }
-
-    private fun refuse(reason: String) {
-        Shaping.set("refused", reason)
     }
 
     private fun installed(app: String): Boolean = try {
@@ -113,6 +117,26 @@ class ShapingControlService : Service() {
             i.getIntExtra("latency", -1),
             i.getIntExtra("loss_ppm", 0),
         )
+
+        /**
+         * The ACTIVATE_VPN app-op itself, read before prepare(): prepare() alone also answers yes
+         * for the last prepared package (Android's own record), which would let the agent start
+         * without the Node's consent. Unreadable (an OEM without the op name): prepare() decides.
+         */
+        fun consented(ctx: Context): Boolean = try {
+            val ops = ctx.getSystemService(AppOpsManager::class.java)
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ops.unsafeCheckOpNoThrow(OP_ACTIVATE_VPN, Process.myUid(), ctx.packageName)
+            } else {
+                @Suppress("DEPRECATION")
+                ops.checkOpNoThrow(OP_ACTIVATE_VPN, Process.myUid(), ctx.packageName)
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            true
+        }
+
+        private const val OP_ACTIVATE_VPN = "android:activate_vpn"
 
         @Suppress("DEPRECATION")
         fun anyVpn(ctx: Context): Boolean {

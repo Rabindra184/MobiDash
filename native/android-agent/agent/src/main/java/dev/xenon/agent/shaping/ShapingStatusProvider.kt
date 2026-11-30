@@ -30,11 +30,13 @@ class ShapingStatusProvider : ContentProvider() {
         val uid = Binder.getCallingUid()
         if (uid != 0 && uid != SHELL_UID) throw SecurityException("shaping status is for the shell only")
         val c = MatrixCursor(COLUMNS)
+        // Read together, under the lock they are written under.
+        val (req, state, reason) = Shaping.snapshot()
         c.addRow(
             arrayOf<Any>(
-                clean(Shaping.req),
-                clean(Shaping.state),
-                clean(Shaping.reason),
+                clean(req),
+                clean(state),
+                clean(reason),
                 clean(Shaping.app),
                 clean(Shaping.profile),
                 clean(Shaping.shape),
