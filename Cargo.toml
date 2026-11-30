@@ -54,3 +54,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# OpenTelemetry spans for the Node (docs/adr/0040), exported over OTLP HTTP/protobuf only when
+# OTEL_EXPORTER_OTLP_ENDPOINT is set. The 0.31 line, because it sends through reqwest 0.12, the
+# client the Node already has (rustls, no second HTTP stack); no gRPC (tonic) and no OpenSSL.
+opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace", "rt-tokio", "experimental_trace_batch_span_processor_with_async_runtime"] }
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-client"] }
+tracing-opentelemetry = { version = "0.32", default-features = false }

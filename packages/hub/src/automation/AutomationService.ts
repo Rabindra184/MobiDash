@@ -7,7 +7,9 @@ import {
   countSessionStart,
   endWithReply,
   inboundContext,
+  nodeTraceOf,
   routeOf,
+  type NodeTraceContext,
   startCommandSpan,
   startSessionCreate,
   startSessionSpan,
@@ -663,7 +665,8 @@ export class AutomationService {
     const began = Date.now();
     let reply: WebDriverReply;
     try {
-      reply = await this.createSession(principal, body, context);
+      // The Node's spans for Appium's start join the create's (docs/adr/0040).
+      reply = await this.createSession(principal, body, context, nodeTraceOf(create));
     } catch (err) {
       endWithReply(create, 500, 'session not created');
       throw err;
@@ -701,6 +704,7 @@ export class AutomationService {
     principal: Principal,
     body: any,
     context: CommandContext = {},
+    trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     const orgId = principal.orgId;
     const startedAt = new Date();
@@ -976,6 +980,8 @@ export class AutomationService {
                 },
               }
             : {}),
+          // Only to the Node, never to a client; an older Node ignores it.
+          ...(trace ? { trace } : {}),
         },
       });
       captureAnswer = nodeProtocol.parseAutomationStartResult(startResult)?.capture;
@@ -1019,6 +1025,8 @@ export class AutomationService {
       JSON.stringify({
         capabilities: { alwaysMatch: caps, firstMatch: [{}] },
       }),
+      true,
+      trace,
     );
     const appiumId = sessionIdOf(reply);
     if (!appiumId) {
@@ -1157,7 +1165,15 @@ export class AutomationService {
     span.setAttribute(ATTR.APPIUM_SESSION_ID, appiumId);
     const began = Date.now();
     try {
-      const reply = await this.runCommand(principal, method, appiumId, rest, body, context);
+      const reply = await this.runCommand(
+        principal,
+        method,
+        appiumId,
+        rest,
+        body,
+        context,
+        nodeTraceOf(span),
+      );
       endWithReply(span, reply.status, errorOf(reply.status, reply.body)?.error);
       countCommand(reply.status, Date.now() - began);
       return reply;
@@ -1174,6 +1190,7 @@ export class AutomationService {
     rest: string,
     body?: string,
     context: CommandContext = {},
+    trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     const session = this.active.get(appiumId);
     // Another organisation's session answers exactly like an unknown one.
@@ -1225,14 +1242,14 @@ export class AutomationService {
     }
     if (method === 'POST' && rest === '/execute/sync') {
       const script = xenonScript(body);
-      if (script) return this.mark(session, script, startedAt, correlation, principal);
+      if (script) return this.mark(session, script, startedAt, correlation, principal, trace);
     }
     // The plugin's OCR and AI vision commands are the Hub's (docs/adr/0041), never Appium's.
     const vision = visionCommandOf(method, rest, body);
     if (vision) {
       // The profile's latency, as for a command that reaches the device.
       if (session.network.commandDelayMs > 0) await sleep(session.network.commandDelayMs);
-      return this.visionReply(session, method, rest, body, vision, startedAt, correlation);
+      return this.visionReply(session, method, rest, body, vision, startedAt, correlation, trace);
     }
     const path = `/session/${encodeURIComponent(appiumId)}${rest}`;
     // The profile's latency, before the command reaches the device, as in the plugin.
@@ -1242,6 +1259,8 @@ export class AutomationService {
       method,
       path,
       method === 'POST' ? (body ?? '{}') : undefined,
+      true,
+      trace,
     );
     // Self-healing of a root find (docs/adr/0031): a "no such element" may be answered with the
     // element that best fits what the same locator found before.
@@ -1249,7 +1268,7 @@ export class AutomationService {
     const locator = healing && method === 'POST' && rest === '/element' ? locatorOf(body) : null;
     let healed: Awaited<ReturnType<SelfHealing['heal']>> = null;
     if (healing && locator && isNoSuchElement(reply.status, reply.body)) {
-      healed = await this.healing!.engine.heal(healing, this.hubRequest(session), locator);
+      healed = await this.healing!.engine.heal(healing, this.hubRequest(session, trace), locator);
       if (healed)
         ({ reply, requestId } = {
           reply: { ...reply, ...healed.reply },
@@ -1279,7 +1298,7 @@ export class AutomationService {
       this.recordHeal(session, healing, locator, healed, headers['X-Xenon-Command-Id'] ?? null);
       headers['X-Xenon-Healed'] = 'Fuzzy XML';
     } else if (healing && locator && reply.status === 200) {
-      this.healing!.engine.afterFind(healing, this.hubRequest(session), locator, reply.body);
+      this.healing!.engine.afterFind(healing, this.hubRequest(session, trace), locator, reply.body);
     }
     if (failure) {
       log.info(
@@ -1312,6 +1331,7 @@ export class AutomationService {
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
     principal: Principal,
+    trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     if (isCaptureScript(script.kind)) {
       return this.captureScript(session, script.kind, script.args, startedAt, correlation);
@@ -1327,6 +1347,7 @@ export class AutomationService {
         { kind: 'script', script: script.kind, args: script.args },
         startedAt,
         correlation,
+        trace,
       );
     }
     if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
@@ -1701,6 +1722,7 @@ export class AutomationService {
     command: VisionCommand,
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
+    trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     let reply: WebDriverReply;
     if (!this.vision) {
@@ -1714,7 +1736,7 @@ export class AutomationService {
         const value = await runVision(
           this.vision,
           session.vision,
-          this.hubRequest(session),
+          this.hubRequest(session, trace),
           command,
         );
         reply = { status: 200, body: JSON.stringify({ value: value ?? null }) };
@@ -1743,8 +1765,14 @@ export class AutomationService {
     return { ...reply, headers: { ...reply.headers, ...headers } };
   }
 
-  /** Requests the Hub makes on a session's tunnel for itself: never a failure screenshot. */
-  private hubRequest(session: AutomationSession): HubRequest {
+  /**
+   * Requests the Hub makes on a session's tunnel for itself: never a failure screenshot. They
+   * carry the context of the command span that caused them, so the Node's spans sit under it.
+   */
+  private hubRequest(
+    session: AutomationSession,
+    trace: NodeTraceContext | null = null,
+  ): HubRequest {
     return (method, path, body) =>
       this.forward(
         session.tunnel,
@@ -1752,6 +1780,7 @@ export class AutomationService {
         path,
         method === 'POST' ? (body ?? '{}') : undefined,
         false,
+        trace,
       );
   }
 
@@ -2240,6 +2269,8 @@ export class AutomationService {
     body?: string,
     /** False for the Hub's own requests: the Node takes no failure screenshot for them. */
     evidence = true,
+    /** The command span's trace context, so the Node's span joins it (docs/adr/0040). */
+    trace: NodeTraceContext | null = null,
   ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
     const socket = tunnel.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -2269,6 +2300,7 @@ export class AutomationService {
       };
       if (body !== undefined) request.body = body;
       if (!evidence) request.evidence = false;
+      if (trace) request.trace = trace;
       socket.send(JSON.stringify(request));
     });
     return answered.then((reply) => ({ reply, requestId: id }));

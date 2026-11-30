@@ -33,7 +33,7 @@ use tokio::time::sleep;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tracing::{info, warn};
+use tracing::{info, warn, Instrument};
 use xenon_proto::{Command, CommandResult, TunnelRequest, TunnelResponse};
 
 /// A WebDriver command can take minutes (session creation installs helper apps).
@@ -46,6 +46,8 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 struct Running {
     device: String,
     task: AbortHandle,
+    /// The context of the session's start span (docs/adr/0040): its end is traced under it.
+    trace: Option<opentelemetry::Context>,
     appium: ProcessTree,
     /// The iOS session's WebDriverAgent.
     wda: Option<Wda>,
@@ -166,81 +168,89 @@ impl Sessions {
             };
             let (finished, done) = watch::channel(());
             let device = running.device.clone();
+            let span = crate::telemetry::session_stop(running.trace.clone(), &device);
             // On its own task, so it completes even when whoever asked stops waiting.
-            tokio::spawn(async move {
-                running.task.abort();
-                let app = APPS_TO_STOP.lock().unwrap().remove(&device);
-                // An iPhone's app is stopped while Appium still holds its WebDriverAgent session.
-                if let Some(AppToStop::Ios(bundle)) = &app {
-                    let port =
-                        running.wda.as_ref().map(|w| w.port).or_else(|| {
+            tokio::spawn(
+                async move {
+                    running.task.abort();
+                    let app = APPS_TO_STOP.lock().unwrap().remove(&device);
+                    // An iPhone's app is stopped while Appium still holds its WebDriverAgent session.
+                    if let Some(AppToStop::Ios(bundle)) = &app {
+                        let port = running.wda.as_ref().map(|w| w.port).or_else(|| {
                             crate::simulator::session_ports(&device).map(|(wda, _)| wda)
                         });
-                    if port.is_none() {
-                        tracing::debug!(device, "no WebDriverAgent to stop the session's app with");
-                    }
-                    if let Some(port) = port {
-                        let stopped = tokio::time::timeout(
-                            Duration::from_secs(15),
-                            crate::ios::stop_session_app(port, bundle.as_deref()),
-                        )
-                        .await;
-                        match stopped {
-                            Ok(Ok(Some(app))) => info!(device, app, "stopped the session's app"),
-                            Ok(Ok(None)) => {
-                                tracing::debug!(device, "no app of the session in front")
+                        if port.is_none() {
+                            tracing::debug!(
+                                device,
+                                "no WebDriverAgent to stop the session's app with"
+                            );
+                        }
+                        if let Some(port) = port {
+                            let stopped = tokio::time::timeout(
+                                Duration::from_secs(15),
+                                crate::ios::stop_session_app(port, bundle.as_deref()),
+                            )
+                            .await;
+                            match stopped {
+                                Ok(Ok(Some(app))) => {
+                                    info!(device, app, "stopped the session's app")
+                                }
+                                Ok(Ok(None)) => {
+                                    tracing::debug!(device, "no app of the session in front")
+                                }
+                                Ok(Err(e)) => {
+                                    warn!(device, error = %e, "could not stop the session's app")
+                                }
+                                Err(_) => warn!(device, "stopping the session's app timed out"),
                             }
-                            Ok(Err(e)) => {
-                                warn!(device, error = %e, "could not stop the session's app")
-                            }
-                            Err(_) => warn!(device, "stopping the session's app timed out"),
                         }
                     }
-                }
-                crate::simulator::clear_session_ports(&device);
-                if let Some(metrics) = running.metrics {
-                    metrics.stop().await;
-                }
-                // Appium first: during its grace period it can still delete its WDA session.
-                running.appium.stop().await;
-                // Appium has written its last line: keep its log, if the test asked for it.
-                if let Some((debug_log, uploads)) = running.debug_log {
-                    debug_log.finish(uploads).await;
-                }
-                // Then the session's app, so a later `noReset` session starts it in front
-                // instead of finding it running behind the home screen.
-                if let Some(AppToStop::Android(adb, pkg)) = app {
-                    let stopped = tokio::time::timeout(
-                        Duration::from_secs(10),
-                        Process::new(&adb)
-                            .args(["-s", &device, "shell", "am", "force-stop", &pkg])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .kill_on_drop(true)
-                            .status(),
-                    )
-                    .await;
-                    if !matches!(stopped, Ok(Ok(s)) if s.success()) {
-                        warn!(device, app = pkg, "could not stop the session's app");
+                    crate::simulator::clear_session_ports(&device);
+                    if let Some(metrics) = running.metrics {
+                        metrics.stop().await;
                     }
+                    // Appium first: during its grace period it can still delete its WDA session.
+                    running.appium.stop().await;
+                    // Appium has written its last line: keep its log, if the test asked for it.
+                    if let Some((debug_log, uploads)) = running.debug_log {
+                        debug_log.finish(uploads).await;
+                    }
+                    // Then the session's app, so a later `noReset` session starts it in front
+                    // instead of finding it running behind the home screen.
+                    if let Some(AppToStop::Android(adb, pkg)) = app {
+                        let stopped = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            Process::new(&adb)
+                                .args(["-s", &device, "shell", "am", "force-stop", &pkg])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .kill_on_drop(true)
+                                .status(),
+                        )
+                        .await;
+                        if !matches!(stopped, Ok(Ok(s)) if s.success()) {
+                            warn!(device, app = pkg, "could not stop the session's app");
+                        }
+                    }
+                    if let Some(wda) = running.wda {
+                        wda.stop().await;
+                    }
+                    // Before a cleanup may act, so the log never shows the device being wiped; the
+                    // upload itself runs on a task of its own.
+                    if let Some((logs, uploads)) = running.logs {
+                        logs.finish(uploads).await;
+                    }
+                    if let Some(net) = running.net {
+                        net.stop().await;
+                    }
+                    if let Some((capture, session_id, Some(uploads))) = running.capture {
+                        upload_har(&uploads, &device, &session_id, &capture).await;
+                    }
+                    drop(finished);
                 }
-                if let Some(wda) = running.wda {
-                    wda.stop().await;
-                }
-                // Before a cleanup may act, so the log never shows the device being wiped; the
-                // upload itself runs on a task of its own.
-                if let Some((logs, uploads)) = running.logs {
-                    logs.finish(uploads).await;
-                }
-                if let Some(net) = running.net {
-                    net.stop().await;
-                }
-                if let Some((capture, session_id, Some(uploads))) = running.capture {
-                    upload_har(&uploads, &device, &session_id, &capture).await;
-                }
-                drop(finished);
-            });
+                .instrument(span),
+            );
             self.stopping.push((tunnel, running.device, done));
         }
         let mut waiting: Vec<watch::Receiver<()>> = self
@@ -469,6 +479,13 @@ impl Automation {
             Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
         };
         let evidence = EvidenceRequest::from_params(&command.params);
+        // Joined to the Hub's span for the session's create when it sent one (docs/adr/0040).
+        let span = crate::telemetry::automation_start(
+            crate::telemetry::context_of_value(command.params.get("trace")),
+            &session_id,
+            &command.device_udid,
+            if ios { "ios" } else { "android" },
+        );
         // The app the session runs, stopped when it ends: only a plain package name or bundle id.
         let app_package = command.params.get("app_package").and_then(Value::as_str);
         {
@@ -504,6 +521,7 @@ impl Automation {
                 capture.map(|c| (c, session_id)),
                 metrics,
             )
+            .instrument(span.clone())
             .await
         {
             Ok(Started { port, ca }) => {
@@ -516,6 +534,8 @@ impl Automation {
             }
             Err(e) => {
                 warn!(device = command.device_udid, error = %e, "could not start Appium");
+                // Not the reason itself: it can carry paths and Appium's own words.
+                crate::telemetry::set_error(&span, "automation_failed");
                 CommandResult::error(id, "automation_failed", format!("{e:#}"))
             }
         }
@@ -576,7 +596,10 @@ impl Automation {
             .await;
         // Still here only when the start failed: upload what the log caught.
         if let Some((logs, uploads)) = logs.take() {
-            logs.finish(uploads).await;
+            // Traced on its own, so the start's span ends with the start (docs/adr/0040).
+            logs.finish(uploads)
+                .instrument(crate::telemetry::after_failed_start())
+                .await;
         }
         // A start that failed before its network session existed may have mounted the capture
         // CA (docs/adr/0034): nothing else would take it down until the next start.
@@ -717,13 +740,20 @@ impl Automation {
             })
         });
         // WebDriverAgent takes longer than Appium to come up; start both at once.
+        // Each a child span of the session's start (docs/adr/0040).
         let start_wda = async {
             match &wda {
-                Some((config, wda_port)) => Wda::start(config, udid, *wda_port).await.map(Some),
+                Some((config, wda_port)) => Wda::start(config, udid, *wda_port)
+                    .instrument(crate::telemetry::wda_start())
+                    .await
+                    .map(Some),
                 None => Ok(None),
             }
         };
-        let (appium_ready, wda) = tokio::join!(wait_for_appium(udid, port, &log), start_wda);
+        let (appium_ready, wda) = tokio::join!(
+            wait_for_appium(udid, port, &log).instrument(crate::telemetry::appium_start()),
+            start_wda
+        );
         let wda = match (appium_ready, wda) {
             (Ok(()), Ok(wda)) => wda,
             (Err(e), Ok(wda)) => {
@@ -937,6 +967,10 @@ impl Automation {
         let udid = udid.to_string();
         let key = tunnel_id.to_string();
         let me = self.clone();
+        // Called inside the session's start span: commands the Hub sends no context for, and the
+        // session's end, are traced under it.
+        let trace = crate::telemetry::context(&tracing::Span::current());
+        let session_trace = trace.clone();
         // Held while the task is spawned and registered, so a tunnel that ends at once still
         // finds (and stops) its own entry.
         let mut running = self.running.lock().unwrap();
@@ -962,11 +996,17 @@ impl Automation {
                                 let quitting = wda_port
                                     .filter(|_| is_session_delete(&request.method, &request.path));
                                 let device = udid.clone();
+                                let parent = crate::telemetry::context_of(request.trace.as_ref())
+                                    .or_else(|| session_trace.clone());
+                                let span = crate::telemetry::command(parent, &request.method, &request.path);
                                 tokio::spawn(async move {
                                     if let Some(wda) = quitting {
                                         remember_foreground(&device, wda).await;
                                     }
-                                    let _ = replies.send(answer(port, request, shots).await).await;
+                                    let reply = answer(port, request, shots).instrument(span.clone()).await;
+                                    crate::telemetry::command_reply(&span, reply.status, &reply.body);
+                                    drop(span);
+                                    let _ = replies.send(reply).await;
                                 });
                             }
                             Some(Ok(_)) => {}
@@ -992,6 +1032,7 @@ impl Automation {
             Running {
                 device,
                 task: task.abort_handle(),
+                trace,
                 appium,
                 wda,
                 logs,
@@ -1004,10 +1045,13 @@ impl Automation {
     }
 }
 
-/// Upload Appium's log once Appium has stopped; nothing when the test did not ask for it.
+/// Upload Appium's log once Appium has stopped; nothing when the test did not ask for it. Called
+/// when a start fails: the upload is traced on its own, so the start's span ends with the start.
 async fn keep_appium_log(log: Option<(AppiumLog, Arc<Uploads>)>) {
     if let Some((log, uploads)) = log {
-        log.finish(uploads).await;
+        log.finish(uploads)
+            .instrument(crate::telemetry::after_failed_start())
+            .await;
     }
 }
 
@@ -1168,6 +1212,7 @@ mod tests {
             Running {
                 device: "dev".into(),
                 task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
+                trace: None,
                 appium,
                 wda: None,
                 logs: None,
@@ -1226,6 +1271,7 @@ mod tests {
             Running {
                 device: "iphone".into(),
                 task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
+                trace: None,
                 appium,
                 wda: Some(wda),
                 logs: None,
@@ -1269,6 +1315,76 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("XENON_APPIUM"), "{error:#}");
+    }
+
+    /// docs/adr/0040: the span of an automation.start joins the Hub's create span named in its
+    /// `trace`, and a failed start is an error.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_start_span_is_a_child_of_the_hubs_create() {
+        use opentelemetry::trace::{SpanId, TraceId};
+        use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+        use tracing_subscriber::layer::SubscriberExt;
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber =
+            tracing_subscriber::registry().with(crate::telemetry::otel_layer(&provider));
+        // Current-thread runtime: the thread's default subscriber sees every poll.
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let automation = Arc::new(Automation::new(
+            "/nonexistent/appium".into(),
+            Vec::new(),
+            None,
+            "ws://hub/ws/nodes",
+            crate::tls::HubTls::plain(),
+        ));
+        automation.set_identity("node", "secret");
+        let command = Command {
+            command_id: "c1".into(),
+            command_type: xenon_proto::CommandType::AutomationStart,
+            device_udid: "iphone".into(),
+            fencing_token: "7".into(),
+            deadline: "2099-01-01T00:00:00Z".into(),
+            params: object(json!({
+                "tunnel_id": "t1",
+                "platform": "ios",
+                "session_id": "s-1",
+                "trace": {
+                    "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+                }
+            })),
+        };
+        let result = automation.clone().start(&command).await;
+        assert!(result.error.is_some());
+        let spans = exporter.get_finished_spans().unwrap();
+        let start = spans
+            .iter()
+            .find(|s| s.name == "xenon.node.automation.start")
+            .unwrap_or_else(|| panic!("{spans:?}"));
+        assert_eq!(
+            start.span_context.trace_id(),
+            TraceId::from_hex("4bf92f3577b34da6a3ce929d0e0e4736").unwrap()
+        );
+        assert_eq!(
+            start.parent_span_id,
+            SpanId::from_hex("00f067aa0ba902b7").unwrap()
+        );
+        assert!(matches!(
+            start.status,
+            opentelemetry::trace::Status::Error { .. }
+        ));
+        let attr = |k: &str| {
+            start
+                .attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == k)
+                .map(|kv| kv.value.to_string())
+        };
+        assert_eq!(attr("xenon.session_id").as_deref(), Some("s-1"));
+        assert_eq!(attr("xenon.device.platform").as_deref(), Some("ios"));
+        // Nothing of the identity's credential on any span.
+        assert!(!format!("{spans:?}").contains("secret"));
     }
 
     #[test]

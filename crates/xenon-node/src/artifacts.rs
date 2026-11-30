@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::time::timeout;
-use tracing::{info, warn};
+use tracing::{info, warn, Instrument};
 use xenon_proto::{
     ArtifactKind, ArtifactState, ArtifactUploadComplete, ArtifactUploadRequest,
     ArtifactUploadTarget, Body, CommandStatus, HubArtifact,
@@ -79,6 +79,20 @@ impl fmt::Display for UploadError {
 }
 
 impl std::error::Error for UploadError {}
+
+impl UploadError {
+    /// A short name for the failure, with none of its details (for a span's status).
+    pub fn code(&self) -> String {
+        match self {
+            UploadError::Disconnected => "disconnected".into(),
+            UploadError::Timeout => "timeout".into(),
+            UploadError::Refused { code, .. } if code.len() <= 64 => code.clone(),
+            UploadError::Refused { .. } => "refused".into(),
+            UploadError::Store { status, .. } => format!("store_{status}"),
+            UploadError::Io(_) => "io".into(),
+        }
+    }
+}
 
 /// An HTTP client for object storage: rustls with the OS trust store, no redirects (a redirect
 /// would leave the signed request), bounded connect time.
@@ -237,8 +251,22 @@ impl Uploads {
         up
     }
 
-    /// Store one file; returns its artifact id once the Hub has verified the object.
+    /// Store one file; returns its artifact id once the Hub has verified the object. Traced as a
+    /// child of the current span (docs/adr/0040): its kind, size and session, never its URL.
     pub async fn upload(&self, spec: &UploadSpec) -> Result<String, UploadError> {
+        let kind = serde_json::to_value(spec.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let span = crate::telemetry::artifact_upload(&kind, spec.session_id.as_deref());
+        let result = self.upload_traced(spec).instrument(span.clone()).await;
+        if let Err(e) = &result {
+            crate::telemetry::set_error(&span, e.code());
+        }
+        result
+    }
+
+    async fn upload_traced(&self, spec: &UploadSpec) -> Result<String, UploadError> {
         let _slot = self
             .slots
             .acquire()
@@ -252,6 +280,11 @@ impl Uploads {
         if size == 0 {
             return Err(UploadError::Io("an artifact cannot be empty".into()));
         }
+        crate::telemetry::set_attribute(
+            &tracing::Span::current(),
+            crate::telemetry::attr::ARTIFACT_BYTES,
+            size as i64,
+        );
         let mut attempt = 0;
         loop {
             attempt += 1;

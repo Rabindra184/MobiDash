@@ -18,6 +18,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **Node spans** (XEN-188, ADR-0040): with `OTEL_EXPORTER_OTLP_ENDPOINT` set, the Rust Node exports
+  OpenTelemetry spans over OTLP HTTP/protobuf for an Appium session's start, each WebDriver
+  command, the session's end, cleanups and artifact uploads. They join the Hub's traces through a
+  new optional `trace` on `automation.start` and on tunnel requests, which older Nodes and Hubs
+  ignore. Unset, nothing is exported. New Rust crates: `opentelemetry` and `opentelemetry_sdk`
+  0.31, `opentelemetry-otlp` 0.31.1 and `tracing-opentelemetry` 0.32.1.
+- The Node's `RUST_LOG` now filters only its log output, not what it traces.
 - **On-demand recording** (STR-019, ADR-0048): start and stop recording a running session's
   device mid-session with `POST /xenon/api/v1/sessions/:id/recording/start|stop`,
   `xenon: startRecording` / `xenon: stopRecording`, or the MCP tools `xenon_start_recording` /
