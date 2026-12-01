@@ -5,12 +5,9 @@ on:
     tags:
       - 'v*'
 
-# id-token and attestations: signed build provenance for the Node archives and agent APKs
-# (docs/security-supply-chain.md).
 permissions:
   contents: write
   id-token: write
-  attestations: write
 
 jobs:
   release:
@@ -134,6 +131,12 @@ jobs:
   # older agent from each phone before installing the new one (docs/node-install.md).
   android-agent:
     name: Android agent APKs
+    # attestations: signed build provenance (docs/security-supply-chain.md), only in the jobs
+    # that attest, not in the one that runs npm install scripts.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     needs: node-release
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -150,7 +153,7 @@ jobs:
           java-version: '17'
 
       - name: Setup Rust with the Android targets
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (toolchain: stable below)
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
           targets: aarch64-linux-android, x86_64-linux-android
@@ -231,6 +234,12 @@ jobs:
 
   node-archives:
     name: Node archive (${{ matrix.platform }})
+    # attestations: signed build provenance (docs/security-supply-chain.md), only in the jobs
+    # that attest, not in the one that runs npm install scripts.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     needs: [node-release, android-agent]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
@@ -254,7 +263,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (toolchain: stable below)
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
           targets: ${{ matrix.targets }}

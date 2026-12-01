@@ -148,6 +148,8 @@ jobs:
             gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && break
             sleep 10
           done
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || { echo "release $TAG never appeared (did release.yml fail?)"; exit 1; }
           gh release upload "$TAG" sbom/*.cdx.json --repo "$GITHUB_REPOSITORY" --clobber
 
   smoke-test:

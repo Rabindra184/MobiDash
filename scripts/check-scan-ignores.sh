@@ -16,8 +16,13 @@ date = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 problems = []
 
 # .trivyignore.yaml: a flat list of mappings; read line by line so no YAML library is needed.
-entries, current = [], None
+entries, current, folding = [], None, False
 for n, line in enumerate(open(trivy_path, encoding="utf-8"), 1):
+    if folding and current is not None and re.match(r"^\s{6,}\S", line):
+        # A folded or literal statement (>-, |): its text is on the indented lines below.
+        current["statement"] = (current.get("statement", "") + " " + line.strip()).strip()
+        continue
+    folding = False
     stripped = line.split("#", 1)[0].rstrip()
     m = re.match(r"^\s*-\s+id:\s*(\S+)\s*$", stripped)
     if m:
@@ -26,7 +31,11 @@ for n, line in enumerate(open(trivy_path, encoding="utf-8"), 1):
         continue
     m = re.match(r"^\s+(statement|expired_at):\s*(.*)$", stripped)
     if m and current is not None:
-        current[m.group(1)] = m.group(2).strip().strip("'\"")
+        value = m.group(2).strip()
+        if m.group(1) == "statement" and value in (">", ">-", "|", "|-"):
+            folding = True
+            value = ""
+        current[m.group(1)] = value.strip("'\"")
 for e in entries:
     where = f"{trivy_path}:{e['line']} {e['id']}"
     if not e.get("statement"):
