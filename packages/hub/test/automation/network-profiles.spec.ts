@@ -122,6 +122,8 @@ describe('packet loss (docs/adr/0049)', () => {
     expect(lossPpmOf(0.25, 'x')).to.equal(2_500);
     expect(lossPpmOf('1.5', 'x')).to.equal(15_000);
     expect(lossPpmOf(50, 'x')).to.equal(500_000);
+    // Asked for, never taken as none.
+    expect(lossPpmOf(0.00001, 'x')).to.equal(1);
     for (const bad of [50.01, -1, NaN, Infinity, 'two', '-1', '1e1', true, {}, []]) {
       expect(lossPpmOf(bad, 'x'), String(bad)).to.have.property('refusal');
     }

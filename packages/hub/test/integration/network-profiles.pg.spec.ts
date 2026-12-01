@@ -660,6 +660,27 @@ const WITH_LOSS = [...AT_START, 'network.loss'];
       );
     });
 
+    it('says it stopped under airplane mode, and runs again after', async () => {
+      await start(
+        [{ ...phone, capabilities: [...phone.capabilities, 'network.airplane'] }],
+        WITH_LOSS,
+      );
+      node.networkAnswer = lossy;
+      node.airplaneAnswer = (airplane) =>
+        airplane ? { airplane, shaping_stopped: true } : { airplane };
+      const id = (await open({ 'xe:networkProfile': '3G', 'xenon:packetLoss': 2 }).expect(200)).body
+        .value.sessionId;
+      const get = async () => (await script(id, 'getNetworkProfile').expect(200)).body.value;
+      await script(id, 'setAirplaneMode', [true]).expect(200);
+      const under = await get();
+      expect(under).to.not.have.property('packetLoss');
+      expect(under.packetLossNotApplied.reason).to.equal('airplane_on');
+      await script(id, 'setAirplaneMode', [false]).expect(200);
+      expect((await get()).packetLoss).to.deep.equal({ percent: 2, protocol: 'udp' });
+      expect(networkCommands().at(-1)!.params).to.include({ profile: '3G', loss_ppm: 20_000 });
+      await quit(id).expect(200);
+    });
+
     it('is refused before any device is leased when it means nothing', async () => {
       await start([phone], WITH_LOSS);
       for (const caps of [

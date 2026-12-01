@@ -2476,7 +2476,13 @@ export class AutomationService {
     if (session.airplane) {
       const next = afterAirplaneOn(session.network, answer);
       if (next !== session.network) {
-        session.network = next;
+        // The loss stopped with the VPN; it is asked again with the profile once airplane mode ends.
+        session.network = lossNotApplied(
+          next,
+          session.packetLossPpm,
+          'airplane_on',
+          'airplane mode is on: the on-phone VPN that dropped packets was stopped',
+        );
         this.noteNetwork(session, startedAt, correlation);
       }
       return;

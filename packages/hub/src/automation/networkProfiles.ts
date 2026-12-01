@@ -61,7 +61,9 @@ export function lossPpmOf(value: unknown, name: string): number | { refusal: str
       refusal: `${name} must be a percent from 0 to ${MAX_PACKET_LOSS_PERCENT} (got ${String(value).slice(0, 40)})`,
     };
   }
-  return Math.round(percent * 10_000);
+  const ppm = Math.round(percent * 10_000);
+  // A loss asked for is never taken as none: the smallest the agent takes is 1 ppm.
+  return percent > 0 && ppm === 0 ? 1 : ppm;
 }
 
 /**
