@@ -40,6 +40,8 @@ const SECRET_KEY = 'o'.repeat(40);
         publicUrl: 'http://localhost:4723',
         loginLimiter: new LoginRateLimiter({ emailLimit: 1000 }),
         ssoAllowPrivate: allowPrivate,
+        // Tests write allowlists straight to the database, past the cache a save would clear.
+        ipPolicyTtlMs: 0,
       });
       await new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve));
       servers.push(s);
@@ -279,6 +281,28 @@ const SECRET_KEY = 'o'.repeat(40);
       } finally {
         idp.rotatedSecret = null;
       }
+    });
+
+    it("makes no session from an address the organisation's IP allowlist refuses (ADR-0053)", async () => {
+      const server = await boot(true);
+      const o = await enabledOrg(server);
+      await db.orgSecuritySettings.create({
+        data: {
+          organizationId: o.id,
+          ipAllowlistEnabled: true,
+          ipAllowlist: [{ cidr: '203.0.113.0/24' }],
+        },
+      });
+      // Supertest arrives from 127.0.0.1 and this Hub trusts no proxy: outside the list.
+      const cb = await signIn(server, o.slug, {
+        sub: 'ip-1',
+        email: 'ip@acme.example',
+        groups: ['xenon-users'],
+      });
+      expect(cb.headers.location).to.equal('/xenon/#/sso-denied?reason=ip_not_allowed');
+      expect(cookiesOf(cb).some((c) => c.startsWith('xenon_session=') && !/=;/.test(c))).to.equal(
+        false,
+      );
     });
 
     it('turns away a token for another audience', async () => {
