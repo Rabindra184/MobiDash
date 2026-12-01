@@ -7,14 +7,23 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **On-demand recording on an iPhone** (XEN-187, ADR-0048): `recording.start` (and so
+  `xenon: startRecording`, `POST .../recording/start` and the MCP tool) now answers once the capture
+  runs, not before. An iPhone's capture takes seconds to come up, and a stop in that time ended
+  the take with nothing recorded while every answer said otherwise. A first iPhone start now
+  takes about 6 s. A capture that does not start within 25 s is refused `capture_failed` (502).
+- **Burned-in recordings keep their timing** (ADR-0048): a part that ends on a still screen came
+  out seconds short (4.29 s as 1.1 s), and marks that change after a part's last frame added
+  frames past its end (0.3 s as 13 s). Every frame now keeps its moment and the copy ends where
+  the part does. The Hub runs one more ffmpeg pass per burn, a stream copy.
 - **A network profile asked for at session start now shapes the app from its first connection**
   (XEN-133, ADR-0049 amended): on a real Android phone the Hub applied `xenon:networkProfile`
   only after Appium had launched the app, so whatever the app did as it started (Chrome's
   reloaded tab, a login, a first sync) ran at full speed, and a connection open when the VPN came
   up was cut. `automation.start` now carries the profile to a Node that lists
   `automation.network_profile`, which applies it before Appium starts. Sessions that install the
-  app during the create (`appium:app`, `appium:fullReset`), older Nodes and iPhones keep the
-  old path. A session's VPN is also taken down before the Node answers its stop, so the next
+  app during the create (`app`, `otherApps` or `fullReset`, in any spelling), older Nodes and
+  iPhones keep the old path. A session's VPN is also taken down before the Node answers its stop, so the next
   session under an SDK lease can no longer lose its VPN to the previous session's teardown.
 
 ## 0.3.0 (2026-11-30)

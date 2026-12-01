@@ -130,8 +130,10 @@ before it acts on `device.cleanup`, before it answers a newer `lease.grant`, and
 
 `recording.start` and `recording.stop` (ADR-0048) record mid-lease. `recording.start` carries
 `lease_id`, `owner_id` (the session) and `recording` as on `lease.grant`; it answers
-`{ state: "started" }`, or `{ state: "already_recording" }` when that lease is being recorded
-(nothing changes), and is refused `unsupported` for a device the Node cannot record.
+`{ state: "started" }` only once the capture runs, or `{ state: "already_recording" }` when that
+lease is being recorded (nothing changes). It is refused `unsupported` for a device the Node cannot
+record, and `capture_failed` when the capture does not start (within 25 s). An iPhone's capture
+takes seconds to come up; a start answered before then let a stop end the take empty.
 `recording.stop` carries `lease_id` and answers `{ state: "stopped" }` or
 `{ state: "not_recording" }`; the parts are uploaded as for a recording asked for at the grant.
 Both carry the token of the device's **current** lease and never move it; the Hub sends them only to

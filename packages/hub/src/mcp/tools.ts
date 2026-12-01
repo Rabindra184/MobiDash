@@ -775,15 +775,18 @@ function recordingTools(db: any, control: McpToolDeps['recording']): [McpTool, M
         }
         targets.push({ udid, sessionId });
       }
-      const sessions: { udid: string; sessionId: string; state: string }[] = [];
-      for (const { udid, sessionId } of targets) {
-        try {
-          const answer = await control.start({ principal }, sessionId, 'mcp');
-          sessions.push({ udid, sessionId, state: answer.state });
-        } catch (err) {
-          recordingRefusal(err);
-        }
-      }
+      // All at once: a start answers once that phone's capture runs (an iPhone's takes about
+      // 6 s), so one after another would start the phones' recordings seconds apart.
+      const answers = await Promise.allSettled(
+        targets.map(({ sessionId }) => control.start({ principal }, sessionId, 'mcp')),
+      );
+      const refused = answers.find((a) => a.status === 'rejected');
+      if (refused) recordingRefusal((refused as PromiseRejectedResult).reason);
+      const sessions = targets.map(({ udid, sessionId }, i) => ({
+        udid,
+        sessionId,
+        state: (answers[i] as PromiseFulfilledResult<{ state: string }>).value.state,
+      }));
       return { groupId: sessions.map((s) => s.sessionId).join(','), sessions };
     },
   };

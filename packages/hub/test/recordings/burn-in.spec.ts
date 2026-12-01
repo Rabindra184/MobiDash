@@ -23,6 +23,10 @@ import {
   locateFfmpeg,
   overlaysFor,
   parseDimensions,
+  parseDurationMs,
+  parsePartEndMs,
+  finishArgs,
+  PACKET_ARGS,
   probeFfmpeg,
   runFfmpeg,
   safeColor,
@@ -136,9 +140,57 @@ describe('burn-in: what is drawn, and when', () => {
 
   it('runs ffmpeg on fixed relative names, bounded in size', () => {
     const args = burnArgs('libx264', 1234);
-    expect(args).to.include.members(['-nostdin', 'in.mp4', 'overlays.txt', 'out.mp4']);
+    expect(args).to.include.members(['-nostdin', 'in.mp4', 'overlays.txt', 'burned.mp4']);
     expect(args[args.indexOf('-fs') + 1]).to.equal('1234');
-    expect(args.filter((a) => a.startsWith('/') || a.includes('..'))).to.deep.equal([]);
+    const finish = finishArgs(4_291, 1234);
+    expect(finish).to.include.members(['-nostdin', 'burned.mp4', 'out.mp4']);
+    expect(finish[finish.indexOf('-fs') + 1]).to.equal('1234');
+    // The encoded copy is read back as MP4 from the local file only, like the stored part.
+    expect(finish.slice(finish.indexOf('-i') - 4, finish.indexOf('-i'))).to.deep.equal([
+      '-protocol_whitelist',
+      'file',
+      '-f',
+      'mov',
+    ]);
+    for (const a of [args, finish, PACKET_ARGS]) {
+      expect(a.filter((x) => x.startsWith('/') || x.includes('..'))).to.deep.equal([]);
+    }
+  });
+
+  it('keeps every frame at its moment: no B-frames, the input time base, the last frame kept', () => {
+    const x264 = burnArgs('libx264');
+    expect(x264[x264.indexOf('-bf') + 1]).to.equal('0');
+    expect(x264[x264.indexOf('-enc_time_base:v') + 1]).to.equal('demux');
+    expect(x264[x264.indexOf('-fps_mode') + 1]).to.equal('passthrough');
+    expect(x264.join(' ')).not.to.contain('tpad');
+    // An older ffmpeg's spelling, and none at all when it takes neither.
+    const old = burnArgs('libx264', undefined, { inputTimeBase: '-1' });
+    expect(old[old.indexOf('-enc_time_base:v') + 1]).to.equal('-1');
+    expect(burnArgs('libx264', undefined, { inputTimeBase: null })).not.to.include(
+      '-enc_time_base:v',
+    );
+    // Cut where the part ends, and its last frame lasts until then.
+    const vt = burnArgs('h264_videotoolbox', undefined, { endMs: 4_291 });
+    expect(vt[vt.indexOf('-filter_complex') + 1]).to.contain(',trim=end=4.291000[v]');
+    expect(vt[vt.indexOf('-bf') + 1]).to.equal('0');
+    const finish = finishArgs(4_291);
+    expect(finish[finish.indexOf('-bsf:v') + 1]).to.equal('setts=duration=4.291000/TB-PTS');
+    expect(finish).to.include('copy');
+    expect(finishArgs(null)).not.to.include('-bsf:v');
+  });
+
+  it("reads where a part ends from ffmpeg's list of its packets", () => {
+    const framecrc = [
+      '#tb 0: 1/90000',
+      '#media_type 0: video',
+      '0,          0,          0,     9000,       41, 0xe9040856, F=0x1',
+      '0,      90000,      90000,   296191,       41, 0xf0940913, F=0x0',
+      '0,      81000,      81000,     9000,       41, 0xdf6407f6, F=0x0',
+      '',
+    ].join('\n');
+    expect(parsePartEndMs(framecrc)).to.be.closeTo(4_291.011, 0.001);
+    expect(parsePartEndMs('#tb 0: 1/90000\n')).to.equal(null);
+    expect(parsePartEndMs('')).to.equal(null);
   });
 
   it('reads the picture size from ffmpeg', () => {
@@ -242,6 +294,183 @@ describe('burn-in with a real ffmpeg', function () {
     // The overlay frames and the copied input stay in the burn's own directory.
     const files = await fs.readdir(dir);
     expect(files).to.include.members(['in.mp4', 'out.mp4', 'overlays.txt', 'o0.png']);
+  });
+
+  /** Every packet's start and length in seconds, as ffmpeg reads `file` (`framecrc`). */
+  async function packets(file: string): Promise<{ at: number; length: number }[]> {
+    const ran = await runFfmpeg(
+      ffmpeg!.path,
+      [
+        '-nostdin',
+        '-loglevel',
+        'error',
+        '-i',
+        file,
+        '-map',
+        '0:v',
+        '-c',
+        'copy',
+        '-f',
+        'framecrc',
+        '-',
+      ],
+      { cwd: dir },
+    );
+    expect(ran.code, ran.stderr).to.equal(0);
+    const tb = /#tb 0: (\d+)\/(\d+)/.exec(ran.stdout);
+    expect(tb, ran.stdout).to.not.equal(null);
+    const unit = Number(tb![1]) / Number(tb![2]);
+    return ran.stdout
+      .split('\n')
+      .filter((l) => /^0,/.test(l))
+      .map((l) => l.split(',').map((f) => f.trim()))
+      .map((f) => ({ at: Number(f[2]) * unit, length: Number(f[3]) * unit }))
+      .sort((a, b) => a.at - b.at);
+  }
+
+  it('keeps how long a still last frame stays on screen, and when every frame shows', async () => {
+    // A phone writes a frame only when the screen changes: a take that ends on a still screen
+    // holds its last frame for seconds (a real Galaxy S9 part: 11 frames in 1 s, then 3.291 s).
+    // B-frames and a frame-rate time base made the copy 1.1 s long (2026-12-01).
+    const encoded = await runFfmpeg(
+      ffmpeg!.path,
+      [
+        ...['-nostdin', '-loglevel', 'error', '-f', 'lavfi'],
+        ...['-i', 'color=c=black:s=622x1280:r=10:d=1.1', '-c:v', ffmpeg!.encoder],
+        // A phone's stream has no B-frames, so its last packet is its last frame.
+        ...['-bf', '0', '-pix_fmt', 'yuv420p', 'short.mp4'],
+      ],
+      { cwd: dir },
+    );
+    expect(encoded.code, encoded.stderr).to.equal(0);
+    const held = await runFfmpeg(
+      ffmpeg!.path,
+      [
+        ...['-nostdin', '-loglevel', 'error', '-i', 'short.mp4', '-c', 'copy'],
+        ...['-video_track_timescale', '90000'],
+        ...['-bsf:v', 'setts=duration=if(eq(N\\,10)\\,3.291/TB\\,DURATION)', 'in.mp4'],
+      ],
+      { cwd: dir },
+    );
+    expect(held.code, held.stderr).to.equal(0);
+    const source = await packets('in.mp4');
+    const sourceEnd = source.at(-1)!.at + source.at(-1)!.length;
+    expect(sourceEnd, 'the fixture holds its last frame').to.be.closeTo(4.291, 0.001);
+
+    // A mark placed before the part, as on the phone: one overlay for the whole part.
+    await burn(ffmpeg!, dir, overlaysFor([rect(-1_000, null)], [], T0, null));
+    const burned = await packets('out.mp4');
+    const end = burned.at(-1)!.at + burned.at(-1)!.length;
+    expect(end, 'the copy lasts as long as the part').to.be.closeTo(sourceEnd, 0.002);
+    // Every frame of the part shows at its own moment.
+    for (const p of source) {
+      expect(
+        burned.some((b) => Math.abs(b.at - p.at) < 0.001),
+        `a frame at ${p.at.toFixed(3)} s`,
+      ).to.equal(true);
+    }
+    expect(burned.length).to.equal(source.length);
+  });
+
+  it('ends the copy where the part ends when a label goes away during its still last frame', async () => {
+    // A real S9 part: the bookmark's label went away 0.11 s into the last frame, held 1.4 s. The
+    // frame the overlay added there took the whole hold, and the copy ran 0.115 s past the part
+    // until `finishArgs` set the last frame's length. ffmpeg adds that frame only in some layouts
+    // (not this generated one, as tried); the end must hold either way.
+    const encoded = await runFfmpeg(
+      ffmpeg!.path,
+      [
+        ...['-nostdin', '-loglevel', 'error', '-f', 'lavfi'],
+        ...['-i', 'color=c=black:s=320x240:r=10:d=1.1', '-c:v', ffmpeg!.encoder],
+        ...['-bf', '0', '-pix_fmt', 'yuv420p', 'short.mp4'],
+      ],
+      { cwd: dir },
+    );
+    expect(encoded.code, encoded.stderr).to.equal(0);
+    const held = await runFfmpeg(
+      ffmpeg!.path,
+      [
+        ...['-nostdin', '-loglevel', 'error', '-i', 'short.mp4', '-c', 'copy'],
+        ...['-video_track_timescale', '90000'],
+        ...['-bsf:v', 'setts=duration=if(eq(N\\,10)\\,3.291/TB\\,DURATION)', 'in.mp4'],
+      ],
+      { cwd: dir },
+    );
+    expect(held.code, held.stderr).to.equal(0);
+    const source = await packets('in.mp4');
+    const sourceEnd = source.at(-1)!.at + source.at(-1)!.length;
+    // As on the phone: two marks and a bookmark close together, the bookmark's label going away
+    // 4 s later, inside the last frame (shown from 1.0 s to 4.291 s).
+    await burn(
+      ffmpeg!,
+      dir,
+      overlaysFor(
+        [rect(-1_000, null), rect(-986, null)],
+        [{ at: iso(-978), label: 'gone' }],
+        T0,
+        null,
+      ),
+    );
+    const burned = await packets('out.mp4');
+    const end = burned.at(-1)!.at + burned.at(-1)!.length;
+    expect(end, 'the copy ends with the part').to.be.closeTo(sourceEnd, 0.002);
+    // Every frame of the part at its moment, and at most the one where the label goes.
+    for (const p of source) {
+      expect(
+        burned.some((b) => Math.abs(b.at - p.at) < 0.001),
+        `a frame at ${p.at}`,
+      ).to.equal(true);
+    }
+    expect(burned.length).to.be.within(source.length, source.length + 1);
+  });
+
+  it('ends the copy where the part ends, whatever is drawn after it', async () => {
+    // A mark is clipped to the next part's start, not this part's end: one that changes after
+    // the last frame made ffmpeg add frames there (a real 0.3 s part became 13 s, 2026-12-01).
+    const made = await runFfmpeg(
+      ffmpeg!.path,
+      [
+        ...['-nostdin', '-loglevel', 'error', '-f', 'lavfi'],
+        ...['-i', 'color=c=black:s=320x240:r=10:d=1', '-c:v', ffmpeg!.encoder],
+        ...['-bf', '0', '-pix_fmt', 'yuv420p', 'in.mp4'],
+      ],
+      { cwd: dir },
+    );
+    expect(made.code, made.stderr).to.equal(0);
+    const source = await packets('in.mp4');
+    const sourceEnd = source.at(-1)!.at + source.at(-1)!.length;
+    // Shown from 0.5 s until 6 s, and a bookmark at 3 s: both change after the part's end.
+    await burn(
+      ffmpeg!,
+      dir,
+      overlaysFor([rect(500, 6_000)], [{ at: iso(3_000), label: 'later' }], T0, T0 + 20_000),
+    );
+    const burned = await packets('out.mp4');
+    const end = burned.at(-1)!.at + burned.at(-1)!.length;
+    expect(end, 'the copy ends with the part').to.be.closeTo(sourceEnd, 0.002);
+    // The mark's own start, inside the part, may add one frame over a still picture.
+    expect(burned.length).to.be.within(source.length, source.length + 2);
+  });
+
+  it("finds a long part's end past the output ffmpeg's runner keeps", async () => {
+    // 30 000 packets: their listing is over 1 MiB, the most of an output kept from its start.
+    const ran = await runFfmpeg(
+      ffmpeg!.path,
+      [
+        ...['-nostdin', '-loglevel', 'error', '-f', 'lavfi'],
+        ...['-i', 'color=c=black:s=16x16:r=1000:d=30', '-f', 'framecrc', '-'],
+      ],
+      { cwd: dir, stdoutTail: true },
+    );
+    expect(ran.code, ran.stderr).to.equal(0);
+    expect(ran.stdout.length).to.be.above(1024 * 1024);
+    expect(parsePartEndMs(ran.stdout)).to.be.closeTo(30_000, 1);
+  });
+
+  it('reads how long a part lasts from ffmpeg', () => {
+    const stderr = "Input #0, mov,mp4, from 'in.mp4':\n  Duration: 00:01:04.29, start: 0.000000\n";
+    expect(parseDurationMs(stderr)).to.equal(64_290);
+    expect(parseDurationMs('  Duration: N/A, bitrate: N/A')).to.equal(null);
   });
 });
 
