@@ -389,6 +389,15 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   accepted once (`last_used_step`). Only the person's own browser session manages a factor;
   `DELETE /members/:userId/mfa` follows the reset link's rule; `admin reset-mfa` is the CLI. SSO,
   keys, agents and tokens never pass a second factor.
+- **IP allowlists** (ADR-0053, `auth/ipAllowlist.ts`): `org_security_settings.ip_allowlist(_enabled)`.
+  `extractCredential` stamps the client address on every credential (`req.ip`; for WebSocket
+  upgrades the server stamps the same one-hop trust-proxy value before any channel), and
+  `PrincipalResolver.resolveOutcome` refuses a principal whose organisation's list does not hold
+  it: `{ denied: 'ip_not_allowed' }`, answered 403 (never 401) and audited `auth.ip_denied`. A
+  credential built by hand must carry `address` or it is refused there. Only the bootstrap key is
+  exempt. Sign-in, the MFA step, accept-invite and the SSO callback land only in organisations
+  that allow the address; `POST /session/organization` refuses one that does not. Saving a list
+  without the caller's address is 409 `would_lock_out`; `admin ip-allowlist-off` recovers.
 - **OpenAPI and the `xenon` CLI** (XEN-139, `packages/cli`, `docs/cli.md`):
   `packages/cli/openapi/xenon-v1.yaml` describes every `/xenon/api/v1` route and the reservation
   routes, with each operation's permissions in `x-xenon-permissions`; it is a file, not served by

@@ -17,11 +17,12 @@ import { CodeInput, EnrollmentPanel, RecoveryCodes } from '../MfaStep';
 import type { ApiError } from '../api';
 
 // Kept here rather than imported from Account, which imports this panel.
-const errText = (err: unknown): string => (err as ApiError)?.message ?? String(err);
+const errText = (err: unknown): string =>
+  (err as ApiError)?.detail ?? (err as ApiError)?.message ?? String(err);
 const fmtDate = (v: string | null): string =>
   v ? new Date(v).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—';
 
-type Mode = 'idle' | 'enrolling' | 'codes' | 'regenerate' | 'disable';
+type Mode = 'idle' | 'password' | 'enrolling' | 'codes' | 'regenerate' | 'disable';
 
 export function TwoStepPanel() {
   const [status, setStatus] = useState<MfaStatus | null>(null);
@@ -61,11 +62,16 @@ export function TwoStepPanel() {
     }
   };
 
-  const start = () =>
-    run(async () => {
-      setOffer(await beginMfaEnrollment());
+  // The password first: a session cookie alone must not install someone else's authenticator.
+  const start = (e: FormEvent) => {
+    e.preventDefault();
+    if (!password) return;
+    void run(async () => {
+      setOffer(await beginMfaEnrollment(password));
+      setPassword('');
       setMode('enrolling');
     });
+  };
 
   const confirm = (e: FormEvent) => {
     e.preventDefault();
@@ -145,10 +151,31 @@ export function TwoStepPanel() {
               </span>
             )}
             <span className="flex-1" />
-            <Btn type="button" variant="primary" disabled={busy} onClick={() => void start()}>
-              {busy ? 'Preparing…' : 'Set up'}
+            <Btn type="button" variant="primary" onClick={() => setMode('password')}>
+              Set up
             </Btn>
           </div>
+        )}
+
+        {mode === 'password' && (
+          <form onSubmit={start} className="flex flex-wrap items-end gap-3">
+            <Field label="Your password">
+              <input
+                type="password"
+                autoComplete="current-password"
+                autoFocus
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                style={{ ...controlStyle, width: 220 }}
+              />
+            </Field>
+            <Btn variant="primary" size="lg" disabled={busy || !password}>
+              {busy ? 'Preparing…' : 'Continue'}
+            </Btn>
+            <Btn type="button" variant="outline" size="lg" onClick={reset}>
+              Cancel
+            </Btn>
+          </form>
         )}
 
         {mode === 'enrolling' && offer && (

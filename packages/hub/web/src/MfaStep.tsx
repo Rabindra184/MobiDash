@@ -4,7 +4,7 @@
 // The secret and the codes live only in this component's state: never in localStorage, a URL or a
 // log. The QR code is drawn in the browser (`qrcode`), never by an outside service.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Copy, ShieldCheck } from 'lucide-react';
 import QRCode from 'qrcode';
@@ -139,7 +139,7 @@ function errorOf(err: unknown): { expired: boolean; message: string } {
   }
   if (e?.status === 429) return { expired: false, message: 'Too many attempts. Wait a moment.' };
   if (e?.status === 401) return { expired: false, message: 'That code is not right.' };
-  return { expired: false, message: e?.message ?? String(err) };
+  return { expired: false, message: e?.detail ?? e?.message ?? String(err) };
 }
 
 /**
@@ -161,16 +161,19 @@ export function SecondStepForm({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // The parents pass `onRestart` inline; a ref keeps a re-render from asking for the secret again.
+  const restartRef = useRef(onRestart);
+  restartRef.current = onRestart;
   useEffect(() => {
     if (mfa.kind !== 'enroll') return;
     loginEnrollSecret(mfa.challenge)
       .then(setOffer)
       .catch((err) => {
         const e = errorOf(err);
-        if (e.expired) onRestart(e.message);
+        if (e.expired) restartRef.current(e.message);
         else setError(e.message);
       });
-  }, [mfa, onRestart]);
+  }, [mfa.challenge, mfa.kind]);
 
   if (codes) {
     return (

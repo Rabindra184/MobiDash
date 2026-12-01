@@ -19,6 +19,7 @@ export type AuditAction =
   | 'auth.mfa.recovery_code_used'
   | 'member.mfa_reset'
   | 'security.update'
+  | 'auth.ip_denied'
   | 'api_key.create'
   | 'api_key.revoke'
   | 'service_account.create'

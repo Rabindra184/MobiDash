@@ -136,6 +136,8 @@ export interface ApiError extends Error {
   permission?: string;
   /** The Hub's `error` field, e.g. `mfa_challenge_expired`. */
   code?: string;
+  /** The Hub's `message` sentence, when it sent one beside the code. */
+  detail?: string;
 }
 
 export interface ApiFetchOptions extends RequestInit {
@@ -177,6 +179,8 @@ export async function failureOf(res: Response, quietUnauthorized = false): Promi
   if (typeof permission === 'string') err.permission = permission;
   const code = (body as { error?: unknown } | null)?.error;
   if (typeof code === 'string') err.code = code;
+  const detail = (body as { message?: unknown } | null)?.message;
+  if (typeof detail === 'string' && detail) err.detail = detail;
   if (err.kind === 'unauthenticated' && !quietUnauthorized) clearApiKeyAndSignalUnauth();
   return err;
 }
@@ -320,8 +324,8 @@ export const loginEnrollSecret = (challenge: string): Promise<MfaEnrollment> =>
   });
 
 export const fetchOwnMfa = (): Promise<MfaStatus> => apiFetch<MfaStatus>('/v1/auth/mfa');
-export const beginMfaEnrollment = (): Promise<MfaEnrollment> =>
-  apiFetch<MfaEnrollment>('/v1/auth/mfa/enroll', { method: 'POST' });
+export const beginMfaEnrollment = (password: string): Promise<MfaEnrollment> =>
+  apiFetch<MfaEnrollment>('/v1/auth/mfa/enroll', jsonBody('POST', { password }));
 export const confirmMfaEnrollment = (code: string): Promise<{ recoveryCodes: string[] }> =>
   apiFetch<{ recoveryCodes: string[] }>('/v1/auth/mfa/confirm', jsonBody('POST', { code }));
 export const regenerateRecoveryCodes = (code: string): Promise<{ recoveryCodes: string[] }> =>
@@ -336,14 +340,30 @@ export const resetMemberMfa = (userId: string): Promise<{ removed: boolean }> =>
     method: 'DELETE',
   });
 
+export interface IpAllowlistEntry {
+  cidr: string;
+  label?: string;
+}
+
 export interface SecuritySettings {
   mfaRequired: boolean;
   mfaAvailable: boolean;
+  /** ADR-0053: only these addresses may act as the organisation's principals while on. */
+  ipAllowlistEnabled: boolean;
+  ipAllowlist: IpAllowlistEntry[];
+  /** The caller's address as the Hub sees it. */
+  yourAddress: string;
   updatedAt: string | null;
+}
+
+export interface SecuritySettingsPatch {
+  mfaRequired?: boolean;
+  ipAllowlistEnabled?: boolean;
+  ipAllowlist?: IpAllowlistEntry[];
 }
 export const fetchSecuritySettings = (): Promise<SecuritySettings> =>
   apiFetch<SecuritySettings>('/v1/security/settings');
-export const saveSecuritySettings = (patch: Partial<SecuritySettings>): Promise<SecuritySettings> =>
+export const saveSecuritySettings = (patch: SecuritySettingsPatch): Promise<SecuritySettings> =>
   apiFetch<SecuritySettings>('/v1/security/settings', jsonBody('PUT', patch));
 
 export const fetchMe = (): Promise<Me> => apiFetch<Me>('/v1/me', { quietUnauthorized: true });

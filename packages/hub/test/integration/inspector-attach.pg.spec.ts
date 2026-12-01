@@ -151,8 +151,9 @@ const PAGE = `<hierarchy><android.widget.Button text="Sign in" resource-id="com.
       });
       automation.attach(server);
       const resolver = {
-        resolveRequest: async (req: http.IncomingMessage) =>
-          who[String(req.headers['x-test-as'] ?? '')] ?? null,
+        resolveRequestOutcome: async (req: http.IncomingMessage) => ({
+          principal: who[String(req.headers['x-test-as'] ?? '')] ?? null,
+        }),
       };
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver as any));
       app.use(

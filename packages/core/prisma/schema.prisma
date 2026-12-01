@@ -1401,12 +1401,17 @@ model OAuthAccessToken {
   @@map("oauth_access_tokens")
 }
 
-/// An organisation's sign-in rules (ADR-0052): whether local password sign-in needs a second factor.
+/// An organisation's sign-in rules: a second factor for local password sign-in (ADR-0052) and the
+/// addresses its principals may act from (ADR-0053).
 model OrgSecuritySettings {
-  organizationId String   @id @map("organization_id")
-  mfaRequired    Boolean  @default(false) @map("mfa_required")
-  updatedBy      String?  @map("updated_by")
-  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at")
+  organizationId     String   @id @map("organization_id")
+  mfaRequired        Boolean  @default(false) @map("mfa_required")
+  /// When on, only addresses in `ipAllowlist` may act as the organisation's principals (ADR-0053).
+  ipAllowlistEnabled Boolean  @default(false) @map("ip_allowlist_enabled")
+  /// `[{ cidr, label? }]`, validated and normalised by the API; at most 100.
+  ipAllowlist        Json     @default("[]") @map("ip_allowlist")
+  updatedBy          String?  @map("updated_by")
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at")
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 

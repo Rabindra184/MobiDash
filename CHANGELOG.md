@@ -17,6 +17,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
   Admins reset a member's factor (`DELETE /xenon/api/v1/members/:userId/mfa`), and
   `xenon-hub admin reset-mfa --email` does it from the CLI. Needs `XENON_SECRETS_KEY`. SSO
   sign-ins keep their identity provider's MFA; API keys are unaffected.
+- **IP allowlists** (IAM-014, XEN-150, ADR-0053): an organisation's admins can limit where its
+  credentials work (`ipAllowlist`, `ipAllowlistEnabled` on `PUT /xenon/api/v1/security/settings`,
+  Organisation → Sign-in rules): sign-in sessions, API keys, `/wd/hub`, `/xenon/mcp`, agents,
+  stream tokens and share links, from IPv4 or IPv6 CIDRs, with `X-Forwarded-For` believed only
+  under `XENON_TRUST_PROXY`. Other addresses get 403 `ip_not_allowed`; live connections end at
+  their next re-check. A list that would cut off the admin saving it is refused; only the
+  bootstrap key is exempt, and `xenon-hub admin ip-allowlist-off --org <id>` turns a list off.
 
 ### Fixed
 

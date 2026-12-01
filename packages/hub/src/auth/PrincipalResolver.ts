@@ -3,6 +3,7 @@ import { createLogger } from '@xenon/core';
 import { extractCredential, isOAuthToken, type Credential } from './credentials';
 import { BOOTSTRAP_PRINCIPAL, can, type Permission, type Principal } from './principal';
 import { safeEqual } from './secrets';
+import type { IpPolicy } from './ipAllowlist';
 import {
   decodeVia,
   type StreamTokenClaims,
@@ -78,7 +79,19 @@ export interface PrincipalResolverOptions {
   minters?: StreamTokenMinters;
   /** Agents' OAuth access tokens; without it one resolves to nothing. */
   oauth?: OAuthTokenVerifier;
+  /**
+   * Per-organisation IP allowlists (ADR-0053): a principal of an organisation whose list does not
+   * hold the credential's address is refused. The bootstrap key is never refused (the operator's
+   * own recovery path). Without it nothing is checked.
+   */
+  ipPolicy?: IpPolicy;
 }
+
+/** What resolving a credential came to: a principal, nothing (401), or refused by address (403). */
+export type ResolveOutcome =
+  | { principal: Principal; denied?: undefined }
+  | { principal: null; denied?: undefined }
+  | { principal: null; denied: 'ip_not_allowed'; orgId: string };
 
 export class PrincipalResolver {
   /** Set once an admin was seen: open dev mode is over for this process. */
@@ -135,6 +148,26 @@ export class PrincipalResolver {
    * `extractCredential`: an explicit key wins over the cookie), so nothing falls through.
    */
   async resolve(c: Credential | null, opts: ResolveOptions = {}): Promise<Principal | null> {
+    return (await this.resolveOutcome(c, opts)).principal;
+  }
+
+  /**
+   * `resolve`, telling a refusal by address (ADR-0053) apart from no principal, so an HTTP caller
+   * can answer 403 instead of a 401 that a browser would take for "signed out".
+   */
+  async resolveOutcome(c: Credential | null, opts: ResolveOptions = {}): Promise<ResolveOutcome> {
+    const principal = await this.resolveUnchecked(c, opts);
+    if (!principal) return { principal: null };
+    const policy = this.opts.ipPolicy;
+    if (!policy || principal.via === 'bootstrap') return { principal };
+    if (await policy.allows(principal.orgId, c?.address)) return { principal };
+    return { principal: null, denied: 'ip_not_allowed', orgId: principal.orgId };
+  }
+
+  private async resolveUnchecked(
+    c: Credential | null,
+    opts: ResolveOptions,
+  ): Promise<Principal | null> {
     const { bootstrapKey, keys, sessions } = this.opts;
     if (!c) return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
     // A malformed explicit credential: fail closed, never the cookie or open dev mode.
@@ -288,6 +321,10 @@ export class PrincipalResolver {
 
   resolveRequest(req: http.IncomingMessage): Promise<Principal | null> {
     return this.resolve(extractCredential(req));
+  }
+
+  resolveRequestOutcome(req: http.IncomingMessage): Promise<ResolveOutcome> {
+    return this.resolveOutcome(extractCredential(req));
   }
 }
 

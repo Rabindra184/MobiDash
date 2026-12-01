@@ -236,6 +236,11 @@ This document states what protects that today, what does not yet, and the target
     for the last prepared package (measured not to on Android 10; other releases unmeasured). Anything holding the shell's identity (adb,
     an instrumentation that adopts the shell's permissions) can start or stop shaping, as it can
     do anything else adb can.
+24. **IP allowlists are per organisation, not per key, and cached** (IAM-014, ADR-0053). Every
+    principal of an organisation with a list (people, keys, agents, minted tokens) is held to it,
+    the bootstrap key excepted; Node channels and the public sign-in routes are not covered.
+    Without `XENON_TRUST_PROXY` every request behind a proxy has the proxy's address. A change
+    reaches another Hub within 10 s, and live connections at their next re-check.
 
 ## Target model (Planned)
 

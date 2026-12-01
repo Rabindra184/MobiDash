@@ -1,5 +1,6 @@
 import type * as http from 'http';
 import { WEBDRIVER_TOKEN_PREFIX, type StreamTarget } from './StreamTokens';
+import { clientAddressOf } from './ipAllowlist';
 
 export type KeyCredential = {
   kind: 'key';
@@ -15,14 +16,20 @@ export type KeyCredential = {
  */
 export type InvalidCredential = { kind: 'invalid'; source: 'header' | 'authorization' };
 
-/** One credential per request: an explicit key, else the ambient session cookie. */
-export type Credential =
+/**
+ * One credential per request: an explicit key, else the ambient session cookie. `address` is the
+ * client address it was presented from (ADR-0053), kept with the credential so a connection's
+ * later re-checks judge the address it opened from; absent, an organisation with an IP allowlist
+ * refuses it.
+ */
+export type Credential = (
   | { kind: 'cookie'; token: string }
   | KeyCredential
   | InvalidCredential
   | StreamTokenCredential
   | WebDriverTokenCredential
-  | OAuthTokenCredential;
+  | OAuthTokenCredential
+) & { address?: string };
 
 /**
  * An agent's OAuth access token (ADR-0045), read only as a Bearer token on `/xenon/mcp`; anywhere
@@ -133,6 +140,14 @@ function queryToken(req: http.IncomingMessage): StreamTokenCredential | null {
  * that fails is 401, never the cookie's user.
  */
 export function extractCredential(req: http.IncomingMessage): Credential | null {
+  const c = credentialOf(req);
+  if (!c) return null;
+  // No address (a request without a socket): left out, which a listed organisation refuses.
+  const address = clientAddressOf(req);
+  return address ? { ...c, address } : c;
+}
+
+function credentialOf(req: http.IncomingMessage): Credential | null {
   const key = extractKey(req);
   if (key?.kind === 'key' && key.key.startsWith(WEBDRIVER_TOKEN_PREFIX)) {
     // A WebDriver token stands in a URL's user info: it is good for `/wd/hub` and nothing else.

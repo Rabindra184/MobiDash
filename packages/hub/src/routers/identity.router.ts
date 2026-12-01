@@ -30,6 +30,7 @@ import {
 import type { LinkMailer } from '../auth/LinkMailer';
 import { organizationsOf } from './auth.router';
 import type { MfaService } from '../auth/MfaService';
+import { clientAddressOf, type IpPolicy } from '../auth/ipAllowlist';
 import type { AuditSink } from '../audit/AuditService';
 
 const log = createLogger('IdentityRouter');
@@ -47,6 +48,8 @@ export interface IdentityRouterDeps {
   mfa?: MfaService;
   /** Where an admin's reset of a member's second factor is audited. */
   audit?: AuditSink;
+  /** IP allowlists (ADR-0053): a session never switches into an organisation that refuses it. */
+  ipPolicy?: IpPolicy;
 }
 
 function wrap(handler: (req: Request, res: Response) => Promise<void>): RequestHandler {
@@ -155,6 +158,7 @@ export function makeIdentityRouter({
   mailer,
   mfa,
   audit,
+  ipPolicy,
 }: IdentityRouterDeps): Router {
   const deps = { mailer };
   const router = Router();
@@ -212,6 +216,17 @@ export function makeIdentityRouter({
       const { orgId } = req.body ?? {};
       if (typeof orgId !== 'string' || !orgId) {
         res.status(400).json({ error: 'orgId is required' });
+        return;
+      }
+      // Every later request would be refused, the switch back included (ADR-0053). Asked only for
+      // an organisation the caller may enter, so a refusal says nothing about anyone else's.
+      const mayEnter =
+        p.platformAdmin || (await memberRole(orgId, p.actor.id)) !== null;
+      if (mayEnter && ipPolicy && !(await ipPolicy.allows(orgId, clientAddressOf(req)))) {
+        res.status(403).json({
+          error: 'ip_not_allowed',
+          message: 'That organisation does not allow requests from your network address',
+        });
         return;
       }
       try {

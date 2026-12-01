@@ -72,7 +72,9 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
 
   async function org(): Promise<string> {
     const id = `o_${++n}_${randomUUID().slice(0, 6)}`;
-    await db.organization.create({ data: { id, name: `O ${id}`, slug: `s-${id}`.replace(/_/g, '-') } });
+    await db.organization.create({
+      data: { id, name: `O ${id}`, slug: `s-${id}`.replace(/_/g, '-') },
+    });
     return id;
   }
   async function person(orgId: string, role: Role = 'engineer') {
@@ -83,8 +85,9 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
   }
   async function adminKey(orgId: string): Promise<string> {
     const admin = await person(orgId, 'org_admin');
-    return (await keys.create({ orgId, owner: { type: 'user', id: admin.id }, name: 'k', scopes: 'all' }))
-      .key;
+    return (
+      await keys.create({ orgId, owner: { type: 'user', id: admin.id }, name: 'k', scopes: 'all' })
+    ).key;
   }
   const login = (email: string, password = PASSWORD) =>
     request(server).post(`${V1}/auth/login`).send({ email, password });
@@ -95,13 +98,19 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
     'X-Xenon-CSRF': res.body.csrfToken as string,
   });
   const second = (challenge: string, body: Record<string, string>) =>
-    request(server).post(`${V1}/auth/login/mfa`).send({ challenge, ...body });
+    request(server)
+      .post(`${V1}/auth/login/mfa`)
+      .send({ challenge, ...body });
 
   /** Enrolls `email` in a session of their own; returns the secret and recovery codes. */
   async function enroll(email: string) {
     const first = await login(email).expect(200);
     const h = browser(first);
-    const offer = await request(server).post(`${V1}/auth/mfa/enroll`).set(h).expect(200);
+    const offer = await request(server)
+      .post(`${V1}/auth/mfa/enroll`)
+      .set(h)
+      .send({ password: PASSWORD })
+      .expect(200);
     const done = await request(server)
       .post(`${V1}/auth/mfa/confirm`)
       .set(h)
@@ -128,7 +137,19 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
     const p = await person(o);
     const first = await login(p.email).expect(200);
     const h = browser(first);
-    const offer = await request(server).post(`${V1}/auth/mfa/enroll`).set(h).expect(200);
+    // A session cookie alone cannot install an authenticator: the password is asked for.
+    await request(server).post(`${V1}/auth/mfa/enroll`).set(h).expect(400);
+    await request(server)
+      .post(`${V1}/auth/mfa/enroll`)
+      .set(h)
+      .send({ password: 'not the password at all' })
+      .expect(403);
+    expect(await db.userMfa.count({ where: { userId: p.id } })).to.equal(0);
+    const offer = await request(server)
+      .post(`${V1}/auth/mfa/enroll`)
+      .set(h)
+      .send({ password: PASSWORD })
+      .expect(200);
     expect(offer.body.secret).to.match(/^[A-Z2-7]{32}$/);
     expect(offer.body.otpauthUrl).to.match(/^otpauth:\/\/totp\//);
     expect(offer.headers['cache-control']).to.equal('no-store');
@@ -156,7 +177,9 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
     });
     expect(s).to.not.equal(null);
     // Audited without the secret or a code.
-    const ev = await db.auditEvent.findFirst({ where: { action: 'auth.mfa.enroll', targetId: p.id } });
+    const ev = await db.auditEvent.findFirst({
+      where: { action: 'auth.mfa.enroll', targetId: p.id },
+    });
     expect(ev).to.not.equal(null);
     expect(JSON.stringify(ev, (_k, v) => (typeof v === 'bigint' ? String(v) : v))).to.not.include(
       offer.body.secret,
@@ -174,9 +197,9 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
     // A wrong password never reaches the second step.
     expect((await login(p.email, 'wrong password!!').expect(401)).body.mfa).to.equal(undefined);
     await second(first.body.mfa.challenge, { code: '123456' }).expect(401);
-    const ok = await second(first.body.mfa.challenge, { code: await freshCode(p.id, secret) }).expect(
-      200,
-    );
+    const ok = await second(first.body.mfa.challenge, {
+      code: await freshCode(p.id, secret),
+    }).expect(200);
     expect(ok.body.csrfToken).to.be.a('string');
     const me = await request(server).get(`${V1}/me`).set('Cookie', cookieOf(ok)).expect(200);
     expect(me.body.actor.id).to.equal(p.id);
@@ -365,6 +388,29 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
     expect((await login(p.email).expect(200)).body.mfa.kind).to.equal('enroll');
   });
 
+  it('an SSO sign-in carries no second factor into another organisation that requires one', async () => {
+    const a = await org();
+    const b = await org();
+    const key = await adminKey(b);
+    const p = await person(a);
+    await users.addMembership(p.id, b, 'viewer');
+    // As an Entra sign-in into A would leave it: an identity in A, a session recorded as SSO.
+    await db.userIdentity.create({
+      data: { userId: p.id, organizationId: a, tenantId: randomUUID(), oid: randomUUID() },
+    });
+    const res = await login(p.email).expect(200);
+    const h = browser(res);
+    await request(server).post(`${V1}/session/organization`).set(h).send({ orgId: a }).expect(200);
+    await db.userSession.updateMany({ where: { userId: p.id }, data: { method: 'sso' } });
+    await request(server)
+      .put(`${V1}/security/settings`)
+      .set('X-Xenon-API-Key', key)
+      .send({ mfaRequired: true })
+      .expect(200);
+    // A's IdP vouched for nothing in B.
+    await request(server).post(`${V1}/session/organization`).set(h).send({ orgId: b }).expect(404);
+  });
+
   it('an API key cannot enroll or turn off a factor', async () => {
     const o = await org();
     const p = await person(o);
@@ -414,7 +460,9 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
     expect(res.body.removed).to.equal(true);
     await request(server).get(`${V1}/me`).set(h).expect(401);
     expect((await login(p.email).expect(200)).body.mfa).to.equal(undefined);
-    const ev = await db.auditEvent.findFirst({ where: { action: 'member.mfa_reset', targetId: p.id } });
+    const ev = await db.auditEvent.findFirst({
+      where: { action: 'member.mfa_reset', targetId: p.id },
+    });
     expect(ev).to.not.equal(null);
 
     // Someone with a membership elsewhere: only a platform admin may.
@@ -422,7 +470,10 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
     const q = await person(o);
     await users.addMembership(q.id, other, 'viewer');
     await enroll(q.email);
-    await request(server).delete(`${V1}/members/${q.id}/mfa`).set('X-Xenon-API-Key', key).expect(403);
+    await request(server)
+      .delete(`${V1}/members/${q.id}/mfa`)
+      .set('X-Xenon-API-Key', key)
+      .expect(403);
     // Another organisation's admin does not see them at all.
     const foreign = await adminKey(await org());
     await request(server)
@@ -485,7 +536,11 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
         .post(`${V1}/auth/login`)
         .send({ email: p.email, password: PASSWORD })
         .expect(200);
-      await request(bare).post(`${V1}/auth/mfa/enroll`).set(browser(first)).expect(503);
+      await request(bare)
+        .post(`${V1}/auth/mfa/enroll`)
+        .set(browser(first))
+        .send({ password: PASSWORD })
+        .expect(503);
     } finally {
       await new Promise((resolve) => bare.close(resolve));
     }

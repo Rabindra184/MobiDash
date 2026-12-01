@@ -88,7 +88,9 @@ their user has an identity row in that organisation (the old rule of `sso/localP
 ### Managing a factor
 
 The caller's own, from their own **browser session only** (never a key, an agent or a token, which
-would let a stolen key remove a factor): `GET /auth/mfa`, `POST /auth/mfa/enroll`, `/mfa/confirm`
+would let a stolen key remove a factor): `GET /auth/mfa`, `POST /auth/mfa/enroll` (needs the
+password, so a stolen session cookie cannot install an attacker's authenticator and lock the owner
+out), `/mfa/confirm`
 (the session then counts as verified), `/mfa/recovery-codes` (needs a current code), `/mfa/disable`
 (needs the password and a code; 409 `mfa_required` while an organisation of theirs requires it).
 

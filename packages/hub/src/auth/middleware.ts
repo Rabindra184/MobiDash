@@ -4,6 +4,8 @@ import { createLogger } from '@xenon/core';
 import type { PrincipalResolver } from './PrincipalResolver';
 import { can, type Permission, type Principal } from './principal';
 import { safeEqual } from './secrets';
+import { clientAddressOf } from './ipAllowlist';
+import type * as http from 'http';
 import { currentAuditContext } from '../audit/context';
 
 const log = createLogger('Auth');
@@ -56,8 +58,13 @@ export function requireAuth(resolver: PrincipalResolver): RequestHandler {
       return;
     }
     resolver
-      .resolveRequest(req)
-      .then((principal) => {
+      .resolveRequestOutcome(req)
+      .then((outcome) => {
+        if (outcome.denied) {
+          refuseAddress(req, res, outcome.orgId);
+          return;
+        }
+        const principal = outcome.principal;
         if (!principal) {
           res.status(401).json({ error: 'Unauthorized' });
           return;
@@ -72,6 +79,32 @@ export function requireAuth(resolver: PrincipalResolver): RequestHandler {
         res.status(503).json({ error: 'Authentication unavailable' });
       });
   };
+}
+
+/**
+ * Records (throttled per organisation and address) that a credential was refused for the address
+ * it came from (ADR-0053). The address is the caller's own, so it is no secret to them.
+ */
+export function recordAddressDenied(req: http.IncomingMessage, orgId: string, where: string): void {
+  const address = clientAddressOf(req);
+  void currentAuditContext()?.sink?.recordThrottled(`ipdenied|${orgId}|${address}|${where}`, {
+    orgId,
+    action: 'auth.ip_denied',
+    target: { type: 'route', id: where },
+    outcome: 'failure',
+    reason: 'address not in the IP allowlist',
+    ...(address ? { ip: address } : {}),
+  });
+}
+
+/** 403 `ip_not_allowed`: never 401, which a browser would take for "signed out". */
+function refuseAddress(req: Request, res: Response, orgId: string): void {
+  recordAddressDenied(req, orgId, maskedPath(req));
+  res.status(403).json({
+    error: 'ip_not_allowed',
+    message: "This organisation does not allow requests from your network address",
+    address: clientAddressOf(req),
+  });
 }
 
 /** Answers 403 unless `req.principal` holds `perm`. Mount after `requireAuth`. */

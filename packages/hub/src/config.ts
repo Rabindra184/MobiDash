@@ -35,6 +35,8 @@ export interface HubConfig {
   loginLimiter?: LoginRateLimiter;
   /** Counts wrong second-factor codes per user (ADR-0052); tests inject one. */
   mfaLimiter?: LoginRateLimiter;
+  /** How long an organisation's IP allowlist is cached (ADR-0053); tests shorten it. */
+  ipPolicyTtlMs?: number;
   tokenLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
   /** Tests only: where SSO sends its Entra calls (a fake), instead of login.microsoftonline.com. */
   ssoAuthorityBase?: string;

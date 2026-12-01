@@ -40,6 +40,7 @@ import { StreamTokens } from './auth/StreamTokens';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { secretsFromEnv as mfaSecretsFromEnv, type Secrets } from './ai/secrets';
 import { MfaService } from './auth/MfaService';
+import { IpAllowlistPolicy, stampUpgradeAddress } from './auth/ipAllowlist';
 import { SecuritySettingsService } from './auth/SecuritySettingsService';
 import { makeMfaRouter, makeSecuritySettingsRouter } from './routers/v1-mfa.router';
 import { AuditService } from './audit/AuditService';
@@ -76,6 +77,11 @@ export type HubServer = http.Server & { recoverOrphanedSessions(): Promise<numbe
 export async function createHubServer(config: HubConfig): Promise<HubServer> {
   const app = express();
   const server = http.createServer(app);
+  // A WebSocket upgrade never passes through Express, so its client address (by the same
+  // XENON_TRUST_PROXY rule as `req.ip`) is worked out here, before any channel sees it (ADR-0053).
+  server.prependListener('upgrade', (req: http.IncomingMessage) =>
+    stampUpgradeAddress(req, config.trustProxy === true),
+  );
   // Everything started below that outlives a request (intervals, sweeps, listeners) is
   // undone here when the server closes, so a closed Hub leaves nothing running in the process.
   const closers: Array<() => void> = [];
@@ -200,7 +206,10 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   });
   // Signed, view-only stream tokens for what browsers load without headers (ADR-0015).
   const streamTokens = new StreamTokens(config.streamTokenSecrets ?? null);
+  // Per-organisation IP allowlists (ADR-0053), checked wherever a principal is resolved.
+  const ipPolicy = new IpAllowlistPolicy(lazyDb, { ttlMs: config.ipPolicyTtlMs });
   const resolver = new PrincipalResolver({
+    ipPolicy,
     bootstrapKey: config.apiKey ?? null,
     devMode: config.devMode,
     keys: apiKeys,
@@ -271,6 +280,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     onLogout: (sessionId: string) => revocationRef.current?.forSessions([sessionId]),
     mfa,
     mfaLimiter,
+    ipPolicy,
   };
   // Entra sign-in (docs/superpowers/specs/2026-11-28-entra-sso-and-https-design.md). Stored client
   // secrets need XENON_SECRETS_KEY; without it saving settings answers 503 and nothing else is lost.
@@ -305,6 +315,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     );
   }
   const ssoLogin = new SsoLoginService({
+    ipPolicy,
     db: lazyDb,
     config: ssoConfig,
     sessions: userSessions,
@@ -348,6 +359,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       limiter: config.tokenLimiter,
       mailer: linkMailer,
       mfa,
+      ipPolicy,
     }),
   );
   // Agent sign-in (ADR-0045): register, authorize, token and revoke need no principal (an agent
@@ -391,6 +403,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       new SecuritySettingsService(lazyDb, () => mfa.available, {
         audit,
         onSessionsRevoked: (ids) => revocationRef.current?.forSessions(ids),
+        ipPolicy,
       }),
     ),
   );
@@ -406,6 +419,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       mailer: linkMailer,
       mfa,
       audit,
+      ipPolicy,
     }),
   );
   // The audit trail: read and export only (audit:read), never change.

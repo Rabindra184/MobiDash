@@ -15,6 +15,7 @@ import {
 } from '../auth/SecuritySettingsService';
 import type { UserSessionService } from '../auth/UserSessionService';
 import { clientIp } from './auth.router';
+import { clientAddressOf } from '../auth/ipAllowlist';
 
 const log = createLogger('MfaRouter');
 
@@ -130,6 +131,38 @@ export function makeMfaRouter({
     }),
   );
 
+  /**
+   * Checks the account's password under the sign-in limiter; answers 400, 429 or 403 itself and
+   * returns false. Changing a factor needs it: a stolen session cookie alone must not be able to
+   * install an attacker's authenticator (and lock the owner out) or take one off.
+   */
+  const checkPassword = async (req: Request, res: Response, user: any): Promise<boolean> => {
+    const { password } = req.body ?? {};
+    if (typeof password !== 'string' || !password) {
+      res.status(400).json({ error: 'password is required' });
+      return false;
+    }
+    const ip = clientIp(req);
+    const gate = accountLimiter.begin(user.email, ip);
+    if (!gate.allowed) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
+      res.status(429).json({ error: 'Too many attempts; try again later' });
+      return false;
+    }
+    try {
+      if (!user.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
+        accountLimiter.recordFailure(user.email, ip);
+        // Not 401: the dashboard treats any 401 as "signed out".
+        res.status(403).json({ error: 'Current password is incorrect' });
+        return false;
+      }
+      accountLimiter.recordSuccess(user.email, ip);
+      return true;
+    } finally {
+      accountLimiter.end(gate.ticket);
+    }
+  };
+
   router.post(
     '/mfa/enroll',
     wrap(async (req, res) => {
@@ -140,6 +173,7 @@ export function makeMfaRouter({
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
+      if (!(await checkPassword(req, res, user))) return;
       const offer = await mfa.beginEnrollment(user.id, user.email);
       res.setHeader('Cache-Control', 'no-store');
       res.json(offer);
@@ -220,22 +254,7 @@ export function makeMfaRouter({
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
-      const ip = clientIp(req);
-      const gate = accountLimiter.begin(user.email, ip);
-      if (!gate.allowed) {
-        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
-        res.status(429).json({ error: 'Too many attempts; try again later' });
-        return;
-      }
-      try {
-        if (!user.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
-          accountLimiter.recordFailure(user.email, ip);
-          res.status(403).json({ error: 'Current password is incorrect' });
-          return;
-        }
-      } finally {
-        accountLimiter.end(gate.ticket);
-      }
+      if (!(await checkPassword(req, res, user))) return;
       if (!(await checkSecond(req, res, user.id, { code, recoveryCode }))) return;
       await mfa.disable(user.id);
       res.status(204).end();
@@ -244,27 +263,40 @@ export function makeMfaRouter({
   return router;
 }
 
-/** `GET|PUT /xenon/api/v1/security/settings` (`security:manage`), ADR-0052. */
+/**
+ * `GET|PUT /xenon/api/v1/security/settings` (`security:manage`): the second-factor rule
+ * (ADR-0052) and the IP allowlist (ADR-0053). Both answer the caller's own address as the Hub sees
+ * it, so an admin behind a proxy the Hub does not trust sees why their list would not match.
+ */
 export function makeSecuritySettingsRouter(settings: SecuritySettingsService): Router {
   const router = Router();
   const manage = requirePermission('security:manage');
+  const view = async (req: Request) => ({
+    ...(await settings.get(req.principal!.orgId)),
+    yourAddress: clientAddressOf(req),
+  });
   router.get(
     '/settings',
     manage,
     wrap(async (req, res) => {
-      res.json(await settings.get(req.principal!.orgId));
+      res.json(await view(req));
     }),
   );
   router.put(
     '/settings',
     manage,
     wrap(async (req, res) => {
-      const { mfaRequired } = req.body ?? {};
-      if (mfaRequired === undefined) {
-        res.json(await settings.get(req.principal!.orgId));
-        return;
+      const { mfaRequired, ipAllowlistEnabled, ipAllowlist } = req.body ?? {};
+      const p = req.principal!;
+      if (ipAllowlistEnabled !== undefined || ipAllowlist !== undefined) {
+        await settings.setIpAllowlist(
+          p,
+          { enabled: ipAllowlistEnabled, entries: ipAllowlist },
+          clientAddressOf(req),
+        );
       }
-      res.json(await settings.setMfaRequired(req.principal!, mfaRequired));
+      if (mfaRequired !== undefined) await settings.setMfaRequired(p, mfaRequired);
+      res.json(await view(req));
     }),
   );
   return router;

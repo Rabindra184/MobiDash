@@ -1,17 +1,20 @@
 import type { AuditSink } from '../audit/AuditService';
 import type { Principal } from './principal';
 import { isSsoSessionIn } from './UserSessionService';
+import { matcherOf, parseAllowlist, type AllowlistEntry, type IpPolicy } from './ipAllowlist';
 
 /**
- * An organisation's sign-in rules (`org_security_settings`, ADR-0052): whether local password
- * sign-in needs a second factor. One row per organisation, absent until first saved (everything
- * off).
+ * An organisation's sign-in rules (`org_security_settings`): whether local password sign-in needs
+ * a second factor (ADR-0052), and the addresses its principals may act from (ADR-0053). One row
+ * per organisation, absent until first saved (everything off).
  */
 
 export interface SecuritySettingsView {
   mfaRequired: boolean;
   /** False when the Hub has no `XENON_SECRETS_KEY`: MFA cannot be required (or enrolled). */
   mfaAvailable: boolean;
+  ipAllowlistEnabled: boolean;
+  ipAllowlist: AllowlistEntry[];
   updatedAt: string | null;
 }
 
@@ -30,6 +33,8 @@ export interface SecuritySettingsOptions {
   /** Told the sessions a rule change ended, once committed; the Hub closes their live streams. */
   onSessionsRevoked?: (ids: string[]) => void;
   now?: () => Date;
+  /** Forgotten for the organisation on every save, so this Hub applies a new list at once. */
+  ipPolicy?: IpPolicy;
 }
 
 export class SecuritySettingsService {
@@ -48,8 +53,71 @@ export class SecuritySettingsService {
     return {
       mfaRequired: row?.mfaRequired === true,
       mfaAvailable: this.mfaAvailable(),
+      ipAllowlistEnabled: row?.ipAllowlistEnabled === true,
+      ipAllowlist: Array.isArray(row?.ipAllowlist) ? row.ipAllowlist : [],
       updatedAt: row?.updatedAt ? row.updatedAt.toISOString() : null,
     };
+  }
+
+  /**
+   * Sets the IP allowlist and whether it is on (ADR-0053), each only when given. Refused: a list
+   * that is on and empty (400), and, for anyone but the bootstrap key, a list that is on and does
+   * not hold the caller's own address (409 `would_lock_out`: the next request would be refused).
+   * Live connections from addresses the new list refuses end at their next re-check.
+   */
+  async setIpAllowlist(
+    p: Principal,
+    patch: { enabled?: unknown; entries?: unknown },
+    callerAddress: string,
+  ): Promise<SecuritySettingsView> {
+    if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') {
+      throw new SecuritySettingsError(400, 'invalid', 'ipAllowlistEnabled must be true or false');
+    }
+    let entries: AllowlistEntry[] | undefined;
+    if (patch.entries !== undefined) {
+      try {
+        entries = parseAllowlist(patch.entries);
+      } catch (err) {
+        throw new SecuritySettingsError(400, 'invalid', (err as Error).message);
+      }
+    }
+    const orgId = p.orgId;
+    const before = await this.get(orgId);
+    const enabled = (patch.enabled as boolean | undefined) ?? before.ipAllowlistEnabled;
+    const list = entries ?? before.ipAllowlist;
+    if (enabled && list.length === 0) {
+      throw new SecuritySettingsError(400, 'empty_allowlist', 'An allowlist that is on needs an entry');
+    }
+    if (enabled && p.via !== 'bootstrap' && !matcherOf(list)(callerAddress)) {
+      throw new SecuritySettingsError(
+        409,
+        'would_lock_out',
+        `Your own address (${callerAddress || 'unknown'}) is not in the list: add it first`,
+      );
+    }
+    await this.db.orgSecuritySettings.upsert({
+      where: { organizationId: orgId },
+      create: {
+        organizationId: orgId,
+        ipAllowlistEnabled: enabled,
+        ipAllowlist: list as any,
+        updatedBy: actorId(p),
+      },
+      update: { ipAllowlistEnabled: enabled, ipAllowlist: list as any, updatedBy: actorId(p) },
+    });
+    this.options.ipPolicy?.invalidate(orgId);
+    const changed =
+      enabled !== before.ipAllowlistEnabled ||
+      JSON.stringify(list) !== JSON.stringify(before.ipAllowlist);
+    if (changed) {
+      await this.options.audit?.record({
+        orgId,
+        action: 'security.update',
+        target: { type: 'organization', id: orgId },
+        detail: { ipAllowlistEnabled: enabled, ipAllowlistEntries: list.length },
+      });
+    }
+    return this.get(orgId);
   }
 
   /**

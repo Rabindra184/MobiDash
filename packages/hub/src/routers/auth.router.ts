@@ -26,6 +26,7 @@ import {
   type SecondFactorUsed,
 } from '../auth/MfaService';
 import { SecretsError } from '../ai/secrets';
+import { clientAddressOf, type IpPolicy } from '../auth/ipAllowlist';
 
 const log = createLogger('AuthRouter');
 
@@ -47,6 +48,8 @@ export interface AuthRouterDeps {
   mfa?: MfaService;
   /** Counts wrong second-factor codes per user (`mfa:<userId>`); separate from `limiter`. */
   mfaLimiter?: LoginRateLimiter;
+  /** IP allowlists (ADR-0053): a sign-in lands only in an organisation that allows its address. */
+  ipPolicy?: IpPolicy;
 }
 
 /**
@@ -165,6 +168,36 @@ async function passwordOrganizationsOf(
   return { all, allowed, breakGlassIn };
 }
 
+/**
+ * Leaves out the organisations whose IP allowlist refuses the request's address (ADR-0053): a
+ * session landing there could make no request at all. `refused` when that leaves none.
+ */
+async function reachableFrom<T extends { allowed: { id: string }[]; breakGlassIn: string[] }>(
+  ipPolicy: IpPolicy | undefined,
+  req: Request,
+  orgs: T,
+): Promise<T & { refused: boolean }> {
+  if (!ipPolicy || orgs.allowed.length === 0) return { ...orgs, refused: false };
+  const address = clientAddressOf(req);
+  const allowed: typeof orgs.allowed = [];
+  for (const o of orgs.allowed) if (await ipPolicy.allows(o.id, address)) allowed.push(o);
+  const ids = new Set(allowed.map((o) => o.id));
+  return {
+    ...orgs,
+    allowed,
+    breakGlassIn: orgs.breakGlassIn.filter((id) => ids.has(id)),
+    refused: allowed.length === 0,
+  };
+}
+
+/** The password was right, so saying why is no leak; never 401 (the page would loop). */
+function refuseAddress(res: Response): void {
+  res.status(403).json({
+    error: 'ip_not_allowed',
+    message: 'Your organisation does not allow sign-in from this network address',
+  });
+}
+
 /** Starts a browser session for the user: cookie plus the sign-in response body. */
 async function signIn(
   db: any,
@@ -253,6 +286,7 @@ export function makeLoginRouter({
   users: usersDep,
   mfa,
   mfaLimiter: mfaLimiterDep,
+  ipPolicy,
 }: AuthRouterDeps): Router {
   const router = Router();
   const dummyPasswordHash = dummyHashSource(dummyHash ?? (() => hashPassword(randomToken())));
@@ -314,7 +348,9 @@ export function makeLoginRouter({
             'unencrypted. Put the Hub behind TLS (and set XENON_TRUST_PROXY if a proxy terminates it).',
         );
       }
-      await completeFirstFactor({ db, sessions, users, mfa }, req, res, user, orgs!, 'password');
+      const reachable = await reachableFrom(ipPolicy, req, orgs!);
+      if (reachable.refused) return refuseAddress(res);
+      await completeFirstFactor({ db, sessions, users, mfa }, req, res, user, reachable, 'password');
     }),
   );
 
@@ -390,11 +426,13 @@ export function makeLoginRouter({
         res.status(401).json({ error: LOGIN_FAILED });
         return;
       }
-      const orgs = await passwordOrganizationsOf(db, users, user);
-      if (orgs.allowed.length === 0) {
+      const all = await passwordOrganizationsOf(db, users, user);
+      if (all.allowed.length === 0) {
         res.status(401).json({ error: LOGIN_FAILED });
         return;
       }
+      const orgs = await reachableFrom(ipPolicy, req, all);
+      if (orgs.refused) return refuseAddress(res);
       await signIn(db, sessions, req, res, user, orgs.allowed, result.challenge.method, {
         used: result.used,
         ...(result.recoveryCodes ? { recoveryCodes: result.recoveryCodes } : {}),
@@ -551,6 +589,8 @@ export interface TokenRouterDeps {
   mailer?: LinkMailer;
   /** Second factors (ADR-0052): accepting an invitation is a sign-in and may need one. */
   mfa?: MfaService;
+  /** IP allowlists (ADR-0053), for where an accepted invitation's session lands. */
+  ipPolicy?: IpPolicy;
   /** Limits forgot-password requests per address and per email; a strict one by default. */
   forgotLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
 }
@@ -573,6 +613,7 @@ export function makeTokenRouter({
   mailer,
   forgotLimiter: forgotDep,
   mfa,
+  ipPolicy,
 }: TokenRouterDeps): Router {
   const router = Router();
   const forgotLimiter = forgotDep ?? new LoginRateLimiter({ emailLimit: 5 });
@@ -770,8 +811,11 @@ export function makeTokenRouter({
       const orgs = await passwordOrganizationsOf(db, users, user);
       // Only if the organisation turned local passwords off since the check above.
       if (orgs.allowed.length === 0) return refused(res);
+      // The membership stands; only the session waits for an allowed network.
+      const reachable = await reachableFrom(ipPolicy, req, orgs);
+      if (reachable.refused) return refuseAddress(res);
       // An account with a factor, or joining an organisation that requires one, has a second step.
-      await completeFirstFactor({ db, sessions, users, mfa }, req, res, user, orgs, 'invite');
+      await completeFirstFactor({ db, sessions, users, mfa }, req, res, user, reachable, 'invite');
     }),
   );
 

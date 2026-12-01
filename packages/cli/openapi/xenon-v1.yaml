@@ -4685,23 +4685,35 @@ paths:
       summary: Start enrolling a second factor
       description: |
         A new TOTP secret for the caller, not in force until `POST /auth/mfa/confirm`; asking again
-        replaces a pending one. The caller's own browser session only (403 for a key, an agent or a
-        token). 409 `mfa_enabled` when one is on already; 503 `mfa_unavailable` without
+        replaces a pending one. Needs the account's password (400 without, 403 wrong, under the
+        sign-in limiter), so a stolen session cookie cannot install an authenticator. The caller's
+        own browser session only (403 for a key, an agent or a token). 409 `mfa_enabled` when one is on already; 503 `mfa_unavailable` without
         `XENON_SECRETS_KEY`. `Cache-Control: no-store`.
       x-xenon-permissions: []
       security:
         - { ApiKey: [] }
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
       responses:
         '200':
           description: The secret to add to an authenticator app (secret)
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AuthMfaEnrollment' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
         '503': { $ref: '#/components/responses/Unavailable' }
 
   /xenon/api/v1/auth/mfa/confirm:
@@ -5909,7 +5921,9 @@ paths:
       operationId: getSecuritySettings
       tags: [Organizations]
       summary: The organisation's sign-in rules
-      description: Whether local password sign-in needs a second factor (ADR-0052).
+      description: |
+        Whether local password sign-in needs a second factor (ADR-0052), the IP allowlist
+        (ADR-0053), and the caller's own address as the Hub sees it.
       x-xenon-permissions: ['security:manage']
       responses:
         '200':
@@ -5924,6 +5938,16 @@ paths:
       tags: [Organizations]
       summary: Change the organisation's sign-in rules
       description: |
+        Each field is changed only when given; the allowlist is saved before the MFA rule, so a
+        refusal of the second leaves the first saved.
+
+        `ipAllowlistEnabled: true` (ADR-0053) makes every principal of the organisation (sessions,
+        keys, `/wd/hub`, `/xenon/mcp`, stream and WebDriver tokens) work only from an address in
+        `ipAllowlist` (at most 100 CIDRs or bare addresses, IPv4 or IPv6, host bits zero);
+        others get 403 `ip_not_allowed`. Only the bootstrap key is exempt. Refused: an empty list
+        that is on (400 `empty_allowlist`) and a list that is on without the caller's own address
+        (409 `would_lock_out`). Recovery: `xenon-hub admin ip-allowlist-off --org <id>`.
+
         `mfaRequired: true` makes every local password sign-in into the organisation (break-glass
         members included) pass a second factor, enrolling one at sign-in if needed; it ends, at
         once, the organisation's live password sessions that passed none. SSO sign-ins are not
@@ -5943,6 +5967,14 @@ paths:
               type: object
               properties:
                 mfaRequired: { type: boolean }
+                ipAllowlistEnabled: { type: boolean }
+                ipAllowlist:
+                  type: array
+                  maxItems: 100
+                  items:
+                    oneOf:
+                      - { type: string, description: 'A CIDR or a bare address' }
+                      - { $ref: '#/components/schemas/IpAllowlistEntry' }
       responses:
         '200':
           description: The rules after the change
@@ -9422,11 +9454,25 @@ components:
 
     SecuritySettings:
       type: object
-      required: [mfaRequired, mfaAvailable, updatedAt]
+      required: [mfaRequired, mfaAvailable, ipAllowlistEnabled, ipAllowlist, yourAddress, updatedAt]
       properties:
         mfaRequired: { type: boolean }
         mfaAvailable: { type: boolean }
+        ipAllowlistEnabled: { type: boolean }
+        ipAllowlist:
+          type: array
+          items: { $ref: '#/components/schemas/IpAllowlistEntry' }
+        yourAddress:
+          type: string
+          description: The caller's address as the Hub sees it (XENON_TRUST_PROXY decides)
         updatedAt: { type: string, format: date-time, nullable: true }
+
+    IpAllowlistEntry:
+      type: object
+      required: [cidr]
+      properties:
+        cidr: { type: string, description: 'Normalised `address/prefix`, IPv4 or IPv6' }
+        label: { type: string, maxLength: 64 }
 
     AuthTokenRequest:
       type: object

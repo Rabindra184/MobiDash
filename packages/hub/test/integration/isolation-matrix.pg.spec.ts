@@ -173,7 +173,9 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
     async function enrolled(orgId: string) {
       const u = await member(orgId);
       const b = await signIn(u.email);
-      const offer = await call('post', `${V1}/auth/mfa/enroll`, b.headers, {}).expect(200);
+      const offer = await call('post', `${V1}/auth/mfa/enroll`, b.headers, {
+        password: PASSWORD,
+      }).expect(200);
       const done = await call('post', `${V1}/auth/mfa/confirm`, b.headers, {
         code: totpAt(offer.body.secret, Date.now()),
       }).expect(200);
@@ -2767,7 +2769,9 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await call('post', `${V1}/auth/mfa/enroll`, asB, {}).expect(403);
           const ofB = await member(ORG_B);
           const b = await signIn(ofB.email);
-          await call('post', `${V1}/auth/mfa/enroll`, b.headers, {}).expect(200);
+          await call('post', `${V1}/auth/mfa/enroll`, b.headers, { password: PASSWORD }).expect(
+            200,
+          );
           const row = await db.userMfa.findUnique({ where: { userId: ofB.id } });
           expect(row.confirmedAt).to.equal(null);
         },
