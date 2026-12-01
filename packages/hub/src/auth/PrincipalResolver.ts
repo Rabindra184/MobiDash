@@ -91,7 +91,16 @@ export interface PrincipalResolverOptions {
 export type ResolveOutcome =
   | { principal: Principal; denied?: undefined }
   | { principal: null; denied?: undefined }
-  | { principal: null; denied: 'ip_not_allowed'; orgId: string };
+  | {
+      principal: null;
+      denied: 'ip_not_allowed';
+      orgId: string;
+      /**
+       * Who it would have been. Only signing out uses it: a person on a refused network must
+       * still be able to end their own browser session.
+       */
+      refused: Principal;
+    };
 
 export class PrincipalResolver {
   /** Set once an admin was seen: open dev mode is over for this process. */
@@ -161,7 +170,12 @@ export class PrincipalResolver {
     const policy = this.opts.ipPolicy;
     if (!policy || principal.via === 'bootstrap') return { principal };
     if (await policy.allows(principal.orgId, c?.address)) return { principal };
-    return { principal: null, denied: 'ip_not_allowed', orgId: principal.orgId };
+    return {
+      principal: null,
+      denied: 'ip_not_allowed',
+      orgId: principal.orgId,
+      refused: principal,
+    };
   }
 
   private async resolveUnchecked(

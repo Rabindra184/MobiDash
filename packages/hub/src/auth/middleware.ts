@@ -61,6 +61,13 @@ export function requireAuth(resolver: PrincipalResolver): RequestHandler {
       .resolveRequestOutcome(req)
       .then((outcome) => {
         if (outcome.denied) {
+          // Signing out ends only the caller's own session and grants nothing, so a browser on a
+          // network its organisation refuses can still clear its cookie (CSRF still applies).
+          if (isSignOut(req) && outcome.refused.via === 'cookie') {
+            req.principal = outcome.refused;
+            next();
+            return;
+          }
           refuseAddress(req, res, outcome.orgId);
           return;
         }
@@ -97,12 +104,15 @@ export function recordAddressDenied(req: http.IncomingMessage, orgId: string, wh
   });
 }
 
+const isSignOut = (req: Request) =>
+  req.method === 'POST' && `${req.baseUrl ?? ''}${req.path ?? ''}` === '/xenon/api/v1/auth/logout';
+
 /** 403 `ip_not_allowed`: never 401, which a browser would take for "signed out". */
 function refuseAddress(req: Request, res: Response, orgId: string): void {
   recordAddressDenied(req, orgId, maskedPath(req));
   res.status(403).json({
     error: 'ip_not_allowed',
-    message: "This organisation does not allow requests from your network address",
+    message: 'This organisation does not allow requests from your network address',
     address: clientAddressOf(req),
   });
 }

@@ -6,6 +6,8 @@ import { expect } from 'chai';
 import { randomUUID } from 'crypto';
 import http from 'http';
 import request from 'supertest';
+import { WebSocket } from 'ws';
+import type { AddressInfo } from 'net';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
 import type { UserService } from '../../src/auth/UserService';
@@ -203,6 +205,33 @@ const AWAY = '198.51.100.9';
     expect(ev, 'the MCP refusal is audited').to.not.equal(null);
   });
 
+  it('holds WebSocket upgrades to the list too, by the address the proxy appended', async () => {
+    const { admin } = await lockedOrg();
+    const port = (server.address() as AddressInfo).port;
+    /** The HTTP status the screen socket's upgrade is refused with (null: it opened). */
+    const upgrade = (address: string) =>
+      new Promise<number | null>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}${V1}/devices/no-such-udid/screen`, {
+          headers: { 'X-Xenon-API-Key': admin, 'X-Forwarded-For': address },
+        });
+        ws.on('unexpected-response', (_req, res) => {
+          resolve(res.statusCode ?? 0);
+          ws.terminate();
+        });
+        ws.on('open', () => {
+          resolve(null);
+          ws.close();
+        });
+        ws.on('error', () => resolve(-1));
+      });
+    // Outside: refused before anything else is looked at.
+    expect(await upgrade(AWAY)).to.equal(401);
+    // A forged left-most entry does not help.
+    expect(await upgrade(`${OFFICE}, ${AWAY}`)).to.equal(401);
+    // Inside: past authentication, to the device lookup (there is no such device).
+    expect(await upgrade(OFFICE)).to.equal(404);
+  });
+
   it('signs a person in only from an allowed address, and a cookie from outside is 403', async () => {
     const { o } = await lockedOrg();
     const p = await person(o);
@@ -234,6 +263,16 @@ const AWAY = '198.51.100.9';
       .set(from(AWAY, { Cookie: cookie }))
       .expect(403);
     expect(moved.body.error).to.equal('ip_not_allowed');
+    // Signing out still works from there (and only that): the cookie is cleared, the session ends.
+    const out = await request(server)
+      .post(`${V1}/auth/logout`)
+      .set(from(AWAY, { Cookie: cookie, 'X-Xenon-CSRF': ok.body.csrfToken }))
+      .expect(204);
+    expect(String(out.headers['set-cookie'] ?? '')).to.match(/xenon_session=;/);
+    await request(server)
+      .get(`${V1}/me`)
+      .set(from(OFFICE, { Cookie: cookie }))
+      .expect(401);
   });
 
   it('lands a sign-in in an organisation that allows it, and never switches into one that does not', async () => {
