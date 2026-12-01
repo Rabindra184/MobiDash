@@ -1,0 +1,19 @@
+# Build context of docker/hub.Dockerfile only (BuildKit reads <Dockerfile>.dockerignore): the
+# workspace manifests and the two packages the Hub is built from, never a checkout's own
+# node_modules or build output. Without it a local `docker compose build` copied the checkout's
+# node_modules symlinks over the ones installed in the image (a stale sharp broke the build).
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!turbo.json
+!tsconfig.base.json
+!packages/core/
+!packages/hub/
+!docker/hub-entrypoint.sh
+**/node_modules
+packages/*/dist
+packages/hub/web/dist
+**/.env
+**/.env.*
+**/*.tsbuildinfo
