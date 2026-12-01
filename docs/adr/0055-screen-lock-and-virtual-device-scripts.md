@@ -77,6 +77,6 @@ that says so.
   fill here.
 - Enrolling a finger on an emulator still takes the Settings app; a test drives it with Appium
   after setting a PIN.
-- Not yet run on a real phone: Samsung's lock settings may refuse `cmd lock_settings` or ask for
-  more. Until then a phone that refuses answers `configure_failed` and nothing is left behind
-  beyond a record cleanup drops once the phone reads back unlocked.
+- Run on a Galaxy S9 (SM-G965F, Android 10, 2026-12-02) through the Node's `configure_device`
+  example: the PIN was set, read back, and removed by cleanup, which left no lock and no record.
+  Not run through a Hub, on another vendor, or on Android 14+, where `lock_settings` may differ.

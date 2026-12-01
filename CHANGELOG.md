@@ -12,7 +12,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   lock (capability `device.screen_lock`, Android 8+), and `null` removes it; cleanup removes it
   first and quarantines a device it cannot unlock. A lock the lab did not set is never touched
   (`409 device_busy`). The PIN is not logged, audited or answered. Protocol: `device.configure`
-  `screen_lock`. Run on an Android 13 emulator; not yet on a real phone.
+  `screen_lock`. Run on an Android 13 emulator and a Galaxy S9 (Android 10).
 - **Emulator-only Appium scripts refused on real Android phones** (ADR-0055): `mobile: fingerprint`,
   `injectEmulatorCameraImage`, `sendSms`, `gsmCall`, `gsmSignal`, `gsmVoice`, `powerAc`,
   `powerCapacity`, `networkSpeed`, `sensorSet` and `execEmuConsoleCommand` answer

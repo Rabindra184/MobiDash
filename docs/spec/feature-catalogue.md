@@ -216,7 +216,7 @@ engine or WDA screenshots.
 | CFG-012 | Video input injection                 | P2  | ⬜     |
 | CFG-013 | Microphone audio injection            | P2  | ⬜     |
 | CFG-014 | Biometric simulation                  | P1  | 🟡     | emulators (`mobile: fingerprint`, after a PIN, CFG-015) and iOS simulators (`mobile: enrollBiometric`, `sendBiometricMatch`) through Appium (ADR-0055), not run in the lab; real phones: no mechanism               |
-| CFG-015 | Passcode and authentication scenarios | P1  | 🟡     | Android screen-lock PIN as a device setting, removed by cleanup (`screenLock`, ADR-0055), run on an API 33 emulator; real phone ⬜; iPhone passcode: no mechanism                                                   |
+| CFG-015 | Passcode and authentication scenarios | P1  | 🟡     | Android screen-lock PIN as a device setting, removed by cleanup (`screenLock`, ADR-0055), run on an API 33 emulator and a Galaxy S9 (2026-12-02); other vendors ⬜; iPhone passcode: no mechanism                   |
 | CFG-016 | Notifications and permissions         | P1  | 🟡     | through Appium (Android `changePermissions`, `openNotifications`; simulators `setPermission`, `pushNotification`); grants reset by cleanup (ADR-0055); Appium scripts not run in the lab; real iPhones: alerts only |
 | CFG-017 | Date / time manipulation              | P1  | 🟡     |
 | CFG-018 | Dark / light appearance               | P1  | 🟡     | iOS simulators only (`simctl ui`, ADR-0039); phones ⬜                                                                                                                                                              |
