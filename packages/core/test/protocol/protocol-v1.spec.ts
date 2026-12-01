@@ -65,6 +65,22 @@ describe('Node protocol v1', () => {
       app_traffic: 'shaped',
       via: 'vpn',
     });
+    // UDP loss the agent runs, or why the loss asked for is not running.
+    const lossy = valid.find((m) => m.payload?.command_id === 'cmd-automation-network-loss');
+    expect(parseAutomationStartResult(lossy.payload.result)?.network?.loss_ppm).to.equal(20_000);
+    const console = valid.find(
+      (m) => m.payload?.command_id === 'cmd-automation-network-console-loss',
+    );
+    expect(
+      parseAutomationStartResult(console.payload.result)?.network?.loss_not_applied?.reason,
+    ).to.equal('console');
+    expect(
+      parseAutomationStartResult({
+        tunnel_id: 't',
+        appium_port: 4799,
+        network: { profile: '3G', app_traffic: 'shaped', loss_ppm: -1 },
+      }),
+    ).to.equal(null);
     // An older Node answers without it; an answer that is not device.network's is refused.
     expect(parseAutomationStartResult({ tunnel_id: 't', appium_port: 4799 })?.network).to.equal(
       undefined,

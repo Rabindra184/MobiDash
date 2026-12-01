@@ -1045,8 +1045,18 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   app's earlier ones as the VPN came up), so set the profile at session start. A profile the device refuses is
   `500 session not created`. `xenon: setNetworkProfile` (`{ profile }` or the bare name) changes
   it mid-session and `xenon: getNetworkProfile` reads it; both answer
-  `{ profile, appTraffic: shaped|radios|none, via?, commandDelayMs, notApplied? }`. Cleanup puts
-  the network back at the end of the lease, and the session's end stops its VPN.
+  `{ profile, appTraffic: shaped|radios|none, via?, commandDelayMs, notApplied?, packetLoss?,
+packetLossNotApplied? }`. Cleanup puts the network back at the end of the lease, and the
+  session's end stops its VPN.
+- Packet loss (ADR-0049, Xenon's own): `xenon:packetLoss`, a percent above 0 and at most 50 (a
+  number or a string of one), only with `4G`, `3G` or `Edge`; otherwise `400 invalid argument`
+  before any lease. `xenon: setNetworkProfile` takes `packetLoss` beside `profile`: given, it
+  replaces the session's loss (0 clears it); left out, a shaping profile keeps it and `Normal` or
+  `Offline` ends it; on `Normal` or `Offline`, or out of range, `400`. UDP datagrams are dropped
+  each way on a phone shaped by the agent's VPN; TCP never is. The answer's
+  `packetLoss: { percent, protocol: "udp" }` is the loss the agent reports running; when the loss
+  asked is not running, `packetLossNotApplied: { reason, message }` says why (`console`, `ios`, the
+  profile's own reason, or `node` for a Node without loss).
 - Airplane mode (ADR-0032, Xenon's own): `xenon:airplaneMode: true` starts the session in airplane
   mode on an Android 11 or later device over USB (only such a device is chosen, capability
   `network.airplane`); `false` or absent asks for nothing, anything else is `400 invalid argument`.

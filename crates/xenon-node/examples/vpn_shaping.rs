@@ -32,6 +32,7 @@ fn figures(profile: &str) -> Figures {
         up_kbps: up,
         down_kbps: down,
         latency_ms: ms,
+        loss_ppm: 0,
     }
 }
 
@@ -68,7 +69,7 @@ async fn main() -> anyhow::Result<()> {
         t0.elapsed().as_millis()
     );
     println!("status: {:?}", shaper.status(&udid).await);
-    if outcome == Outcome::Shaped {
+    if matches!(outcome, Outcome::Shaped { .. }) {
         let end = std::time::Instant::now() + Duration::from_secs(hold);
         while std::time::Instant::now() < end {
             tokio::time::sleep(Duration::from_secs(5)).await;

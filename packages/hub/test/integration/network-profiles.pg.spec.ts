@@ -28,6 +28,7 @@ const BASIC = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
 const BASE = ['lease.grant', 'lease.end', 'automation.start', 'automation.stop'];
 const WITH_NETWORK = [...BASE, 'device.network'];
 const AT_START = [...WITH_NETWORK, 'automation.network_profile'];
+const WITH_LOSS = [...AT_START, 'network.loss'];
 
 (TEST_DATABASE_URL ? describe : describe.skip)('Network profiles (real Postgres)', function () {
   this.timeout(60_000);
@@ -599,6 +600,152 @@ const AT_START = [...WITH_NETWORK, 'automation.network_profile'];
         .body.value.sessionId;
       await quit(id).expect(200);
       expect(starts().map((c) => c.params.network_profile)).to.deep.equal([undefined, undefined]);
+    });
+  });
+  describe("packet loss (docs/adr/0049): UDP loss on the agent's VPN", () => {
+    const starts = () => node.commands.filter((c) => c.command_type === 'automation.start');
+    // The agent runs what it is sent; a real Node reads it back from the agent's status row.
+    const lossy = (profile: string, _udid: string, lossPpm: number) => ({
+      ...vpn(profile),
+      ...(profile !== 'Normal' && lossPpm > 0 ? { loss_ppm: lossPpm } : {}),
+    });
+
+    it('goes with the start, is reported from the answer, and follows the profile', async () => {
+      await start([phone], WITH_LOSS);
+      node.networkAnswer = lossy;
+      const id = (
+        await open({
+          'xe:networkProfile': '3G',
+          'xenon:packetLoss': 2,
+          'appium:appPackage': 'com.example.app',
+        }).expect(200)
+      ).body.value.sessionId;
+      expect(starts()[0].params).to.include({ network_profile: '3G', network_loss_ppm: 20_000 });
+      const get = async () => (await script(id, 'getNetworkProfile').expect(200)).body.value;
+      expect(await get()).to.deep.equal({
+        profile: '3G',
+        appTraffic: 'shaped',
+        via: 'vpn',
+        commandDelayMs: 100,
+        packetLoss: { percent: 2, protocol: 'udp' },
+      });
+      const set = async (args: Record<string, unknown>) =>
+        (await script(id, 'setNetworkProfile', [args]).expect(200)).body.value;
+      // Another shaping profile keeps the loss; a new figure replaces it; 0 clears it.
+      expect((await set({ profile: 'Edge' })).packetLoss).to.deep.equal({
+        percent: 2,
+        protocol: 'udp',
+      });
+      expect((await set({ profile: 'Edge', packetLoss: '0.5' })).packetLoss.percent).to.equal(0.5);
+      expect(await set({ profile: '4G', packetLoss: 0 })).to.not.have.property('packetLoss');
+      expect((await set({ profile: '3G', packetLoss: 5 })).packetLoss.percent).to.equal(5);
+      // Normal shapes nothing, so it ends the loss too: a later 3G has none.
+      expect(await set({ profile: 'Normal' })).to.not.have.property('packetLoss');
+      expect(await set({ profile: '3G' })).to.not.have.property('packetLoss');
+      expect(networkCommands().map((c) => [c.params.profile, c.params.loss_ppm])).to.deep.equal([
+        ['Edge', 20_000],
+        ['Edge', 5_000],
+        ['4G', undefined],
+        ['3G', 50_000],
+        ['Normal', undefined],
+        ['3G', undefined],
+      ]);
+      await quit(id).expect(200);
+      const [note] = await db.sessionCommand.findMany({
+        where: { name: 'network profile' },
+        orderBy: { startedAt: 'asc' },
+      });
+      expect(note.detail).to.equal(
+        '3G: app traffic shaped (on-phone VPN), UDP loss 2%, commands delayed 100 ms',
+      );
+    });
+
+    it('says it stopped under airplane mode, and runs again after', async () => {
+      await start(
+        [{ ...phone, capabilities: [...phone.capabilities, 'network.airplane'] }],
+        WITH_LOSS,
+      );
+      node.networkAnswer = lossy;
+      node.airplaneAnswer = (airplane) =>
+        airplane ? { airplane, shaping_stopped: true } : { airplane };
+      const id = (await open({ 'xe:networkProfile': '3G', 'xenon:packetLoss': 2 }).expect(200)).body
+        .value.sessionId;
+      const get = async () => (await script(id, 'getNetworkProfile').expect(200)).body.value;
+      await script(id, 'setAirplaneMode', [true]).expect(200);
+      const under = await get();
+      expect(under).to.not.have.property('packetLoss');
+      expect(under.packetLossNotApplied.reason).to.equal('airplane_on');
+      await script(id, 'setAirplaneMode', [false]).expect(200);
+      expect((await get()).packetLoss).to.deep.equal({ percent: 2, protocol: 'udp' });
+      expect(networkCommands().at(-1)!.params).to.include({ profile: '3G', loss_ppm: 20_000 });
+      await quit(id).expect(200);
+    });
+
+    it('is refused before any device is leased when it means nothing', async () => {
+      await start([phone], WITH_LOSS);
+      for (const caps of [
+        { 'xenon:packetLoss': 2 },
+        { 'xe:networkProfile': 'Normal', 'xenon:packetLoss': 2 },
+        { 'xe:networkProfile': 'Offline', 'xenon:packetLoss': 2 },
+        { 'xe:networkProfile': '3G', 'xenon:packetLoss': 51 },
+        { 'xe:networkProfile': '3G', 'xenon:packetLoss': -1 },
+        { 'xe:networkProfile': '3G', 'xenon:packetLoss': 'lots' },
+      ]) {
+        const refused = await open(caps).expect(400);
+        expect(refused.body.value.error, JSON.stringify(caps)).to.equal('invalid argument');
+        expect(refused.body.value.message).to.contain('acketLoss');
+      }
+      expect(starts()).to.have.length(0);
+      // In the script: loss on a profile that shapes nothing, or out of range, changes nothing.
+      node.networkAnswer = lossy;
+      const id = (await open({ 'xe:networkProfile': '3G' }).expect(200)).body.value.sessionId;
+      await script(id, 'setNetworkProfile', [{ profile: 'Offline', packetLoss: 1 }]).expect(400);
+      await script(id, 'setNetworkProfile', [{ profile: '3G', packetLoss: 50.5 }]).expect(400);
+      expect(networkCommands()).to.have.length(0);
+      await quit(id).expect(200);
+    });
+
+    it('says why when it cannot run: an older Node, or an emulator console', async () => {
+      await start(
+        [phone, { udid: 'emulator-5554', capabilities: ['automation.start', 'network.shaping'] }],
+        AT_START,
+      );
+      const byDefault = node.networkAnswer;
+      node.networkAnswer = lossy;
+      let id = (
+        await open({
+          'xenon:udids': ['galaxy'],
+          'xe:networkProfile': '3G',
+          'xenon:packetLoss': 2,
+        }).expect(200)
+      ).body.value.sessionId;
+      // Never sent to a Node that does not list network.loss: it would apply the profile alone.
+      expect(starts()[0].params).to.not.have.property('network_loss_ppm');
+      expect(networkCommands()).to.have.length(0);
+      let now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+      expect(now).to.include({ appTraffic: 'shaped' });
+      expect(now).to.not.have.property('packetLoss');
+      expect(now.packetLossNotApplied.reason).to.equal('node');
+      await script(id, 'setNetworkProfile', [{ profile: 'Edge' }]).expect(200);
+      expect(networkCommands()[0].params).to.not.have.property('loss_ppm');
+      await quit(id).expect(200);
+
+      await node.reconnect('mac-1', WITH_LOSS);
+      node.networkAnswer = byDefault;
+      for (let i = 0; i < 50 && (await stateOf('emulator-5554')) !== DeviceState.AVAILABLE; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      id = (
+        await open({
+          'xenon:udids': ['emulator-5554'],
+          'xe:networkProfile': 'Edge',
+          'xenon:packetLoss': 3,
+        }).expect(200)
+      ).body.value.sessionId;
+      now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+      expect(now).to.include({ appTraffic: 'shaped', via: 'console' });
+      expect(now.packetLossNotApplied.reason).to.equal('console');
+      await quit(id).expect(200);
     });
   });
 });

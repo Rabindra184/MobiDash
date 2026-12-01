@@ -520,7 +520,7 @@ departures.
 - **TCP loss is not offered.** After termination the relay carries a byte stream: dropping bytes
   corrupts it rather than modelling loss, and dropping segments towards the app would model
   smoltcp's retransmission, not a real server's. UDP loss is in the engine (parts per million,
-  seeded) but not exposed (M7 not done).
+  seeded), exposed since 2026-12-01 as `xenon:packetLoss` (below).
 - **What `shaped` means:** connections and datagrams after the answer. Measured (C11, Android 10,
   twice): a TCP download the app had open before the VPN came up is aborted ("Software caused
   connection abort"), neither migrated nor left direct. Set the profile at session start.
@@ -691,6 +691,55 @@ Not verified on a device by these runs: airplane mode with shaping (the S9+ is A
 `network.airplane` needs 11), Offline at create through the new path (host and Postgres tests
 only), a refused profile before Appium on a device, and the Appium failure after shaping (host
 test only). IPv6 again: no global IPv6 address on the network.
+
+## UDP packet loss (2026-12-01)
+
+**Asking.** `xenon:packetLoss` (Xenon's own; the plugin has no loss) is a percent above 0 and at
+most 50, beside `xenon:networkProfile` `4G`, `3G` or `Edge`; with no profile, `Normal` or
+`Offline` the create is refused 400 before any lease. `xenon: setNetworkProfile` takes
+`packetLoss` too: given, it replaces the session's loss (0 clears it); left out, a shaping profile
+keeps the session's loss and `Normal` or `Offline` ends it. Airplane mode's end asks for it again
+with the profile.
+
+**Carrying it.** `device.network` `loss_ppm` and `automation.start` `network_loss_ppm`, sent only
+to a Node that lists `network.loss`, which passes it to the agent as `--ei loss_ppm` (the agent
+already took it, 0 to 500,000) on start and on a reshape. 50 % is the agent's own limit.
+
+**Answering.** Loss is what the agent reports running in its status row (`shape=…/loss50000`),
+never the request: the Node answers `loss_ppm`, and `loss_not_applied {reason, message}` when that
+is not the loss asked (`console` on an emulator's console, which has no loss; `ios`; the
+profile's own reason, such as `proxied`; else `not_confirmed`). The Hub reports
+`packetLoss: {percent, protocol: "udp"}` or `packetLossNotApplied`, and `node` for a Node that
+does not list `network.loss` (never sent there: it would apply the profile alone). The timeline
+note reads `3G: app traffic shaped (on-phone VPN), UDP loss 2%, …`.
+
+**What it drops.** UDP datagrams, each way, independently, from a seeded generator: DNS, QUIC
+(most of Chrome's traffic to servers that speak it) and WebRTC. TCP is never dropped (above), so
+an app's plain HTTPS is only slowed and delayed. The agent's own probe is recognised before the
+loss decision, so loss never fails a start.
+
+**Device run (S9+, Android 10, Wi-Fi), through a real Hub and Node.** The app under test was a
+throwaway probe app (its own uid, inside the VPN) sending 2,000 numbered 110-byte datagrams 5 ms
+apart to an echo server on the Mac's LAN address (never `adb reverse`), then 50 to 100 HTTP
+fetches from the same server as the TCP control. "Phone → Mac" is what the server counted;
+"Mac → phone" the replies the app got of those.
+
+| Profile and loss                | Phone → Mac lost      | Mac → phone lost | Round trip lost (expected) | TCP fetches |
+| ------------------------------- | --------------------- | ---------------- | -------------------------- | ----------- |
+| Normal (no VPN)                 | 0 %                   | 1.05 %           | 1.05 %                     | 100 of 100  |
+| 4G                              | 0 %                   | 0 %              | 0 %                        | 100 of 100  |
+| 4G, 5 % (four runs)             | 4.9, 4.05, 5.2, 4.9 % | 4.5, 5.5 %       | 9.2, 10.4 % (9.75)         | all         |
+| 3G, 20 % set mid-session (two)  | 20.4, 20.4 %          | 17.3, 18.7 %     | 34.2, 35.3 % (36)          | 50 of 50    |
+| 4G, `packetLoss: 0` mid-session | 0 %                   | 0 %              | 0 %                        | 100 of 100  |
+
+The agent's row read `loss50000`, `loss200000` and `loss0` as asked, and the Hub answered
+`packetLoss` 5 and 20 % and none. After every session the VPN was stopped and consent back to
+`default`. (The return counts of two 5 % runs were lost to the harness, not the phone: their
+server counts are above.)
+
+**Not verified:** loss on an emulator under `XENON_ANDROID_VPN_EMULATORS=1`, loss through airplane
+mode's end on a device (the S9+ is Android 10), and QUIC or WebRTC apps under loss (only the
+probe's datagrams).
 
 ## Not verified (spike)
 

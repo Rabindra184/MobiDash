@@ -62,6 +62,35 @@ fn reads_the_network_answer_of_automation_start() {
 }
 
 #[test]
+fn reads_the_udp_loss_of_automation_starts_network_answer() {
+    use xenon_proto::AutomationStartResult;
+    for (id, loss, reason) in [
+        ("cmd-automation-network-loss", Some(20_000), None),
+        ("cmd-automation-network-console-loss", None, Some("console")),
+    ] {
+        let fixture = fixtures("valid.json")
+            .into_iter()
+            .find(|m| m["payload"]["command_id"] == id)
+            .unwrap();
+        let result: AutomationStartResult =
+            serde_json::from_value(fixture["payload"]["result"].clone()).unwrap();
+        let network = result.network.clone().unwrap();
+        assert_eq!(network.get("loss_ppm").and_then(|v| v.as_u64()), loss);
+        assert_eq!(
+            network
+                .get("loss_not_applied")
+                .and_then(|n| n["reason"].as_str()),
+            reason,
+            "{id}"
+        );
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            fixture["payload"]["result"]
+        );
+    }
+}
+
+#[test]
 fn rejects_every_invalid_fixture() {
     for fixture in fixtures("invalid.json") {
         let why = fixture["why"].as_str().unwrap();

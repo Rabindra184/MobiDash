@@ -167,7 +167,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `crates/xenon-shaper`), answered `via: vpn`; the Node drives the agent only through its guarded
   control service and status provider, never prepares a VPN while another is up, holds VPN
   consent only while shaping, stops it before airplane mode goes on, and cleanup stops it and
-  checks.
+  checks. `xenon:packetLoss` (percent, at most 50, only with `4G`/`3G`/`Edge`; `packetLoss` in
+  `xenon: setNetworkProfile`) drops UDP only, never TCP, on that VPN (Node capability
+  `network.loss`); the answer's `packetLoss` is what the agent reports running, never the request.
 - **Session CPU and memory** (ADR-0035, `crates/xenon-node/src/metrics.rs`,
   `session/SessionMetricsService.ts`): `automation.start` carries `metrics {app_package?}` only to
   a Node listing `session.metrics`, unless `xenon:metrics: false`. The Node samples every 2 s

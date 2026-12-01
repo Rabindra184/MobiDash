@@ -84,6 +84,7 @@ export class FakeNode {
    * What device.network answers (docs/adr/0032): by default Offline takes the radios off, an
    * `emulator-` device is shaped through its console, anything else delays only; or an error code
    * to refuse with. A real phone shaped by the agent's VPN (docs/adr/0049) is a test's override.
+   * `lossPpm` is the UDP loss asked for (`loss_ppm`, `network_loss_ppm`); a console has none.
    */
   /**
    * What network.capture answers as `value` (docs/adr/0034), or `error:<code>[:<message>]` to
@@ -91,21 +92,34 @@ export class FakeNode {
    */
   captureAnswer: (params: Record<string, unknown>) => unknown = (params) =>
     params.action === 'add_mock' ? 'mock-1' : params.action === 'get_requests' ? [] : { ok: true };
-  networkAnswer: (profile: string, udid: string) => Record<string, unknown> | string = (
-    profile,
-    udid,
-  ) =>
+  networkAnswer: (
+    profile: string,
+    udid: string,
+    lossPpm: number,
+  ) => Record<string, unknown> | string = (profile, udid, lossPpm) =>
     profile === 'Offline'
       ? { profile, app_traffic: 'radios' }
       : profile === 'Normal'
         ? { profile, app_traffic: 'none' }
         : udid.startsWith('emulator-')
-          ? { profile, app_traffic: 'shaped', via: 'console' }
+          ? {
+              profile,
+              app_traffic: 'shaped',
+              via: 'console',
+              ...(lossPpm > 0
+                ? { loss_not_applied: { reason: 'console', message: 'a console has no loss' } }
+                : {}),
+            }
           : {
               profile,
               app_traffic: 'none',
               not_applied: { reason: 'real-device', message: 'commands are delayed only' },
+              ...(lossPpm > 0
+                ? { loss_not_applied: { reason: 'real-device', message: 'nothing shapes' } }
+                : {}),
             };
+  /** The UDP loss each device.network and profile-carrying start asked for, in order (0: none). */
+  readonly networkLosses: number[] = [];
   /**
    * What device.network with `airplane` (and no profile) answers (docs/adr/0032), or an error code
    * to refuse with (`invalid_params` is how a Node that knows profiles only answers).
@@ -239,6 +253,13 @@ export class FakeNode {
   }
 
   /** Reconnect with the credential issued at enrollment. */
+  /** The loss a network command asked for, noted in `networkLosses`. */
+  private noteLoss(value: unknown): number {
+    const loss = typeof value === 'number' ? value : 0;
+    this.networkLosses.push(loss);
+    return loss;
+  }
+
   reconnect(name: string, supportedCommands?: string[]): Promise<nodeProtocol.HubWelcomePayload> {
     return this.connect({
       name,
@@ -400,7 +421,11 @@ export class FakeNode {
       const answer =
         command.params?.profile === undefined && typeof airplane === 'boolean'
           ? this.airplaneAnswer(airplane, command.device_udid)
-          : this.networkAnswer(String(command.params?.profile), command.device_udid);
+          : this.networkAnswer(
+              String(command.params?.profile),
+              command.device_udid,
+              this.noteLoss(command.params?.loss_ppm),
+            );
       const result: nodeProtocol.CommandResultPayload =
         typeof answer === 'string'
           ? {
@@ -733,7 +758,11 @@ export class FakeNode {
     let startNetwork: Record<string, unknown> | undefined;
     if (typeof startProfile === 'string') {
       this.startProfiles.push(startProfile);
-      const answer = this.networkAnswer(startProfile, command.device_udid);
+      const answer = this.networkAnswer(
+        startProfile,
+        command.device_udid,
+        this.noteLoss(command.params.network_loss_ppm),
+      );
       if (typeof answer === 'string') {
         this.send('command.result', {
           command_id: command.command_id,
