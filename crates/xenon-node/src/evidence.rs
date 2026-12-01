@@ -350,6 +350,11 @@ impl DeviceLogs {
         })?;
         let stdout = child.stdout.take().context("no log output")?;
         let writer = tokio::spawn(spool(stdout, path.clone(), self.max_bytes));
+        // A real iPhone's crash reports of the session's span go with its log (DBG-006).
+        let crashes = (ios && !crate::simulator::is_simulator(udid)).then(|| CrashSpan {
+            from: chrono::Utc::now(),
+            dir: self.spool.join("crash-reports"),
+        });
         Ok(LogCapture {
             child,
             writer,
@@ -357,6 +362,7 @@ impl DeviceLogs {
             name: format!("{name}.txt"),
             udid: udid.to_string(),
             session_id: session_id.to_string(),
+            crashes,
         })
     }
 }
@@ -432,16 +438,39 @@ pub struct LogCapture {
     name: String,
     udid: String,
     session_id: String,
+    /// Where an iPhone's crash reports are collected from, and since when.
+    crashes: Option<CrashSpan>,
+}
+
+/// The start of a session on a real iPhone, for its crash reports (`crash_reports.rs`).
+struct CrashSpan {
+    from: chrono::DateTime<chrono::Utc>,
+    dir: PathBuf,
 }
 
 impl LogCapture {
     /// Stop capturing (quickly: this runs while a cleanup may be waiting), then upload the file
-    /// as a `device_log` artifact of the session on a task of its own.
+    /// as a `device_log` artifact of the session on a task of its own, and on an iPhone the crash
+    /// reports of the session's span after it.
     pub async fn finish(self, uploads: Arc<Uploads>) {
-        if let Some(spec) = self.stop().await {
-            // Still under the session's end span (docs/adr/0040).
-            tokio::spawn(upload_patiently(uploads, spec).in_current_span());
-        }
+        let ended = chrono::Utc::now();
+        let crashes = self
+            .crashes
+            .as_ref()
+            .map(|c| (c.from, c.dir.clone(), self.udid.clone(), self.session_id.clone()));
+        let log = self.stop().await;
+        // Still under the session's end span (docs/adr/0040).
+        tokio::spawn(
+            async move {
+                if let Some(spec) = log {
+                    upload_patiently(uploads.clone(), spec).await;
+                }
+                if let Some((from, dir, udid, session_id)) = crashes {
+                    upload_crash_reports(uploads, from, ended, &dir, &udid, &session_id).await;
+                }
+            }
+            .in_current_span(),
+        );
     }
 
     /// Stop capturing; what to upload, if the log caught anything.
@@ -515,6 +544,53 @@ async fn upload_patiently(uploads: Arc<Uploads>, spec: UploadSpec) {
         }
     }
     let _ = tokio::fs::remove_file(&spec.path).await;
+}
+
+/// Read the iPhone's crash reports of `from..=to` and upload each; never fails the session.
+async fn upload_crash_reports(
+    uploads: Arc<Uploads>,
+    from: chrono::DateTime<chrono::Utc>,
+    to: chrono::DateTime<chrono::Utc>,
+    dir: &Path,
+    udid: &str,
+    session_id: &str,
+) {
+    use crate::crash_reports;
+    let mut folder = crash_reports::UsbFolder::new(udid);
+    let reports = match timeout(
+        crash_reports::COLLECT_TIMEOUT,
+        crash_reports::collect(&mut folder, from, to),
+    )
+    .await
+    {
+        Ok(Ok(reports)) => reports,
+        Ok(Err(e)) => {
+            warn!(device = udid, session = session_id, error = %e, "crash reports not read");
+            return;
+        }
+        Err(_) => {
+            warn!(device = udid, session = session_id, "crash reports timed out");
+            return;
+        }
+    };
+    drop(folder);
+    if reports.is_empty() {
+        return;
+    }
+    info!(
+        device = udid,
+        session = session_id,
+        count = reports.len(),
+        "crash reports from the session"
+    );
+    match crash_reports::specs(&reports, dir, session_id, udid) {
+        Ok(specs) => {
+            for spec in specs {
+                upload_patiently(uploads.clone(), spec).await;
+            }
+        }
+        Err(e) => warn!(device = udid, error = %e, "crash reports not spooled"),
+    }
 }
 
 /// The default limit of the Appium log kept for one session (`XENON_APPIUM_LOG_MAX_BYTES`).

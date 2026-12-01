@@ -43,6 +43,9 @@ export const sectionHead = (title: string, note?: ReactNode) => (
 /** Appium's own log (docs/adr/0026), kept next to the device log when a session asks for it. */
 export const isAppiumLog = (name: string | null | undefined) => name === 'appium-server.log';
 
+/** An iPhone crash report from the session's span (DBG-006), stored as a device log. */
+export const isCrashReport = (name: string | null | undefined) => !!name?.endsWith('.ips');
+
 export function formatSize(bytes: number): string {
   if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + ' GB';
   if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1) + ' MB';
@@ -472,8 +475,8 @@ export function SessionEvidence({
   useEffect(() => {
     if (autoOpened.current || !logs || logs.length === 0) return;
     autoOpened.current = true;
-    // With both logs, the device log (not Appium's) is the one that opens.
-    setOpenLog((logs.find((l) => !isAppiumLog(l.name)) ?? logs[0]).id);
+    // The device log opens, not Appium's or a crash report.
+    setOpenLog((logs.find((l) => !isAppiumLog(l.name) && !isCrashReport(l.name)) ?? logs[0]).id);
   }, [logs]);
 
   const download = (id: string) =>
@@ -759,7 +762,11 @@ export function SessionEvidence({
                     {logs.map((l) => (
                       <div key={l.id} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                         <span style={{ fontWeight: 500 }}>
-                          {isAppiumLog(l.name) ? 'Appium log' : 'Device log'}
+                          {isAppiumLog(l.name)
+                            ? 'Appium log'
+                            : isCrashReport(l.name)
+                              ? 'Crash report'
+                              : 'Device log'}
                         </span>
                         <span className="mono" style={{ color: 'var(--text-muted)' }}>
                           {l.name}
