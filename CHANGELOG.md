@@ -81,7 +81,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   own ignore file (`docker/hub.Dockerfile.dockerignore`), which sends only the workspace manifests,
   `packages/core` and `packages/hub`, and no `.env` file. Its `xenon` user has a home directory,
   so fontconfig keeps a cache instead of logging an error on every mark label. CI's Docker job now
-  burns a mark and a label into a clip inside every PR's Hub image (`docker/check-hub-burn-in.cjs`),
+  burns a mark and a label into a clip inside the Hub image of every PR that builds it (`docker/check-hub-burn-in.cjs`),
   so an image that cannot burn fails the PR instead of answering 501.
 - **On-demand recording on an iPhone** (XEN-187, ADR-0048): `recording.start` (and so
   `xenon: startRecording`, `POST .../recording/start` and the MCP tool) now answers once the capture

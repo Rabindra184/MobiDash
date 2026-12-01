@@ -152,7 +152,8 @@ The overlay is drawn by the Hub, not by ffmpeg's `ass` or `drawtext`, for two re
 
 **Docker.** The Hub image installs Debian's `ffmpeg` (libx264, overlay, concat) and
 `fonts-dejavu-core` for the labels; its `xenon` user has a home directory, so fontconfig keeps a
-cache. CI's Docker job runs `docker/check-hub-burn-in.cjs` in every PR's Hub image: the image's
+cache. CI's Docker job runs `docker/check-hub-burn-in.cjs` in the Hub image of every PR that changes
+the Hub or its image: the image's
 ffmpeg burns a red rectangle and a bookmark label into a clip it makes, through the Hub's compiled
 `burn`, and the check reads both back from the copy's pixels.
 

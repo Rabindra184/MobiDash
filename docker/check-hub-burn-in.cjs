@@ -21,9 +21,10 @@ const BURN_IN = '/app/packages/hub/dist/recordings/BurnIn.js';
 const T0 = Date.parse('2026-12-01T10:00:00.000Z');
 const iso = (ms) => new Date(T0 + ms).toISOString();
 
+class CheckFailed extends Error {}
+/** Stops the check; thrown, so the temporary directory is still removed. */
 function fail(message) {
-  console.error(`burn-in check failed: ${message}`);
-  process.exit(1);
+  throw new CheckFailed(message);
 }
 
 async function main() {
@@ -44,7 +45,10 @@ async function main() {
       ffmpeg.path,
       [
         ...['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=c=black:s=${WIDTH}x1280:r=20:d=4`],
-        ...['-c:v', ffmpeg.encoder, '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', 'in.mp4'],
+        ...['-c:v', ffmpeg.encoder],
+        // Baseline like a phone's part; the option is spelled so for libx264 only.
+        ...(ffmpeg.encoder === 'libx264' ? ['-profile:v', 'baseline'] : []),
+        ...['-pix_fmt', 'yuv420p', 'in.mp4'],
       ],
       { cwd: dir },
     );
@@ -107,4 +111,8 @@ async function main() {
   }
 }
 
-main().catch((err) => fail(err && err.stack ? err.stack : String(err)));
+main().catch((err) => {
+  const message = err instanceof CheckFailed ? err.message : (err && err.stack) || String(err);
+  console.error(`burn-in check failed: ${message}`);
+  process.exit(1);
+});
