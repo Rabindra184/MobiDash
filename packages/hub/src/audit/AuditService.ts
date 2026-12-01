@@ -44,6 +44,8 @@ export type AuditAction =
   | 'lab.alert_settings'
   | 'ai_settings.update'
   | 'healing.settings_update'
+  | 'retention.settings_update'
+  | 'artifact.retention_purge'
   | 'ai_settings.test'
   | 'sso.update'
   | 'sso.enable'
@@ -149,6 +151,8 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'lab.alert_settings',
   'ai_settings.update',
   'healing.settings_update',
+  'retention.settings_update',
+  'artifact.retention_purge',
   'ai_settings.test',
   'sso.update',
   'sso.enable',
@@ -463,14 +467,39 @@ export class AuditService implements AuditSink {
     }
   }
 
-  /** Deletes records older than the retention period; returns how many. */
+  /**
+   * Deletes records older than the retention period; returns how many. An organisation's own
+   * `retention_settings.audit_days` (never shorter than the Hub's, docs/adr/0051) replaces the
+   * Hub's period for it, and its legal hold keeps everything.
+   */
   async purgeExpired(): Promise<number> {
     if (this.retentionDays <= 0) return 0;
-    const cutoff = new Date(this.now() - this.retentionDays * DAY_MS);
+    const now = new Date(this.now());
+    const cutoff = new Date(now.getTime() - this.retentionDays * DAY_MS);
     return this.db.$transaction(async (tx: any) => {
       // The trigger refuses DELETE unless this transaction says it is the retention sweep.
       await tx.$executeRawUnsafe(`SET LOCAL xenon.audit_purge = 'on'`);
-      return tx.$executeRawUnsafe(`DELETE FROM "audit_events" WHERE "occurred_at" < $1`, cutoff);
+      const byHub = await tx.$executeRawUnsafe(
+        `DELETE FROM "audit_events" a
+          WHERE a."occurred_at" < $1
+            AND NOT EXISTS (SELECT 1 FROM "retention_settings" r
+                             WHERE r."organization_id" = a."organization_id"
+                               AND (r."legal_hold" OR r."audit_days" IS NOT NULL))`,
+        cutoff,
+      );
+      // audit_days 0 keeps forever. A number was at least the Hub's when saved; the Hub's may have
+      // grown since, and an organisation never keeps less than it.
+      const byOrg = await tx.$executeRawUnsafe(
+        `DELETE FROM "audit_events" a
+          USING "retention_settings" r
+          WHERE r."organization_id" = a."organization_id"
+            AND NOT r."legal_hold" AND r."audit_days" > 0
+            AND a."occurred_at" < ($1::timestamptz AT TIME ZONE 'utc')
+                                 - GREATEST(r."audit_days", $2::int) * interval '1 day'`,
+        now.toISOString(),
+        this.retentionDays,
+      );
+      return Number(byHub) + Number(byOrg);
     });
   }
 

@@ -39,6 +39,7 @@ const TABLE: Array<[Permission, boolean, boolean, boolean, boolean]> = [
   ['nodes:enroll', false, false, true, true],
   ['webhooks:manage', false, false, true, true],
   ['healing:manage', false, false, true, true],
+  ['retention:manage', false, false, true, true],
   ['nodes:manage', false, false, false, true],
   ['orgs:manage', false, false, false, true],
   ['legacy:access', false, false, false, true],

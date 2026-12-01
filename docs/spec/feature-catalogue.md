@@ -378,8 +378,8 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | ART-003 | Device log storage            | P0  | 🟡     | as ART-001; log collection is XEN-123                                               |
 | ART-004 | Evidence linked to executions | P0  | 🟡     | artifacts link to a v1 session and device; executions ⬜ (XEN-121)                  |
 | ART-005 | Secure downloads              | P0  | ✅     | organisation-checked, 60 s presigned GET, no Xenon credential in the URL            |
-| ART-006 | Retention policies            | P1  | ⬜     | `expires_at` column reserved (XEN-067)                                              |
-| ART-007 | Automatic cleanup             | P1  | ⬜     | abandoned `PENDING` uploads are not cleaned up yet                                  |
+| ART-006 | Retention policies            | P1  | ✅     | per organisation and kind; Hub defaults; legal hold (ADR-0051)                      |
+| ART-007 | Automatic cleanup             | P1  | ✅     | multi-Hub sweep: expired, abandoned and failed uploads; audited                     |
 | ART-008 | Large / resumable uploads     | P1  | ⬜     |                                                                                     |
 | ART-009 | Search                        | P1  | 🟡     | list filtered by session, device, kind                                              |
 | ART-010 | Sharing                       | P1  | ⬜     |                                                                                     |
@@ -442,7 +442,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                               |
 | SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, live events and webhooks scoped; isolation matrix; legacy routes removed (XEN-070)        |
 | SEC-006 | Device access audit                  | P1  | ✅     | session, lease, maintenance/quarantine, reservation and control records with actor, key and address                    |
-| SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                        |
+| SEC-007 | Retention policies                   | P1  | ✅     | artifacts per organisation and kind; audit trail only lengthened; legal hold (ADR-0051)                                |
 | SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                                |
 | SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps wiped (iOS: dev-signed or library builds); Android system apps, accounts ⬜; iOS keychain: cannot  |
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                        |
@@ -543,7 +543,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | EXE-019, ANA-003          | Sessions and builds pages: totals, build page, CSV export, copy failed tests  | `app/routers/build-export.ts`, `dashboard`       | built: XEN-184; no trend chart                                             |
 | CTRL                      | Shell terminal on a controlled phone                                          | `app/routers/control.ts`                         | constitution 15: no shell                                                  |
 | OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | built: ADR-0040 (Hub and Node spans, logs, `/v1/events`, heals)            |
-| SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        |                                                                            |
+| SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        | built: ADR-0051 (Data retention page); app builds kept until deleted       |
 | IAM-012                   | Password-reset email                                                          | `services/EmailService`                          | built: SMTP, forgot-password (XEN-188)                                     |
 | —                         | Xenon Control, the macOS app that installs and runs a server                  | `mac-app`                                        | Node installer: ADR-0021                                                   |
 
@@ -587,10 +587,10 @@ Counts are maintained by hand; recount when statuses change.
 | 10 Diagnostics      | 26       | 4      | 8      | 14      |
 | 11 Multi-device     | 15       | 1      | 8      | 6       |
 | 12 Performance      | 14       | 0      | 0      | 14      |
-| 13 Artifacts        | 13       | 1      | 5      | 7       |
+| 13 Artifacts        | 13       | 3      | 5      | 5       |
 | 14 Integrations     | 19       | 3      | 3      | 13      |
 | 15 IAM              | 16       | 5      | 3      | 8       |
-| 16 Security         | 18       | 6      | 3      | 9       |
+| 16 Security         | 18       | 7      | 3      | 8       |
 | 17 Analytics        | 14       | 4      | 2      | 8       |
 | 18 Operations       | 16       | 0      | 7      | 9       |
-| **Total**           | **336**  | **88** | **88** | **160** |
+| **Total**           | **336**  | **91** | **88** | **157** |

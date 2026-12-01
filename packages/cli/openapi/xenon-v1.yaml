@@ -108,6 +108,8 @@ tags:
     description: Tenants of the Hub
   - name: Audit
     description: The append-only record of who did what
+  - name: Retention
+    description: How long the organisation's artifacts and audit records are kept, and its legal hold (ADR-0051)
   - name: Agent sign-in
     description: OAuth 2.1 sign-in for AI agents on /xenon/mcp, consent and the grants it makes (ADR-0045)
 paths:
@@ -3476,6 +3478,59 @@ paths:
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
 
+  /xenon/api/v1/retention:
+    get:
+      operationId: getRetentionSettings
+      tags: [Retention]
+      summary: The organisation's retention and legal hold
+      description: |
+        Days each artifact kind is kept after it is stored (`screenshot`, `video`, `device_log`,
+        `network_capture`, `other`; app-library builds never expire by age), how long audit
+        records are kept, and the legal hold. For each: `days` is the organisation's own value
+        (null when the Hub's applies), `hubDefault` the Hub's environment
+        (`XENON_ARTIFACT_RETENTION[_<KIND>]_DAYS`, `XENON_AUDIT_RETENTION_DAYS`), `effective` what
+        applies; 0 keeps forever.
+      x-xenon-permissions: ['artifacts:read']
+      responses:
+        '200':
+          description: The settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: updateRetentionSettings
+      tags: [Retention]
+      summary: Change the organisation's retention or legal hold
+      description: |
+        Changes only the fields sent. `artifacts.<kind>`: whole days from 0 (keep forever) to
+        3650, or null for the Hub's; the organisation's stored artifacts of that kind are
+        restamped at once, so a shorter value deletes older ones at the next sweep (within 10
+        minutes). `auditDays`: null, 0 (forever), or at least the Hub's `XENON_AUDIT_RETENTION_DAYS`
+        (an organisation may keep its trail longer, never shorter). `legalHold`: while true,
+        nothing of the organisation's stored artifacts or audit records is deleted.
+        400 `bad_request` for anything else. Audited (`retention.settings_update`).
+      x-xenon-permissions: ['retention:manage']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RetentionSettingsUpdate' }
+      responses:
+        '200':
+          description: The settings after the change
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RetentionSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
   /xenon/api/v1/healing/hotspots:
     get:
       operationId: listHealingHotspots
@@ -6080,6 +6135,52 @@ components:
         createdAt: { type: string, format: date-time }
         lastUsedAt: { type: string, format: date-time }
         expiresAt: { type: string, format: date-time }
+    RetentionValue:
+      type: object
+      required: [days, hubDefault, effective]
+      properties:
+        days:
+          type: [integer, 'null']
+          description: "The organisation's own value; null when the Hub's applies. 0 keeps forever"
+        hubDefault: { type: integer, description: "The Hub's value; 0 keeps forever" }
+        effective: { type: integer, description: 'What applies; 0 keeps forever' }
+    RetentionSettings:
+      type: object
+      required: [artifacts, audit, legalHold, legalHoldReason, updatedAt]
+      properties:
+        artifacts:
+          type: object
+          required: [screenshot, video, device_log, network_capture, other]
+          properties:
+            screenshot: { $ref: '#/components/schemas/RetentionValue' }
+            video: { $ref: '#/components/schemas/RetentionValue' }
+            device_log: { $ref: '#/components/schemas/RetentionValue' }
+            network_capture: { $ref: '#/components/schemas/RetentionValue' }
+            other: { $ref: '#/components/schemas/RetentionValue' }
+        audit: { $ref: '#/components/schemas/RetentionValue' }
+        legalHold: { type: boolean }
+        legalHoldReason: { type: [string, 'null'] }
+        updatedAt: { type: [string, 'null'], format: date-time }
+    RetentionSettingsUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        artifacts:
+          type: object
+          additionalProperties: false
+          properties:
+            screenshot: { type: [integer, 'null'], minimum: 0, maximum: 3650 }
+            video: { type: [integer, 'null'], minimum: 0, maximum: 3650 }
+            device_log: { type: [integer, 'null'], minimum: 0, maximum: 3650 }
+            network_capture: { type: [integer, 'null'], minimum: 0, maximum: 3650 }
+            other: { type: [integer, 'null'], minimum: 0, maximum: 3650 }
+        auditDays:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 36500
+          description: "null, 0 (forever), or at least the Hub's XENON_AUDIT_RETENTION_DAYS"
+        legalHold: { type: boolean }
+        legalHoldReason: { type: [string, 'null'], maxLength: 500 }
     SsoConfig:
       type: object
       required:

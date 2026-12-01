@@ -5,6 +5,29 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Added
+
+- **Retention and the artifact lifecycle** (XEN-067, SEC-007, ART-006, ART-007, ADR-0051): each
+  organisation sets how many days its screenshots, recordings, device logs, network captures and
+  other session files are kept (`GET|PUT /xenon/api/v1/retention`, new permission
+  `retention:manage` for org admins, the dashboard's Data retention page in the account menu);
+  without a value the Hub's `XENON_ARTIFACT_RETENTION_DAYS` or
+  `XENON_ARTIFACT_RETENTION_<KIND>_DAYS` applies. 0 keeps forever and is the default, so upgrading
+  deletes nothing. `expires_at` is set when an artifact is stored, and a change restamps what is
+  already stored. A sweep on every Hub (every 10 minutes, `FOR UPDATE SKIP LOCKED`) deletes
+  expired objects and then their rows, marks uploads abandoned an hour after their last URL
+  expired, removes failed rows after seven days, and audits one `artifact.retention_purge` count
+  per organisation. App-library builds never expire by age, and a row an app-library entry
+  references is never deleted. An organisation may keep its audit trail longer than
+  `XENON_AUDIT_RETENTION_DAYS`, never shorter, and a legal hold stops all deletion of its
+  artifacts and audit records until lifted (`retention.settings_update`). Migration
+  `20261201100000_retention_settings`.
+
+### Changed
+
+- A command-timeline entry whose screenshot the sweep deleted answers `screenshotArtifactId: null`
+  instead of an id that no longer resolves.
+
 ### Fixed
 
 - **On-demand recording on an iPhone** (XEN-187, ADR-0048): `recording.start` (and so

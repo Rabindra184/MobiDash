@@ -305,7 +305,16 @@ Files in object storage (ADR-0012): `id` (UUID), `organization_id` (FK, required
 (`Device.id`), `node_id` + `node_request_id` (unique together: idempotent Node retries),
 `created_by_type` / `created_by_id` (`node`, or the user / service account of an app upload; kind
 `app`), `failure_reason`, `created_at`, `completed_at`,
-`expires_at` (for retention, XEN-067; unused yet). Bytes are only in the bucket.
+`expires_at` (ADR-0051: a PENDING upload's abandonment, an AVAILABLE artifact's retention, a
+FAILED row's removal; null keeps it, always for `app`). Bytes are only in the bucket.
+
+### `retention_settings` (`RetentionSettings`)
+
+An organisation's retention (ADR-0051), one row per organisation (FK, cascade): days per kind
+(`screenshot_days`, `video_days`, `device_log_days`, `network_capture_days`, `other_days`; null
+takes the Hub's, 0 keeps forever, CHECK 0..3650), `audit_days` (null, 0, or at least the Hub's,
+checked by the service), `legal_hold`, `legal_hold_reason` (at most 500 characters),
+`updated_by`, `updated_at`.
 
 ### `library_apps` (`LibraryApp`)
 

@@ -367,6 +367,18 @@ export class CommandTimeline {
         })
       : [];
     const byRequest = new Map(shots.map((a) => [a.nodeRequestId, a.id]));
+    // A screenshot the retention sweep has deleted (docs/adr/0051) is no link, not a broken one.
+    const named = [...new Set(items.map((r) => r.screenshotArtifactId).filter(Boolean))];
+    const stored = new Set<string>(
+      named.length
+        ? (
+            await this.db.artifact.findMany({
+              where: { organizationId: orgId, id: { in: named }, status: 'AVAILABLE' },
+              select: { id: true },
+            })
+          ).map((a: { id: string }) => a.id)
+        : [],
+    );
     return {
       sessionId,
       items: items.map((r) => ({
@@ -383,7 +395,9 @@ export class CommandTimeline {
         error: r.error,
         message: r.message,
         screenshotArtifactId:
-          r.screenshotArtifactId ??
+          (r.screenshotArtifactId && stored.has(r.screenshotArtifactId)
+            ? r.screenshotArtifactId
+            : null) ??
           (r.tunnelId && r.tunnelRequestId !== null
             ? (byRequest.get(failureScreenshotRequestId(r.tunnelId, r.tunnelRequestId)) ?? null)
             : null),
