@@ -1,3 +1,4 @@
+import { asksAppInstall } from './pluginCompat';
 /**
  * Network profiles for Appium sessions (docs/adr/0032). The Hub delays every forwarded command by
  * the profile's latency; the Node applies what the device can take (`device.network`): radios
@@ -22,6 +23,43 @@ const LATENCY_MS: Record<NetworkProfile, number> = {
 };
 
 export const commandDelayMs = (profile: NetworkProfile) => LATENCY_MS[profile];
+
+/**
+ * A Node that lists this applies `automation.start`'s `network_profile` before Appium starts
+ * (docs/adr/0049), so the app's first traffic is already shaped.
+ */
+export { NETWORK_AT_START_CAPABILITY as NETWORK_AT_START } from '../node-gateway/NodeGateway';
+
+/**
+ * The profile to send with `automation.start`, or null to apply it with `device.network` once
+ * Appium is up (an older Node, iOS, Normal). Not when Appium installs the app during the create
+ * (`appium:app`, `appium:fullReset`): a fresh install can get another uid than the one the VPN
+ * was built for, and the app would run unshaped while the session said shaped.
+ */
+export function profileAtStart(
+  profile: NetworkProfile | null,
+  caps: Record<string, unknown>,
+  platform: unknown,
+  nodeAppliesAtStart: boolean,
+): NetworkProfile | null {
+  if (!profile || profile === 'Normal' || !nodeAppliesAtStart) return null;
+  if (String(platform ?? '').toLowerCase() !== 'android') return null;
+  // Every spelling Appium takes: prefixed or not, top level or inside appium:options.
+  const fullReset = [caps, caps['appium:options'], caps['options']].some((source) => {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return false;
+    const s = source as Record<string, unknown>;
+    return [s['appium:fullReset'], s.fullReset].some((v) => v === true || v === 'true');
+  });
+  return asksAppInstall(caps) || fullReset ? null : profile;
+}
+
+/**
+ * Whether the start's answer settles the session's network: a Node that applied the profile
+ * before Appium, unless the app was not installed yet then (Appium may have installed it since).
+ */
+export function settledAtStart(answer: { not_applied?: { reason?: string } } | undefined) {
+  return !!answer && answer.not_applied?.reason !== 'app_not_installed';
+}
 
 export const isNetworkProfile = (value: unknown): value is NetworkProfile =>
   typeof value === 'string' && (NETWORK_PROFILES as readonly string[]).includes(value);

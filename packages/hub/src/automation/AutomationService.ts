@@ -20,7 +20,11 @@ import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
-import { NETWORK_TUNNEL_CAPABILITY, type NodeGateway } from '../node-gateway/NodeGateway';
+import {
+  CommandError,
+  NETWORK_TUNNEL_CAPABILITY,
+  type NodeGateway,
+} from '../node-gateway/NodeGateway';
 import { safeEqual } from '../auth/secrets';
 import { hashCredential } from '../node-gateway/NodeGateway';
 import {
@@ -97,6 +101,7 @@ import {
 import { claimUpgrade } from '../http/upgradeClaim';
 import {
   AIRPLANE_CAPABILITY,
+  NETWORK_AT_START,
   NETWORK_COMMAND,
   NORMAL,
   OFFLINE_CAPABILITY,
@@ -107,9 +112,11 @@ import {
   delayOnly,
   isNetworkProfile,
   offlineRefusal,
+  profileAtStart,
   requestedAirplane,
   requestedProfile,
   reshapesAfterAirplane,
+  settledAtStart,
   stateOf,
   type NetworkProfile,
   type NetworkState,
@@ -248,6 +255,8 @@ function runVision(
 
 /** Listed by a Node that samples sessions' CPU and memory (docs/adr/0035). */
 const SESSION_METRICS_CAPABILITY = 'session.metrics';
+/** How long a Node may take over a network profile: its own bound is 45 s (docs/adr/0049). */
+const NETWORK_TIMEOUT_MS = 60_000;
 /** Why a Node did not put its capture CA in a device's trust store (XEN-136). */
 const CA_REASONS: ReadonlySet<string> = new Set([
   'real_device',
@@ -1074,15 +1083,24 @@ export class AutomationService {
     const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
     // Whether the Node put its capture CA in the device's trust store (XEN-136).
     let captureAnswer: nodeProtocol.CaptureStartAnswer | undefined;
+    // Shaped before Appium launches the app (docs/adr/0049): the profile goes with the start
+    // to a Node that applies it there, and the start's answer says how it went.
+    const startProfile = profileAtStart(
+      profile,
+      requested,
+      outcome.device.platform,
+      this.gateway.supports?.(outcome.device.nodeId, NETWORK_AT_START) === true,
+    );
+    let startNetwork: nodeProtocol.AutomationStartResult['network'];
     try {
       const startResult = await this.gateway.sendCommand(outcome.device.nodeId, {
         commandType: 'automation.start',
         deviceUdid: outcome.device.udid,
         fencingToken: BigInt(outcome.fencingToken),
         timeoutMs:
-          outcome.device.deviceType === 'simulator'
+          (outcome.device.deviceType === 'simulator'
             ? this.startTimeoutMs + SIMULATOR_SETTLE_ALLOWANCE_MS
-            : this.startTimeoutMs,
+            : this.startTimeoutMs) + (startProfile ? NETWORK_TIMEOUT_MS : 0),
         params: {
           tunnel_id: appiumTunnel.id,
           platform: outcome.device.platform,
@@ -1096,6 +1114,8 @@ export class AutomationService {
           // there. An older Node ignores it.
           ...(appToStop ? { app_package: appToStop } : {}),
           ...(capture ? { capture } : {}),
+          // Only to a Node that lists NETWORK_AT_START; an older one would ignore it.
+          ...(startProfile ? { network_profile: startProfile } : {}),
           ...(channel && network && tunnel
             ? {
                 network: {
@@ -1110,7 +1130,9 @@ export class AutomationService {
           ...(trace ? { trace } : {}),
         },
       });
-      captureAnswer = nodeProtocol.parseAutomationStartResult(startResult)?.capture;
+      const startAnswer = nodeProtocol.parseAutomationStartResult(startResult);
+      captureAnswer = startAnswer?.capture;
+      startNetwork = startProfile ? startAnswer?.network : undefined;
       await withTimeout(
         appiumTunnel.connected,
         this.startTimeoutMs,
@@ -1130,12 +1152,23 @@ export class AutomationService {
         // The Node may have started Appium and changed the phone's proxy: undo both.
         await this.stopOnNode(outcome, appiumTunnel);
       }
-      await this.sessions.end(outcome.sessionId, orgId, 'appium_start_failed', 'failed');
+      // The Node refused the profile before starting Appium (docs/adr/0049): as when it is
+      // refused once Appium is up, no session rather than one on the wrong network.
+      const profileRefused =
+        err instanceof CommandError && err.nodeCode === 'network_profile_failed';
+      await this.sessions.end(
+        outcome.sessionId,
+        orgId,
+        profileRefused ? 'network profile not applied' : 'appium_start_failed',
+        'failed',
+      );
       const reply = started(
         webdriverError(
           500,
           'session not created',
-          `Appium did not start on the device's Node: ${(err as Error).message}`,
+          profileRefused
+            ? `Xenon could not apply the network profile ${startProfile}: ${(err as Error).message.slice(0, 300)}`
+            : `Appium did not start on the device's Node: ${(err as Error).message}`,
         ),
         device,
       );
@@ -1231,7 +1264,10 @@ export class AutomationService {
     if (profile && profile !== 'Normal') {
       const session = this.active.get(appiumId)!;
       try {
-        session.network = await this.applyNetwork(session, profile);
+        // Applied before Appium by the Node (docs/adr/0049), else now, as an older Node needs.
+        session.network = settledAtStart(startNetwork)
+          ? stateOf(profile, startNetwork)
+          : await this.applyNetwork(session, profile);
         this.noteNetwork(session, new Date());
       } catch (err) {
         // The test asked for a network it would not get: no session rather than the wrong one.
@@ -2547,7 +2583,7 @@ export class AutomationService {
         commandType: NETWORK_COMMAND,
         deviceUdid: device.udid,
         fencingToken: BigInt(fencingToken),
-        timeoutMs: 60_000,
+        timeoutMs: NETWORK_TIMEOUT_MS,
         params: { profile },
       });
     } catch (err) {

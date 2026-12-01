@@ -201,15 +201,15 @@ engine or WDA screenshots.
 ## 8. Device configuration and real-world conditions
 
 | Id      | Feature                               | Pri | Status |
-| ------- | ------------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------- |
+| ------- | ------------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | CFG-001 | GPS location simulation               | P1  | ✅     |
 | CFG-002 | Language and locale                   | P1  | ✅     |
 | CFG-003 | Time zone                             | P1  | 🟡     |
 | CFG-004 | Orientation                           | P0  | ⬜     |
-| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start and mid-session (`xenon: setNetworkProfile`, ADR-0032)     |
-| CFG-006 | Network throttling                    | P1  | ✅     | emulators (console, ADR-0032); Android 10+ phones over USB (the agent's VPN, ADR-0049); iOS ⬜    |
-| CFG-007 | Latency and packet loss               | P1  | 🟡     | latency everywhere (ADR-0032, ADR-0049); UDP loss in the on-phone shaper not exposed; TCP loss ⬜ |
-| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜     |
+| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start (applied before Appium on a real phone, ADR-0049) and mid-session (`xenon: setNetworkProfile`, ADR-0032) |
+| CFG-006 | Network throttling                    | P1  | ✅     | emulators (console, ADR-0032); Android 10+ phones over USB (the agent's VPN, ADR-0049); iOS ⬜                                                  |
+| CFG-007 | Latency and packet loss               | P1  | 🟡     | latency everywhere (ADR-0032, ADR-0049); UDP loss in the on-phone shaper not exposed; TCP loss ⬜                                               |
+| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜                                                   |
 | CFG-009 | Wi-Fi configuration                   | P1  | ⬜     |
 | CFG-010 | Cellular / SIM                        | P2  | ⬜     |
 | CFG-011 | Camera image injection                | P1  | ⬜     |
@@ -219,7 +219,7 @@ engine or WDA screenshots.
 | CFG-015 | Passcode and authentication scenarios | P1  | ⬜     |
 | CFG-016 | Notifications and permissions         | P1  | ⬜     |
 | CFG-017 | Date / time manipulation              | P1  | 🟡     |
-| CFG-018 | Dark / light appearance               | P1  | 🟡     | iOS simulators only (`simctl ui`, ADR-0039); phones ⬜                                            |
+| CFG-018 | Dark / light appearance               | P1  | 🟡     | iOS simulators only (`simctl ui`, ADR-0039); phones ⬜                                                                                          |
 | CFG-019 | Font size and display scaling         | P1  | 🟡     |
 | CFG-020 | Reset device configuration            | P0  | 🟡     |
 | CFG-021 | Media and file injection              | P1  | ⬜     |
@@ -448,8 +448,8 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                        |
 | SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                        |
 | SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                        |
-| SEC-013 | Vulnerability / dependency scanning  | P1  | ⬜     |                                                                                                                        |
-| SEC-014 | SBOM                                 | P1  | ⬜     |                                                                                                                        |
+| SEC-013 | Vulnerability / dependency scanning  | P1  | 🟡     | npm, Cargo, Hub image gated on HIGH+ in CI, triage with expiry (XEN-157); Gradle: Renovate only ⬜                     |
+| SEC-014 | SBOM                                 | P1  | 🟡     | CycloneDX per Node archive (Rust) and image, provenance attested; APK contents ⬜                                      |
 | SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                                                                        |
 | SEC-016 | Audit export                         | P1  | ✅     | `GET /xenon/api/v1/audit/export` (NDJSON, `audit:read`, own organisation only); retention `XENON_AUDIT_RETENTION_DAYS` |
 | SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors                                                   |
@@ -590,7 +590,7 @@ Counts are maintained by hand; recount when statuses change.
 | 13 Artifacts        | 13       | 1      | 5      | 7       |
 | 14 Integrations     | 19       | 3      | 3      | 13      |
 | 15 IAM              | 16       | 8      | 5      | 3       |
-| 16 Security         | 18       | 6      | 3      | 9       |
+| 16 Security         | 18       | 6      | 5      | 7       |
 | 17 Analytics        | 14       | 4      | 2      | 8       |
 | 18 Operations       | 16       | 0      | 7      | 9       |
-| **Total**           | **336**  | **91** | **90** | **155** |
+| **Total**           | **336**  | **91** | **92** | **153** |

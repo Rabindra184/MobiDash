@@ -2,7 +2,9 @@ import { expect } from 'chai';
 import {
   afterAirplaneOn,
   delayOnly,
+  profileAtStart,
   reshapesAfterAirplane,
+  settledAtStart,
   stateOf,
 } from '../../src/automation/networkProfiles';
 import { viaNote } from '../../src/automation/AutomationService';
@@ -68,5 +70,41 @@ describe('network profile answers (docs/adr/0032, docs/adr/0049)', () => {
     expect(reshapesAfterAirplane(delayOnly('Edge', 'airplane_on', 'x'))).to.equal(true);
     expect(reshapesAfterAirplane(delayOnly('Normal', 'x', 'x'))).to.equal(false);
     expect(reshapesAfterAirplane(stateOf('Offline', { app_traffic: 'radios' }))).to.equal(false);
+  });
+
+  it('sends the profile with the start only where the Node shapes before Appium', () => {
+    const app = { 'appium:appPackage': 'com.example.app' };
+    expect(profileAtStart('3G', app, 'Android', true)).to.equal('3G');
+    expect(profileAtStart('Offline', app, 'android', true)).to.equal('Offline');
+    // An older Node, iOS, Normal, no profile: device.network after the start, as before.
+    expect(profileAtStart('3G', app, 'Android', false)).to.equal(null);
+    expect(profileAtStart('3G', app, 'iOS', true)).to.equal(null);
+    expect(profileAtStart('Normal', app, 'Android', true)).to.equal(null);
+    expect(profileAtStart(null, app, 'Android', true)).to.equal(null);
+    // Appium installs the app during the create: its uid may not be the one the VPN was built for.
+    expect(profileAtStart('3G', { 'appium:app': '/a.apk' }, 'Android', true)).to.equal(null);
+    expect(profileAtStart('3G', { 'appium:fullReset': true }, 'Android', true)).to.equal(null);
+    expect(profileAtStart('3G', { 'appium:fullReset': 'true' }, 'Android', true)).to.equal(null);
+    // Every spelling: unprefixed, nested in appium:options, other apps.
+    expect(profileAtStart('3G', { app: '/a.apk' }, 'Android', true)).to.equal(null);
+    expect(profileAtStart('3G', { 'appium:options': { app: '/a.apk' } }, 'Android', true)).to.equal(
+      null,
+    );
+    expect(
+      profileAtStart('3G', { 'appium:options': { fullReset: true } }, 'Android', true),
+    ).to.equal(null);
+    expect(profileAtStart('3G', { 'appium:otherApps': ['/b.apk'] }, 'Android', true)).to.equal(
+      null,
+    );
+    expect(profileAtStart('3G', { 'appium:fullReset': false, ...app }, 'Android', true)).to.equal(
+      '3G',
+    );
+  });
+
+  it("takes the start's answer as settled unless the app was not installed yet", () => {
+    expect(settledAtStart(undefined)).to.equal(false);
+    expect(settledAtStart({})).to.equal(true);
+    expect(settledAtStart({ not_applied: { reason: 'vpn_present' } })).to.equal(true);
+    expect(settledAtStart({ not_applied: { reason: 'app_not_installed' } })).to.equal(false);
   });
 });

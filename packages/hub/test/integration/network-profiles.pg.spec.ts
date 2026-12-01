@@ -27,6 +27,7 @@ const API_KEY = 'net-key';
 const BASIC = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
 const BASE = ['lease.grant', 'lease.end', 'automation.start', 'automation.stop'];
 const WITH_NETWORK = [...BASE, 'device.network'];
+const AT_START = [...WITH_NETWORK, 'automation.network_profile'];
 
 (TEST_DATABASE_URL ? describe : describe.skip)('Network profiles (real Postgres)', function () {
   this.timeout(60_000);
@@ -487,5 +488,117 @@ const WITH_NETWORK = [...BASE, 'device.network'];
     expect(now.notApplied.reason).to.equal('node');
     expect(networkCommands()).to.have.length(0);
     await quit(id);
+  });
+
+  describe('on a Node that applies the profile before Appium (docs/adr/0049)', () => {
+    const starts = () => node.commands.filter((c) => c.command_type === 'automation.start');
+
+    it('shapes the app from its first connection: the profile goes with the start', async () => {
+      await start([phone], AT_START);
+      node.networkAnswer = vpn;
+      const id = (
+        await open({ 'xe:networkProfile': '3G', 'appium:appPackage': 'com.example.app' }).expect(
+          200,
+        )
+      ).body.value.sessionId;
+      expect(starts()[0].params).to.include({
+        network_profile: '3G',
+        app_package: 'com.example.app',
+      });
+      expect(networkCommands()).to.have.length(0);
+      const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+      expect(now).to.deep.equal({
+        profile: '3G',
+        appTraffic: 'shaped',
+        via: 'vpn',
+        commandDelayMs: 100,
+      });
+      // Mid-session changes still go through device.network.
+      await script(id, 'setNetworkProfile', [{ profile: 'Edge' }]).expect(200);
+      expect(networkCommands().map((c) => c.params.profile)).to.deep.equal(['Edge']);
+      await quit(id).expect(200);
+      const notes = await db.sessionCommand.findMany({
+        where: { name: 'network profile' },
+        orderBy: { seq: 'asc' },
+      });
+      expect(notes[0].detail).to.equal(
+        '3G: app traffic shaped (on-phone VPN), commands delayed 100 ms',
+      );
+    });
+
+    it('starts no session when the Node refuses the profile before Appium', async () => {
+      await start(
+        [{ udid: 'pixel', capabilities: ['automation.start', 'network.offline'] }],
+        AT_START,
+      );
+      node.networkAnswer = () => 'no_record';
+      const refused = await open({ 'xe:networkProfile': 'Offline' }).expect(500);
+      expect(refused.body.value.error).to.equal('session not created');
+      expect(refused.body.value.message).to.contain('could not apply the network profile Offline');
+      expect(refused.body.value.message).to.contain('no_record');
+      expect(networkCommands()).to.have.length(0);
+      const session = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+      expect(session.status).to.equal('failed');
+      expect(session.failureReason).to.equal('network profile not applied');
+    });
+
+    it('applies it after Appium when Appium installs the app, or the app was not there yet', async () => {
+      await start([phone], AT_START);
+      node.networkAnswer = vpn;
+      // appium:app: a fresh install may get another uid than the VPN was built for.
+      let id = (
+        await open({ 'xe:networkProfile': 'Edge', 'appium:app': '/tmp/app.apk' }).expect(200)
+      ).body.value.sessionId;
+      expect(starts()[0].params).to.not.have.property('network_profile');
+      expect(networkCommands().map((c) => c.params.profile)).to.deep.equal(['Edge']);
+      await quit(id).expect(200);
+      for (let i = 0; i < 50 && (await stateOf('galaxy')) !== DeviceState.AVAILABLE; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+
+      // Not installed when the start shaped: asked again once Appium is up.
+      let first = true;
+      node.networkAnswer = (profile) => {
+        if (!first) return vpn(profile);
+        first = false;
+        return {
+          profile,
+          app_traffic: 'none',
+          not_applied: { reason: 'app_not_installed', message: 'not installed' },
+        };
+      };
+      id = (
+        await open({ 'xe:networkProfile': '3G', 'appium:appPackage': 'com.example.app' }).expect(
+          200,
+        )
+      ).body.value.sessionId;
+      expect(starts()[1].params.network_profile).to.equal('3G');
+      expect(networkCommands().map((c) => c.params.profile)).to.deep.equal(['Edge', '3G']);
+      const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+      expect(now).to.include({ appTraffic: 'shaped', via: 'vpn' });
+      await quit(id).expect(200);
+    });
+
+    it('never sends it for an iPhone or a Normal session', async () => {
+      await start(
+        [
+          { udid: 'iphone', platform: 'ios', capabilities: ['automation.start'] },
+          { udid: 'pixel', capabilities: ['automation.start', 'network.offline'] },
+        ],
+        AT_START,
+      );
+      let id = (
+        await open({
+          platformName: 'iOS',
+          'xenon:udids': ['iphone'],
+          'xe:networkProfile': '3G',
+        }).expect(200)
+      ).body.value.sessionId;
+      await quit(id).expect(200);
+      id = (await open({ 'xenon:udids': ['pixel'], 'xe:networkProfile': 'Normal' }).expect(200))
+        .body.value.sessionId;
+      await quit(id).expect(200);
+      expect(starts().map((c) => c.params.network_profile)).to.deep.equal([undefined, undefined]);
+    });
   });
 });
