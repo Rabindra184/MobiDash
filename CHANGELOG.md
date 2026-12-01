@@ -107,6 +107,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
   `fast-uri`, `body-parser`, `proxy-addr`, `brace-expansion`, ...). Three remain triaged until
   2027-03-01, each needing a major upgrade of its own: the OpenTelemetry Jaeger propagator, zod 3
   and Vite's dev server.
+- **`cross-spawn` CVE-2026-137199** (critical, command injection on Windows): the lockfile takes
+  7.1.2 through a same-major `pnpm.overrides` entry, and the Hub image no longer ships npm or npx,
+  whose own copy of the package no lockfile here can patch. The entrypoint and the image build
+  call Prisma's binary directly; nothing in the image ran npm after the install step.
 
 ## 0.3.0 (2026-11-30)
 

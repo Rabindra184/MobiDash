@@ -62,7 +62,12 @@ RUN chmod +x /usr/local/bin/hub-entrypoint.sh
 
 # Generate Prisma client in runtime image (requires DATABASE_URL at build time for validation)
 ENV DATABASE_URL="postgresql://placeholder:placeholder@localhost/placeholder"
-RUN cd packages/core && npx prisma generate --schema=./prisma/schema.prisma
+RUN cd packages/core && ./node_modules/.bin/prisma generate --schema=./prisma/schema.prisma
+
+# The Hub never runs npm: the entrypoint calls Prisma's own binary. The base image's npm carries
+# its own dependency tree (a vulnerable cross-spawn among them) that no lockfile here can patch,
+# so it is not shipped.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Non-root user
 RUN groupadd -r xenon && useradd -r -g xenon xenon

@@ -5,7 +5,7 @@ set -e
 
 echo "[entrypoint] Applying Prisma migrations..."
 cd /app/packages/core
-npx prisma migrate deploy
+./node_modules/.bin/prisma migrate deploy
 cd /app
 
 echo "[entrypoint] Starting Xenon Hub..."
