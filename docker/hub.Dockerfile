@@ -69,8 +69,9 @@ RUN cd packages/core && ./node_modules/.bin/prisma generate --schema=./prisma/sc
 # so it is not shipped.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
-# Non-root user
-RUN groupadd -r xenon && useradd -r -g xenon xenon
+# Non-root user. A home directory gives fontconfig a cache when the Hub draws mark labels
+# (ADR-0048); without one every label render rescans the fonts and logs an error.
+RUN groupadd -r xenon && useradd -r -m -d /home/xenon -g xenon xenon
 RUN chown -R xenon:xenon /app
 USER xenon
 

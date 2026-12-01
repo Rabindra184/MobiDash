@@ -151,7 +151,10 @@ The overlay is drawn by the Hub, not by ffmpeg's `ass` or `drawtext`, for two re
   than a burn may take (left by a Hub that stopped mid-burn).
 
 **Docker.** The Hub image installs Debian's `ffmpeg` (libx264, overlay, concat) and
-`fonts-dejavu-core` for the labels.
+`fonts-dejavu-core` for the labels; its `xenon` user has a home directory, so fontconfig keeps a
+cache. CI's Docker job runs `docker/check-hub-burn-in.cjs` in every PR's Hub image: the image's
+ffmpeg burns a red rectangle and a bookmark label into a clip it makes, through the Hub's compiled
+`burn`, and the check reads both back from the copy's pixels.
 
 ### Dashboard
 
@@ -168,8 +171,8 @@ The overlay is drawn by the Hub, not by ffmpeg's `ass` or `drawtext`, for two re
   - recording a phone outside any session (the plugin's recording groups);
   - a composite of several phones in one video;
   - burning a whole session's parts into one file (one part per request).
-- The Docker image was not rebuilt, so Debian bookworm's ffmpeg 5.1 (the `-1` spelling) has not
-  burned a part.
+- The Hub image's Debian bookworm ffmpeg 5.1 (libx264, the `-1` spelling) burns a mark and a
+  label (2026-12-01, below); it has not burned a part recorded by a phone.
 
 ## Verification on real devices (2026-12-01)
 
@@ -209,9 +212,24 @@ Marks, a text mark and a bookmark were added during the first take.
   - After the fixes, nine real parts (six Android, three iPhone) burn with every frame at its
     moment and the same end to the millisecond.
 
+**The Hub image (2026-12-01).** Built from `docker/hub.Dockerfile` (Debian 12, ffmpeg
+5.1.9-0+deb12u1) and run as the image's user: the probe found libx264 and the `-1` spelling, and a
+720×1280 Baseline clip came back with the rectangle (red 0 before the mark, 253 after) and the
+label's letters (1135 white pixels; with the fonts removed, 176 from empty glyph boxes, and the
+check fails). Two image faults turned up:
+
+- The build failed on a working checkout: with no ignore file the build context carried the
+  checkout's `node_modules`, and `COPY packages/hub/` put its links over the modules installed in
+  the image (a stale sharp 0.34 there, whose 0.35 types the build needed). CI builds from a clean
+  checkout, so only local builds and `docker/smoke-test.sh` failed. `docker/hub.Dockerfile.dockerignore`
+  now sends the manifests and the two packages only.
+- The `xenon` user had no home, so fontconfig had nowhere for its cache and logged an error on
+  every label drawn.
+
 **Still not verified:**
 
-- Debian's ffmpeg;
+- Debian's ffmpeg on a part a phone recorded (the cut tests' `xenon-gops.mp4` has the Node's
+  layout but no decodable pictures);
 - VideoToolbox or OpenH264 on a real part (VideoToolbox was tried on one: exact after the stream
   copy);
 - the dashboard's buttons;
