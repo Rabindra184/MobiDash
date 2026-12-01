@@ -1870,10 +1870,14 @@ paths:
         take: each start asks the Node for what is left. A session has at most 20 takes and one
         start every 5 s.
 
+        Answers once the device is being captured: an iPhone's capture takes seconds to come
+        up, so a first start there can take about 6 s.
+
         Errors: `404` unknown session, `403` someone else's session, `409 lease_not_held` (the
         session holds no device), `409 unsupported` (the Node cannot record mid-session, or this
         device), `409 recording_limit_reached`, `409 too_many_takes`, `429 too_soon`, `501
-        storage_not_configured`, `503 node_offline`.
+        storage_not_configured`, `502 capture_failed` (the device's capture did not start, within
+        25 s), `503 node_offline`.
       x-xenon-permissions: ['devices:control']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -1889,6 +1893,7 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '501': { $ref: '#/components/responses/Unavailable' }
+        '502': { $ref: '#/components/responses/Unavailable' }
         '503': { $ref: '#/components/responses/Unavailable' }
       security:
         - { ApiKey: [] }

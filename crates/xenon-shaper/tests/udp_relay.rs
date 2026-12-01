@@ -63,8 +63,9 @@ fn echoes_over_ipv6_with_correct_reply_headers() {
 
 #[test]
 fn idle_flows_expire_and_the_least_recently_used_makes_room() {
+    // Idle long enough that a slow runner cannot expire a flow before the first stats read.
     let limits = Limits {
-        udp_idle: Duration::from_millis(300),
+        udp_idle: Duration::from_millis(1500),
         max_udp_flows: 3,
         ..Limits::default()
     };
@@ -78,7 +79,7 @@ fn idle_flows_expire_and_the_least_recently_used_makes_room() {
     assert_eq!(st["udp_flows"], 4);
     assert_eq!(st["udp_evicted"], 1, "four flows, room for three");
     assert_eq!(st["udp_open"], 3);
-    std::thread::sleep(Duration::from_millis(600));
+    std::thread::sleep(Duration::from_millis(2500));
     let st = rig.fresh_stats();
     assert_eq!(st["udp_open"], 0);
     assert_eq!(st["udp_expired"], 3);
