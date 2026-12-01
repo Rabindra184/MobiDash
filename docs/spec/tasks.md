@@ -130,7 +130,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | XEN-067 ✅ | Retention policies and artifact lifecycle (ADR-0051)                          | SEC-007, ART-006/007           |
 | XEN-153    | Analytics: utilisation, trends, failure rates, usage, cost, scheduled reports | ANA-001–006/008–010/012/013    |
 | XEN-154    | Platform health dashboard, alerting, support bundles                          | ANA-014, OPS-001/004/011       |
-| XEN-072    | Hub HA; database failover; backups and disaster recovery                      | OPS-005–008, SEC-018           |
+| XEN-072 🟡 | Backups, restore runbook and drill done (ADR-0050); Hub HA, failover left     | OPS-005–008, SEC-018           |
 | XEN-155    | Node draining, remote configuration, rolling upgrades, version negotiation    | NOD-010–012, OPS-009/010       |
 | XEN-156    | Customer-managed storage                                                      | ART-013                        |
 | XEN-157 🟡 | Scanning gated in CI, release SBOMs + provenance; Gradle scan, APK SBOM left  | SEC-013/014                    |
