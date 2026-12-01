@@ -225,8 +225,32 @@ ADR-0031 it turned healing off.
   slow provider.
 - **One OCR reader** serves the vision commands and healing, and OCR reads one at a time. A busy lab
   refuses a ninth waiting read, and heals skip OCR rather than wait behind text taps.
-- **Not verified**: on a real device, against a real provider, or with OCR on a real screen. The
-  tests use fake OCR, fake providers and a fake Node.
+- **Verified on a real device on 2026-12-01.** The device was a Galaxy S9 (SM-G965F, Android 10)
+  running Settings, through `/wd/hub` with a real Node and Appium 2 (UiAutomator2 6.4.1). The
+  provider was Anthropic (`claude-sonnet-5-5`), set by the Hub's environment. Each tier ran alone
+  (`xenon:healingTiers` `[3]`, `[4]`, `[5]`). Every locator below names text that Samsung shows
+  as `text`, not `content-desc`, so Appium misses it.
+
+  | Tier      | Locator                                                | Result                                                                                          |
+  | --------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+  | OCR       | `accessibility id` "Connections"                       | `//android.widget.TextView[@text="Connections"]`, 0.95, 1.7–2.4 s; a click opened Connections   |
+  | OCR       | `//*[@content-desc="Sounds and vibration"]`            | the real `TextView`, 0.96, 1.7 s                                                                |
+  | Visual AI | `accessibility id` "Notifications", "Display"          | the real `TextView`s, 0.8, 2.0–2.3 s; a click opened Display                                    |
+  | LLM       | `//android.widget.TextView[@content-desc="Wallpaper"]` | `//android.widget.TextView[@resource-id="android:id/title" and @text="Wallpaper"]`, 0.95, 2.5 s |
+  - **Negative controls stayed `no such element`:** words not on the screen (all three tiers), a
+    label not on the screen (Visual AI), and a `Switch` named "Themes" where only a `TextView`
+    holds that word (LLM: the type held).
+  - **An untyped locator was never sent:** an `accessibility id` with tier 5 alone answered in
+    0.9 s with no AI call and no audit record.
+  - **Audit:** every AI call was audited first, with the right switches.
+    - Visual AI: `screenshot: true`, `pageSource: false`.
+    - The LLM with tier 4 off: `pageSource: true`, `screenshot: false`.
+  - **Still not verified:**
+    - The virtual element (`omni_heal_*`): Settings always had a real element under the words, so
+      this needs a canvas, Flutter or game screen.
+    - iOS.
+    - The LLM receiving the screenshot when tier 4 also runs.
+    - The 40 s budget against a slow provider.
 
 ## Amends
 
