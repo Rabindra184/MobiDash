@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import { visionCommandOf } from '../../src/automation/AutomationService';
 import {
   asksAppInstall,
+  emulatorOnlyScript,
   installsApp,
   pluginText,
   pluginVerdict,
@@ -412,5 +413,45 @@ describe('App installs Appium would make (ADR-0039)', () => {
     expect(installsApp('POST', '/execute/sync', run('mobile: launchApp'))).to.equal(false);
     expect(installsApp('POST', '/execute/sync', 'not json')).to.equal(false);
     expect(installsApp('GET', '/execute/sync', run('mobile: installApp'))).to.equal(false);
+  });
+
+  it('names an emulator-only mobile: script on a real Android phone, and nothing else (ADR-0055)', () => {
+    const run = (script: string) => JSON.stringify({ script, args: [{ fingerprintId: 1 }] });
+    const phone = { platform: 'Android', deviceType: 'real' };
+    expect(emulatorOnlyScript(phone, 'POST', '/execute/sync', run('mobile: fingerprint'))).to.equal(
+      'mobile: fingerprint',
+    );
+    expect(
+      emulatorOnlyScript(
+        phone,
+        'POST',
+        '/execute/async',
+        run(' mobile:injectemulatorcameraimage '),
+      ),
+    ).to.equal('mobile: injectemulatorcameraimage');
+    expect(emulatorOnlyScript(phone, 'POST', '/execute/sync', run('mobile: sendSms'))).to.not.equal(
+      null,
+    );
+    // What a phone can do, the same script on an emulator, and iOS (XCUITest says it itself).
+    expect(emulatorOnlyScript(phone, 'POST', '/execute/sync', run('mobile: changePermissions'))).to
+      .be.null;
+    expect(
+      emulatorOnlyScript(
+        { platform: 'android', deviceType: 'emulator' },
+        'POST',
+        '/execute/sync',
+        run('mobile: fingerprint'),
+      ),
+    ).to.be.null;
+    expect(
+      emulatorOnlyScript(
+        { platform: 'iOS', deviceType: 'real' },
+        'POST',
+        '/execute/sync',
+        run('mobile: enrollBiometric'),
+      ),
+    ).to.be.null;
+    expect(emulatorOnlyScript(phone, 'POST', '/execute/sync', 'not json')).to.be.null;
+    expect(emulatorOnlyScript(phone, 'POST', '/element', run('mobile: fingerprint'))).to.be.null;
   });
 });

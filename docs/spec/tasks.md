@@ -101,22 +101,22 @@ gap in `automation/pluginCompat.ts` into a translation.
 
 ## Phase 3 — Enterprise testing capabilities
 
-| Id         | Task                                                                                                                                                    | Catalogue                        | Depends on       |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------- |
-| XEN-130 ✅ | Atomic multi-device allocation (done 2026-11-25, ADR-0022)                                                                                              | SCH-008, MLT-001                 | —                |
-| XEN-131 🟡 | Multi-device executions: roles, barriers, shared data, group reporting (runtime part done 2026-11-26; left: Hub-driven runs after XEN-122, MLT-002/014) | MLT-002–009/011/012/014, AUT-025 | XEN-130, XEN-122 |
-| XEN-132 🟡 | Quotas, fair scheduling, reservation calendar (team device limits built 2026-11-29, SCH-012, ADR-0046; left: fair scheduling, calendar)                 | SCH-011–013                      | XEN-060          |
-| XEN-133    | Network conditions: switching, throttling, latency, loss, offline                                                                                       | CFG-005–009                      | XEN-102          |
-| XEN-134 ✅ | Device settings: locale, time zone, appearance, font scale, date/time, location (ADR-0024; left: dark mode)                                             | CFG-001–003/017–019              | XEN-102          |
-| XEN-135    | Camera image injection, biometrics, passcode, notifications and permissions                                                                             | CFG-011/014–016                  | XEN-102          |
-| XEN-136    | Network inspection and HAR; request mocks                                                                                                               | DBG-009–011/025                  | XEN-123          |
-| XEN-137    | Crash and ANR detection; failure classification                                                                                                         | DBG-007/008/016                  | XEN-123          |
-| XEN-138    | Performance metrics and thresholds                                                                                                                      | PERF-001–005/007–009/011/014     | XEN-123          |
-| XEN-139 🟡 | CLI ✅ and OpenAPI of v1 ✅ (2026-11-27, `docs/cli.md`); left: SDKs (TypeScript, Java/Kotlin), test-file submission (XEN-121), Hub-served spec          | INT-003/012/013/015              | XEN-121          |
-| XEN-140    | CI integrations (GitHub Actions, Jenkins, GitLab, Azure DevOps), build traceability                                                                     | INT-004–008/016                  | XEN-139          |
-| XEN-141    | Webhooks on v1 ✅, Slack ✅ (XEN-182) and the dashboard page ✅; Teams, Jira ⬜                                                                         | INT-002/009–011                  | XEN-122          |
-| XEN-142    | Private-network tunnel 🟡 Android under Appium (ADR-0025); iOS ⬜                                                                                       | INT-017                          | —                |
-| XEN-143    | Manual takeover with automation pause                                                                                                                   | CTRL-010/013                     | XEN-122          |
+| Id         | Task                                                                                                                                                       | Catalogue                        | Depends on       |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------- |
+| XEN-130 ✅ | Atomic multi-device allocation (done 2026-11-25, ADR-0022)                                                                                                 | SCH-008, MLT-001                 | —                |
+| XEN-131 🟡 | Multi-device executions: roles, barriers, shared data, group reporting (runtime part done 2026-11-26; left: Hub-driven runs after XEN-122, MLT-002/014)    | MLT-002–009/011/012/014, AUT-025 | XEN-130, XEN-122 |
+| XEN-132 🟡 | Quotas, fair scheduling, reservation calendar (team device limits built 2026-11-29, SCH-012, ADR-0046; left: fair scheduling, calendar)                    | SCH-011–013                      | XEN-060          |
+| XEN-133    | Network conditions: switching, throttling, latency, loss, offline                                                                                          | CFG-005–009                      | XEN-102          |
+| XEN-134 ✅ | Device settings: locale, time zone, appearance, font scale, date/time, location (ADR-0024; left: dark mode)                                                | CFG-001–003/017–019              | XEN-102          |
+| XEN-135 🟡 | Camera, biometrics, passcode, notifications, permissions (2026-12-02, ADR-0055): Android screen-lock PIN built; the rest through Appium; left: a phone run | CFG-011/014–016                  | XEN-102          |
+| XEN-136    | Network inspection and HAR; request mocks                                                                                                                  | DBG-009–011/025                  | XEN-123          |
+| XEN-137    | Crash and ANR detection; failure classification                                                                                                            | DBG-007/008/016                  | XEN-123          |
+| XEN-138    | Performance metrics and thresholds                                                                                                                         | PERF-001–005/007–009/011/014     | XEN-123          |
+| XEN-139 🟡 | CLI ✅ and OpenAPI of v1 ✅ (2026-11-27, `docs/cli.md`); left: SDKs (TypeScript, Java/Kotlin), test-file submission (XEN-121), Hub-served spec             | INT-003/012/013/015              | XEN-121          |
+| XEN-140    | CI integrations (GitHub Actions, Jenkins, GitLab, Azure DevOps), build traceability                                                                        | INT-004–008/016                  | XEN-139          |
+| XEN-141    | Webhooks on v1 ✅, Slack ✅ (XEN-182) and the dashboard page ✅; Teams, Jira ⬜                                                                            | INT-002/009–011                  | XEN-122          |
+| XEN-142    | Private-network tunnel 🟡 Android under Appium (ADR-0025); iOS ⬜                                                                                          | INT-017                          | —                |
+| XEN-143    | Manual takeover with automation pause                                                                                                                      | CTRL-010/013                     | XEN-122          |
 
 ## Phase 4 — Enterprise management
 

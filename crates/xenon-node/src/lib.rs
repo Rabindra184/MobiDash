@@ -34,6 +34,7 @@ pub mod recording;
 pub mod reinstall;
 pub mod renewal;
 pub mod scrcpy;
+pub mod screen_lock;
 pub mod screenshot;
 pub mod sim_install;
 pub mod simulator;

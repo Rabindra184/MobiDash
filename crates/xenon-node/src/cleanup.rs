@@ -19,6 +19,7 @@ use crate::ios::InputRunner;
 use crate::ios_device::{IosDevice, Usb, LANGUAGE, LANGUAGE_SETTLE};
 use crate::ios_location::{IosLocations, LocationSim};
 use crate::reinstall::{BuildSource, Fetched, Installed};
+use crate::screen_lock::{self, Removed, ScreenLocks};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
@@ -757,6 +758,8 @@ pub struct Cleaner {
     baseline_timeout: Duration,
     /// Settings at each device's current grant, until its cleanup puts them back.
     settings: Arc<SettingsStore>,
+    /// Screen-lock PINs sessions set through `device.configure`, until removed (docs/adr/0055).
+    screen_locks: Arc<ScreenLocks>,
     /// The iPhone's own services; the attached device, except in tests.
     ios: Box<dyn IosDevice>,
     ios_settle: Duration,
@@ -784,6 +787,7 @@ impl Cleaner {
             keep,
             baselines: Mutex::new(read(&path)),
             settings: Arc::new(SettingsStore::open(path.with_extension("settings.json"))),
+            screen_locks: Arc::new(ScreenLocks::open(path.with_extension("screen-locks.json"))),
             path,
             baseline_timeout: BASELINE_TIMEOUT,
             ios: Box::new(Usb),
@@ -861,6 +865,25 @@ impl Cleaner {
     }
 
     /// The settings records, shared with `device.configure` (docs/adr/0039).
+    /// The PINs `device.configure` set, shared with it so cleanup removes them.
+    pub fn screen_locks(&self) -> Arc<ScreenLocks> {
+        self.screen_locks.clone()
+    }
+
+    /// Remove a screen lock a session set (docs/adr/0055), first: a phone left locked with a PIN
+    /// nobody knows can only be reset to factory settings, so a failure quarantines it with the
+    /// PIN still recorded for the next round. A lock the Node did not set is left alone.
+    async fn clear_screen_lock(&self, udid: &str) -> Result<Step, Failure> {
+        let removed = screen_lock::remove_recorded(&self.adb, udid, &self.screen_locks)
+            .await
+            .map_err(|e| failed(format!("removing the session's screen lock: {e:#}")))?;
+        Ok(match removed {
+            Removed::NoneRecorded => skipped("clear_screen_lock", "no screen lock was set"),
+            Removed::NotOn => done("clear_screen_lock", Some("none was on the device".into())),
+            Removed::Removed => done("clear_screen_lock", Some("screen lock removed".into())),
+        })
+    }
+
     pub fn settings_store(&self) -> Arc<SettingsStore> {
         self.settings.clone()
     }
@@ -1184,7 +1207,11 @@ impl Cleaner {
         udid: &str,
     ) -> Result<Vec<Step>, (String, String)> {
         let err = |f: Failure| (f.code.to_string(), f.message);
-        let mut steps = vec![self.stop_location(platform, udid).await.map_err(err)?];
+        let mut steps = Vec::new();
+        if platform == Platform::Android {
+            steps.push(self.clear_screen_lock(udid).await.map_err(err)?);
+        }
+        steps.push(self.stop_location(platform, udid).await.map_err(err)?);
         let later: &[&str] = match platform {
             Platform::Android => &[],
             Platform::Ios => &[LANGUAGE],
@@ -1810,6 +1837,7 @@ impl Cleaner {
                     message: format!("adb reports the device as {}", state.trim()),
                 });
             }
+            report.steps.push(self.clear_screen_lock(udid).await?);
         }
 
         let installed = self.installed(platform, udid).await?;
@@ -2525,6 +2553,57 @@ eval "$*"
             .await
             .unwrap();
         assert_eq!(again.status, "done");
+    }
+
+    /// A PIN a session set is removed before anything else, even by a Node that restarted in
+    /// between; one that cannot be removed fails the round and stays recorded (docs/adr/0055).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removes_the_screen_lock_a_session_set_and_fails_while_it_cannot() {
+        use crate::device_config::fake::FakeAndroid;
+        let dir = tempfile::tempdir().unwrap();
+        let device = FakeAndroid::new(dir.path());
+        let adb = device.adb.display().to_string();
+        let path = dir.path().join("node.cleanup.json");
+        let cleaner = Cleaner::new(adb.clone(), "x".into(), Vec::new(), path.clone());
+        let config = crate::device_config::tests::android_config(
+            &device.adb,
+            crate::device_config::tests::granted(),
+        )
+        .with_screen_locks(cleaner.screen_locks());
+        let mut command = command();
+        command.command_type = xenon_proto::CommandType::DeviceConfigure;
+        command.fencing_token = "7".into();
+        command.params = object(json!({"screen_lock": {"pin": "424242"}}));
+        let result = config
+            .run(&command, Some(Platform::Android), &|| false)
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        assert_eq!(device.get("pin").as_deref(), Some("424242"));
+
+        // A restarted Node reads the record back from beside its state.
+        let restarted = Cleaner::new(adb, "x".into(), Vec::new(), path);
+        std::fs::write(device.store.join("refuse_clear"), "").unwrap();
+        let (code, message) = restarted
+            .restore_configuration(Platform::Android, "SER")
+            .await
+            .unwrap_err();
+        assert_eq!(code, "cleanup_failed");
+        assert!(
+            message.contains("screen lock") && !message.contains("424242"),
+            "{message}"
+        );
+        assert!(restarted.screen_locks().get("SER").is_some());
+
+        std::fs::remove_file(device.store.join("refuse_clear")).unwrap();
+        let steps = restarted
+            .restore_configuration(Platform::Android, "SER")
+            .await
+            .unwrap();
+        assert_eq!(steps[0].step, "clear_screen_lock");
+        assert_eq!(steps[0].status, "done");
+        assert_eq!(device.get("pin"), None);
+        assert!(restarted.screen_locks().get("SER").is_none());
     }
 
     /// A phone that never had its language changed reports the build's locale; one with no zone

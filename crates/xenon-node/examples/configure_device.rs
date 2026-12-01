@@ -85,7 +85,8 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(DeviceLocks::default()),
         Box::new(Usb),
         locations,
-    );
+    )
+    .with_screen_locks(cleaner.screen_locks());
 
     cleaner.remember_settings(Some(platform), &udid).await;
     println!(
