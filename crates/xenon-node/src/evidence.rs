@@ -463,18 +463,19 @@ impl LogCapture {
             )
         });
         let log = self.stop().await;
-        // Still under the session's end span (docs/adr/0040).
-        tokio::spawn(
-            async move {
-                if let Some(spec) = log {
-                    upload_patiently(uploads.clone(), spec).await;
-                }
-                if let Some((from, dir, udid, session_id)) = crashes {
+        // Still under the session's end span (docs/adr/0040). Two tasks: the crash reports never
+        // wait behind a log upload that is retrying.
+        if let Some(spec) = log {
+            tokio::spawn(upload_patiently(uploads.clone(), spec).in_current_span());
+        }
+        if let Some((from, dir, udid, session_id)) = crashes {
+            tokio::spawn(
+                async move {
                     upload_crash_reports(uploads, from, ended, &dir, &udid, &session_id).await;
                 }
-            }
-            .in_current_span(),
-        );
+                .in_current_span(),
+            );
+        }
     }
 
     /// Stop capturing; what to upload, if the log caught anything.

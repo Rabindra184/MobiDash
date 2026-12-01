@@ -43,7 +43,7 @@ export const sectionHead = (title: string, note?: ReactNode) => (
 /** Appium's own log (docs/adr/0026), kept next to the device log when a session asks for it. */
 export const isAppiumLog = (name: string | null | undefined) => name === 'appium-server.log';
 
-/** An iPhone crash report from the session's span (DBG-006), stored as a device log. */
+/** An iPhone crash report from the session's span (DBG-006), stored as a device log named by the Node's crash_reports.rs (`.ips`). */
 export const isCrashReport = (name: string | null | undefined) => !!name?.endsWith('.ips');
 
 export function formatSize(bytes: number): string {

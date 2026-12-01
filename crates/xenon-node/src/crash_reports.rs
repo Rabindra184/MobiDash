@@ -57,9 +57,14 @@ pub fn header_time(bytes: &[u8]) -> Option<DateTime<Utc>> {
         .map(|t| t.with_timezone(&Utc))
 }
 
+/// The phone's clock may differ from the Node's by a few seconds; the exact check is the time in
+/// the report, so the file's time only needs to be roughly right.
+const CLOCK_SLACK_S: i64 = 10;
+
 /// The files worth reading: changed since `from` (a report is written after its event, so one
 /// written earlier cannot be from the session), small enough, newest first.
 pub fn candidates(entries: Vec<Entry>, from: DateTime<Utc>) -> Vec<Entry> {
+    let from = from - chrono::Duration::seconds(CLOCK_SLACK_S);
     let mut wanted: Vec<Entry> = entries
         .into_iter()
         .filter(|e| e.is_file && e.modified >= from && e.size <= MAX_REPORT_BYTES)
@@ -157,11 +162,6 @@ pub fn display_name(name: &str) -> String {
     } else {
         format!("{clean}.ips")
     }
-}
-
-/// Whether a stored log is one of these reports (named by [`display_name`]).
-pub fn is_crash_report(name: &str) -> bool {
-    name.ends_with(".ips")
 }
 
 fn name_key(name: &str) -> u64 {
@@ -429,8 +429,6 @@ mod tests {
             a[0].name.as_deref(),
             Some("XCTestTesting.2026-11-21-09_42_02.spindump.txt.ips")
         );
-        assert!(is_crash_report(a[0].name.as_deref().unwrap()));
-        assert!(!is_crash_report("ios-syslog.txt"));
         assert_eq!(std::fs::read(&a[0].path).unwrap(), b"spindump");
         assert_eq!(a[0].kind, ArtifactKind::DeviceLog);
     }
