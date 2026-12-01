@@ -72,6 +72,15 @@ fn reads_tuns_rules_appops_uids_and_the_status_row() {
     );
     assert_eq!(s.families, "v4+v6");
     assert_eq!(s.stats, "tun_rx=5 tun_tx=1");
+    assert_eq!(s.loss_ppm(), Some(0));
+    let lossy = parse_status(&row.replace("loss0", "loss50000")).unwrap();
+    assert_eq!(lossy.loss_ppm(), Some(50_000));
+    assert_eq!(
+        parse_status("Row: 0 req=n1, state=shaped, shape=x")
+            .unwrap()
+            .loss_ppm(),
+        None
+    );
     assert!(s.live());
     assert!(parse_status("Error while accessing provider").is_none());
 }
@@ -118,7 +127,7 @@ case "$1" in
   *) exit 0 ;;
 esac
 status() {{
-  echo "Row: 0 req=$a_req, state=$1, reason=$2, app=$a_app, profile=$a_profile, shape=x, probe_ms=12, families=v4, stats=tun_rx=1" > "$S/status"
+  echo "Row: 0 req=$a_req, state=$1, reason=$2, app=$a_app, profile=$a_profile, shape=up${{a_up}}/down${{a_down}}/lat${{a_latency}}/loss${{a_loss_ppm:-0}}, probe_ms=12, families=v4, stats=tun_rx=1" > "$S/status"
 }}
 am() {{
   case "$1" in
@@ -250,6 +259,7 @@ const G3: Figures = Figures {
     up_kbps: 1000,
     down_kbps: 2000,
     latency_ms: 100,
+    loss_ppm: 0,
 };
 
 #[cfg(unix)]
@@ -259,7 +269,10 @@ async fn shapes_the_sessions_app_and_cleanup_tears_it_down() {
     let udid = "VPN-OK";
     note_session(udid, Some("com.example.app"), false);
     let shaper = phone.shaper();
-    assert_eq!(shaper.apply(udid, G3).await, Outcome::Shaped);
+    assert_eq!(
+        shaper.apply(udid, G3).await,
+        Outcome::Shaped { loss_ppm: Some(0) }
+    );
     assert!(phone.vpn_up());
     assert_eq!(phone.file("appop").as_deref(), Some("allow"));
     let rec = shaper.record(udid).unwrap();
@@ -271,8 +284,12 @@ async fn shapes_the_sessions_app_and_cleanup_tears_it_down() {
         up_kbps: 150,
         down_kbps: 250,
         latency_ms: 400,
+        loss_ppm: 0,
     };
-    assert_eq!(shaper.apply(udid, edge).await, Outcome::Shaped);
+    assert_eq!(
+        shaper.apply(udid, edge).await,
+        Outcome::Shaped { loss_ppm: Some(0) }
+    );
     assert_eq!(phone.log().matches("--es op start").count(), 1);
     assert!(phone.log().contains("--es op shape"));
     assert!(shaper.restore(udid).await.unwrap());
@@ -290,7 +307,7 @@ async fn refuses_without_touching_consent_and_never_leaves_a_vpn_up() {
     let shaper = phone.shaper();
     let reason = |o: Outcome| match o {
         Outcome::NotApplied(r, _) => r,
-        Outcome::Shaped => "shaped",
+        Outcome::Shaped { .. } => "shaped",
     };
 
     note_session("R1", None, false);
@@ -349,7 +366,10 @@ async fn a_node_that_died_still_tears_down_at_the_next_cleanup() {
     let phone = Phone::new();
     note_device("R2", "10", "arm64-v8a");
     note_session("R2", Some("com.example.app"), false);
-    assert_eq!(phone.shaper().apply("R2", G3).await, Outcome::Shaped);
+    assert_eq!(
+        phone.shaper().apply("R2", G3).await,
+        Outcome::Shaped { loss_ppm: Some(0) }
+    );
     // A new Node process: the record was durable.
     let after = phone.shaper();
     assert!(after.record("R2").is_some());
@@ -359,7 +379,10 @@ async fn a_node_that_died_still_tears_down_at_the_next_cleanup() {
     // A lost record, but the agent reports a live VPN: torn down anyway.
     let phone = Phone::new();
     let first = phone.shaper();
-    assert_eq!(first.apply("R2", G3).await, Outcome::Shaped);
+    assert_eq!(
+        first.apply("R2", G3).await,
+        Outcome::Shaped { loss_ppm: Some(0) }
+    );
     std::fs::remove_file(phone.dir.path().join("node.vpn-shaping.json")).unwrap();
     assert!(phone.shaper().restore("R2").await.unwrap());
     assert!(!phone.vpn_up());
@@ -383,14 +406,20 @@ async fn falls_back_to_force_stop_and_fails_when_ours_stays_up() {
     let phone = Phone::new();
     note_session("R3", Some("com.example.app"), false);
     let shaper = phone.shaper();
-    assert_eq!(shaper.apply("R3", G3).await, Outcome::Shaped);
+    assert_eq!(
+        shaper.apply("R3", G3).await,
+        Outcome::Shaped { loss_ppm: Some(0) }
+    );
     phone.set("sticky", "");
     shaper.restore("R3").await.unwrap();
     assert!(phone.log().contains("force-stop dev.xenon.agent"));
     assert!(!phone.vpn_up());
     phone.unset("sticky");
 
-    assert_eq!(shaper.apply("R3", G3).await, Outcome::Shaped);
+    assert_eq!(
+        shaper.apply("R3", G3).await,
+        Outcome::Shaped { loss_ppm: Some(0) }
+    );
     phone.set("stuck", "");
     assert!(shaper.restore("R3").await.is_err());
     assert!(shaper.record("R3").is_some(), "kept for the next attempt");
@@ -403,7 +432,10 @@ async fn a_vpn_that_is_not_ours_is_never_touched() {
     let phone = Phone::new();
     note_session("R4", Some("com.example.app"), false);
     let shaper = phone.shaper();
-    assert_eq!(shaper.apply("R4", G3).await, Outcome::Shaped);
+    assert_eq!(
+        shaper.apply("R4", G3).await,
+        Outcome::Shaped { loss_ppm: Some(0) }
+    );
     // Another app's VPN appears mid-lease (it would have revoked ours; here both show).
     phone.set("other_vpn", "");
     assert!(shaper.restore("R4").await.unwrap());
@@ -422,13 +454,17 @@ async fn a_reshape_is_shaped_only_when_the_agent_says_so_for_that_request() {
     let phone = Phone::new();
     note_session("R5", Some("com.example.app"), false);
     let shaper = phone.shaper();
-    assert_eq!(shaper.apply("R5", G3).await, Outcome::Shaped);
+    assert_eq!(
+        shaper.apply("R5", G3).await,
+        Outcome::Shaped { loss_ppm: Some(0) }
+    );
     phone.set("reshape_stuck", "");
     let edge = Figures {
         profile: "Edge",
         up_kbps: 150,
         down_kbps: 250,
         latency_ms: 400,
+        loss_ppm: 0,
     };
     assert!(matches!(
         shaper.apply("R5", edge).await,
@@ -486,7 +522,10 @@ async fn the_checks_run_before_the_install() {
 async fn a_surviving_record_is_torn_down_when_the_session_is_unknown() {
     let phone = Phone::new();
     note_session("R8", Some("com.example.app"), false);
-    assert_eq!(phone.shaper().apply("R8", G3).await, Outcome::Shaped);
+    assert_eq!(
+        phone.shaper().apply("R8", G3).await,
+        Outcome::Shaped { loss_ppm: Some(0) }
+    );
     forget_session("R8");
     let restarted = phone.shaper();
     assert!(matches!(

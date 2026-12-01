@@ -20,7 +20,7 @@ use crate::apps::DeviceLocks;
 use crate::cleanup::{Cleaner, RADIO_AIRPLANE, RADIO_DATA, RADIO_WIFI};
 use crate::device_config;
 use crate::leases::LeaseBook;
-use crate::vpn_shaping::{Figures, Outcome, VpnShaper};
+use crate::vpn_shaping::{Figures, Outcome, VpnShaper, MAX_LOSS_PPM};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,11 @@ pub const AIRPLANE_MIN_SDK: u32 = 30;
 /// Listed in `node.hello` `supported_commands`: `automation.start` takes `network_profile` and
 /// applies it before Appium starts (ADR-0049). A Hub sends it only to a Node that lists this.
 pub const AT_START: &str = "automation.network_profile";
+
+/// Listed in `node.hello` `supported_commands`: `device.network` takes `loss_ppm` (and
+/// `automation.start` `network_loss_ppm`), UDP loss on the agent's VPN, and answers what runs
+/// (`loss_ppm`, `loss_not_applied`). A Hub sends loss only to a Node that lists this.
+pub const LOSS: &str = "network.loss";
 /// How long `automation.stop` waits for the device before it answers (`end_session`).
 const END_LOCK_WAIT: Duration = Duration::from_secs(5);
 const CONSOLE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -339,9 +344,17 @@ impl NetworkProfiles {
     /// `automation.start`'s `network_profile` (ADR-0049): applied as `device.network` would be,
     /// under the start's lease token, before Appium starts, so the app's first traffic is
     /// already shaped. Android only; the caller has noted the session's app.
-    pub async fn at_start(&self, command: &Command, profile: &str) -> CommandResult {
+    pub async fn at_start(
+        &self,
+        command: &Command,
+        profile: &str,
+        loss_ppm: Option<&Value>,
+    ) -> CommandResult {
         let mut params = Map::new();
         params.insert("profile".into(), json!(profile));
+        if let Some(loss) = loss_ppm {
+            params.insert("loss_ppm".into(), loss.clone());
+        }
         let asked = Command {
             params,
             ..command.clone()
@@ -355,7 +368,7 @@ impl NetworkProfiles {
     pub async fn take_back(&self, udid: &str) {
         crate::vpn_shaping::forget_session(udid);
         let _device = self.locks.lock(udid).await;
-        if let Err(Refusal { code, message }) = self.apply(udid, Profile::Normal).await {
+        if let Err(Refusal { code, message }) = self.apply(udid, Profile::Normal, 0).await {
             warn!(
                 device = udid,
                 code,
@@ -520,6 +533,26 @@ impl NetworkProfiles {
                 "profile must be one of Normal, 4G, 3G, Edge, Offline",
             );
         };
+        let loss_ppm = match command.params.get("loss_ppm") {
+            None | Some(Value::Null) => 0,
+            Some(v) => match v.as_u64().filter(|l| *l <= u64::from(MAX_LOSS_PPM)) {
+                Some(l) => l as u32,
+                None => {
+                    return CommandResult::error(
+                        id,
+                        "invalid_params",
+                        format!("loss_ppm must be a whole number from 0 to {MAX_LOSS_PPM}"),
+                    )
+                }
+            },
+        };
+        if loss_ppm > 0 && profile.shape().is_none() {
+            return CommandResult::error(
+                id,
+                "invalid_params",
+                "loss_ppm needs a profile that shapes: 4G, 3G or Edge",
+            );
+        }
         if platform != Platform::Android {
             // Nothing to apply on iOS: the Hub delays commands, and refuses Offline itself.
             return if profile == Profile::Offline {
@@ -528,12 +561,9 @@ impl NetworkProfiles {
                 // Nothing was asked for, so nothing was refused.
                 answer(id, profile, "none", None)
             } else {
-                answer(
-                    id,
-                    profile,
-                    "none",
-                    Some(("ios", "iOS shapes no app traffic")),
-                )
+                Applied::new(profile, "none", loss_ppm)
+                    .not_applied("ios", "iOS shapes no app traffic")
+                    .into_result(id)
             };
         }
         let _device = self.locks.lock(udid).await;
@@ -545,21 +575,26 @@ impl NetworkProfiles {
         {
             return CommandResult::error(id, "lease_not_current", "the lease has ended");
         }
-        match self.apply(udid, profile).await {
+        match self.apply(udid, profile, loss_ppm).await {
             Ok(result) => result.into_result(id),
             Err(Refusal { code, message }) => CommandResult::error(id, code, message),
         }
     }
 
     /// A real phone (or, under `XENON_ANDROID_VPN_EMULATORS=1`, an emulator): the agent's VPN.
-    async fn apply_vpn(&self, udid: &str, profile: Profile) -> Result<Applied, Refusal> {
+    async fn apply_vpn(
+        &self,
+        udid: &str,
+        profile: Profile,
+        loss_ppm: u32,
+    ) -> Result<Applied, Refusal> {
         let Some(shape) = profile.shape() else {
             // Normal: our VPN, if any, goes.
             self.vpn.restore(udid).await.map_err(io)?;
-            return Ok(Applied::new(profile, "none"));
+            return Ok(Applied::new(profile, "none", 0));
         };
         if !self.vpn.supports(udid) {
-            return Ok(Applied::new(profile, "none").not_applied(
+            return Ok(Applied::new(profile, "none", loss_ppm).not_applied(
                 "real-device",
                 "this phone's app traffic cannot be shaped (it needs Android 10 or later over USB and \
                  the Node's agent APK with the shaper): only commands are delayed",
@@ -570,17 +605,20 @@ impl NetworkProfiles {
             up_kbps: shape.up_kbps,
             down_kbps: shape.down_kbps,
             latency_ms: shape.min_ms,
+            loss_ppm,
         };
         Ok(match self.vpn.apply(udid, figures).await {
-            Outcome::Shaped => Applied::new(profile, "shaped").via("vpn"),
+            Outcome::Shaped { loss_ppm: running } => Applied::new(profile, "shaped", loss_ppm)
+                .via("vpn")
+                .loss_running(running),
             Outcome::NotApplied(reason, message) => {
                 info!(device = udid, reason, "app traffic not shaped");
-                Applied::new(profile, "none").not_applied(reason, message)
+                Applied::new(profile, "none", loss_ppm).not_applied(reason, message)
             }
         })
     }
 
-    async fn apply(&self, udid: &str, profile: Profile) -> Result<Applied, Refusal> {
+    async fn apply(&self, udid: &str, profile: Profile, loss_ppm: u32) -> Result<Applied, Refusal> {
         let port = emulator_port(udid);
         let recorded = self.cleaner.recorded_settings(udid).unwrap_or_default();
         let at_grant = |name: &str| {
@@ -650,7 +688,7 @@ impl NetworkProfiles {
                 return Err(refuse("radios_not_off", "the radios did not turn off"));
             }
             info!(device = udid, "network profile Offline: radios off");
-            return Ok(Applied::new(profile, "radios"));
+            return Ok(Applied::new(profile, "radios", 0));
         }
         // From Offline: the radios first, then the VPN.
         if !switched_on {
@@ -661,20 +699,21 @@ impl NetworkProfiles {
         if crate::vpn_shaping::uses_vpn(udid) {
             if switched_on && profile.shape().is_some() {
                 self.vpn.restore(udid).await.map_err(io)?;
-                return Ok(Applied::new(profile, "none").not_applied(
+                return Ok(Applied::new(profile, "none", loss_ppm).not_applied(
                     "airplane_on",
                     "the device is in airplane mode the session turned on: there is no network to shape",
                 ));
             }
-            return self.apply_vpn(udid, profile).await;
+            return self.apply_vpn(udid, profile, loss_ppm).await;
         }
         let Some(port) = port else {
-            return Ok(Applied::new(profile, "none"));
+            return Ok(Applied::new(profile, "none", loss_ppm)
+                .loss_not_applied("not_shaped", "nothing on this device shapes app traffic"));
         };
         let shape = profile.shape();
         let shaped_before = self.saved.lock().unwrap().contains_key(udid);
         if shape.is_none() && !shaped_before {
-            return Ok(Applied::new(profile, "none"));
+            return Ok(Applied::new(profile, "none", 0));
         }
         if !shaped_before {
             let status = self
@@ -700,8 +739,14 @@ impl NetworkProfiles {
             .await
             .map_err(console)?;
         Ok(match shape {
-            Some(_) => Applied::new(profile, "shaped").via("console"),
-            None => Applied::new(profile, "none"),
+            // The console throttles and delays; it has no loss (ADR-0032).
+            Some(_) => Applied::new(profile, "shaped", loss_ppm)
+                .via("console")
+                .loss_not_applied(
+                    "console",
+                    "an emulator's console has no packet loss: only its rate and delay are shaped",
+                ),
+            None => Applied::new(profile, "none", 0),
         })
     }
 
@@ -892,16 +937,35 @@ struct Applied {
     /// How app traffic is shaped: `console` (an emulator) or `vpn` (the agent's, ADR-0049).
     via: Option<&'static str>,
     not_applied: Option<(&'static str, String)>,
+    /// The UDP loss asked for, parts per million (0: none).
+    loss_asked: u32,
+    /// The UDP loss the agent reports running, read back; None when nothing reported it.
+    loss_running: Option<u32>,
+    /// Why the loss asked for is not running, when the profile's answer does not already say.
+    loss_not_applied: Option<(&'static str, String)>,
 }
 
 impl Applied {
-    fn new(profile: Profile, app_traffic: &'static str) -> Self {
+    fn new(profile: Profile, app_traffic: &'static str, loss_asked: u32) -> Self {
         Applied {
             profile,
             app_traffic,
             via: None,
             not_applied: None,
+            loss_asked,
+            loss_running: None,
+            loss_not_applied: None,
         }
+    }
+
+    fn loss_running(mut self, loss_ppm: Option<u32>) -> Self {
+        self.loss_running = loss_ppm;
+        self
+    }
+
+    fn loss_not_applied(mut self, reason: &'static str, message: impl Into<String>) -> Self {
+        self.loss_not_applied = Some((reason, message.into()));
+        self
     }
 
     fn via(mut self, via: &'static str) -> Self {
@@ -917,8 +981,33 @@ impl Applied {
     fn into_result(self, id: &str) -> CommandResult {
         let not_applied = self.not_applied.as_ref().map(|(r, m)| (*r, m.as_str()));
         let mut result = answer(id, self.profile, self.app_traffic, not_applied);
-        if let (Some(via), Some(r)) = (self.via, result.result.as_mut()) {
+        let Some(r) = result.result.as_mut() else {
+            return result;
+        };
+        if let Some(via) = self.via {
             r.insert("via".into(), json!(via));
+        }
+        // Loss is what the agent reports running, never what was asked (ADR-0049).
+        let running = self.loss_running.filter(|_| self.app_traffic == "shaped");
+        if let Some(loss) = running.filter(|l| *l > 0) {
+            r.insert("loss_ppm".into(), json!(loss));
+        }
+        if self.loss_asked > 0 && running != Some(self.loss_asked) {
+            let (reason, message) = self
+                .loss_not_applied
+                .or_else(|| self.not_applied.clone())
+                .unwrap_or((
+                    "not_confirmed",
+                    format!(
+                        "the agent reported {} ppm of UDP loss running, not the {} asked for",
+                        running.unwrap_or(0),
+                        self.loss_asked
+                    ),
+                ));
+            r.insert(
+                "loss_not_applied".into(),
+                json!({ "reason": reason, "message": message }),
+            );
         }
         result
     }
@@ -1295,6 +1384,134 @@ eval "$*"
         crate::vpn_shaping::forget_device(udid);
     }
 
+    fn with_loss(mut c: Command, loss: Value) -> Command {
+        c.params.insert("loss_ppm".into(), loss);
+        c
+    }
+
+    /// UDP loss (ADR-0049): sent to the agent only when asked, answered from what the agent
+    /// reports running, never from the request; refused where it means nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn udp_loss_is_sent_to_the_agent_and_answered_from_what_it_runs() {
+        let udid = "VPNLOSS";
+        let phone = crate::vpn_shaping::tests::Phone::new();
+        crate::vpn_shaping::note_device(udid, "10", "arm64-v8a,armeabi-v7a");
+        crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
+        let state = phone.dir.path().join("node.json");
+        let cleaner = Arc::new(Cleaner::new(
+            phone.adb.clone(),
+            "x".into(),
+            Vec::new(),
+            Cleaner::baseline_path(&state),
+        ));
+        let profiles = NetworkProfiles::new(
+            phone.adb.clone(),
+            granted(udid),
+            Arc::default(),
+            cleaner,
+            &state,
+        )
+        .with_console(Box::new(FakeConsole::default()))
+        .with_vpn(phone.shaper());
+        let run = |c: Command| {
+            let profiles = &profiles;
+            async move { profiles.run(&c, Some(Platform::Android)).await }
+        };
+
+        let g3 = run(with_loss(command(udid, "3G", 7), json!(50_000)))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(g3["app_traffic"], "shaped");
+        assert_eq!(g3["loss_ppm"], 50_000);
+        assert!(g3.get("loss_not_applied").is_none());
+        assert!(phone.log().contains("--es op start"));
+        assert!(phone.log().contains("--ei loss_ppm 50000"));
+        // New figures in place: loss changes with them, and none asked is none sent.
+        let edge = run(command(udid, "Edge", 7)).await.result.unwrap();
+        assert_eq!(edge["app_traffic"], "shaped");
+        assert!(edge.get("loss_ppm").is_none(), "{edge:?}");
+        assert_eq!(phone.log().matches("--ei loss_ppm").count(), 1);
+
+        // Out of range, or with a profile that shapes nothing: refused, nothing changed.
+        for (profile, loss) in [
+            ("3G", json!(500_001)),
+            ("3G", json!(-1)),
+            ("3G", json!(1.5)),
+            ("3G", json!("5")),
+            ("Normal", json!(10_000)),
+            ("Offline", json!(10_000)),
+        ] {
+            let refused = run(with_loss(command(udid, profile, 7), loss.clone())).await;
+            assert_eq!(
+                refused.error.map(|e| e.code),
+                Some("invalid_params".into()),
+                "{profile} {loss}"
+            );
+        }
+        assert!(phone.vpn_up(), "a refusal changed nothing");
+
+        // At session start (`automation.start`'s `network_loss_ppm`), as device.network.
+        let start = profiles
+            .at_start(&command(udid, "3G", 7), "3G", Some(&json!(30_000)))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(start["loss_ppm"], 30_000);
+
+        // A session whose traffic a tunnel proxies: neither the profile nor its loss applies,
+        // and the answer says why for both.
+        crate::vpn_shaping::note_session(udid, Some("com.example.app"), true);
+        let proxied = run(with_loss(command(udid, "3G", 7), json!(10_000)))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(proxied["not_applied"]["reason"], "proxied");
+        assert_eq!(proxied["loss_not_applied"]["reason"], "proxied");
+        assert!(proxied.get("loss_ppm").is_none());
+        assert!(!phone.vpn_up());
+        crate::vpn_shaping::forget_session(udid);
+        crate::vpn_shaping::forget_device(udid);
+    }
+
+    #[tokio::test]
+    async fn udp_loss_is_not_applied_by_an_emulators_console_nor_on_ios() {
+        let udid = "emulator-5556";
+        let rig = rig(udid, Some("1"), Some("1")).await;
+        let g3 = rig
+            .profiles
+            .run(
+                &with_loss(command(udid, "3G", 7), json!(20_000)),
+                Some(Platform::Android),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(
+            (g3["app_traffic"].as_str(), g3["via"].as_str()),
+            (Some("shaped"), Some("console"))
+        );
+        assert_eq!(g3["loss_not_applied"]["reason"], "console");
+        assert!(g3.get("loss_ppm").is_none());
+        assert!(
+            g3.get("not_applied").is_none(),
+            "the profile itself was applied"
+        );
+
+        let ios = rig
+            .profiles
+            .run(
+                &with_loss(command("00008110-IOS", "3G", 7), json!(20_000)),
+                Some(Platform::Ios),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_eq!(ios["not_applied"]["reason"], "ios");
+        assert_eq!(ios["loss_not_applied"]["reason"], "ios");
+    }
+
     /// ADR-0049, at session start: `automation.start`'s profile shapes before Appium; a stop
     /// takes the device before it answers, so an immediate next start shapes after the old VPN
     /// is down, never before; a failed start's profile is taken back.
@@ -1326,7 +1543,7 @@ eval "$*"
             let mut c = command(udid, "Normal", 7);
             c.command_type = xenon_proto::CommandType::AutomationStart;
             let profiles = profiles.clone();
-            async move { profiles.at_start(&c, p).await }
+            async move { profiles.at_start(&c, p, None).await }
         };
 
         crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
@@ -1356,7 +1573,7 @@ eval "$*"
         crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
         let mut stale = command(udid, "Normal", 6);
         stale.command_type = xenon_proto::CommandType::AutomationStart;
-        let refused = profiles.at_start(&stale, "3G").await;
+        let refused = profiles.at_start(&stale, "3G", None).await;
         assert_eq!(refused.error.unwrap().code, "lease_not_current");
         assert!(!phone.vpn_up());
         crate::vpn_shaping::forget_device(udid);

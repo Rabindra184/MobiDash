@@ -210,3 +210,11 @@ Airplane mode is Xenon's own; the plugin has none.
 - Order: `Offline` stops the VPN before the radios; leaving `Offline` brings the radios back
   before the VPN. Cleanup stops the VPN, checks it is gone and its consent is back to `default`,
   before the radios and the settings.
+
+## Amendment, 2026-12-01: UDP packet loss (ADR-0049)
+
+- `xenon:packetLoss` (a percent above 0, at most 50) rides on `4G`, `3G` or `Edge` and drops UDP
+  each way on a real phone shaped by the agent's VPN; `xenon: setNetworkProfile` takes
+  `packetLoss`. TCP is never dropped. The figures of the five profiles do not change.
+- An emulator's console has no loss (`packetLossNotApplied` `console`); nor has iOS. Answers say
+  `packetLoss: {percent, protocol: "udp"}` only from what the Node read back.

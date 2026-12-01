@@ -111,10 +111,16 @@ import {
   airplaneRefusal,
   delayOnly,
   isNetworkProfile,
+  lossNotApplied,
+  lossNote,
+  lossPpmOf,
+  NETWORK_LOSS,
   offlineRefusal,
   profileAtStart,
   requestedAirplane,
+  requestedLoss,
   requestedProfile,
+  shapes,
   reshapesAfterAirplane,
   settledAtStart,
   stateOf,
@@ -378,6 +384,11 @@ interface AutomationSession {
   vision: VisionSession;
   /** Its network profile (docs/adr/0032); every forwarded command waits its delay. */
   network: NetworkState;
+  /**
+   * The UDP loss it asked for (docs/adr/0049), parts per million; 0 for none. Asked again with
+   * every profile that shapes, so a profile switch or airplane mode's end keeps it.
+   */
+  packetLossPpm: number;
   /** Whether the device is in airplane mode by the session's asking (docs/adr/0032). */
   airplane: boolean;
   /** Whether its traffic is captured (docs/adr/0034). */
@@ -826,6 +837,11 @@ export class AutomationService {
     if (profile && typeof profile === 'object') {
       return webdriverError(400, 'invalid argument', profile.refusal);
     }
+    // Packet loss rides on a shaping profile (docs/adr/0049), checked before any lease too.
+    const lossPpm = requestedLoss(requested, profile);
+    if (typeof lossPpm === 'object') {
+      return webdriverError(400, 'invalid argument', lossPpm.refusal);
+    }
     if (profile === 'Offline') {
       const why = offlineRefusal(
         requested.platformName ?? requested['appium:platformName'],
@@ -1092,6 +1108,11 @@ export class AutomationService {
       this.gateway.supports?.(outcome.device.nodeId, NETWORK_AT_START) === true,
     );
     let startNetwork: nodeProtocol.AutomationStartResult['network'];
+    // Loss goes with the start only to a Node that applies it; else it is reported not applied.
+    const startLoss =
+      startProfile && lossPpm > 0 && this.gateway.supports?.(outcome.device.nodeId, NETWORK_LOSS)
+        ? lossPpm
+        : 0;
     try {
       const startResult = await this.gateway.sendCommand(outcome.device.nodeId, {
         commandType: 'automation.start',
@@ -1116,6 +1137,7 @@ export class AutomationService {
           ...(capture ? { capture } : {}),
           // Only to a Node that lists NETWORK_AT_START; an older one would ignore it.
           ...(startProfile ? { network_profile: startProfile } : {}),
+          ...(startLoss > 0 ? { network_loss_ppm: startLoss } : {}),
           ...(channel && network && tunnel
             ? {
                 network: {
@@ -1237,6 +1259,7 @@ export class AutomationService {
       ),
       vision: visionSession,
       network: NORMAL,
+      packetLossPpm: lossPpm,
       airplane: false,
       capturing: !!capture,
       stepShots: stepScreenshotsRequested(requested) ? new StepShots() : null,
@@ -1266,7 +1289,14 @@ export class AutomationService {
       try {
         // Applied before Appium by the Node (docs/adr/0049), else now, as an older Node needs.
         session.network = settledAtStart(startNetwork)
-          ? stateOf(profile, startNetwork)
+          ? startLoss === lossPpm
+            ? stateOf(profile, startNetwork, lossPpm)
+            : lossNotApplied(
+                stateOf(profile, startNetwork),
+                lossPpm,
+                'node',
+                "the device's Node applies no packet loss",
+              )
           : await this.applyNetwork(session, profile);
         this.noteNetwork(session, new Date());
       } catch (err) {
@@ -2297,6 +2327,25 @@ export class AutomationService {
         `xenon: setNetworkProfile needs { profile }, one of ${PROFILE_LIST}.`,
       );
     }
+    // Packet loss (docs/adr/0049): as given, else the session's own while the profile shapes,
+    // and none on Normal or Offline, which shape nothing.
+    const given = first !== null && typeof first === 'object' ? first.packetLoss : undefined;
+    const lossPpm =
+      given === undefined
+        ? shapes(asked)
+          ? session.packetLossPpm
+          : 0
+        : lossPpmOf(given, 'packetLoss');
+    if (typeof lossPpm === 'object') {
+      return webdriverError(400, 'invalid argument', lossPpm.refusal);
+    }
+    if (lossPpm > 0 && !shapes(asked)) {
+      return webdriverError(
+        400,
+        'invalid argument',
+        `xenon: setNetworkProfile cannot add packetLoss to ${asked}: loss is added to 4G, 3G or Edge`,
+      );
+    }
     if (asked === 'Offline') {
       const why = session.capturing
         ? 'The Offline network profile cannot be used while the session captures its traffic'
@@ -2319,7 +2368,8 @@ export class AutomationService {
       );
     }
     try {
-      session.network = await this.applyNetwork(session, asked);
+      session.network = await this.applyNetwork(session, asked, lossPpm);
+      session.packetLossPpm = lossPpm;
     } catch (err) {
       return webdriverError(
         500,
@@ -2569,14 +2619,24 @@ export class AutomationService {
   private async applyNetwork(
     session: AutomationSession,
     profile: NetworkProfile,
+    lossPpm = shapes(profile) ? session.packetLossPpm : 0,
   ): Promise<NetworkState> {
     const { device, fencingToken } = session.leaseSession;
     if (this.gateway.supports && !this.gateway.supports(device.nodeId, NETWORK_COMMAND)) {
       if (profile === 'Offline') {
         throw new NetworkProfileError("the device's Node cannot take a device offline");
       }
-      return delayOnly(profile, 'node', "the device's Node applies no network profiles");
+      return lossNotApplied(
+        delayOnly(profile, 'node', "the device's Node applies no network profiles"),
+        lossPpm,
+        'node',
+        "the device's Node applies no network profiles",
+      );
     }
+    // An older Node would ignore loss_ppm and answer as if none were asked.
+    const nodeTakesLoss =
+      !this.gateway.supports || this.gateway.supports(device.nodeId, NETWORK_LOSS);
+    const sentLoss = nodeTakesLoss ? lossPpm : 0;
     let result: any;
     try {
       result = await this.gateway.sendCommand(device.nodeId, {
@@ -2584,12 +2644,20 @@ export class AutomationService {
         deviceUdid: device.udid,
         fencingToken: BigInt(fencingToken),
         timeoutMs: NETWORK_TIMEOUT_MS,
-        params: { profile },
+        params: { profile, ...(sentLoss > 0 ? { loss_ppm: sentLoss } : {}) },
       });
     } catch (err) {
       throw new NetworkProfileError((err as Error).message.slice(0, 300));
     }
-    const state = stateOf(profile, result);
+    const state =
+      sentLoss === lossPpm
+        ? stateOf(profile, result, lossPpm)
+        : lossNotApplied(
+            stateOf(profile, result),
+            lossPpm,
+            'node',
+            "the device's Node applies no packet loss",
+          );
     if (state.notApplied) {
       log.info(
         `Session ${session.leaseSession.sessionId}: network profile ${profile} delays commands only ` +
@@ -2609,7 +2677,7 @@ export class AutomationService {
     return this.record(session.timeline, {
       kind: 'note',
       name: 'network profile',
-      detail: `${n.profile}: app traffic ${n.appTraffic}${viaNote(n)}, commands delayed ${n.commandDelayMs} ms`,
+      detail: `${n.profile}: app traffic ${n.appTraffic}${viaNote(n)}${lossNote(n)}, commands delayed ${n.commandDelayMs} ms`,
       message: n.notApplied?.message ?? null,
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),

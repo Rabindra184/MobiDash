@@ -326,6 +326,7 @@ impl Agent {
                         net_tunnel::CAPABILITY.to_string(),
                         crate::metrics::CAPABILITY.to_string(),
                         crate::network_profile::AT_START.to_string(),
+                        crate::network_profile::LOSS.to_string(),
                     ])
                     .collect(),
             ),

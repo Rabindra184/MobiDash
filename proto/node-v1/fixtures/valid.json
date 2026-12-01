@@ -1160,5 +1160,46 @@
         "state": "stopped"
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 70,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-automation-network-loss",
+      "status": "ok",
+      "result": {
+        "tunnel_id": "tun-8d30",
+        "appium_port": 4801,
+        "network": {
+          "profile": "3G",
+          "app_traffic": "shaped",
+          "via": "vpn",
+          "loss_ppm": 20000
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 71,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-automation-network-console-loss",
+      "status": "ok",
+      "result": {
+        "tunnel_id": "tun-8d31",
+        "appium_port": 4802,
+        "network": {
+          "profile": "Edge",
+          "app_traffic": "shaped",
+          "via": "console",
+          "loss_not_applied": {
+            "reason": "console",
+            "message": "an emulator's console has no packet loss: only its rate and delay are shaped"
+          }
+        }
+      }
+    }
   }
 ]

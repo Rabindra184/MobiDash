@@ -2,7 +2,11 @@ import { expect } from 'chai';
 import {
   afterAirplaneOn,
   delayOnly,
+  lossNote,
+  lossNotApplied,
+  lossPpmOf,
   profileAtStart,
+  requestedLoss,
   reshapesAfterAirplane,
   settledAtStart,
   stateOf,
@@ -106,5 +110,68 @@ describe('network profile answers (docs/adr/0032, docs/adr/0049)', () => {
     expect(settledAtStart({})).to.equal(true);
     expect(settledAtStart({ not_applied: { reason: 'vpn_present' } })).to.equal(true);
     expect(settledAtStart({ not_applied: { reason: 'app_not_installed' } })).to.equal(false);
+  });
+});
+
+describe('packet loss (docs/adr/0049)', () => {
+  it('takes a percent from 0 to 50, a number or a string of one, as parts per million', () => {
+    expect(lossPpmOf(undefined, 'x')).to.equal(0);
+    expect(lossPpmOf(null, 'x')).to.equal(0);
+    expect(lossPpmOf(0, 'x')).to.equal(0);
+    expect(lossPpmOf(2, 'x')).to.equal(20_000);
+    expect(lossPpmOf(0.25, 'x')).to.equal(2_500);
+    expect(lossPpmOf('1.5', 'x')).to.equal(15_000);
+    expect(lossPpmOf(50, 'x')).to.equal(500_000);
+    for (const bad of [50.01, -1, NaN, Infinity, 'two', '-1', '1e1', true, {}, []]) {
+      expect(lossPpmOf(bad, 'x'), String(bad)).to.have.property('refusal');
+    }
+  });
+
+  it('rides only on a profile that shapes', () => {
+    expect(requestedLoss({}, null)).to.equal(0);
+    expect(requestedLoss({ 'xenon:packetLoss': 0 }, 'Normal')).to.equal(0);
+    expect(requestedLoss({ 'xenon:packetLoss': 3 }, 'Edge')).to.equal(30_000);
+    for (const profile of [null, 'Normal', 'Offline'] as const) {
+      expect(requestedLoss({ 'xenon:packetLoss': 3 }, profile)).to.have.property('refusal');
+    }
+  });
+
+  it('reports what the Node read back, never what was asked', () => {
+    const shaped = { profile: '3G', app_traffic: 'shaped', via: 'vpn' };
+    expect(stateOf('3G', { ...shaped, loss_ppm: 20_000 }, 20_000).packetLoss).to.deep.equal({
+      percent: 2,
+      protocol: 'udp',
+    });
+    // Running loss on traffic that is not shaped is not believed.
+    expect(stateOf('3G', { app_traffic: 'none', loss_ppm: 20_000 }).packetLoss).to.equal(undefined);
+    // Asked and not running: the Node's reason, else the profile's, else not confirmed.
+    const console = stateOf(
+      '3G',
+      { ...shaped, via: 'console', loss_not_applied: { reason: 'console', message: 'm' } },
+      20_000,
+    );
+    expect(console.packetLossNotApplied).to.deep.equal({ reason: 'console', message: 'm' });
+    const refused = stateOf(
+      '3G',
+      { app_traffic: 'none', not_applied: { reason: 'proxied', message: 'p' } },
+      20_000,
+    );
+    expect(refused.packetLossNotApplied!.reason).to.equal('proxied');
+    expect(stateOf('3G', shaped, 20_000).packetLossNotApplied!.reason).to.equal('not_confirmed');
+    // Other loss than asked is reported as it runs, and as not what was asked.
+    const other = stateOf('3G', { ...shaped, loss_ppm: 10_000 }, 20_000);
+    expect(other.packetLoss!.percent).to.equal(1);
+    expect(other.packetLossNotApplied!.reason).to.equal('not_confirmed');
+    expect(stateOf('3G', shaped)).to.not.have.property('packetLossNotApplied');
+  });
+
+  it('says on the timeline what runs, or why not', () => {
+    const shaped = stateOf('3G', { app_traffic: 'shaped', via: 'vpn', loss_ppm: 5_000 }, 5_000);
+    expect(lossNote(shaped)).to.equal(', UDP loss 0.5%');
+    const not = lossNotApplied(shaped, 5_000, 'node', 'old Node');
+    expect(not).to.not.have.property('packetLoss');
+    expect(lossNote(not)).to.equal(', packet loss not applied (node)');
+    expect(lossNotApplied(shaped, 0, 'node', 'x')).to.equal(shaped);
+    expect(lossNote(stateOf('3G', { app_traffic: 'shaped' }))).to.equal('');
   });
 });

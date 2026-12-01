@@ -31,6 +31,60 @@ export const commandDelayMs = (profile: NetworkProfile) => LATENCY_MS[profile];
 export { NETWORK_AT_START_CAPABILITY as NETWORK_AT_START } from '../node-gateway/NodeGateway';
 
 /**
+ * A Node that lists this takes `loss_ppm` on `device.network` (and `network_loss_ppm` on
+ * `automation.start`): UDP loss on the agent's VPN (docs/adr/0049).
+ */
+export { NETWORK_LOSS_CAPABILITY as NETWORK_LOSS } from '../node-gateway/NodeGateway';
+
+/** The most packet loss a session may ask for, in percent: the agent's own limit. */
+export const MAX_PACKET_LOSS_PERCENT = 50;
+
+/** Profiles that shape app traffic, and so may carry packet loss. */
+export const shapes = (profile: NetworkProfile) =>
+  profile === '4G' || profile === '3G' || profile === 'Edge';
+
+/**
+ * A packet loss as asked (`xenon:packetLoss`, or `packetLoss` of `xenon: setNetworkProfile`): a
+ * percent above 0 and at most 50, as parts per million; 0 for none (absent, null or 0); or a
+ * refusal. A number, or a string of one, as capabilities often arrive.
+ */
+export function lossPpmOf(value: unknown, name: string): number | { refusal: string } {
+  if (value === undefined || value === null) return 0;
+  const percent =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(value)
+        ? Number(value)
+        : NaN;
+  if (!Number.isFinite(percent) || percent < 0 || percent > MAX_PACKET_LOSS_PERCENT) {
+    return {
+      refusal: `${name} must be a percent from 0 to ${MAX_PACKET_LOSS_PERCENT} (got ${String(value).slice(0, 40)})`,
+    };
+  }
+  return Math.round(percent * 10_000);
+}
+
+/**
+ * The packet loss a session asked for (`xenon:packetLoss`, Xenon's own), in parts per million,
+ * or a refusal. Only beside a profile that shapes (4G, 3G, Edge): on Normal nothing runs to drop
+ * packets, and Offline has none to drop.
+ */
+export function requestedLoss(
+  caps: Record<string, unknown>,
+  profile: NetworkProfile | null,
+): number | { refusal: string } {
+  const loss = lossPpmOf(caps['xenon:packetLoss'], 'xenon:packetLoss');
+  if (typeof loss === 'object' || loss === 0) return loss;
+  if (!profile || !shapes(profile)) {
+    return {
+      refusal:
+        'xenon:packetLoss needs xenon:networkProfile 4G, 3G or Edge: loss is added to a shaped network',
+    };
+  }
+  return loss;
+}
+
+/**
  * The profile to send with `automation.start`, or null to apply it with `device.network` once
  * Appium is up (an older Node, iOS, Normal). Not when Appium installs the app during the create
  * (`appium:app`, `appium:fullReset`): a fresh install can get another uid than the one the VPN
@@ -74,6 +128,13 @@ export interface NetworkState {
   via?: 'console' | 'vpn';
   commandDelayMs: number;
   notApplied?: { reason: string; message: string };
+  /**
+   * The packet loss running, as the Node read it back from the agent (docs/adr/0049): UDP only,
+   * each way. Absent when none runs.
+   */
+  packetLoss?: { percent: number; protocol: 'udp' };
+  /** Why the packet loss the session asked for is not running. */
+  packetLossNotApplied?: { reason: string; message: string };
 }
 
 export const NORMAL: NetworkState = { profile: 'Normal', appTraffic: 'none', commandDelayMs: 0 };
@@ -106,8 +167,8 @@ export function offlineRefusal(platformName: unknown, networkTunnel: unknown): s
   return null;
 }
 
-/** The Node's answer to `device.network` as the plugin's outcome. */
-export function stateOf(profile: NetworkProfile, result: any): NetworkState {
+/** The Node's answer to `device.network` as the plugin's outcome, with the loss asked for. */
+export function stateOf(profile: NetworkProfile, result: any, lossAsked = 0): NetworkState {
   const traffic = result?.app_traffic;
   const state: NetworkState = {
     profile,
@@ -122,7 +183,41 @@ export function stateOf(profile: NetworkProfile, result: any): NetworkState {
   if (missing && typeof missing.reason === 'string') {
     state.notApplied = { reason: missing.reason, message: String(missing.message ?? '') };
   }
+  // Only what the Node read back runs; never the request.
+  const running = result?.loss_ppm;
+  if (state.appTraffic === 'shaped' && Number.isInteger(running) && running > 0) {
+    state.packetLoss = { percent: running / 10_000, protocol: 'udp' };
+  }
+  if (lossAsked > 0 && running !== lossAsked) {
+    const why = result?.loss_not_applied;
+    state.packetLossNotApplied =
+      why && typeof why.reason === 'string'
+        ? { reason: why.reason, message: String(why.message ?? '') }
+        : (state.notApplied ?? {
+            reason: 'not_confirmed',
+            message: "the device's Node did not report the packet loss running",
+          });
+  }
   return state;
+}
+
+/** A state whose packet loss, asked for, cannot run: says why beside the profile's own answer. */
+export function lossNotApplied(
+  state: NetworkState,
+  lossAsked: number,
+  reason: string,
+  message: string,
+): NetworkState {
+  if (lossAsked === 0) return state;
+  const { packetLoss: _dropped, ...rest } = state;
+  return { ...rest, packetLossNotApplied: { reason, message } };
+}
+
+/** The loss part of a timeline note: what runs, or why what was asked does not. */
+export function lossNote(n: NetworkState): string {
+  if (n.packetLoss) return `, UDP loss ${n.packetLoss.percent}%`;
+  if (n.packetLossNotApplied) return `, packet loss not applied (${n.packetLossNotApplied.reason})`;
+  return '';
 }
 
 /** A profile only the Hub's delay can give: nothing on the device to change. */

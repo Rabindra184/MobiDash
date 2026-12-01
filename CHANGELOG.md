@@ -7,6 +7,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **UDP packet loss on real Android phones** (XEN-133, CFG-007, ADR-0049): `xenon:packetLoss`, a
+  percent above 0 and at most 50, beside `xenon:networkProfile` `4G`, `3G` or `Edge`, and
+  `packetLoss` in `xenon: setNetworkProfile` (left out, a shaping profile keeps the session's loss;
+  `Normal` and `Offline` end it). The agent's VPN drops UDP datagrams each way (DNS, QUIC, WebRTC);
+  TCP is never dropped. `getNetworkProfile` answers `packetLoss: {percent, protocol: "udp"}` from
+  what the agent reports running, or `packetLossNotApplied` with a reason (`console` on an
+  emulator's console, `ios`, `proxied`, `node` for an older Node). Protocol: `device.network`
+  `loss_ppm`, `automation.start` `network_loss_ppm`, answers `loss_ppm` / `loss_not_applied`, sent
+  only to Nodes that list `network.loss`. Measured on a Galaxy S9: 5 % lost 4.05–5.5 % each way,
+  20 % lost 17.3–20.4 %, TCP fetches never failed.
 - **Retention and the artifact lifecycle** (XEN-067, SEC-007, ART-006, ART-007, ADR-0051): each
   organisation sets how many days its screenshots, recordings, device logs, network captures and
   other session files are kept (`GET|PUT /xenon/api/v1/retention`, new permission

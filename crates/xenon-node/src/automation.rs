@@ -614,7 +614,8 @@ impl Automation {
         let mut network = None;
         let profiles = profiles.filter(|_| profile.is_some());
         if let (Some(profile), Some(profiles)) = (profile, &profiles) {
-            let applied = profiles.at_start(command, profile).await;
+            let loss = command.params.get("network_loss_ppm");
+            let applied = profiles.at_start(command, profile, loss).await;
             match (applied.error, applied.result) {
                 (None, result) => network = Some(result.unwrap_or_default()),
                 (Some(e), _) => {

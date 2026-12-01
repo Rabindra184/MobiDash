@@ -42,7 +42,9 @@ const MIN_RELEASE: u32 = 10;
 /// What one `device.network` got from the VPN path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    Shaped,
+    /// Shaped, with the UDP loss the agent reports running (parts per million), read back from
+    /// its status row; None when the row did not say.
+    Shaped { loss_ppm: Option<u32> },
     /// Not shaped: a reason code for `not_applied.reason`, and words for people.
     NotApplied(&'static str, String),
 }
@@ -294,9 +296,19 @@ pub struct Status {
     pub probe_ms: i64,
     pub families: String,
     pub stats: String,
+    /// The figures the agent runs, `up1000/down2000/lat100/loss0`.
+    pub shape: String,
 }
 
 impl Status {
+    /// The UDP loss in the shape the agent reports, in parts per million.
+    pub fn loss_ppm(&self) -> Option<u32> {
+        self.shape
+            .split('/')
+            .find_map(|f| f.strip_prefix("loss"))
+            .and_then(|v| v.parse().ok())
+    }
+
     /// The VPN is (or is becoming) up.
     pub fn live(&self) -> bool {
         ["starting", "probing", "shaped"].contains(&self.state.as_str())
@@ -322,6 +334,7 @@ pub fn parse_status(text: &str) -> Option<Status> {
             "probe_ms" => s.probe_ms = v.parse().unwrap_or(-1),
             "families" => s.families = v.into(),
             "stats" => s.stats = v.into(),
+            "shape" => s.shape = v.into(),
             _ => {}
         }
     }
@@ -329,12 +342,30 @@ pub fn parse_status(text: &str) -> Option<Status> {
 }
 
 /// Shell words: the package is checked by `metrics::valid_package` before it gets here.
-fn start_args(req: &str, app: &str, profile: &str, up: u64, down: u64, latency: u64) -> String {
+fn start_args(req: &str, app: &str, f: &Figures) -> String {
     format!(
         "am start-foreground-service -n {CONTROL} --es op start --es req {req} --es app {app} \
-         --es profile {profile} --ei up {up} --ei down {down} --ei latency {latency}"
+         --es profile {} {}",
+        f.profile,
+        figure_args(f)
     )
 }
+
+/// The figures as the agent's extras; `loss_ppm` only when asked (the agent's default is 0).
+/// Whatever loss the agent then runs is read back from its status row, never assumed.
+fn figure_args(f: &Figures) -> String {
+    let mut args = format!(
+        "--ei up {} --ei down {} --ei latency {}",
+        f.up_kbps, f.down_kbps, f.latency_ms
+    );
+    if f.loss_ppm > 0 {
+        args.push_str(&format!(" --ei loss_ppm {}", f.loss_ppm));
+    }
+    args
+}
+
+/// The most UDP loss the agent takes (`Shape.of` in the agent): 50 %.
+pub const MAX_LOSS_PPM: u32 = 500_000;
 
 /// The profile's figures as the agent takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,6 +374,8 @@ pub struct Figures {
     pub up_kbps: u64,
     pub down_kbps: u64,
     pub latency_ms: u64,
+    /// UDP loss each way, parts per million (ADR-0049: TCP is never dropped).
+    pub loss_ppm: u32,
 }
 
 // --- the shaper -----------------------------------------------------------------------------------
@@ -662,18 +695,7 @@ impl VpnShaper {
         )
         .await?;
         let req = self.req();
-        self.shell(
-            udid,
-            &start_args(
-                &req,
-                app,
-                figures.profile,
-                figures.up_kbps,
-                figures.down_kbps,
-                figures.latency_ms,
-            ),
-        )
-        .await?;
+        self.shell(udid, &start_args(&req, app, &figures)).await?;
         // Only a final state counts: `starting` and `probing` are this request still under way.
         let answer = self
             .answer(
@@ -702,9 +724,12 @@ impl VpnShaper {
             profile = figures.profile,
             probe_ms = s.probe_ms,
             families = s.families,
+            loss_ppm = figures.loss_ppm,
             "app traffic shaped on the phone"
         );
-        Ok(Outcome::Shaped)
+        Ok(Outcome::Shaped {
+            loss_ppm: s.loss_ppm(),
+        })
     }
 
     async fn verify_up(
@@ -739,9 +764,9 @@ impl VpnShaper {
     async fn reshape(&self, udid: &str, figures: Figures) -> Outcome {
         let req = self.req();
         let script = format!(
-            "am start-foreground-service -n {CONTROL} --es op shape --es req {req} --es profile {} \
-             --ei up {} --ei down {} --ei latency {}",
-            figures.profile, figures.up_kbps, figures.down_kbps, figures.latency_ms
+            "am start-foreground-service -n {CONTROL} --es op shape --es req {req} --es profile {} {}",
+            figures.profile,
+            figure_args(&figures)
         );
         if let Err(e) = self.shell(udid, &script).await {
             return not("device_error", format!("{e:#}"));
@@ -755,7 +780,9 @@ impl VpnShaper {
             )
             .await
         {
-            Some(s) if s.state == "shaped" && s.reason.is_empty() => Outcome::Shaped,
+            Some(s) if s.state == "shaped" && s.reason.is_empty() => Outcome::Shaped {
+                loss_ppm: s.loss_ppm(),
+            },
             other => {
                 let _ = self.teardown(udid).await;
                 let reason = other.map(|s| s.reason).unwrap_or_default();
