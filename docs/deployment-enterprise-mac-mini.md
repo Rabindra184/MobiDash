@@ -163,13 +163,13 @@ chmod 600 .env
 
 What each one does (all from `AGENTS.md`):
 
-| Variable                    | Purpose                                                                                                   | If lost                                                 |
-| --------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `XENON_API_KEY`             | Bootstrap platform-admin credential. Retired in Section 3.5.                                              | Create a new admin key with the `admin` CLI             |
-| `XENON_STREAM_TOKEN_SECRET` | Signs stream tokens, share links and WebDriver tokens (at least 32 characters, comma-separated to rotate) | Share links and issued tokens stop working at restart   |
-| `XENON_SECRETS_KEY`         | Encrypts organisations' stored AI provider keys (at least 32 characters)                                  | Stored AI keys become unreadable and must be re-entered |
-| `MINIO_KMS_SECRET_KEY`      | MinIO's server-side encryption key for artifacts                                                          | **Artifacts are unrecoverable.** Back it up separately  |
-| `DB_PASSWORD`               | Postgres password                                                                                         | Reset in Postgres                                       |
+| Variable                    | Purpose                                                                                                   | If lost                                                                               |
+| --------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `XENON_API_KEY`             | Bootstrap platform-admin credential. Retired in Section 3.5.                                              | Create a new admin key with the `admin` CLI                                           |
+| `XENON_STREAM_TOKEN_SECRET` | Signs stream tokens, share links and WebDriver tokens (at least 32 characters, comma-separated to rotate) | Share links and issued tokens stop working at restart                                 |
+| `XENON_SECRETS_KEY`         | Seals organisations' stored AI provider keys and SSO client secrets (at least 32 characters)              | AI keys and SSO client secrets must be re-entered; SSO sign-in is down until they are |
+| `MINIO_KMS_SECRET_KEY`      | MinIO's server-side encryption key for artifacts                                                          | **Artifacts are unrecoverable.** Back it up separately                                |
+| `DB_PASSWORD`               | Postgres password                                                                                         | Reset in Postgres                                                                     |
 
 Do not keep the repository's dev defaults (`xenon_dev`, `xenon_dev_minio` and the dev MinIO KMS
 key). They exist only in `docker/docker-compose.yml`, and a production compose file must not
@@ -686,23 +686,23 @@ repository.
 
 ## 10. Backup and recovery
 
-| Data                                       | Where                                    | How                                                                                                           |
-| ------------------------------------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Postgres (devices, sessions, audit, users) | `pg-data` volume                         | Nightly `pg_dump` plus WAL archiving if you need point-in-time; test restore monthly                          |
-| Artifacts                                  | `minio-data` volume                      | Replicate the bucket (`mc mirror`) or snapshot the volume; **also back up `MINIO_KMS_SECRET_KEY`** separately |
-| Hub secrets                                | secrets manager                          | As Section 3.2                                                                                                |
-| Node identity                              | `~/.xenon/node-<name>.json`, `*.key.pem` | Not worth backing up: re-enroll with a new token instead                                                      |
-| Node config                                | `~/.xenon/node.env`                      | Rebuildable from your MDM profile or install script                                                           |
+Follow `docs/backup-and-restore.md` (ADR-0050). In short:
 
-```bash
-docker compose -f /opt/xenon/compose.yml exec -T postgres \
-  pg_dump -U xenon -Fc xenon > /backups/xenon-$(date +%F).dump
-```
+- **Postgres:** `scripts/backup/xenon-backup.sh --compose /opt/xenon/compose.yml --env-file
+/opt/xenon/.env --dir /backups/xenon` every hour from cron or launchd, copied off the host
+  (`--s3`), with an alert on `xenon_backup_last_success_timestamp_seconds` (`--status-file`).
+- **Artifacts:** bucket versioning and replication, or a daily copy of the MinIO bucket taken after
+  the database dump. **Also back up `MINIO_KMS_SECRET_KEY`** separately.
+- **Hub secrets:** in the secrets manager, as Section 3.2. Restore the same `XENON_SECRETS_KEY`
+  with the database.
+- **Node identity** (`~/.xenon/node-<name>.json`, `*.key.pem`) and **config**
+  (`~/.xenon/node.env`): not backed up. A Node enrolled before the dump reconnects after a restore;
+  any other is re-enrolled with a new token.
 
-Recovery order: restore the secrets, bring up Postgres and restore the dump, bring up MinIO with
-the same KMS key and restore the bucket, start the Hub (it runs migrations), then check that
-each Node reconnects (Nodes retry on their own). If a Node cannot, issue a new enrollment token and
-re-enroll the same name.
+`scripts/backup/xenon-restore.sh` restores a dump into an empty database and moves the lease
+fencing-token sequence forward, which Nodes need to accept new leases. The runbook's after-restore
+steps redo revocations made since the dump (from your SIEM's audit export) and re-enroll Nodes
+that do not come back.
 
 A Mac mini is cattle: keep the install in a script or MDM profile so a replacement takes under an
 hour, and re-enroll it.
@@ -725,7 +725,7 @@ hour, and re-enroll it.
 ### Patching and upgrades
 
 1. **Staging first.** Keep a second Mac mini or VM and a copy of the database for upgrade tests.
-2. **Hub:** build and scan a new image, back up Postgres, `docker compose pull && up -d`. Migrations
+2. **Hub:** build and scan a new image, back up Postgres (`xenon-backup.sh`), `docker compose pull && up -d`. Migrations
    run at start. Roll back by restoring the backup and the previous image tag, since migrations
    are not reversible.
 3. **Node:** drain the Mac (no running leases; ending leases returns devices through cleanup),
@@ -770,7 +770,8 @@ Run this before the lab takes real work, and keep the output with the change rec
       gone since 0.2.0), and a WebSocket upgrade to a path no channel serves is refused with 404.
 - [ ] The Hub log shows no warning about Node channels running without TLS client certificates
       (the exact wording is not verified; check the start-up log for any such warning).
-- [ ] A backup restores into a scratch Postgres and MinIO, and an artifact downloads.
+- [ ] Hourly backups run and alert when stale; the newest dump restores with `xenon-restore.sh`
+      into a scratch Postgres and MinIO, a scratch Hub starts on it, and an artifact downloads.
 
 **SSO** (skip if you did not enable it; record results in `docs/sso-manual-acceptance.md`)
 

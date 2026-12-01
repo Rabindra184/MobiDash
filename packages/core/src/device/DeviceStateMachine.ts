@@ -56,9 +56,10 @@ const TRANSITIONS: Record<DeviceEvent, Partial<Record<DeviceState, DeviceState>>
   [E.RELEASE]: { [S.RESERVED]: S.AVAILABLE, [S.LEASED]: S.CLEANUP, [S.EXECUTING]: S.CLEANUP },
   [E.CLEANUP_SUCCEEDED]: { [S.CLEANUP]: S.AVAILABLE },
   [E.CLEANUP_FAILED]: { [S.CLEANUP]: S.QUARANTINED },
-  // Right after leaving maintenance or quarantine, for a device whose cleanup never finished
-  // (docs/adr/0013).
-  [E.CLEANUP_REQUIRED]: { [S.AVAILABLE]: S.CLEANUP },
+  // A device whose cleanup never finished (docs/adr/0013): right after leaving maintenance or
+  // quarantine, or found owing one while free or reserved, as after a restore (docs/adr/0050).
+  // A reserved device goes back to RESERVED once cleaned.
+  [E.CLEANUP_REQUIRED]: { [S.AVAILABLE]: S.CLEANUP, [S.RESERVED]: S.CLEANUP },
   [E.QUARANTINE]: from([S.REGISTERED, S.AVAILABLE, S.CLEANUP], S.QUARANTINED),
   [E.UNQUARANTINE]: { [S.QUARANTINED]: S.AVAILABLE },
   [E.ENTER_MAINTENANCE]: from([S.REGISTERED, S.AVAILABLE, S.QUARANTINED], S.MAINTENANCE),

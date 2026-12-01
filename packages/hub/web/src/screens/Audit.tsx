@@ -107,6 +107,8 @@ const ACTION_GROUPS: [string, [string, string][]][] = [
       ['ai_settings.update', 'AI provider changed'],
       ['ai_settings.test', 'AI provider tested'],
       ['healing.settings_update', 'Self-healing default changed'],
+      ['retention.settings_update', 'Retention changed'],
+      ['artifact.retention_purge', 'Expired artifacts deleted'],
       ['stream.share', 'Stream shared'],
     ],
   ],

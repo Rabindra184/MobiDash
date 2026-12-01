@@ -106,6 +106,7 @@ export class DeviceCleanupService extends EventEmitter {
       try {
         do {
           this.again = false;
+          await this.openOwed();
           for (const device of await this.claim()) this.track(this.clean(device));
         } while (this.again);
       } finally {
@@ -145,6 +146,42 @@ export class DeviceCleanupService extends EventEmitter {
       .catch((err) => log.error(`Cleanup failed unexpectedly: ${err?.stack ?? err}`))
       .finally(() => this.inFlight.delete(done));
     this.inFlight.add(done);
+  }
+
+  /**
+   * A device free or reserved with a round open owes a cleanup nobody would start: no lease is
+   * granted on it (`cleanup_id` is set) and only CLEANUP devices are claimed. A restore leaves
+   * every device so (docs/adr/0050); move such devices into CLEANUP through the state machine.
+   */
+  private async openOwed(): Promise<void> {
+    await this.db.$transaction(async (tx) => {
+      const owed = await tx.$queryRawUnsafe<
+        { id: string; state: DeviceState; cleanupId: string }[]
+      >(
+        `SELECT id, lifecycle_state AS state, cleanup_id AS "cleanupId" FROM "Device"
+          WHERE cleanup_id IS NOT NULL AND lifecycle_state IN ($1, $2)
+          ORDER BY "updatedAt" ASC
+          LIMIT $3
+            FOR UPDATE SKIP LOCKED`,
+        DeviceState.AVAILABLE,
+        DeviceState.RESERVED,
+        this.batchSize,
+      );
+      for (const device of owed) {
+        if (!canTransition(device.state, E.CLEANUP_REQUIRED)) continue;
+        await deviceCauseTx(tx, {
+          cause: 'cleanup.owed',
+          event: E.CLEANUP_REQUIRED,
+          actor: CLEANUP_ACTOR,
+          ref: device.cleanupId,
+        });
+        await this.update(tx, device.id, transition(device.state, E.CLEANUP_REQUIRED), {
+          attempts: 0,
+          notBefore: null,
+        });
+        log.info(`Device ${device.id} owes a cleanup; ${device.state} -> ${DeviceState.CLEANUP}`);
+      }
+    });
   }
 
   private async claim(): Promise<Claimed[]> {

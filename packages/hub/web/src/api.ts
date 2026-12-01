@@ -1908,6 +1908,44 @@ export const fetchHealingSettings = () => apiFetch<HealingSettings>('/v1/healing
 export const saveHealingSettings = (enabled: boolean | null) =>
   apiFetch<HealingSettings>('/v1/healing/settings', jsonBody('PUT', { enabled }));
 
+// ───────── Retention (ADR-0051) ─────────
+export const RETAINED_KINDS = [
+  'screenshot',
+  'video',
+  'device_log',
+  'network_capture',
+  'other',
+] as const;
+export type RetainedKind = (typeof RETAINED_KINDS)[number];
+
+/** Days; 0 keeps forever. `days` null: the Hub's value applies. */
+export interface RetentionValue {
+  days: number | null;
+  hubDefault: number;
+  effective: number;
+}
+
+export interface RetentionSettings {
+  artifacts: Record<RetainedKind, RetentionValue>;
+  audit: RetentionValue;
+  legalHold: boolean;
+  legalHoldReason: string | null;
+  updatedAt: string | null;
+}
+
+export interface RetentionUpdate {
+  artifacts?: Partial<Record<RetainedKind, number | null>>;
+  auditDays?: number | null;
+  legalHold?: boolean;
+  legalHoldReason?: string | null;
+}
+
+export const fetchRetention = () => apiFetch<RetentionSettings>('/v1/retention');
+
+/** Needs `retention:manage` (org admins). Only the fields sent change. */
+export const saveRetention = (update: RetentionUpdate) =>
+  apiFetch<RetentionSettings>('/v1/retention', jsonBody('PUT', update));
+
 // ───────── Lab operations (ADR-0033) ─────────
 export interface LabAttention {
   kind: string;

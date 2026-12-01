@@ -28,21 +28,21 @@ reservation owner): `isLeasable(connection, state)`.
 
 ## Events and transitions
 
-| Event               | From → To                                                                                |
-| ------------------- | ---------------------------------------------------------------------------------------- |
-| `REGISTER`          | DISCOVERED → REGISTERED                                                                  |
-| `READY`             | REGISTERED → AVAILABLE (the first ready report)                                          |
-| `RESERVE`           | AVAILABLE → RESERVED                                                                     |
-| `LEASE`             | AVAILABLE, RESERVED → LEASED                                                             |
-| `START_EXECUTION`   | LEASED → EXECUTING                                                                       |
-| `RELEASE`           | RESERVED → AVAILABLE; LEASED, EXECUTING → CLEANUP                                        |
-| `CLEANUP_SUCCEEDED` | CLEANUP → AVAILABLE                                                                      |
-| `CLEANUP_FAILED`    | CLEANUP → QUARANTINED                                                                    |
-| `CLEANUP_REQUIRED`  | AVAILABLE → CLEANUP (right after leaving maintenance or quarantine while a wipe is owed) |
-| `QUARANTINE`        | REGISTERED, AVAILABLE, CLEANUP → QUARANTINED                                             |
-| `UNQUARANTINE`      | QUARANTINED → AVAILABLE                                                                  |
-| `ENTER_MAINTENANCE` | REGISTERED, AVAILABLE, QUARANTINED → MAINTENANCE                                         |
-| `EXIT_MAINTENANCE`  | MAINTENANCE → AVAILABLE                                                                  |
+| Event               | From → To                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------- |
+| `REGISTER`          | DISCOVERED → REGISTERED                                                                       |
+| `READY`             | REGISTERED → AVAILABLE (the first ready report)                                               |
+| `RESERVE`           | AVAILABLE → RESERVED                                                                          |
+| `LEASE`             | AVAILABLE, RESERVED → LEASED                                                                  |
+| `START_EXECUTION`   | LEASED → EXECUTING                                                                            |
+| `RELEASE`           | RESERVED → AVAILABLE; LEASED, EXECUTING → CLEANUP                                             |
+| `CLEANUP_SUCCEEDED` | CLEANUP → AVAILABLE                                                                           |
+| `CLEANUP_FAILED`    | CLEANUP → QUARANTINED                                                                         |
+| `CLEANUP_REQUIRED`  | AVAILABLE, RESERVED → CLEANUP (a wipe is owed: after maintenance or quarantine, or a restore) |
+| `QUARANTINE`        | REGISTERED, AVAILABLE, CLEANUP → QUARANTINED                                                  |
+| `UNQUARANTINE`      | QUARANTINED → AVAILABLE                                                                       |
+| `ENTER_MAINTENANCE` | REGISTERED, AVAILABLE, QUARANTINED → MAINTENANCE                                              |
+| `EXIT_MAINTENANCE`  | MAINTENANCE → AVAILABLE                                                                       |
 
 Any other combination is refused (`InvalidDeviceTransitionError`); the HTTP surface turns that into
 `409`. Every state has at least one way out (tested).
@@ -57,6 +57,7 @@ Any other combination is refused (`InvalidDeviceTransitionError`); the HTTP surf
 | Ownership lease ends                       | `LeaseService`                          | `RELEASE`; and at once `CLEANUP_SUCCEEDED` (then `RESERVE` if still reserved) only for a Node without `device.cleanup` or a grant the client never got |
 | One lease of a group ends                  | `LeaseService`                          | the same for every device of the group, in the same transaction (release) or the next sweep (expiry)                                                   |
 | Node answers `device.cleanup`              | `DeviceCleanupService`                  | `CLEANUP_SUCCEEDED` (then `RESERVE` if still reserved), or `CLEANUP_FAILED`                                                                            |
+| Cleanup sweep finds a wipe owed            | `DeviceCleanupService`                  | AVAILABLE or RESERVED with `cleanup_id` set → `CLEANUP_REQUIRED` (a restore marks every device, ADR-0050)                                              |
 | Reservation ends                           | `LeaseService`                          | RESERVED → `RELEASE`; no change if the owner's session is running                                                                                      |
 | Operator                                   | `DeviceAdminService`                    | `ENTER/EXIT_MAINTENANCE`, `QUARANTINE`, `UNQUARANTINE`; then `CLEANUP_REQUIRED` while a wipe is owed                                                   |
 | 3 consecutive grants failing on the device | `DeviceAdminService.recordGrantFailure` | `QUARANTINE`                                                                                                                                           |

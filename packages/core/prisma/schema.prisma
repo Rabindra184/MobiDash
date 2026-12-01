@@ -362,6 +362,7 @@ model Organization {
   teams                Team[]
   aiSettings           AiSettings?
   healingSettings      HealingSettings?
+  retentionSettings    RetentionSettings?
   ssoConfig            SsoConfig?
   ssoLoginStates       SsoLoginState[]
   userIdentities       UserIdentity[]
@@ -637,7 +638,9 @@ model Artifact {
   failureReason  String?      @map("failure_reason")
   createdAt      DateTime     @default(now()) @map("created_at")
   completedAt    DateTime?    @map("completed_at")
-  /// When the artifact may be deleted; set by retention policies (XEN-067), unused until then.
+  /// When the row and its object may be deleted (docs/adr/0051): PENDING, when the upload is
+  /// abandoned; AVAILABLE, completion plus the organisation's retention for the kind (null keeps
+  /// it; always null for `app`); FAILED, seven days after it failed.
   expiresAt      DateTime?    @map("expires_at")
   organization   Organization @relation(fields: [organizationId], references: [id])
   libraryApp     LibraryApp?
@@ -645,6 +648,8 @@ model Artifact {
   @@unique([nodeId, nodeRequestId])
   @@index([organizationId, createdAt])
   @@index([organizationId, sessionId])
+  // artifacts_expires_at_idx (expires_at) WHERE expires_at IS NOT NULL is in the migration
+  // only: Prisma neither writes nor reads a partial index.
   @@map("artifacts")
 }
 
@@ -1291,6 +1296,28 @@ model HealingSettings {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("healing_settings")
+}
+
+/// An organisation's retention (docs/adr/0051). Per artifact kind: null takes the Hub's
+/// `XENON_ARTIFACT_RETENTION[_<KIND>]_DAYS`, 0 keeps forever, else 1 to 3650 days (a CHECK in the
+/// migration). `audit_days` may only lengthen the Hub's `XENON_AUDIT_RETENTION_DAYS`. While
+/// `legal_hold` is on, no AVAILABLE artifact or audit record of the organisation is deleted.
+model RetentionSettings {
+  organizationId     String   @id @map("organization_id")
+  screenshotDays     Int?     @map("screenshot_days")
+  videoDays          Int?     @map("video_days")
+  deviceLogDays      Int?     @map("device_log_days")
+  networkCaptureDays Int?     @map("network_capture_days")
+  otherDays          Int?     @map("other_days")
+  auditDays          Int?     @map("audit_days")
+  legalHold          Boolean  @default(false) @map("legal_hold")
+  legalHoldReason    String?  @map("legal_hold_reason")
+  updatedBy          String?  @map("updated_by")
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("retention_settings")
 }
 
 /// An agent registered by dynamic client registration (RFC 7591, docs/adr/0045). Global, like

@@ -35,6 +35,7 @@ import {
   Menu,
   Sparkles,
   ShieldCheck,
+  Archive,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { STATE_COLOR, Status, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
@@ -79,6 +80,7 @@ export const ROUTES: readonly Route[] = [
   { key: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'admin' },
   { key: 'ai', label: 'AI settings', icon: Sparkles, group: 'admin' },
   { key: 'sso', label: 'Single sign-on', icon: ShieldCheck, group: 'admin' },
+  { key: 'retention', label: 'Data retention', icon: Archive, group: 'admin' },
   { key: 'audit', label: 'Audit log', icon: ScrollText, group: 'admin' },
 ];
 

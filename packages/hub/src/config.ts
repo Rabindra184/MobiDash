@@ -1,4 +1,5 @@
 import type { LoginRateLimiter } from './auth/LoginRateLimiter';
+import { parseArtifactRetention, type ArtifactRetention } from './retention/policy';
 import type { SlidingWindowLimiter } from './auth/SlidingWindowLimiter';
 import { parseArtifactStorageConfig, type ArtifactStorageConfig } from './artifacts/config';
 import { parseStreamTokenSecrets } from './auth/StreamTokens';
@@ -67,6 +68,11 @@ export interface HubConfig {
   artifacts?: ArtifactStorageConfig;
   /** XENON_AUDIT_RETENTION_DAYS: how long audit records are kept; 0 keeps them forever. 365. */
   auditRetentionDays?: number;
+  /**
+   * XENON_ARTIFACT_RETENTION[_<KIND>]_DAYS: the Hub's default retention per artifact kind
+   * (docs/adr/0051); 0, the default, keeps forever. An organisation's own value wins.
+   */
+  artifactRetention?: ArtifactRetention;
   /**
    * XENON_STREAM_TOKEN_SECRET, split on commas: the first signs stream tokens, all verify
    * (ADR-0015). Unset: a random secret per process, so share links end when the Hub restarts.
@@ -164,6 +170,7 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     devMode: env.NODE_ENV !== 'production',
     artifacts: parseArtifactStorageConfig(env),
     auditRetentionDays: retentionDays(env.XENON_AUDIT_RETENTION_DAYS),
+    artifactRetention: parseArtifactRetention(env),
     // Throws on a secret shorter than 32 characters: the Hub refuses to start.
     streamTokenSecrets: parseStreamTokenSecrets(env.XENON_STREAM_TOKEN_SECRET),
     webhookAllowPrivate: ['1', 'true', 'yes'].includes(
