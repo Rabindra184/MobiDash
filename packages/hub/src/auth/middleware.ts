@@ -104,8 +104,10 @@ export function recordAddressDenied(req: http.IncomingMessage, orgId: string, wh
   });
 }
 
+// Express routes `/logout/` to the same handler, so the trailing slash is ignored here too.
 const isSignOut = (req: Request) =>
-  req.method === 'POST' && `${req.baseUrl ?? ''}${req.path ?? ''}` === '/xenon/api/v1/auth/logout';
+  req.method === 'POST' &&
+  `${req.baseUrl ?? ''}${req.path ?? ''}`.replace(/\/+$/, '') === '/xenon/api/v1/auth/logout';
 
 /** 403 `ip_not_allowed`: never 401, which a browser would take for "signed out". */
 function refuseAddress(req: Request, res: Response, orgId: string): void {

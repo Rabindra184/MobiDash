@@ -263,6 +263,20 @@ const AWAY = '198.51.100.9';
       .set(from(AWAY, { Cookie: cookie }))
       .expect(403);
     expect(moved.body.error).to.equal('ip_not_allowed');
+    // The exception is for a browser's own sign-out only: never without the CSRF header, never
+    // for a key.
+    await request(server)
+      .post(`${V1}/auth/logout`)
+      .set(from(AWAY, { Cookie: cookie }))
+      .expect(403);
+    const key = (
+      await keys.create({ orgId: o, owner: { type: 'user', id: p.id }, name: 'k', scopes: 'all' })
+    ).key;
+    const keyOut = await request(server)
+      .post(`${V1}/auth/logout`)
+      .set(from(AWAY, { 'X-Xenon-API-Key': key }))
+      .expect(403);
+    expect(keyOut.body.error).to.equal('ip_not_allowed');
     // Signing out still works from there (and only that): the cookie is cleared, the session ends.
     const out = await request(server)
       .post(`${V1}/auth/logout`)
