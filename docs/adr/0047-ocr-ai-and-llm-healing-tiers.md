@@ -248,9 +248,17 @@ ADR-0031 it turned healing off.
   - **Still not verified:**
     - The virtual element (`omni_heal_*`): Settings always had a real element under the words, so
       this needs a canvas, Flutter or game screen.
-    - iOS.
+    - iOS Visual AI and LLM (no provider was set on the Mac of the iOS run).
     - The LLM receiving the screenshot when tier 4 also runs.
     - The 40 s budget against a slow provider.
+
+- **iOS, OCR tier, verified on 2026-12-01.** An iPhone 17 Pro Max (iOS 27.2.1) running Settings,
+  through `/wd/hub` with a real Node, Appium 2 and WebDriverAgent, `xenon:healingTiers` `[3]`.
+  The class chain `**/XCUIElementTypeSwitch[`label == "Battery"`]` (a row that is not a switch)
+  answered `X-Xenon-Healed: OCR` in 2.6 s with the same element `accessibility id` "Battery"
+  returns; clicking it opened Battery. Negative controls stayed `no such element`: words not on
+  the screen, and a compound predicate (`type == ... AND label == ...`), which names no single
+  text.
 
 ## Amends
 

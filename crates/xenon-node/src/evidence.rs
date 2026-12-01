@@ -454,10 +454,14 @@ impl LogCapture {
     /// reports of the session's span after it.
     pub async fn finish(self, uploads: Arc<Uploads>) {
         let ended = chrono::Utc::now();
-        let crashes = self
-            .crashes
-            .as_ref()
-            .map(|c| (c.from, c.dir.clone(), self.udid.clone(), self.session_id.clone()));
+        let crashes = self.crashes.as_ref().map(|c| {
+            (
+                c.from,
+                c.dir.clone(),
+                self.udid.clone(),
+                self.session_id.clone(),
+            )
+        });
         let log = self.stop().await;
         // Still under the session's end span (docs/adr/0040).
         tokio::spawn(
@@ -569,7 +573,11 @@ async fn upload_crash_reports(
             return;
         }
         Err(_) => {
-            warn!(device = udid, session = session_id, "crash reports timed out");
+            warn!(
+                device = udid,
+                session = session_id,
+                "crash reports timed out"
+            );
             return;
         }
     };

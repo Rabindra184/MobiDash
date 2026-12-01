@@ -164,7 +164,8 @@ fn settings(platform: Platform, features: Features) -> Vec<&'static str> {
         }
         Platform::Ios => {
             // Lockdown takes the language and region; it ignores time zone and clock writes, and
-            // nothing a Mac can reach sets appearance in a way that can be read back and restored.
+            // the input runner sets appearance but cannot tell Automatic from a fixed value or put
+            // Automatic back (measured 2026-12-01, docs/adr/0024), so it is not offered.
             let mut all = vec![LOCALE];
             // Location simulation is a developer service as well.
             if developer_services(features) {

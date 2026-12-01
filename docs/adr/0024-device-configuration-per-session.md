@@ -220,3 +220,13 @@ can quote the location or time asked for.
   iPhone's location simulation after a reboot, before any runner has mounted the developer disk
   image; a locked iPhone.
 - A Linux build of the Node with the new `idevice` features.
+
+## Appearance on a real iPhone, measured again (2026-12-01)
+
+An iPhone 17 Pro Max (iOS 27.2.1), through the input runner's `/wda/device/appearance` and
+`/wda/device/info`: dark and light are set and read back, and the setting survives a runner restart.
+With the phone on Automatic the first read was `automatic`, and WebDriverAgent refuses that as a
+value to set. After a set, Settings showed Automatic off, and switching it back on in Settings
+left the runner reading `light`, so the Node can neither tell an Automatic phone from one fixed on
+light, nor put Automatic back. `device.appearance` therefore stays unoffered on phones (CFG-018
+stays partial: simulators only).

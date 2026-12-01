@@ -173,7 +173,13 @@ fn name_key(name: &str) -> u64 {
 
 fn safe(id: &str) -> String {
     id.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -225,7 +231,10 @@ impl CrashFolder for UsbFolder {
                 if name == "." || name == ".." {
                     continue;
                 }
-                let Ok(info) = client.afc_client.get_file_info_raw(format!("/{name}")).await
+                let Ok(info) = client
+                    .afc_client
+                    .get_file_info_raw(format!("/{name}"))
+                    .await
                 else {
                     continue;
                 };
@@ -326,22 +335,34 @@ mod tests {
                 // Weeks old: never read.
                 (
                     "backupd.cpu_resource-2026-11-25-222313.ips".into(),
-                    (at("2026-11-25T16:53:13Z"), ips("2026-11-25 22:23:13.00 +0530", "")),
+                    (
+                        at("2026-11-25T16:53:13Z"),
+                        ips("2026-11-25 22:23:13.00 +0530", ""),
+                    ),
                 ),
                 // The app crashed during the session.
                 (
                     "Shop-2026-12-02-153512.ips".into(),
-                    (at("2026-12-02T10:05:13Z"), ips("2026-12-02 15:35:12.00 +0530", "crash")),
+                    (
+                        at("2026-12-02T10:05:13Z"),
+                        ips("2026-12-02 15:35:12.00 +0530", "crash"),
+                    ),
                 ),
                 // Written during the session about an event before it (a late flush).
                 (
                     "OTAUpdate-2026-12-02-152000.ips".into(),
-                    (at("2026-12-02T10:01:00Z"), ips("2026-12-02 09:55:00.00 +0000", "")),
+                    (
+                        at("2026-12-02T10:01:00Z"),
+                        ips("2026-12-02 09:55:00.00 +0000", ""),
+                    ),
                 ),
                 // The next lease's crash, after this session ended.
                 (
                     "Shop-2026-12-02-155500.ips".into(),
-                    (at("2026-12-02T10:25:01Z"), ips("2026-12-02 15:55:00.00 +0530", "")),
+                    (
+                        at("2026-12-02T10:25:01Z"),
+                        ips("2026-12-02 15:55:00.00 +0530", ""),
+                    ),
                 ),
                 // No header: placed by the file's own time.
                 (
@@ -385,7 +406,10 @@ mod tests {
             .unwrap();
         assert_eq!(kept.len(), MAX_REPORTS);
         // The newest are kept: the last crash of a loop is the one a tester reads.
-        assert_eq!(kept.last().unwrap().name, format!("Shop-{:03}.ips", MAX_REPORTS + 4));
+        assert_eq!(
+            kept.last().unwrap().name,
+            format!("Shop-{:03}.ips", MAX_REPORTS + 4)
+        );
         assert!(!folder.reads.contains(&"huge.spindump.txt".to_string()));
     }
 
@@ -433,7 +457,9 @@ mod real_device {
             entries.len(),
             kept.len(),
             started.elapsed(),
-            kept.iter().map(|r| (&r.name, r.at, r.bytes.len())).collect::<Vec<_>>()
+            kept.iter()
+                .map(|r| (&r.name, r.at, r.bytes.len()))
+                .collect::<Vec<_>>()
         );
         assert!(!entries.is_empty());
     }
