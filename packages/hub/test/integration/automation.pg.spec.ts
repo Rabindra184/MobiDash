@@ -769,10 +769,27 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
             : undefined;
       (gateway as any).supports = (nodeId: string, command: string) =>
         command === 'device.screenshot' || supports(nodeId, command as any);
+      // A Node uploads the screenshot before it answers: the timeline links stored ones only.
+      const stored = async () => {
+        const id = `step-${++shots}`;
+        await db.artifact.create({
+          data: {
+            id,
+            organizationId: 'org_default',
+            kind: 'screenshot',
+            status: 'AVAILABLE',
+            objectKey: `orgs/org_default/artifacts/${id}`,
+            contentType: 'image/png',
+            sizeBytes: 1n,
+            sha256: '0'.repeat(64),
+            createdByType: 'node',
+            createdById: 'node',
+          },
+        });
+        return { artifact_id: id };
+      };
       (gateway as any).sendCommand = (nodeId: string, command: any) =>
-        command.commandType === 'device.screenshot'
-          ? Promise.resolve({ artifact_id: `step-${++shots}` })
-          : send(nodeId, command);
+        command.commandType === 'device.screenshot' ? stored() : send(nodeId, command);
       const created = await wd()
         .post('/wd/hub/session')
         .set('Authorization', BASIC)

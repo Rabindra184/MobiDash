@@ -392,6 +392,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `AVAILABLE`. People read through `/xenon/api/v1/artifacts` (`artifacts:read`); downloads are 60 s
   presigned GETs. Signed URLs are bearer secrets: never log them. Uploads only read leases. The
   Rust Node uploads through `artifacts::Uploads` (`crates/xenon-node/src/artifacts.rs`).
+  Retention (ADR-0051, `packages/hub/src/retention/`): `expires_at` is a PENDING upload's
+  abandonment (moved on every URL issued), an AVAILABLE artifact's retention (stamped when it is
+  stored, restamped when the organisation changes the kind at `/xenon/api/v1/retention`,
+  `retention:manage`) or a FAILED row's removal (7 days). `ArtifactRetentionSweeper` (every Hub,
+  `FOR UPDATE SKIP LOCKED`) deletes the object before the row, never under a legal hold
+  (AVAILABLE only) or an app-library reference; `app` never expires by age.
 - **App library** (XEN-111, `packages/hub/src/apps/AppLibraryService.ts`): `/xenon/api/v1/apps`.
   Uploads are `app` artifacts (presigned PUT, then `complete`); the Hub reads package/bundle id and
   version from the stored file with ranged reads (`apps/appIdentity.ts`), never from the name,
@@ -565,7 +571,11 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 of handed to the admin (`deliver: "link"` still hands one back), and the sign-in page offers
 `POST /xenon/api/v1/auth/forgot-password`, which answers the same for any address. A link is never
 logged; there is no log fallback.
-`XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
+`XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever; an organisation may
+only lengthen it, ADR-0051). `XENON_ARTIFACT_RETENTION_DAYS` and
+`XENON_ARTIFACT_RETENTION_<KIND>_DAYS` (`SCREENSHOT`, `VIDEO`, `DEVICE_LOG`, `NETWORK_CAPTURE`,
+`OTHER`): the Hub's default days an artifact is kept (0, the default, keeps forever; an
+organisation's own value wins).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
 `XENON_WEBHOOK_RETENTION_DAYS` (finished webhook deliveries kept, default 7).

@@ -27,8 +27,8 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 | 1   | XEN-110 ✅     | Device cleanup and secure reset (built, ADR-0013)                                  | done 2026-11-25; reinstall not run with an ad-hoc/enterprise build; limits (store apps, keychain) in ADR-0013                     |
 | —   | XEN-065 ✅     | Signed short-lived stream tokens (done 2026-11-22, ADR-0015)                       | —                                                                                                                                 |
 | —   | XEN-066 ✅     | mTLS for Nodes; single-use, per-organisation enrollment (ADR-0016)                 | left: pin rotation and Node revocation routes (enrollment tokens are on the dashboard's Nodes page)                               |
-| —   | XEN-064 ✅     | Audit log and export (done 2026-11-22, ADR-0014)                                   | left: per-organisation retention (XEN-067), sweep-ended leases and reservations                                                   |
-| —   | XEN-052 ✅     | Artifact storage (done 2026-11-22, ADR-0012)                                       | left: producers (XEN-053, XEN-113, XEN-123), retention (XEN-067)                                                                  |
+| —   | XEN-064 ✅     | Audit log and export (done 2026-11-22, ADR-0014)                                   | per-organisation retention done (XEN-067, ADR-0051); left: sweep-ended leases and reservations                                    |
+| —   | XEN-052 ✅     | Artifact storage (done 2026-11-22, ADR-0012)                                       | left: producers (XEN-053, XEN-113, XEN-123); retention done (XEN-067, ADR-0051)                                                   |
 | —   | XEN-123 🟡     | Evidence of Appium sessions: timeline, failure screenshots, device logs (ADR-0026) | re-scoped from native executions to `/wd/hub`; left: native-runtime timeline (needs XEN-122), live log view, recording on failure |
 | —   | XEN-100 ✅     | Native automation proof (done 2026-11-21, ADR-0010)                                | —                                                                                                                                 |
 | —   | XEN-060–063 ✅ | Identity, roles, scoped keys, tenant isolation (done 2026-11-21, ADR-0011)         | left: projects (teams done, XEN-150), SAML/MFA/SCIM (XEN-061; OIDC built, see there), Node-to-organisation assignment (XEN-066)   |
@@ -127,7 +127,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | XEN-150    | Project and device-group permissions, fine-grained policies, IP allowlists    | IAM-004/005/014/015            |
 | XEN-151    | SCIM provisioning                                                             | IAM-008                        |
 | XEN-152    | Private device pools; multiple tenants                                        | SEC-012, IAM-016               |
-| XEN-067    | Retention policies and artifact lifecycle                                     | SEC-007, ART-006/007           |
+| XEN-067 ✅ | Retention policies and artifact lifecycle (ADR-0051)                          | SEC-007, ART-006/007           |
 | XEN-153    | Analytics: utilisation, trends, failure rates, usage, cost, scheduled reports | ANA-001–006/008–010/012/013    |
 | XEN-154    | Platform health dashboard, alerting, support bundles                          | ANA-014, OPS-001/004/011       |
 | XEN-072 🟡 | Backups, restore runbook and drill done (ADR-0050); Hub HA, failover left     | OPS-005–008, SEC-018           |

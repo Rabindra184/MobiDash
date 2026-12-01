@@ -7,6 +7,21 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Retention and the artifact lifecycle** (XEN-067, SEC-007, ART-006, ART-007, ADR-0051): each
+  organisation sets how many days its screenshots, recordings, device logs, network captures and
+  other session files are kept (`GET|PUT /xenon/api/v1/retention`, new permission
+  `retention:manage` for org admins, the dashboard's Data retention page in the account menu);
+  without a value the Hub's `XENON_ARTIFACT_RETENTION_DAYS` or
+  `XENON_ARTIFACT_RETENTION_<KIND>_DAYS` applies. 0 keeps forever and is the default, so upgrading
+  deletes nothing. `expires_at` is set when an artifact is stored, and a change restamps what is
+  already stored. A sweep on every Hub (every 10 minutes, `FOR UPDATE SKIP LOCKED`) deletes
+  expired objects and then their rows, marks uploads abandoned an hour after their last URL
+  expired, removes failed rows after seven days, and audits one `artifact.retention_purge` count
+  per organisation. App-library builds never expire by age, and a row an app-library entry
+  references is never deleted. An organisation may keep its audit trail longer than
+  `XENON_AUDIT_RETENTION_DAYS`, never shorter, and a legal hold stops all deletion of its
+  artifacts and audit records until lifted (`retention.settings_update`). Migration
+  `20261201100000_retention_settings`.
 - **Backup and restore** (XEN-072, OPS-005, OPS-006, SEC-018, ADR-0050):
   `scripts/backup/xenon-backup.sh` takes a verified custom-format `pg_dump` of the Hub database
   through its Postgres container (or the host's client tools), with a checksum, metadata, pruning
@@ -30,6 +45,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - **The Hub image runs Node 22** (`node:22-slim`, was `node:20-slim`) and applies Debian's
   security updates when it is built. Node 20 reached end of life and its image no longer
   receives OS fixes. The image no longer ships pnpm.
+- A command-timeline entry whose screenshot the sweep deleted answers `screenshotArtifactId: null`
+  instead of an id that no longer resolves.
 
 ### Fixed
 
