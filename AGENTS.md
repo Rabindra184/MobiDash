@@ -438,8 +438,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`/xenon/api/v1/audit`) need `audit:read`. Never pass a secret, capabilities or a query string.
 - **Backup and restore** (ADR-0050, `scripts/backup/`, runbook `docs/backup-and-restore.md`):
   `xenon-backup.sh` takes a verified custom-format `pg_dump` through the Postgres container;
-  `xenon-restore.sh` restores one whole into an empty database only, then adds a large gap to
-  every lease's fencing token and the sequence, since Nodes keep the newest token they saw. A
+  `xenon-restore.sh` restores one whole into an empty database only, then runs
+  `after-restore.sql`: a large gap added to every lease's fencing token and the sequence (Nodes
+  keep the newest token they saw), and every device marked as owing a cleanup, which
+  `DeviceCleanupService` opens from AVAILABLE or RESERVED (`cleanup.owed`). A
   new table needs nothing; a new monotonic value a Node or client remembers needs the same
   treatment there. `restore-drill.sh` (CI, `postgres-suites`) proves a restored Hub starts and
   takes a pre-backup key. The artifact bucket is the store's own job (replication or a copy).

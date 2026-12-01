@@ -24,6 +24,7 @@ const CAUSE_LABEL: Record<string, string> = {
   'reservation.ended': 'Reservation ended',
   'cleanup.succeeded': 'Cleanup finished',
   'cleanup.failed': 'Cleanup failed',
+  'cleanup.owed': 'Cleanup owed',
   'grant.failures': 'Repeated grant failures',
   'device.maintenance_enter': 'Maintenance started',
   'device.maintenance_exit': 'Maintenance ended',

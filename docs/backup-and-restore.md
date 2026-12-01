@@ -151,8 +151,9 @@ the time the dump was taken (its name is UTC: `xenon-20261201T021700Z.dump`); ca
    ```
 
 4. **Restore the dump.** Copy the dump and its `.sha256` from the off-site copy if the local one
-   is gone. The script checks the checksum, restores in one transaction, and moves every lease's
-   fencing token and the token sequence forward so Nodes accept the Hub's commands:
+   is gone. The script checks the checksum, restores in one transaction, then runs `after-restore.sql`:
+   every lease's fencing token and the token sequence move forward so Nodes accept the Hub's
+   commands, and every device is marked as owing a cleanup:
 
    ```bash
    /opt/xenon/src/scripts/backup/xenon-restore.sh /backups/xenon/xenon-20261201T021700Z.dump \
@@ -185,10 +186,10 @@ the time the dump was taken (its name is UTC: `xenon-20261201T021700Z.dump`); ca
    - Sign in; the Devices and Nodes pages list what you expect. Nodes reconnect within a minute or
      two (they retry on their own).
    - Open a recent recording older than **T**: it downloads.
-   - Devices that were in use at **T** go through cleanup on their own. Devices that were free at
-     **T** but used after it come back AVAILABLE without one, possibly with the last tester's
-     apps and data: put each in maintenance (Devices page, Block), reset it by hand or with your
-     MDM, then unblock it. If you cannot tell which ones were used, do this for every device.
+   - Every device goes through one cleanup as its Node reconnects (the restore marked them all,
+     since any may have been used after **T**); none is handed out before. Watch the Devices
+     page: devices pass through Cleanup to Available (or Reserved). A device that ends in
+     Quarantined failed its cleanup: check it as after any failed cleanup.
 
 8. **Undo what the restore brought back.** Everything after **T** is gone from the database,
    including revocations. From the audit export in your SIEM (SEC-016) for the window from **T** to

@@ -83,10 +83,14 @@ Everything else in the database comes back as it was at the dump. What that mean
 - **Leases and devices.** Ownership leases live at the dump expire at the Hub's sweep once past
   their expiry, and their devices go through cleanup (ADR-0013) under the shifted tokens.
   Reservations still in date stand. Sessions running at the time of the loss are gone; their
-  clients see errors. A device that was free at the dump but used afterwards comes back free,
-  **without** a cleanup round: the previous tester's app data may still be on it (SEC-009). The
-  runbook has the operator reset those devices; making the restore send every device through
-  cleanup is a follow-up.
+  clients see errors. Nothing in the dump says which devices were used after it, so the restore
+  marks **every** device as owing a cleanup (`cleanup_id` set, SEC-009); no lease is granted on
+  one until it is clean. The Hub's cleanup sweep moves a free or reserved device that owes one
+  into `CLEANUP` through the state machine (`CLEANUP_REQUIRED`, which now also leaves
+  `RESERVED`; a cleaned reserved device returns to its reservation), and every other state gets
+  there on its way back (a lease's end, leaving maintenance or quarantine). The lab is usable
+  again device by device, as each Node reconnects and cleans; a device whose Node never returns
+  stays out of use.
 - **Revocations made after the dump are undone.** A key, user, OAuth grant, sign-in session or
   enrollment token revoked or disabled after the dump is valid again; one created after it is
   gone. The audit trail for that window is lost from the database (the SIEM's copy from the audit
@@ -124,6 +128,12 @@ seconds; a production-sized database has not been measured).
 
 ### Tested
 
+`scripts/backup/after-restore.sql` is the one statement of the post-restore fix (tokens, sequence,
+owed cleanups): `xenon-restore.sh` runs it, and the Hub's device-cleanup Postgres suite runs the
+same file against `FakeNode` to prove that a free device is cleaned before it is granted, a
+reserved one returns to its reservation, and a lease the Node has outlived (it saw 50 newer
+tokens) ends with a cleanup the Node accepts, followed by a lease it accepts too.
+
 `scripts/backup/restore-drill.sh` runs in CI (the `postgres-suites` job): it seeds a migrated
 database through the Hub's own admin CLI and SQL, backs it up with the shipped script, restores it
 into a second, fresh Postgres, and checks that every table's row count matches, `prisma migrate
@@ -142,9 +152,10 @@ database and accepts an API key minted before the backup.
   has no record of a dump. Alerting is through the textfile metric or the scheduler's exit status.
   Showing it in `lab/health` would need the backup to write a row, a follow-up.
 - A restore undoes revocations made after the dump; the runbook's replay step is manual.
-- Devices used after the dump are not cleaned by the restore. The drill has no Node, so the
-  Node's acceptance of cleanup under shifted tokens is reasoned from the fencing rule
-  (`LeaseBook::check`), not exercised.
+- Every device is cleaned once after a restore, also those nobody used: a restore costs each
+  phone one cleanup round, and a device whose cleanup fails is quarantined as after any session.
+- The token shift and the owed cleanups are tested against `FakeNode`, which applies the Node's
+  fencing rule, in the Hub's Postgres suite; not yet against a real Node and phone.
 - No point-in-time recovery, no encrypted dumps (the files are as sensitive as the database and
   rely on the directory's permissions and the bucket's encryption), no restore of a single
   organisation.

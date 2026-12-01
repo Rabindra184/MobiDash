@@ -12,6 +12,7 @@
 #   - the Node's credential hash and certificate pin survived,
 #   - every lease's fencing token, and the sequence, moved past every token the backup knew,
 #   - the backup takes over a dead run's lock, deletes its partial dump, and prunes correctly,
+#   - every device owes a cleanup, and the restored Hub opens it,
 #   - the Hub starts in production mode against the restored database, answers /xenon/health,
 #     and accepts an API key minted before the backup, listing the seeded device.
 # XENON_DRILL_PG_IMAGE overrides the Postgres image (default postgres:16-alpine).
@@ -154,6 +155,8 @@ MIN_RESTORED=$(q "$DST" "SELECT min(fencing_token) FROM device_leases")
   die "restored lease tokens not shifted (lowest $MIN_RESTORED, backup's max $SRC_MAX_FENCING)"
 [ "$(q "$DST" "SELECT count(DISTINCT fencing_token) FROM device_leases")" = 5 ] ||
   die "restored lease tokens are no longer distinct"
+[ "$(q "$DST" "SELECT count(*) FROM \"Device\" WHERE cleanup_id IS NULL")" = 0 ] ||
+  die "the restore left a device not owing a cleanup"
 NEXT=$(q "$DST" "SELECT nextval('device_leases_fencing_token_seq')")
 MAX_RESTORED=$(q "$DST" "SELECT max(fencing_token) FROM device_leases")
 [ "$NEXT" -gt "$MAX_RESTORED" ] ||
@@ -177,5 +180,13 @@ done
 DEVICES=$(curl -fsS -H @- "http://127.0.0.1:$HUB_PORT/xenon/api/v1/devices" <<<"X-Xenon-API-Key: $KEY") ||
   die "the pre-backup API key was refused by the restored Hub"
 grep -q 'drill-udid' <<<"$DEVICES" || die "the restored Hub does not list the seeded device"
+# The restore marked the device as owing a cleanup; the Hub's sweep opens it (ADR-0050).
+state=""
+for _ in $(seq 1 30); do
+  state=$(q "$DST" "SELECT lifecycle_state FROM \"Device\" WHERE id = 'dev-drill'")
+  [ "$state" = CLEANUP ] && break
+  sleep 1
+done
+[ "$state" = CLEANUP ] || die "the restored Hub did not open the owed cleanup (state $state)"
 
-log "PASS: backup, restore, migrations, audit trigger, Node pin, fencing, Hub start and API key"
+log "PASS: backup, restore, migrations, audit trigger, Node pin, fencing, owed cleanup, Hub start and API key"

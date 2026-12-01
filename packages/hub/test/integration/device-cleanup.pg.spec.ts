@@ -5,7 +5,9 @@
 import { expect } from 'chai';
 import { targetOf } from '../support/deviceTarget';
 import { once } from 'events';
+import fs from 'fs';
 import http from 'http';
+import path from 'path';
 import type { AddressInfo } from 'net';
 import { DeviceState } from '@xenon/core';
 import { DeviceAdminService } from '../../src/device/DeviceAdminService';
@@ -25,6 +27,7 @@ const ORG = DEFAULT_ORG_ID;
 const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
 const ANDROID = { platformName: 'Android' };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const AFTER_RESTORE = path.resolve(__dirname, '../../../../scripts/backup/after-restore.sql');
 
 (TEST_DATABASE_URL ? describe : describe.skip)('Device cleanup (real Postgres)', function () {
   this.timeout(120_000);
@@ -79,6 +82,25 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   const device = (udid: string) => db.device.findFirst({ where: { udid } });
   const stateOf = async (udid: string): Promise<string> => (await device(udid)).lifecycleState;
+
+  /**
+   * What xenon-restore.sh runs on a freshly restored database (ADR-0050), statement by statement:
+   * the database these tests built stands in for the restored dump.
+   */
+  async function afterRestore(gap = 1_000_000_000): Promise<void> {
+    const statements = fs
+      .readFileSync(AFTER_RESTORE, 'utf8')
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n')
+      .replace(/(?<!:):gap\b/g, String(gap))
+      .split(/;\s*$/m)
+      .map((statement) => statement.trim())
+      .filter((statement) => statement && !/^(BEGIN|COMMIT)$/i.test(statement));
+    await db.$transaction(async (tx: any) => {
+      for (const statement of statements) await tx.$queryRawUnsafe(statement);
+    });
+  }
 
   async function endSession(): Promise<AllocatedSession> {
     const session = (await sessions.create(ME, ANDROID)) as AllocatedSession;
@@ -397,6 +419,59 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
     await settle();
     expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
+  });
+
+  it('after a restore, a free device is cleaned before anyone is given it', async () => {
+    await report(['a']);
+    await afterRestore();
+    expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+    // Owing a cleanup, it is not granted even before the sweep moves it.
+    const waiting = await sessions.create(ME, ANDROID);
+    expect(waiting.status).to.equal('QUEUED');
+    await settle();
+    expect(node.cleanups).to.have.length(1);
+    const history = await db.deviceStateEvent.findMany({
+      where: { cause: 'cleanup.owed' },
+      orderBy: { id: 'asc' },
+    });
+    expect(history.map((e: any) => [e.fromState, e.toState])).to.deep.equal([
+      [DeviceState.AVAILABLE, DeviceState.CLEANUP],
+    ]);
+    expect(await stateOf('a')).to.be.oneOf([DeviceState.AVAILABLE, DeviceState.LEASED]);
+    expect((await device('a')).cleanupId).to.equal(null);
+  });
+
+  it('after a restore, a reserved device is cleaned and handed back to its reservation', async () => {
+    await report(['a']);
+    await leases.reserve({ organizationId: ORG, udid: 'a', reservedBy: 'tester', ttlMs: 60_000 });
+    await afterRestore();
+    await settle();
+    expect(node.cleanups).to.have.length(1);
+    expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
+  });
+
+  it('after a restore, a lease the Node has outlived ends with a cleanup the Node accepts', async () => {
+    await report(['a']);
+    const session = (await sessions.create(ME, ANDROID)) as AllocatedSession;
+    expect(session.status).to.equal('ALLOCATED');
+    // The dump was taken now; afterwards the lab granted this phone 50 more leases, so the Node's
+    // newest token is past everything the restored database knows.
+    const seen = BigInt(session.fencingToken) + 50n;
+    node.newestToken.set('a', seen);
+    await afterRestore();
+    // The restored lease runs out (its client is gone with the old Hub).
+    await db.$executeRawUnsafe(
+      `UPDATE device_leases SET expires_at = (now() AT TIME ZONE 'utc') - interval '1 second'`,
+    );
+    await leases.expireDue();
+    await settle();
+    expect(node.cleanups).to.have.length(1);
+    expect(BigInt(node.cleanups[0].fencing_token) > seen).to.equal(true);
+    expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+    // And the next lease, granted under the moved sequence, is one the Node takes too.
+    const next = (await sessions.create(ME, ANDROID)) as AllocatedSession;
+    expect(next.status).to.equal('ALLOCATED');
+    expect(BigInt(next.fencingToken) > seen).to.equal(true);
   });
 
   it('another Hub process does not send a round that is already in flight', async () => {

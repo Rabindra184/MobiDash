@@ -12,8 +12,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
   through its Postgres container (or the host's client tools), with a checksum, metadata, pruning
   that never drops the newest dumps, an optional S3 copy and a Prometheus textfile metric for a
   stale-backup alert. `scripts/backup/xenon-restore.sh` restores a dump whole into an empty
-  database and moves every lease's fencing token and the token sequence forward, without which
-  Nodes would refuse the restored Hub's leases and cleanups as stale. `docs/backup-and-restore.md` is the runbook (RPO 1 hour for
+  database, then `after-restore.sql` moves every lease's fencing token and the token sequence
+  forward (without it Nodes would refuse the restored Hub's leases and cleanups as stale) and
+  marks every device as owing a cleanup, since any may have been used after the dump. The Hub's
+  cleanup sweep now moves a free or reserved device that owes a cleanup into `CLEANUP`
+  (`CLEANUP_REQUIRED` may now leave `RESERVED`; history cause `cleanup.owed`). `docs/backup-and-restore.md` is the runbook (RPO 1 hour for
   the database, RTO about an hour), including the bucket copy, the secrets to keep, and replaying
   revocations made after the dump. `scripts/backup/restore-drill.sh` runs in CI: backup, restore
   into a fresh Postgres, and a production Hub started on the result. The enterprise guide's
