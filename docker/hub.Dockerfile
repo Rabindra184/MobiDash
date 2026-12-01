@@ -1,5 +1,7 @@
 # ── Build stage ───────────────────────────────────────────────
-FROM node:20-slim AS builder
+# Node 22: node:20-slim stopped receiving Debian updates when Node 20 reached end of life, and the
+# image scan (docs/security-supply-chain.md) gates on fixable OS findings.
+FROM node:22-slim AS builder
 
 RUN npm install -g pnpm@9
 
@@ -26,11 +28,12 @@ RUN pnpm --filter @xenon/core run build
 RUN pnpm --filter @xenon/hub  run build
 
 # ── Runtime stage ─────────────────────────────────────────────
-FROM node:20-slim AS runtime
+FROM node:22-slim AS runtime
 
 # ffmpeg (overlay, concat, png, libx264) and a font burn recording marks into a copy (ADR-0048);
-# without them that route answers 501.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# without them that route answers 501. The upgrade takes Debian security fixes published since
+# the base image was built.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     openssl \
     curl \
     ffmpeg \
@@ -39,13 +42,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-RUN npm install -g pnpm@9
-
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
 COPY packages/core/package.json ./packages/core/
 COPY packages/hub/package.json  ./packages/hub/
 
-RUN pnpm install --frozen-lockfile --prod --ignore-scripts
+# pnpm only installs; it is removed in the same layer, so the image does not ship it.
+RUN npm install -g pnpm@9 \
+  && pnpm install --frozen-lockfile --prod --ignore-scripts \
+  && npm uninstall -g pnpm
 
 COPY --from=builder /app/packages/core/dist    ./packages/core/dist
 COPY --from=builder /app/packages/hub/dist     ./packages/hub/dist

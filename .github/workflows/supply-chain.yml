@@ -1,0 +1,116 @@
+# Dependency and image vulnerability scanning (XEN-157, docs/security-supply-chain.md).
+# Fails on HIGH or CRITICAL findings that are not triaged in .trivyignore.yaml (npm, image) or
+# deny.toml (Rust); every triage entry carries a reason and an expiry date, and an expired one
+# fails the ignore-list check below. Daily as well, since advisories arrive without a commit.
+name: Supply chain
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supply-chain-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Installed from the release, checksum pinned, rather than through an action.
+  TRIVY_VERSION: 0.76.2
+  TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+
+jobs:
+  ignore-lists:
+    name: Triage entries have a reason and are not past expiry
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Check the ignore lists
+        run: scripts/check-scan-ignores.sh
+
+  dependencies:
+    name: Dependencies (pnpm and Cargo lockfiles)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Trivy
+        run: scripts/install-trivy.sh "$TRIVY_VERSION" "$TRIVY_SHA256"
+
+      # Development dependencies too: they run in CI and on every developer's machine.
+      # spikes/ is throwaway code that never ships (AGENTS.md).
+      - name: Scan the lockfiles
+        run: |
+          trivy fs --scanners vuln --include-dev-deps \
+            --severity HIGH,CRITICAL --exit-code 1 \
+            --ignorefile .trivyignore.yaml \
+            --skip-dirs spikes --skip-dirs node_modules \
+            .
+
+  cargo-deny:
+    name: Rust advisories, licences and sources (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: cargo deny check
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          arguments: --all-features
+
+  hub-image:
+    name: Hub container image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build the Hub image
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
+        with:
+          context: .
+          file: docker/hub.Dockerfile
+          push: false
+          load: true
+          tags: xenon-hub:scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Install Trivy
+        run: scripts/install-trivy.sh "$TRIVY_VERSION" "$TRIVY_SHA256"
+
+      # Unfixed OS findings are reported, not gated: nothing in the base image can be upgraded
+      # to clear them, and Renovate moves the base image when Debian ships a fix.
+      - name: Scan the image (gate)
+        run: |
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            --ignorefile .trivyignore.yaml xenon-hub:scan
+
+      - name: Report unfixed findings
+        if: always()
+        run: |
+          {
+            echo '### Hub image: HIGH and CRITICAL, fixed or not'
+            echo '```'
+            trivy image --scanners vuln --severity HIGH,CRITICAL --format table \
+              --ignorefile .trivyignore.yaml xenon-hub:scan
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
