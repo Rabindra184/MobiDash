@@ -18,7 +18,7 @@
 #   --container NAME      run pg_dump in this running container
 #   --user NAME           Postgres role (default $PGUSER or xenon)
 #   --database NAME       database (default $PGDATABASE or xenon)
-#   --keep-days N         delete dumps older than N days (default 14) ...
+#   --keep-days N         delete dumps more than N days old (default 14) ...
 #   --keep-min N          ... but always keep the newest N (default 7)
 #   --s3 URI              also copy to s3://bucket/prefix with the aws CLI (credentials and
 #                         AWS_ENDPOINT_URL from its usual environment/profile, never arguments)
@@ -75,15 +75,29 @@ umask 077
 mkdir -p "$DIR"
 chmod 700 "$DIR"
 
-# One backup at a time: a slow dump must not be overlapped by the next scheduled one.
+# One backup at a time: a slow dump must not be overlapped by the next scheduled one. The lock
+# holds the owner's PID, so a run killed outright (reboot, OOM) does not block every later one.
 LOCK="$DIR/.lock"
-mkdir "$LOCK" 2>/dev/null || die "another backup holds $LOCK (remove it if no backup is running)"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  owner=$(cat "$LOCK/pid" 2>/dev/null || true)
+  if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+    die "another backup (pid $owner) is running"
+  fi
+  log "removing a stale lock left by pid ${owner:-unknown}"
+  rm -rf "$LOCK"
+  mkdir "$LOCK" 2>/dev/null || die "could not take $LOCK"
+fi
+echo $$ >"$LOCK/pid"
+# Partial dumps of runs that were killed before their own cleanup.
+find "$DIR" -maxdepth 1 -type f -name '.xenon-*.dump.partial' -exec rm -f {} +
 PARTIAL=""
 cleanup() {
   [ -z "$PARTIAL" ] || rm -f "$PARTIAL"
-  rmdir "$LOCK" 2>/dev/null || true
+  rm -rf "$LOCK"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 NAME="xenon-$STAMP.dump"
@@ -127,9 +141,11 @@ if [ -n "$S3_URI" ]; then
   log "copied to $S3_URI/$NAME"
 fi
 
-# Prune only now that a verified dump exists, and never the newest KEEP_MIN.
-KEEP=$(cd "$DIR" && ls -1 xenon-*.dump 2>/dev/null | sort -r | head -n "$KEEP_MIN")
-find "$DIR" -maxdepth 1 -type f -name 'xenon-*.dump' -mtime +"$KEEP_DAYS" -print |
+# Prune only now that a verified dump exists, and never the newest KEEP_MIN. Age is in whole
+# minutes (find's -mtime rounds down to days, keeping files a day longer than asked). awk, not
+# head: under pipefail, head closing the pipe early can fail the whole line.
+KEEP=$(cd "$DIR" && ls -1 | grep -E '^xenon-.*\.dump$' | sort -r | awk -v n="$KEEP_MIN" 'NR <= n')
+find "$DIR" -maxdepth 1 -type f -name 'xenon-*.dump' -mmin +$((KEEP_DAYS * 1440)) -print |
   while IFS= read -r old; do
     base=$(basename "$old")
     if grep -qxF "$base" <<<"$KEEP"; then continue; fi

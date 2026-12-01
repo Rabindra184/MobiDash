@@ -11,6 +11,7 @@
 #   - audit_events is still append-only (an UPDATE is refused),
 #   - the Node's credential hash and certificate pin survived,
 #   - the fencing-token sequence moved past every token the backup knew,
+#   - the backup takes over a dead run's lock, deletes its partial dump, and prunes correctly,
 #   - the Hub starts in production mode against the restored database, answers /xenon/health,
 #     and accepts an API key minted before the backup, listing the seeded device.
 # XENON_DRILL_PG_IMAGE overrides the Postgres image (default postgres:16-alpine).
@@ -71,10 +72,10 @@ DST_URL=$(url_of "$DST")
 
 log "migrating and seeding the source"
 (cd "$ROOT/packages/core" && DATABASE_URL=$SRC_URL npx prisma migrate deploy >/dev/null)
-HUB="node $ROOT/packages/hub/dist/index.js"
-KEY=$(DATABASE_URL=$SRC_URL $HUB admin create-key --org org_default --role org_admin --name drill)
+hub() { node "$ROOT/packages/hub/dist/index.js" "$@"; }
+KEY=$(DATABASE_URL=$SRC_URL hub admin create-key --org org_default --role org_admin --name drill)
 case "$KEY" in xk_*) ;; *) die "admin create-key printed no key" ;; esac
-DATABASE_URL=$SRC_URL XENON_ADMIN_PASSWORD="drill-$PASS-pw" $HUB admin create-user \
+DATABASE_URL=$SRC_URL XENON_ADMIN_PASSWORD="drill-$PASS-pw" hub admin create-user \
   --email drill@example.invalid --org org_default --role org_admin --name Drill </dev/null >/dev/null
 q "$SRC" "
   INSERT INTO nodes (id, name, credential_hash, certificate_sha256, certificate_pinned_at, status,
@@ -107,6 +108,12 @@ for d in 1 2 3 4 5 6 7 8 9; do
   done
 done
 
+# What a backup killed outright leaves behind: a lock naming a dead process and a partial dump.
+# The next backup must take over the lock and delete the partial file.
+mkdir "$WORK/backups/.lock"
+echo 2147483646 >"$WORK/backups/.lock/pid"
+: >"$WORK/backups/.xenon-20200101T000000Z.dump.partial"
+
 log "backing up"
 "$HERE/xenon-backup.sh" --dir "$WORK/backups" --container "$SRC" --user xenon --database xenon \
   --keep-days 14 --keep-min 7 --status-file "$WORK/backup.prom"
@@ -114,6 +121,8 @@ DUMP=$(ls "$WORK"/backups/xenon-*.dump | grep -v '/xenon-2020')
 [ "$(ls "$WORK"/backups/xenon-*.dump | wc -l | tr -d ' ')" = 7 ] || die "pruning kept the wrong number of dumps"
 [ ! -e "$WORK/backups/xenon-20200103T000000Z.dump.sha256" ] || die "pruning left a checksum file behind"
 [ -e "$WORK/backups/xenon-20200104T000000Z.dump" ] || die "pruning removed a dump it should keep"
+[ ! -e "$WORK/backups/.lock" ] || die "the backup left its lock behind"
+[ ! -e "$WORK/backups/.xenon-20200101T000000Z.dump.partial" ] || die "a stale partial dump was kept"
 grep -q '^xenon_backup_last_success_timestamp_seconds ' "$WORK/backup.prom" ||
   die "no status metric written"
 
@@ -131,9 +140,11 @@ DST_COUNTS=$(q "$DST" "$COUNT_SQL")
 [ "$SRC_COUNTS" = "$DST_COUNTS" ] || die "row counts differ:
   source: $SRC_COUNTS
   target: $DST_COUNTS"
-if q "$DST" "UPDATE audit_events SET action = 'tampered'" >/dev/null 2>&1; then
+if TAMPER=$(q "$DST" "UPDATE audit_events SET action = 'tampered'" 2>&1); then
   die "audit_events accepted an UPDATE after the restore"
 fi
+grep -q 'audit_events is append-only' <<<"$TAMPER" ||
+  die "the UPDATE failed, but not because of the append-only trigger: $TAMPER"
 [ "$(q "$DST" "SELECT credential_hash || '/' || certificate_sha256 FROM nodes WHERE id = 'node-drill'")" = \
   "drill-hash/$(printf 'ab%.0s' $(seq 1 32))" ] || die "the Node's credential or pin did not survive"
 NEXT=$(q "$DST" "SELECT nextval('device_leases_fencing_token_seq')")
@@ -145,7 +156,7 @@ HUB_PORT=$(node -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1"
 # Production mode and no XENON_API_KEY: the Hub starts only if a usable admin key or admin user
 # came back with the restore.
 env -u XENON_API_KEY DATABASE_URL="$DST_URL" NODE_ENV=production XENON_PORT="$HUB_PORT" \
-  XENON_DB_PROVIDER=postgresql $HUB >"$WORK/hub.log" 2>&1 &
+  XENON_DB_PROVIDER=postgresql node "$ROOT/packages/hub/dist/index.js" >"$WORK/hub.log" 2>&1 &
 HUB_PID=$!
 ok=""
 for _ in $(seq 1 60); do

@@ -99,8 +99,11 @@ when the last backup ran.
 
 ### The artifact bucket
 
-Back up the bucket **after** the database dump in each cycle, so every artifact row in a dump has
-its object in the copy.
+A dump's artifact rows all have their objects in a bucket copy that **finished after** the dump
+was taken. With hourly dumps and a daily copy, the newest dump is usually newer than the copy: when
+the bucket is lost too, restore the newest dump taken before the copy finished (losing the hours
+since), or restore the newest dump and accept that artifacts uploaded after the copy list but do
+not download. Bucket replication removes the choice.
 
 - **AWS S3 or a store with versioning and replication:** turn on bucket versioning, a lifecycle
   rule that expires non-current versions after your retention, and replication to a bucket in
@@ -156,7 +159,8 @@ the time the dump was taken (its name is UTC: `xenon-20261201T021700Z.dump`); ca
      --compose /opt/xenon/compose.yml --env-file /opt/xenon/.env
    ```
 
-5. **Restore the bucket** if it was lost too. For MinIO, start it with the same
+5. **Restore the bucket** if it was lost too (and pick the dump in step 4 by the rule in "The
+   artifact bucket" above). For MinIO, start it with the same
    `MINIO_KMS_SECRET_KEY`, then copy the objects back, encrypted as the Hub expects:
 
    ```bash

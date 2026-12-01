@@ -81,10 +81,15 @@ pg_tool pg_restore --no-owner --no-acl --exit-on-error --single-transaction \
 # Nodes persist the newest fencing token per device (ADR-0004) and refuse anything older.
 # Leases granted after this dump was taken had tokens the restored sequence would hand out
 # again, so every command to those devices would be refused as stale. Jump well past them.
-FENCING=$(psql_value "$PG_DATABASE" "
-  SELECT setval(pg_get_serial_sequence('device_leases', 'fencing_token'),
-                GREATEST((SELECT last_value FROM device_leases_fencing_token_seq),
-                         COALESCE((SELECT max(fencing_token) FROM device_leases), 0)) + $GAP)")
+FENCING_SQL="SELECT setval('device_leases_fencing_token_seq',
+  GREATEST((SELECT last_value FROM device_leases_fencing_token_seq),
+           COALESCE((SELECT max(fencing_token) FROM device_leases), 0)) + $GAP)"
+if ! FENCING=$(psql_value "$PG_DATABASE" "$FENCING_SQL"); then
+  log "the data is restored, but the fencing-token sequence was NOT moved. Before starting the"
+  log "Hub, run this once in database $PG_DATABASE (psql), or Nodes will refuse its leases:"
+  printf '%s;\n' "$FENCING_SQL" >&2
+  exit 1
+fi
 log "fencing-token sequence moved to $FENCING"
 
 log "restored. Next: start the Hub (it applies newer migrations), then follow the runbook's"

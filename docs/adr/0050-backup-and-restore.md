@@ -89,10 +89,12 @@ Everything else in the database comes back as it was at the dump. What that mean
   dump is taken again at the Node's next mutual-TLS connection.
 - **Webhooks.** Deliveries queued after the dump are lost; ones pending in it may be sent again.
   Receivers already have to tolerate repeats (ADR-0028).
-- **Artifacts.** Back up the database before mirroring the bucket, so every restored row's object
-  is in the copy. Objects uploaded after the dump become orphans: harmless, invisible, removable by
-  hand. A row whose object is missing (deleted by retention between the dump and the copy, without
-  versioning) still lists, but its presigned download fails; nothing else depends on it.
+- **Artifacts.** A dump's rows all have their objects in a bucket copy that finished after the
+  dump. With a daily copy and hourly dumps, restoring the newest dump against the last copy leaves
+  the rows of artifacts uploaded in between without objects; the runbook has the operator choose
+  between an older dump and those missing objects (replication avoids the choice). Objects
+  uploaded after the dump become orphans: harmless, invisible, removable by hand. A row whose
+  object is missing still lists, but its presigned download fails; nothing else depends on it.
 
 ### Secrets
 
