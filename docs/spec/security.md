@@ -128,8 +128,12 @@ This document states what protects that today, what does not yet, and the target
     session ends a live event stream at its 10 s re-check. The event stream's re-checks do not count as use (of a sign-in or a key), so an idle dashboard tab still
     reaches the 12-hour idle limit; a stream viewer's re-check does count, so a session with a
     viewer open does not idle out while it stays open.
-14. **No self-service sign-out of other sessions; OIDC is built for Microsoft Entra only**
-    (IAM-006, ADR-0044; IAM-007 SAML and IAM-008 SCIM are not). Local password sign-in has its own
+14. **No self-service sign-out of other sessions; single sign-on is OpenID Connect only** (IAM-006,
+    ADR-0044 for Entra, ADR-0054 for any provider by its issuer; IAM-007 SAML and IAM-008 SCIM are
+    not built, so Google Workspace and SAML-only IdPs cannot sign in). A generic provider's issuer
+    is admin-typed: discovery, the token exchange and its keys are fetched through the webhook
+    address guard (no redirects, public addresses only unless `XENON_SSO_ALLOW_PRIVATE`), and an
+    issuer shared by many customers can serve one organisation per Hub. Local password sign-in has its own
     second factor (IAM-009, ADR-0052: TOTP and recovery codes, which an organisation can require,
     break-glass accounts included); SSO sign-ins rely on the identity provider's MFA (Entra
     Conditional Access), which the Hub neither asks for again nor sees. API keys, service

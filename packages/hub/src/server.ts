@@ -303,6 +303,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     undefined,
     config.ssoAuthorityBase,
     (ids) => revocationRef.current?.forSessions(ids),
+    config.ssoAllowPrivate === true,
   );
   if (!isSecurePublicUrl(config.publicUrl)) {
     // Only here can an organisation that relies on SSO alone be locked out (`start` refuses).
@@ -316,6 +317,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   }
   const ssoLogin = new SsoLoginService({
     ipPolicy,
+    allowPrivate: config.ssoAllowPrivate === true,
     db: lazyDb,
     config: ssoConfig,
     sessions: userSessions,

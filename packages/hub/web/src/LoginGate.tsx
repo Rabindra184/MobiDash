@@ -331,16 +331,16 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
   // A right password that needs a second step (ADR-0052): no session until it passes.
   const [mfa, setMfa] = useState<MfaChallenge | null>(null);
   const [restartNotice, setRestartNotice] = useState<string | null>(null);
-  // "Sign in with Microsoft" only when this organisation has turned SSO on.
-  const [sso, setSso] = useState(false);
+  // "Sign in with <provider>" only when this organisation has turned SSO on; null otherwise.
+  const [sso, setSso] = useState<string | null>(null);
   const orgSlug = orgSlugFrom(window.location.search, window.location.hash);
   useEffect(() => {
     fetchAuthOptions()
       .then((o) => setCanReset(o.passwordResetByEmail))
       .catch(() => setCanReset(false));
     fetchSsoOptions(orgSlug)
-      .then((o) => setSso(o.enabled === true))
-      .catch(() => setSso(false));
+      .then((o) => setSso(o.enabled === true ? (o.label ?? 'Microsoft') : null))
+      .catch(() => setSso(null));
   }, [orgSlug]);
   if (forgot) return <ForgotForm initialEmail={email} onBack={() => setForgot(false)} />;
   if (mfa) {
@@ -393,7 +393,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
               )
             }
           >
-            Sign in with Microsoft
+            Sign in with {sso}
           </SecondaryButton>
           <Divider />
         </>

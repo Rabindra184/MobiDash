@@ -28,6 +28,7 @@ const BIND_COOKIE_PATH = '/xenon/api/v1/auth/sso';
 const ERROR_STATUS: Record<SsoConfigError['code'], number> = {
   bad_input: 400,
   bad_tenant: 400,
+  bad_issuer: 400,
   discovery_failed: 400,
   not_configured: 404,
   not_https: 409,
@@ -129,7 +130,18 @@ export function makeSsoPublicRouter({
       const slug = str(req.query.org);
       const found = slug && slug.length <= 200 ? await config.findByOrgSlug(slug) : null;
       // An unknown organisation and one without SSO answer alike.
-      res.json({ enabled: !!found && found.config.enabled && isSecurePublicUrl(publicUrl) });
+      const enabled = !!found && found.config.enabled && isSecurePublicUrl(publicUrl);
+      if (!enabled) {
+        res.json({ enabled: false });
+        return;
+      }
+      // What the button says: Microsoft for Entra, the admin's name for a generic provider.
+      const c = found!.config;
+      res.json({
+        enabled: true,
+        provider: c.provider === 'oidc' ? 'oidc' : 'entra',
+        label: c.provider === 'oidc' ? (c.displayName ?? 'single sign-on') : 'Microsoft',
+      });
     } catch (err) {
       log.error(`sso options failed: ${(err as Error).name}`);
       res.status(500).json({ error: 'Internal error' });

@@ -77,6 +77,11 @@ export interface HubConfig {
    * Jenkins, say). Off by default; cloud metadata and link-local addresses are refused either way.
    */
   webhookAllowPrivate?: boolean;
+  /**
+   * XENON_SSO_ALLOW_PRIVATE: a generic OpenID Connect provider (ADR-0054) may be at a loopback or
+   * private address (a Keycloak on the LAN), and a loopback one over plain HTTP. Off by default.
+   */
+  ssoAllowPrivate?: boolean;
   /** XENON_WEBHOOK_RETENTION_DAYS: how long delivered and failed webhook deliveries are kept. 7. */
   webhookRetentionDays?: number;
   /**
@@ -166,6 +171,9 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     auditRetentionDays: retentionDays(env.XENON_AUDIT_RETENTION_DAYS),
     // Throws on a secret shorter than 32 characters: the Hub refuses to start.
     streamTokenSecrets: parseStreamTokenSecrets(env.XENON_STREAM_TOKEN_SECRET),
+    ssoAllowPrivate: ['1', 'true', 'yes'].includes(
+      (env.XENON_SSO_ALLOW_PRIVATE ?? '').trim().toLowerCase(),
+    ),
     webhookAllowPrivate: ['1', 'true', 'yes'].includes(
       (env.XENON_WEBHOOK_ALLOW_PRIVATE ?? '').trim().toLowerCase(),
     ),

@@ -374,7 +374,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `GET`/`HEAD` (308) and refuses other methods (403), health, `/wd/hub`, `/xenon/mcp` and
   `/ws/nodes*` excepted; cookies are `Secure` and HSTS is sent. Plain-HTTP WebSocket upgrades bypass
   it. Only Entra, and only against a fake in tests (`test/support/FakeEntra.ts`); a real tenant is
-  `docs/sso-manual-acceptance.md`.
+  `docs/sso-manual-acceptance.md`. Any other OpenID Connect provider by its issuer (ADR-0054,
+  `sso/genericOidc.ts`, `sso/guardedHttp.ts`): `sso_configs.provider` `oidc`, the issuer kept
+  exactly in `tenant_id` (identities are `(issuer, sub)`), endpoints from discovery at save, every
+  fetch through the webhook guard with no redirects (`XENON_SSO_ALLOW_PRIVATE` for a LAN
+  provider), asymmetric algorithms only, roles from `roles_claim`. SAML is deferred (IAM-007).
 - **Two-step sign-in** (ADR-0052, `auth/MfaService.ts`, `auth/totp.ts`, `routers/v1-mfa.router.ts`,
   dashboard `web/src/MfaStep.tsx`): TOTP (RFC 6238 over `crypto`) and ten SHA-256-stored recovery
   codes per person (users are global, so the factor is too), the secret sealed with
@@ -577,7 +581,8 @@ of handed to the admin (`deliver: "link"` still hands one back), and the sign-in
 logged; there is no log fallback.
 `XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
-`XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
+`XENON_SSO_ALLOW_PRIVATE` (a generic OpenID Connect provider may be at a loopback or private
+address, ADR-0054; off). `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
 `XENON_WEBHOOK_RETENTION_DAYS` (finished webhook deliveries kept, default 7).
 `XENON_AI_PROVIDER` (`anthropic`, `openai`, `gemini` or `ollama`) with the provider's key
 (`XENON_ANTHROPIC_API_KEY`, `XENON_OPENAI_API_KEY`, `XENON_GEMINI_API_KEY`, or the usual

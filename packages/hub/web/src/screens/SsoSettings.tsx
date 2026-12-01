@@ -93,7 +93,18 @@ export function SsoSettingsScreen() {
     !base ||
     form.clientSecret !== '' ||
     (
-      ['tenantId', 'clientId', 'roleAdmin', 'roleEngineer', 'roleViewer', 'localPasswords'] as const
+      [
+        'provider',
+        'tenantId',
+        'issuer',
+        'rolesClaim',
+        'displayName',
+        'clientId',
+        'roleAdmin',
+        'roleEngineer',
+        'roleViewer',
+        'localPasswords',
+      ] as const
     ).some((k) => form[k] !== base[k]) ||
     form.sessionMaxMinutes !== base.sessionMaxMinutes ||
     form.apiKeyMaxDays !== base.apiKeyMaxDays;
@@ -273,10 +284,27 @@ export function SsoSettingsScreen() {
           style={sectionStyle}
         >
           <Block
-            title="Entra application"
-            description="Register Xenon in Microsoft Entra (App registrations), then copy these values from it."
+            title={form.provider === 'oidc' ? 'OpenID Connect application' : 'Entra application'}
+            description={
+              form.provider === 'oidc'
+                ? 'Register Xenon as a web application (authorization code with PKCE) at your provider, such as Okta, Ping, Auth0 or Keycloak, then copy these values from it.'
+                : 'Register Xenon in Microsoft Entra (App registrations), then copy these values from it.'
+            }
           >
             <div style={{ display: 'grid', gap: 20 }}>
+              <Field
+                label="Identity provider"
+                help="Changing it clears the test and turns single sign-on off until a new test passes."
+              >
+                <select
+                  value={form.provider}
+                  onChange={(e) => set({ provider: e.target.value as SsoForm['provider'] })}
+                  style={{ ...controlStyle, width: '100%' }}
+                >
+                  <option value="entra">Microsoft Entra ID</option>
+                  <option value="oidc">Other OpenID Connect provider</option>
+                </select>
+              </Field>
               <div>
                 <div className="text-[14px] font-medium text-ink">Redirect URI to register</div>
                 <p className="m-0 mt-1 text-xs text-text-muted">
@@ -301,16 +329,58 @@ export function SsoSettingsScreen() {
                   </p>
                 )}
               </div>
-              <Field label="Tenant ID" help="The directory (tenant) ID: a GUID.">
-                <input
-                  value={form.tenantId}
-                  onChange={(e) => set({ tenantId: e.target.value })}
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="mono"
-                  style={{ ...controlStyle, width: '100%' }}
-                />
-              </Field>
+              {form.provider === 'entra' ? (
+                <Field label="Tenant ID" help="The directory (tenant) ID: a GUID.">
+                  <input
+                    value={form.tenantId}
+                    onChange={(e) => set({ tenantId: e.target.value })}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="mono"
+                    style={{ ...controlStyle, width: '100%' }}
+                  />
+                </Field>
+              ) : (
+                <>
+                  <Field
+                    label="Issuer"
+                    help="Exactly as the provider's discovery document names it, trailing slash included (for example https://acme.okta.com)."
+                  >
+                    <input
+                      value={form.issuer}
+                      onChange={(e) => set({ issuer: e.target.value })}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="mono"
+                      style={{ ...controlStyle, width: '100%' }}
+                    />
+                  </Field>
+                  <Field
+                    label="Roles claim"
+                    help="The ID token claim whose values the role names below are matched against (roles, or groups for Okta). Values not listed grant nothing."
+                  >
+                    <input
+                      value={form.rolesClaim}
+                      onChange={(e) => set({ rolesClaim: e.target.value })}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="mono"
+                      style={{ ...controlStyle, width: '100%' }}
+                    />
+                  </Field>
+                  <Field
+                    label="Button name"
+                    help="Shown as “Sign in with …” on the sign-in page; “single sign-on” when empty."
+                  >
+                    <input
+                      value={form.displayName}
+                      onChange={(e) => set({ displayName: e.target.value })}
+                      maxLength={60}
+                      style={{ ...controlStyle, width: '100%' }}
+                    />
+                  </Field>
+                </>
+              )}
               <Field label="Client ID" help="The application (client) ID.">
                 <input
                   value={form.clientId}

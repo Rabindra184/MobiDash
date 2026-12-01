@@ -262,7 +262,7 @@ const ROLE_MAP = {
       const o = await org();
       await configure(o.id);
       const res = await request(server).get(`${V1}/auth/sso/options`).query({ org: o.slug });
-      expect(res.body).to.deep.equal({ enabled: true });
+      expect(res.body).to.deep.equal({ enabled: true, provider: 'entra', label: 'Microsoft' });
     });
 
     // A frozen clock: the limiter's 1 s delay never ends mid-test.

@@ -10,6 +10,12 @@
  * writes. The person is keyed on `(tenant, oid)`, never on an email address.
  */
 import { normalizeAddress, type IpPolicy } from '../auth/ipAllowlist';
+import {
+  IdpKeySets,
+  genericAuthorizeUrl,
+  genericExchangeCode,
+  verifyGenericIdToken,
+} from './genericOidc';
 import { createLogger } from '@xenon/core';
 import { decodeJwt } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
@@ -103,6 +109,8 @@ export interface SsoLoginServiceDeps {
   onMembershipChanged?: (orgId: string, userId: string, how: 'removed' | 'role') => void;
   /** IP allowlists (ADR-0053): no SSO session is made for an address the organisation refuses. */
   ipPolicy?: IpPolicy;
+  /** `XENON_SSO_ALLOW_PRIVATE`: a generic provider may be at a loopback or private address. */
+  allowPrivate?: boolean;
 }
 
 /**
@@ -173,6 +181,8 @@ export class SsoLoginService {
   private readonly now: () => Date;
   private readonly authorityBase: string;
   private readonly jwks = new Map<string, JWTVerifyGetKey>();
+  /** Generic providers' signing keys, fetched through the guard (ADR-0054). */
+  private readonly idpKeys = new IdpKeySets();
 
   constructor(private readonly deps: SsoLoginServiceDeps) {
     this.db = deps.db;
@@ -234,24 +244,52 @@ export class SsoLoginService {
     let claims: Awaited<ReturnType<typeof verifyIdToken>>;
     let payload: Record<string, unknown>;
     try {
-      const { idToken } = await exchangeCode({
-        tenantId: config.tenantId,
-        clientId: config.clientId,
-        clientSecret: await this.deps.config.secretFor(config.organizationId),
-        redirectUri: this.redirectUri(),
-        code: a.code,
-        verifier: row.codeVerifier,
-        fetchFn: this.deps.fetchFn,
-        authorityBase: this.authorityBase,
-      });
-      claims = await verifyIdToken({
-        idToken,
-        tenantId: config.tenantId,
-        clientId: config.clientId,
-        nonce: row.nonce,
-        jwks: this.jwksFor(config.tenantId),
-        now: this.now(),
-      });
+      const clientSecret = await this.deps.config.secretFor(config.organizationId);
+      let idToken: string;
+      if (config.provider === 'oidc') {
+        // Generic OpenID Connect (ADR-0054): endpoints from the saved discovery, keys through
+        // the guard, the issuer exactly as saved.
+        const allowPrivate = this.deps.allowPrivate === true;
+        if (!config.tokenEndpoint || !config.jwksUri) throw new SsoError('exchange_failed');
+        const jwksUri = config.jwksUri;
+        ({ idToken } = await genericExchangeCode({
+          tokenEndpoint: config.tokenEndpoint,
+          clientId: config.clientId,
+          clientSecret,
+          redirectUri: this.redirectUri(),
+          code: a.code,
+          verifier: row.codeVerifier,
+          allowPrivate,
+        }));
+        claims = await verifyGenericIdToken({
+          idToken,
+          issuer: config.tenantId,
+          clientId: config.clientId,
+          nonce: row.nonce,
+          rolesClaim: config.rolesClaim ?? 'roles',
+          keys: (fresh) => this.idpKeys.get(jwksUri, allowPrivate, fresh),
+          now: this.now(),
+        });
+      } else {
+        ({ idToken } = await exchangeCode({
+          tenantId: config.tenantId,
+          clientId: config.clientId,
+          clientSecret,
+          redirectUri: this.redirectUri(),
+          code: a.code,
+          verifier: row.codeVerifier,
+          fetchFn: this.deps.fetchFn,
+          authorityBase: this.authorityBase,
+        }));
+        claims = await verifyIdToken({
+          idToken,
+          tenantId: config.tenantId,
+          clientId: config.clientId,
+          nonce: row.nonce,
+          jwks: this.jwksFor(config.tenantId),
+          now: this.now(),
+        });
+      }
       // Read only after the signature and claims verified.
       payload = decodeJwt(idToken) as Record<string, unknown>;
     } catch (err) {
@@ -482,6 +520,10 @@ export class SsoLoginService {
     testUserSessionId: string | null,
     loginHint?: string,
   ): Promise<SsoStart> {
+    // Saved settings always carry the endpoints; anything else is refused before a state is kept.
+    if (config.provider === 'oidc' && !config.authorizationEndpoint) {
+      throw new SsoDenied('unavailable', false);
+    }
     const now = this.now();
     const state = randomToken();
     const binding = randomToken();
@@ -504,17 +546,23 @@ export class SsoLoginService {
     // Printable ASCII only: it goes into Entra's URL and its sign-in box.
     const hint =
       isParam(loginHint, HINT_MAX) && /^[\x20-\x7e]+$/.test(loginHint) ? loginHint : undefined;
+    const common = {
+      clientId: config.clientId,
+      redirectUri: this.redirectUri(),
+      state,
+      nonce,
+      challenge,
+      loginHint: hint,
+    };
     return {
-      redirectUrl: authorizeUrl({
-        tenantId: config.tenantId,
-        clientId: config.clientId,
-        redirectUri: this.redirectUri(),
-        state,
-        nonce,
-        challenge,
-        loginHint: hint,
-        authorityBase: this.authorityBase,
-      }),
+      redirectUrl:
+        config.provider === 'oidc'
+          ? genericAuthorizeUrl({ ...common, authorizationEndpoint: config.authorizationEndpoint! })
+          : authorizeUrl({
+              ...common,
+              tenantId: config.tenantId,
+              authorityBase: this.authorityBase,
+            }),
       bindingCookie: { name: SSO_BIND_COOKIE, value: binding, maxAgeS: SSO_STATE_TTL_S },
     };
   }
