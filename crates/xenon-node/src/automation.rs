@@ -506,6 +506,16 @@ impl Automation {
     }
 
     pub async fn start(self: Arc<Self>, command: &Command) -> CommandResult {
+        self.start_with(command, None).await
+    }
+
+    /// `automation.start`, applying its `network_profile` through `profiles` before Appium
+    /// starts (ADR-0049), so the app under test never runs unshaped at the start of a session.
+    pub async fn start_with(
+        self: Arc<Self>,
+        command: &Command,
+        profiles: Option<Arc<crate::network_profile::NetworkProfiles>>,
+    ) -> CommandResult {
         let id = &command.command_id;
         let Some(tunnel_id) = command
             .params
@@ -593,6 +603,35 @@ impl Automation {
                 }
             }
         }
+        // After the session's app is noted, before Appium launches it: shaped from its first
+        // connection. A refusal starts nothing; a not-applied answer starts it as device.network
+        // would have, and the Hub reads why.
+        let profile = command
+            .params
+            .get("network_profile")
+            .and_then(Value::as_str)
+            .filter(|_| !ios);
+        let mut network = None;
+        let profiles = profiles.filter(|_| profile.is_some());
+        if let (Some(profile), Some(profiles)) = (profile, &profiles) {
+            let applied = profiles.at_start(command, profile).await;
+            match (applied.error, applied.result) {
+                (None, result) => network = Some(result.unwrap_or_default()),
+                (Some(e), _) => {
+                    warn!(
+                        device = command.device_udid,
+                        code = e.code,
+                        "network profile refused before Appium"
+                    );
+                    crate::telemetry::set_error(&span, "network_profile_failed");
+                    return CommandResult::error(
+                        id,
+                        "network_profile_failed",
+                        format!("{}: {}", e.code, e.message),
+                    );
+                }
+            }
+        }
         match self
             .clone()
             .run(
@@ -611,12 +650,17 @@ impl Automation {
                 let answer = xenon_proto::AutomationStartResult {
                     tunnel_id,
                     appium_port: port,
+                    network,
                     capture: ca,
                 };
                 CommandResult::ok(id, object(serde_json::to_value(answer).unwrap_or_default()))
             }
             Err(e) => {
                 warn!(device = command.device_udid, error = %e, "could not start Appium");
+                // No automation.stop follows a failed start: its profile goes now.
+                if let (Some(profiles), Some(_)) = (&profiles, &network) {
+                    profiles.take_back(&command.device_udid).await;
+                }
                 // Not the reason itself: it can carry paths and Appium's own words.
                 crate::telemetry::set_error(&span, "automation_failed");
                 CommandResult::error(id, "automation_failed", format!("{e:#}"))
@@ -1568,5 +1612,81 @@ mod tests {
             tunnel_base("ws://hub:4723/ws/nodes"),
             "ws://hub:4723/ws/nodes/tunnel/"
         );
+    }
+
+    /// ADR-0049: a start carrying a profile shapes before Appium, and when Appium then fails
+    /// to start, no automation.stop follows, so the start itself takes the profile back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_that_shaped_and_failed_takes_its_profile_back() {
+        let udid = "VPNFAIL";
+        let phone = crate::vpn_shaping::tests::Phone::new();
+        crate::vpn_shaping::note_device(udid, "10", "arm64-v8a");
+        let state = phone.dir.path().join("node.json");
+        let cleaner = Arc::new(crate::cleanup::Cleaner::new(
+            phone.adb.clone(),
+            "x".into(),
+            Vec::new(),
+            crate::cleanup::Cleaner::baseline_path(&state),
+        ));
+        let command = |token: &str, params: Value| Command {
+            command_id: "c1".into(),
+            command_type: xenon_proto::CommandType::AutomationStart,
+            device_udid: udid.into(),
+            fencing_token: token.into(),
+            deadline: "2099-01-01T00:00:00Z".into(),
+            params: object(params),
+        };
+        let mut book = crate::leases::LeaseBook::default();
+        let mut grant = command("7", json!({"lease_id": "l7"}));
+        grant.command_type = xenon_proto::CommandType::LeaseGrant;
+        book.apply(&grant);
+        let profiles = Arc::new(
+            crate::network_profile::NetworkProfiles::new(
+                phone.adb.clone(),
+                Arc::new(Mutex::new(book)),
+                Arc::default(),
+                cleaner,
+                &state,
+            )
+            .with_vpn(phone.shaper()),
+        );
+        let automation = Arc::new(Automation::new(
+            "/nonexistent/appium".into(),
+            Vec::new(),
+            None,
+            "ws://hub/ws/nodes",
+            crate::tls::HubTls::plain(),
+        ));
+        automation.set_identity("node", "secret");
+        let start = command(
+            "7",
+            json!({"tunnel_id": "t1", "platform": "android", "app_package": "com.example.app",
+                   "network_profile": "3G"}),
+        );
+        let failed = automation
+            .clone()
+            .start_with(&start, Some(profiles.clone()))
+            .await;
+        assert_eq!(failed.error.unwrap().code, "automation_failed");
+        assert_eq!(
+            phone.log().matches("--es op start").count(),
+            1,
+            "shaped before Appium was tried"
+        );
+        assert!(!phone.vpn_up(), "the failed start took its VPN back");
+        assert_eq!(phone.file("appop").as_deref(), Some("default"));
+
+        // A refused profile starts no Appium and says why.
+        let stale = command(
+            "6",
+            json!({"tunnel_id": "t2", "platform": "android", "app_package": "com.example.app",
+                   "network_profile": "3G"}),
+        );
+        let refused = automation.clone().start_with(&stale, Some(profiles)).await;
+        let e = refused.error.unwrap();
+        assert_eq!(e.code, "network_profile_failed");
+        assert!(e.message.starts_with("lease_not_current"), "{}", e.message);
+        crate::vpn_shaping::forget_device(udid);
     }
 }

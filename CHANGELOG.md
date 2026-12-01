@@ -3,6 +3,20 @@
 All published packages (`@xenon/core`, `@xenon/hub`, `@xenon/cli`, `@xenon/tunnel`) share one
 version, set from the release tag (`.github/workflows/release.yml`).
 
+## Unreleased
+
+### Fixed
+
+- **A network profile asked for at session start now shapes the app from its first connection**
+  (XEN-133, ADR-0049 amended): on a real Android phone the Hub applied `xenon:networkProfile`
+  only after Appium had launched the app, so whatever the app did as it started (Chrome's
+  reloaded tab, a login, a first sync) ran at full speed, and a connection open when the VPN came
+  up was cut. `automation.start` now carries the profile to a Node that lists
+  `automation.network_profile`, which applies it before Appium starts. Sessions that install the
+  app during the create (`appium:app`, `appium:fullReset`), older Nodes and iPhones keep the
+  old path. A session's VPN is also taken down before the Node answers its stop, so the next
+  session under an SDK lease can no longer lose its VPN to the previous session's teardown.
+
 ## 0.3.0 (2026-11-30)
 
 ### Added

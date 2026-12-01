@@ -201,15 +201,15 @@ engine or WDA screenshots.
 ## 8. Device configuration and real-world conditions
 
 | Id      | Feature                               | Pri | Status |
-| ------- | ------------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------- |
+| ------- | ------------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | CFG-001 | GPS location simulation               | P1  | ✅     |
 | CFG-002 | Language and locale                   | P1  | ✅     |
 | CFG-003 | Time zone                             | P1  | 🟡     |
 | CFG-004 | Orientation                           | P0  | ⬜     |
-| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start and mid-session (`xenon: setNetworkProfile`, ADR-0032)     |
-| CFG-006 | Network throttling                    | P1  | ✅     | emulators (console, ADR-0032); Android 10+ phones over USB (the agent's VPN, ADR-0049); iOS ⬜    |
-| CFG-007 | Latency and packet loss               | P1  | 🟡     | latency everywhere (ADR-0032, ADR-0049); UDP loss in the on-phone shaper not exposed; TCP loss ⬜ |
-| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜     |
+| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start (applied before Appium on a real phone, ADR-0049) and mid-session (`xenon: setNetworkProfile`, ADR-0032) |
+| CFG-006 | Network throttling                    | P1  | ✅     | emulators (console, ADR-0032); Android 10+ phones over USB (the agent's VPN, ADR-0049); iOS ⬜                                                  |
+| CFG-007 | Latency and packet loss               | P1  | 🟡     | latency everywhere (ADR-0032, ADR-0049); UDP loss in the on-phone shaper not exposed; TCP loss ⬜                                               |
+| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜                                                   |
 | CFG-009 | Wi-Fi configuration                   | P1  | ⬜     |
 | CFG-010 | Cellular / SIM                        | P2  | ⬜     |
 | CFG-011 | Camera image injection                | P1  | ⬜     |
@@ -219,7 +219,7 @@ engine or WDA screenshots.
 | CFG-015 | Passcode and authentication scenarios | P1  | ⬜     |
 | CFG-016 | Notifications and permissions         | P1  | ⬜     |
 | CFG-017 | Date / time manipulation              | P1  | 🟡     |
-| CFG-018 | Dark / light appearance               | P1  | 🟡     | iOS simulators only (`simctl ui`, ADR-0039); phones ⬜                                            |
+| CFG-018 | Dark / light appearance               | P1  | 🟡     | iOS simulators only (`simctl ui`, ADR-0039); phones ⬜                                                                                          |
 | CFG-019 | Font size and display scaling         | P1  | 🟡     |
 | CFG-020 | Reset device configuration            | P0  | 🟡     |
 | CFG-021 | Media and file injection              | P1  | ⬜     |

@@ -288,6 +288,10 @@ pub struct CommandError {
 pub struct AutomationStartResult {
     pub tunnel_id: String,
     pub appium_port: u16,
+    /// Only when the start carried `network_profile` (docs/adr/0049): `device.network`'s answer,
+    /// applied before Appium started. Absent from older Nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<Map<String, Value>>,
     /// Only when the start carried `capture` (docs/adr/0034); absent from older Nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<CaptureStartAnswer>,

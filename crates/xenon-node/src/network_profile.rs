@@ -44,6 +44,11 @@ pub const AIRPLANE: &str = "network.airplane";
 /// The first API level with `cmd connectivity airplane-mode` (Android 11).
 pub const AIRPLANE_MIN_SDK: u32 = 30;
 
+/// Listed in `node.hello` `supported_commands`: `automation.start` takes `network_profile` and
+/// applies it before Appium starts (ADR-0049). A Hub sends it only to a Node that lists this.
+pub const AT_START: &str = "automation.network_profile";
+/// How long `automation.stop` waits for the device before it answers (`end_session`).
+const END_LOCK_WAIT: Duration = Duration::from_secs(5);
 const CONSOLE_TIMEOUT: Duration = Duration::from_secs(5);
 const RADIO_SETTLE: Duration = Duration::from_secs(10);
 const SHELL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -294,8 +299,63 @@ impl NetworkProfiles {
     pub async fn session_ended(&self, udid: &str) {
         crate::vpn_shaping::forget_session(udid);
         let _device = self.locks.lock(udid).await;
+        self.stop_vpn(udid).await;
+    }
+
+    /// `automation.stop`, before it answers: the session's app is forgotten and the device taken
+    /// now, so the next session's start (which shapes before Appium, ADR-0049) waits for this
+    /// teardown instead of racing it; the teardown itself runs after the answer. A device held
+    /// longer than `END_LOCK_WAIT` (a profile change still running) is torn down as before, once
+    /// it is free.
+    pub async fn end_session(self: &Arc<Self>, udid: &str) {
+        crate::vpn_shaping::forget_session(udid);
+        let profiles = self.clone();
+        let udid = udid.to_string();
+        match timeout(END_LOCK_WAIT, self.locks.lock(&udid)).await {
+            Ok(device) => {
+                tokio::spawn(async move {
+                    let _device = device;
+                    profiles.stop_vpn(&udid).await;
+                });
+            }
+            Err(_) => {
+                tokio::spawn(async move { profiles.session_ended(&udid).await });
+            }
+        }
+    }
+
+    async fn stop_vpn(&self, udid: &str) {
         if let Err(e) = self.vpn.restore(udid).await {
             warn!(device = udid, error = %e, "the session's shaping VPN did not stop; cleanup tries again");
+        }
+    }
+
+    /// `automation.start`'s `network_profile` (ADR-0049): applied as `device.network` would be,
+    /// under the start's lease token, before Appium starts, so the app's first traffic is
+    /// already shaped. Android only; the caller has noted the session's app.
+    pub async fn at_start(&self, command: &Command, profile: &str) -> CommandResult {
+        let mut params = Map::new();
+        params.insert("profile".into(), json!(profile));
+        let asked = Command {
+            params,
+            ..command.clone()
+        };
+        self.run(&asked, Some(Platform::Android)).await
+    }
+
+    /// A start that applied its profile and then failed: the profile goes (the VPN stopped,
+    /// the radios back to the grant), since no `automation.stop` follows a start that failed
+    /// and, under an SDK lease, no cleanup either.
+    pub async fn take_back(&self, udid: &str) {
+        crate::vpn_shaping::forget_session(udid);
+        let _device = self.locks.lock(udid).await;
+        if let Err(Refusal { code, message }) = self.apply(udid, Profile::Normal).await {
+            warn!(
+                device = udid,
+                code,
+                message,
+                "a failed start's network profile was not taken back; cleanup tries again"
+            );
         }
     }
 
@@ -1207,6 +1267,73 @@ eval "$*"
         crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
         assert_eq!(run("Edge").await.result.unwrap()["app_traffic"], "shaped");
         assert!(profiles.restore(udid).await.unwrap().is_some());
+        assert!(!phone.vpn_up());
+        crate::vpn_shaping::forget_device(udid);
+    }
+
+    /// ADR-0049, at session start: `automation.start`'s profile shapes before Appium; a stop
+    /// takes the device before it answers, so an immediate next start shapes after the old VPN
+    /// is down, never before; a failed start's profile is taken back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_shapes_before_appium_and_waits_for_the_previous_sessions_teardown() {
+        let udid = "VPNSTART";
+        let phone = crate::vpn_shaping::tests::Phone::new();
+        crate::vpn_shaping::note_device(udid, "10", "arm64-v8a,armeabi-v7a");
+        let state = phone.dir.path().join("node.json");
+        let cleaner = Arc::new(Cleaner::new(
+            phone.adb.clone(),
+            "x".into(),
+            Vec::new(),
+            Cleaner::baseline_path(&state),
+        ));
+        let profiles = Arc::new(
+            NetworkProfiles::new(
+                phone.adb.clone(),
+                granted(udid),
+                Arc::default(),
+                cleaner,
+                &state,
+            )
+            .with_console(Box::new(FakeConsole::default()))
+            .with_vpn(phone.shaper()),
+        );
+        let start = |p: &'static str| {
+            let mut c = command(udid, "Normal", 7);
+            c.command_type = xenon_proto::CommandType::AutomationStart;
+            let profiles = profiles.clone();
+            async move { profiles.at_start(&c, p).await }
+        };
+
+        crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
+        let first = start("3G").await.result.unwrap();
+        assert_eq!(first["app_traffic"], "shaped");
+        assert_eq!(first["via"], "vpn");
+        assert!(phone.vpn_up());
+
+        // Stop, then the next session's start at once, as an SDK lease's next session does.
+        profiles.end_session(udid).await;
+        crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
+        let next = start("Edge").await.result.unwrap();
+        assert_eq!(next["app_traffic"], "shaped", "{next:?}");
+        assert!(
+            phone.vpn_up(),
+            "the old session's teardown ran after the new start"
+        );
+        // Give a late teardown every chance to run: it must not take the new VPN down.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(phone.vpn_up());
+
+        // The start failed after shaping: the profile goes, consent back.
+        profiles.take_back(udid).await;
+        assert!(!phone.vpn_up());
+        assert_eq!(phone.file("appop").as_deref(), Some("default"));
+        // A start whose lease ended shapes nothing.
+        crate::vpn_shaping::note_session(udid, Some("com.example.app"), false);
+        let mut stale = command(udid, "Normal", 6);
+        stale.command_type = xenon_proto::CommandType::AutomationStart;
+        let refused = profiles.at_start(&stale, "3G").await;
+        assert_eq!(refused.error.unwrap().code, "lease_not_current");
         assert!(!phone.vpn_up());
         crate::vpn_shaping::forget_device(udid);
     }
