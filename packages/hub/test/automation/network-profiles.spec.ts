@@ -85,6 +85,20 @@ describe('network profile answers (docs/adr/0032, docs/adr/0049)', () => {
     expect(profileAtStart('3G', { 'appium:app': '/a.apk' }, 'Android', true)).to.equal(null);
     expect(profileAtStart('3G', { 'appium:fullReset': true }, 'Android', true)).to.equal(null);
     expect(profileAtStart('3G', { 'appium:fullReset': 'true' }, 'Android', true)).to.equal(null);
+    // Every spelling: unprefixed, nested in appium:options, other apps.
+    expect(profileAtStart('3G', { app: '/a.apk' }, 'Android', true)).to.equal(null);
+    expect(profileAtStart('3G', { 'appium:options': { app: '/a.apk' } }, 'Android', true)).to.equal(
+      null,
+    );
+    expect(
+      profileAtStart('3G', { 'appium:options': { fullReset: true } }, 'Android', true),
+    ).to.equal(null);
+    expect(profileAtStart('3G', { 'appium:otherApps': ['/b.apk'] }, 'Android', true)).to.equal(
+      null,
+    );
+    expect(profileAtStart('3G', { 'appium:fullReset': false, ...app }, 'Android', true)).to.equal(
+      '3G',
+    );
   });
 
   it("takes the start's answer as settled unless the app was not installed yet", () => {

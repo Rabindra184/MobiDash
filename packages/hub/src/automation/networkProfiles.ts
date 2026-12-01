@@ -1,3 +1,4 @@
+import { asksAppInstall } from './pluginCompat';
 /**
  * Network profiles for Appium sessions (docs/adr/0032). The Hub delays every forwarded command by
  * the profile's latency; the Node applies what the device can take (`device.network`): radios
@@ -43,11 +44,13 @@ export function profileAtStart(
 ): NetworkProfile | null {
   if (!profile || profile === 'Normal' || !nodeAppliesAtStart) return null;
   if (String(platform ?? '').toLowerCase() !== 'android') return null;
-  const installs =
-    (caps['appium:app'] !== undefined && caps['appium:app'] !== null) ||
-    caps['appium:fullReset'] === true ||
-    caps['appium:fullReset'] === 'true';
-  return installs ? null : profile;
+  // Every spelling Appium takes: prefixed or not, top level or inside appium:options.
+  const fullReset = [caps, caps['appium:options'], caps['options']].some((source) => {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return false;
+    const s = source as Record<string, unknown>;
+    return [s['appium:fullReset'], s.fullReset].some((v) => v === true || v === 'true');
+  });
+  return asksAppInstall(caps) || fullReset ? null : profile;
 }
 
 /**

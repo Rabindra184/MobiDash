@@ -319,7 +319,13 @@ impl NetworkProfiles {
                 });
             }
             Err(_) => {
-                tokio::spawn(async move { profiles.session_ended(&udid).await });
+                // Not session_ended: forgetting again later could wipe the next session's app,
+                // noted by its start meanwhile.
+                let locks = self.locks.clone();
+                tokio::spawn(async move {
+                    let _device = locks.lock(&udid).await;
+                    profiles.stop_vpn(&udid).await;
+                });
             }
         }
     }
@@ -518,6 +524,9 @@ impl NetworkProfiles {
             // Nothing to apply on iOS: the Hub delays commands, and refuses Offline itself.
             return if profile == Profile::Offline {
                 CommandResult::error(id, "unsupported", "an iPhone cannot be taken offline")
+            } else if profile == Profile::Normal {
+                // Nothing was asked for, so nothing was refused.
+                answer(id, profile, "none", None)
             } else {
                 answer(
                     id,
@@ -1191,6 +1200,21 @@ eval "$*"
             .run(&command("SER", "Offline", 7), Some(Platform::Ios))
             .await;
         assert_eq!(ios.error.unwrap().code, "unsupported");
+        // An iPhone delays only, and says so, except for Normal, which asks for nothing.
+        let ios_3g = usb
+            .profiles
+            .run(&command("SER", "3G", 7), Some(Platform::Ios))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(ios_3g["not_applied"]["reason"], "ios");
+        let ios_normal = usb
+            .profiles
+            .run(&command("SER", "Normal", 7), Some(Platform::Ios))
+            .await
+            .result
+            .unwrap();
+        assert!(ios_normal.get("not_applied").is_none(), "{ios_normal:?}");
         let wireless = rig("10.0.0.2:5555", Some("1"), Some("1")).await;
         let refused = wireless
             .profiles
