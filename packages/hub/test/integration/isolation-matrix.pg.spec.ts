@@ -27,6 +27,7 @@ import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { UserService } from '../../src/auth/UserService';
 import { createHubServer } from '../../src/server';
 import { FakeNode } from '../support/FakeNode';
+import { totpAt } from '../../src/auth/totp';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -167,6 +168,21 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       expect(res.status, `sign-in ${email}`).to.equal(200);
       const cookie = String(res.headers['set-cookie'][0]).split(';')[0];
       return { headers: { Cookie: cookie, 'X-Xenon-CSRF': res.body.csrfToken } as Headers };
+    }
+    /** A member of `orgId` signed in with a confirmed second factor (ADR-0052). */
+    async function enrolled(orgId: string) {
+      const u = await member(orgId);
+      const b = await signIn(u.email);
+      const offer = await call('post', `${V1}/auth/mfa/enroll`, b.headers, {}).expect(200);
+      const done = await call('post', `${V1}/auth/mfa/confirm`, b.headers, {
+        code: totpAt(offer.body.secret, Date.now()),
+      }).expect(200);
+      // Tests forget the used step, so the next current code is good again.
+      const fresh = async () => {
+        await db.userMfa.update({ where: { userId: u.id }, data: { lastUsedStep: null } });
+        return totpAt(offer.body.secret, Date.now());
+      };
+      return { user: u, headers: b.headers, codes: done.body.recoveryCodes as string[], fresh };
     }
     /** An allocated v1 session of org A on pixel-a. */
     async function sessionOfA(): Promise<string> {
@@ -2673,6 +2689,169 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
 
+      // ── two-step sign-in (ADR-0052) ───
+      {
+        method: 'delete',
+        path: `${V1}/members/:userId/mfa`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = await member(ORG_A);
+          await db.userMfa.create({
+            data: { userId: ofA.id, secretEnc: 'v1.x.y.z', confirmedAt: new Date() },
+          });
+          await expectHiddenFromB('delete', (x) => `${V1}/members/${x}/mfa`, ofA.id);
+          expect(await db.userMfa.count({ where: { userId: ofA.id } })).to.equal(1);
+          const res = await call('delete', `${V1}/members/${ofA.id}/mfa`, asA).expect(200);
+          expect(res.body.removed).to.equal(true);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/security/settings`,
+        kind: 'collection',
+        check: async () => {
+          await call('put', `${V1}/security/settings`, asA, { mfaRequired: true }).expect(200);
+          try {
+            expect(
+              (await call('get', `${V1}/security/settings`, asB).expect(200)).body.mfaRequired,
+            ).to.equal(false);
+            expect(
+              (await call('get', `${V1}/security/settings`, asA).expect(200)).body.mfaRequired,
+            ).to.equal(true);
+          } finally {
+            await call('put', `${V1}/security/settings`, asA, { mfaRequired: false }).expect(200);
+          }
+        },
+      },
+      {
+        method: 'put',
+        path: `${V1}/security/settings`,
+        kind: 'create',
+        check: async () => {
+          await call('put', `${V1}/security/settings`, asB, { mfaRequired: true }).expect(200);
+          try {
+            expect(
+              await db.orgSecuritySettings.findUnique({ where: { organizationId: ORG_A } }),
+            ).to.satisfy((r: any) => !r || r.mfaRequired === false);
+            expect(
+              (await db.orgSecuritySettings.findUnique({ where: { organizationId: ORG_B } }))
+                .mfaRequired,
+            ).to.equal(true);
+          } finally {
+            await call('put', `${V1}/security/settings`, asB, { mfaRequired: false }).expect(200);
+          }
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/auth/mfa`,
+        kind: 'self',
+        check: async () => {
+          // A service account has none; a person sees only their own.
+          await call('get', `${V1}/auth/mfa`, asB).expect(403);
+          const b = await enrolled(ORG_B);
+          const fresh = await signIn((await member(ORG_B)).email);
+          expect(
+            (await call('get', `${V1}/auth/mfa`, b.headers).expect(200)).body.enabled,
+          ).to.equal(true);
+          expect(
+            (await call('get', `${V1}/auth/mfa`, fresh.headers).expect(200)).body.enabled,
+          ).to.equal(false);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/mfa/enroll`,
+        kind: 'self',
+        check: async () => {
+          await call('post', `${V1}/auth/mfa/enroll`, asB, {}).expect(403);
+          const ofB = await member(ORG_B);
+          const b = await signIn(ofB.email);
+          await call('post', `${V1}/auth/mfa/enroll`, b.headers, {}).expect(200);
+          const row = await db.userMfa.findUnique({ where: { userId: ofB.id } });
+          expect(row.confirmedAt).to.equal(null);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/mfa/confirm`,
+        kind: 'self',
+        check: async () => {
+          await call('post', `${V1}/auth/mfa/confirm`, asB, { code: '000000' }).expect(403);
+          const b = await enrolled(ORG_B);
+          expect(b.codes).to.have.length(10);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/mfa/recovery-codes`,
+        kind: 'self',
+        check: async () => {
+          await call('post', `${V1}/auth/mfa/recovery-codes`, asB, { code: '000000' }).expect(403);
+          const b = await enrolled(ORG_B);
+          const res = await call('post', `${V1}/auth/mfa/recovery-codes`, b.headers, {
+            code: await b.fresh(),
+          }).expect(200);
+          expect(res.body.recoveryCodes).to.have.length(10);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/mfa/disable`,
+        kind: 'self',
+        check: async () => {
+          await call('post', `${V1}/auth/mfa/disable`, asB, {
+            password: PASSWORD,
+            code: '000000',
+          }).expect(403);
+          const b = await enrolled(ORG_B);
+          await call('post', `${V1}/auth/mfa/disable`, b.headers, {
+            password: PASSWORD,
+            recoveryCode: b.codes[0],
+          }).expect(204);
+          expect(await db.userMfa.count({ where: { userId: b.user.id } })).to.equal(0);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/login/mfa`,
+        kind: 'not-tenant-scoped',
+        why: 'public second step of a sign-in; the challenge names the user, and the session lands in their own organisation',
+        check: async () => {
+          await call(
+            'post',
+            `${V1}/auth/login/mfa`,
+            {},
+            { challenge: 'forged', code: '123456' },
+          ).expect(401);
+          const b = await enrolled(ORG_B);
+          const first = await call(
+            'post',
+            `${V1}/auth/login`,
+            {},
+            { email: b.user.email, password: PASSWORD },
+          ).expect(200);
+          const res = await call(
+            'post',
+            `${V1}/auth/login/mfa`,
+            {},
+            { challenge: first.body.mfa.challenge, code: await b.fresh() },
+          ).expect(200);
+          expect(res.body.organizations.map((o: any) => o.id)).to.deep.equal([ORG_B]);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/login/mfa/enroll`,
+        kind: 'not-tenant-scoped',
+        why: 'public; answers only the secret of the challenge it is given, for the user that challenge names',
+        check: async () => {
+          await call('post', `${V1}/auth/login/mfa/enroll`, {}, { challenge: 'forged' }).expect(
+            401,
+          );
+        },
+      },
+
       // ── service accounts ───
       {
         method: 'get',
@@ -3176,7 +3355,11 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
     ];
 
+    // Second factors (ADR-0052) are sealed with it; the Hub reads it at start.
+    let savedSecretsKey: string | undefined;
     before(async () => {
+      savedSecretsKey = process.env.XENON_SECRETS_KEY;
+      process.env.XENON_SECRETS_KEY ??= 'i'.repeat(40);
       testDb = createTestDb('isolation_matrix_test');
       db = testDb.db;
       users = new UserService(db);
@@ -3250,6 +3433,8 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       for (let i = 0; i < 50 && !(await settled()); i++) await sleep(20);
       if (server) await new Promise((resolve) => server.close(resolve));
       if (testDb) await testDb.drop();
+      if (savedSecretsKey === undefined) delete process.env.XENON_SECRETS_KEY;
+      else process.env.XENON_SECRETS_KEY = savedSecretsKey;
     });
 
     afterEach(async () => {

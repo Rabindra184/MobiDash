@@ -19,6 +19,13 @@ import { isSsoManaged, localPasswordsAllowed } from '../sso/localPasswords';
 import type { UserTokenService } from '../auth/UserTokenService';
 import type { LinkMailer } from '../auth/LinkMailer';
 import type { UserSessionService } from '../auth/UserSessionService';
+import {
+  MfaUnavailableError,
+  type FirstFactor,
+  type MfaService,
+  type SecondFactorUsed,
+} from '../auth/MfaService';
+import { SecretsError } from '../ai/secrets';
 
 const log = createLogger('AuthRouter');
 
@@ -36,6 +43,10 @@ export interface AuthRouterDeps {
   dummyHash?: () => Promise<string>;
   /** Told the sign-in session a logout ended; the Hub closes its live event streams at once. */
   onLogout?: (sessionId: string) => void;
+  /** Second factors (ADR-0052); without it no sign-in asks for one. */
+  mfa?: MfaService;
+  /** Counts wrong second-factor codes per user (`mfa:<userId>`); separate from `limiter`. */
+  mfaLimiter?: LoginRateLimiter;
 }
 
 /**
@@ -162,12 +173,14 @@ async function signIn(
   res: Response,
   user: { id: string; email: string; name: string },
   organizations: { id: string; name: string; role: string }[],
-  method: 'password' | 'invite' = 'password',
+  method: FirstFactor = 'password',
+  second?: { used: SecondFactorUsed; recoveryCodes?: string[] },
 ): Promise<void> {
   const session = await sessions.create(user.id, organizations[0].id, {
     userAgent: first(req.headers['user-agent']),
     ip: clientIp(req),
     method,
+    ...(second ? { mfa: second.used } : {}),
   });
   await db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
   res.cookie(SESSION_COOKIE, session.token, {
@@ -178,8 +191,53 @@ async function signIn(
     user: { id: user.id, email: user.email, name: user.name },
     organizations,
     csrfToken: session.csrfToken,
+    // Shown once, after enrolling at sign-in; never stored in the clear.
+    ...(second?.recoveryCodes ? { recoveryCodes: second.recoveryCodes } : {}),
   });
 }
+
+/**
+ * Finishes a first factor that passed (a password, an invitation): a session when nothing more
+ * is needed, else a second-step challenge in the body and no session (ADR-0052). The challenge is
+ * `verify` for someone with a factor and `enroll` when an organisation the sign-in may land in
+ * requires one they lack.
+ */
+async function completeFirstFactor(
+  deps: { db: any; sessions: UserSessionService; users: UserService; mfa?: MfaService },
+  req: Request,
+  res: Response,
+  user: { id: string; email: string; name: string },
+  orgs: { allowed: { id: string; name: string; role: string }[]; breakGlassIn: string[] },
+  method: FirstFactor,
+): Promise<void> {
+  const { mfa } = deps;
+  const kind = mfa
+    ? await mfa.secondStepFor(
+        user.id,
+        orgs.allowed.map((o) => o.id),
+      )
+    : null;
+  if (mfa && kind) {
+    if (!mfa.available) {
+      res.status(503).json({
+        error: 'mfa_unavailable',
+        message: 'Two-step sign-in is needed but this Hub cannot check it (XENON_SECRETS_KEY)',
+      });
+      return;
+    }
+    const c = await mfa.issueChallenge(user.id, kind, method);
+    res.json({ mfa: { challenge: c.token, kind, expiresAt: c.expiresAt.toISOString() } });
+    return;
+  }
+  await signIn(deps.db, deps.sessions, req, res, user, orgs.allowed, method);
+  await deps.users.recordBreakGlassSignIn(user.id, orgs.breakGlassIn, clientIp(req));
+}
+
+/** An unknown, used, expired or exhausted challenge: the person signs in again. */
+const CHALLENGE_GONE = {
+  error: 'mfa_challenge_expired',
+  message: 'This sign-in step has expired; sign in again',
+};
 
 /**
  * `POST /login`. The only route under /xenon/api reachable without a principal; mount it before
@@ -193,12 +251,15 @@ export function makeLoginRouter({
   warn,
   dummyHash,
   users: usersDep,
+  mfa,
+  mfaLimiter: mfaLimiterDep,
 }: AuthRouterDeps): Router {
   const router = Router();
   const dummyPasswordHash = dummyHashSource(dummyHash ?? (() => hashPassword(randomToken())));
   const users = usersDep ?? new UserService(db);
   const warnOnce = warn ?? ((m: string) => log.warn(m));
   let warnedPlainHttp = false;
+  const mfaLimiter = mfaLimiterDep ?? new LoginRateLimiter();
 
   router.post(
     '/login',
@@ -253,8 +314,132 @@ export function makeLoginRouter({
             'unencrypted. Put the Hub behind TLS (and set XENON_TRUST_PROXY if a proxy terminates it).',
         );
       }
-      await signIn(db, sessions, req, res, user, organizations);
-      await users.recordBreakGlassSignIn(user.id, orgs!.breakGlassIn, ip);
+      await completeFirstFactor({ db, sessions, users, mfa }, req, res, user, orgs!, 'password');
+    }),
+  );
+
+  /**
+   * The second step (ADR-0052): `{challenge, code}` or `{challenge, recoveryCode}`. Each attempt
+   * spends one of the challenge's five and counts against the user's own second-factor allowance;
+   * a right code is checked again against the account (still active, password unchanged since
+   * the first step, an organisation still open to passwords) before the session is made.
+   */
+  router.post(
+    '/login/mfa',
+    wrap(async (req, res) => {
+      const { challenge, code, recoveryCode } = req.body ?? {};
+      if (
+        typeof challenge !== 'string' ||
+        !challenge ||
+        (typeof code !== 'string' && typeof recoveryCode !== 'string')
+      ) {
+        res.status(400).json({ error: 'challenge and code (or recoveryCode) are required' });
+        return;
+      }
+      if (!mfa) {
+        res.status(401).json(CHALLENGE_GONE);
+        return;
+      }
+      const pending = await mfa.peekChallenge(challenge);
+      if (!pending) {
+        res.status(401).json(CHALLENGE_GONE);
+        return;
+      }
+      const ip = clientIp(req);
+      const key = `mfa:${pending.userId}`;
+      const gate = mfaLimiter.begin(key, ip);
+      if (!gate.allowed) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
+        res.status(429).json({ error: 'Too many attempts; try again later' });
+        return;
+      }
+      let result: Awaited<ReturnType<MfaService['completeChallenge']>>;
+      try {
+        result = await mfa.completeChallenge(challenge, {
+          ...(typeof code === 'string' ? { code } : {}),
+          ...(typeof recoveryCode === 'string' ? { recoveryCode } : {}),
+        });
+        if (!result.ok) {
+          mfaLimiter.recordFailure(key, ip);
+          void users.recordForUser(pending.userId, {
+            action: 'auth.sign_in',
+            target: { type: 'user', id: pending.userId },
+            outcome: 'failure',
+            reason: 'wrong second factor',
+          });
+          res.status(401).json({ error: 'Invalid code' });
+          return;
+        }
+        mfaLimiter.recordSuccess(key, ip);
+      } catch (err) {
+        if (err instanceof SecretsError) {
+          res.status(503).json({ error: 'mfa_unavailable', message: err.message });
+          return;
+        }
+        throw err;
+      } finally {
+        mfaLimiter.end(gate.ticket);
+      }
+
+      // The first step was passed up to five minutes ago: check the account again now.
+      const user = await db.user.findUnique({ where: { id: result.challenge.userId } });
+      const changed =
+        user?.passwordChangedAt &&
+        user.passwordChangedAt.getTime() > result.challenge.createdAt.getTime();
+      if (!user || user.status !== 'active' || changed) {
+        res.status(401).json({ error: LOGIN_FAILED });
+        return;
+      }
+      const orgs = await passwordOrganizationsOf(db, users, user);
+      if (orgs.allowed.length === 0) {
+        res.status(401).json({ error: LOGIN_FAILED });
+        return;
+      }
+      await signIn(db, sessions, req, res, user, orgs.allowed, result.challenge.method, {
+        used: result.used,
+        ...(result.recoveryCodes ? { recoveryCodes: result.recoveryCodes } : {}),
+      });
+      await users.recordBreakGlassSignIn(user.id, orgs.breakGlassIn, ip);
+    }),
+  );
+
+  /**
+   * An enroll challenge's secret, for a person an organisation requires a second factor of and
+   * who has none: `{secret, otpauthUrl}`, the same on every ask. Confirmed by `POST /login/mfa`.
+   */
+  router.post(
+    '/login/mfa/enroll',
+    wrap(async (req, res) => {
+      const { challenge } = req.body ?? {};
+      if (typeof challenge !== 'string' || !challenge) {
+        res.status(400).json({ error: 'challenge is required' });
+        return;
+      }
+      const pending = mfa ? await mfa.peekChallenge(challenge) : null;
+      if (!mfa || !pending || pending.kind !== 'enroll') {
+        res.status(401).json(CHALLENGE_GONE);
+        return;
+      }
+      const user = await db.user.findUnique({ where: { id: pending.userId } });
+      if (!user || user.status !== 'active') {
+        res.status(401).json(CHALLENGE_GONE);
+        return;
+      }
+      try {
+        const offer = await mfa.challengeEnrollment(challenge, user.email);
+        if (!offer) {
+          res.status(401).json(CHALLENGE_GONE);
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(offer);
+      } catch (err) {
+        if (err instanceof MfaUnavailableError || err instanceof SecretsError) {
+          res.status(503).json({ error: 'mfa_unavailable', message: err.message });
+          return;
+        }
+        throw err;
+      }
     }),
   );
   return router;
@@ -364,6 +549,8 @@ export interface TokenRouterDeps {
   limiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
   /** Emails reset links for `POST /forgot-password`; without it (or unconfigured) there is none. */
   mailer?: LinkMailer;
+  /** Second factors (ADR-0052): accepting an invitation is a sign-in and may need one. */
+  mfa?: MfaService;
   /** Limits forgot-password requests per address and per email; a strict one by default. */
   forgotLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
 }
@@ -385,6 +572,7 @@ export function makeTokenRouter({
   limiter: limiterDep,
   mailer,
   forgotLimiter: forgotDep,
+  mfa,
 }: TokenRouterDeps): Router {
   const router = Router();
   const forgotLimiter = forgotDep ?? new LoginRateLimiter({ emailLimit: 5 });
@@ -582,8 +770,8 @@ export function makeTokenRouter({
       const orgs = await passwordOrganizationsOf(db, users, user);
       // Only if the organisation turned local passwords off since the check above.
       if (orgs.allowed.length === 0) return refused(res);
-      await signIn(db, sessions, req, res, user, orgs.allowed, 'invite');
-      await users.recordBreakGlassSignIn(user.id, orgs.breakGlassIn, clientIp(req));
+      // An account with a factor, or joining an organisation that requires one, has a second step.
+      await completeFirstFactor({ db, sessions, users, mfa }, req, res, user, orgs, 'invite');
     }),
   );
 

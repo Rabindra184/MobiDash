@@ -128,11 +128,14 @@ This document states what protects that today, what does not yet, and the target
     session ends a live event stream at its 10 s re-check. The event stream's re-checks do not count as use (of a sign-in or a key), so an idle dashboard tab still
     reaches the 12-hour idle limit; a stream viewer's re-check does count, so a session with a
     viewer open does not idle out while it stays open.
-14. **No self-service sign-out of other sessions; MFA is Entra's, not the Hub's; OIDC is built for
-    Microsoft Entra only** (IAM-006, ADR-0044; IAM-007 SAML, IAM-008 SCIM and IAM-009 are not).
-    Entra Conditional Access enforces MFA at sign-in; the Hub has no second factor of its own, so
-    people who may use a local password (break-glass, or an organisation that allows them) have
-    only the password. No route to disable a user (service level and revocation exist).
+14. **No self-service sign-out of other sessions; OIDC is built for Microsoft Entra only**
+    (IAM-006, ADR-0044; IAM-007 SAML and IAM-008 SCIM are not). Local password sign-in has its own
+    second factor (IAM-009, ADR-0052: TOTP and recovery codes, which an organisation can require,
+    break-glass accounts included); SSO sign-ins rely on the identity provider's MFA (Entra
+    Conditional Access), which the Hub neither asks for again nor sees. API keys, service
+    accounts, agent grants and minted tokens never pass a second factor: a key minted before an
+    organisation required one stays valid until revoked or expired. The second-factor limiter is
+    in-process (one Hub). No route to disable a user (service level and revocation exist).
     Nothing of the SSO path has been run against a real Entra tenant yet
     (`docs/sso-manual-acceptance.md`).
 15. ~~Same-organisation session takeover~~ — closed: `/wd/hub` commands and session delete, and v1

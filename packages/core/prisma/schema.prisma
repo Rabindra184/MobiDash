@@ -368,6 +368,7 @@ model Organization {
   oauthAuthorizations  OAuthAuthorization[]
   oauthGrants          OAuthGrant[]
   oauthAccessTokens    OAuthAccessToken[]
+  securitySettings     OrgSecuritySettings?
 
   @@map("organizations")
 }
@@ -386,10 +387,13 @@ model User {
   lastLoginAt       DateTime? @map("last_login_at")
   createdAt         DateTime  @default(now()) @map("created_at")
 
-  memberships  Membership[]
-  userSessions UserSession[]
-  userTokens   UserToken[]
-  identities   UserIdentity[]
+  memberships   Membership[]
+  userSessions  UserSession[]
+  userTokens    UserToken[]
+  identities    UserIdentity[]
+  mfa           UserMfa?
+  recoveryCodes UserRecoveryCode[]
+  mfaChallenges MfaChallenge[]
 
   @@map("users")
 }
@@ -567,6 +571,10 @@ model UserSession {
   revokedAt      DateTime?    @map("revoked_at")
   userAgent      String?      @map("user_agent")
   ipHash         String?      @map("ip_hash")
+  /// When this sign-in passed a second factor (ADR-0052); null for a password-only or SSO session.
+  mfaVerifiedAt  DateTime?    @map("mfa_verified_at")
+  /// password, invite or sso; null for a session made before sessions recorded it.
+  method         String?
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -1391,4 +1399,70 @@ model OAuthAccessToken {
   @@index([grantId])
   @@index([expiresAt])
   @@map("oauth_access_tokens")
+}
+
+/// An organisation's sign-in rules (ADR-0052): whether local password sign-in needs a second factor.
+model OrgSecuritySettings {
+  organizationId String   @id @map("organization_id")
+  mfaRequired    Boolean  @default(false) @map("mfa_required")
+  updatedBy      String?  @map("updated_by")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("org_security_settings")
+}
+
+/// A user's TOTP factor (ADR-0052). Users are global, so the factor is too: one per person, for
+/// every organisation they sign in to with a password.
+model UserMfa {
+  userId       String    @id @map("user_id")
+  /// `v1.<iv>.<tag>.<ciphertext>` sealed with XENON_SECRETS_KEY, bound to the user; never returned.
+  secretEnc    String    @map("secret_enc")
+  /// Null while enrollment waits for its first code; the factor counts only once confirmed.
+  confirmedAt  DateTime? @map("confirmed_at")
+  /// The newest 30-second step a code was accepted for; an older or equal step is a replay.
+  lastUsedStep Int?      @map("last_used_step")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_mfa")
+}
+
+/// Single-use recovery codes, stored as SHA-256 of the code (80 random bits each).
+model UserRecoveryCode {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  codeHash  String    @unique @map("code_hash")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_recovery_codes")
+}
+
+/// The pending second step of a password sign-in (ADR-0052): not a session, single use, 5 minutes.
+model MfaChallenge {
+  id               String    @id @default(uuid())
+  userId           String    @map("user_id")
+  tokenHash        String    @unique @map("token_hash")
+  /// verify (the user has a factor) or enroll (an organisation requires one and they have none).
+  kind             String
+  /// password or invite: how the first step was passed.
+  method           String
+  /// enroll only: the secret offered, sealed like `user_mfa.secret_enc`.
+  pendingSecretEnc String?   @map("pending_secret_enc")
+  attempts         Int       @default(0)
+  createdAt        DateTime  @default(now()) @map("created_at")
+  expiresAt        DateTime  @map("expires_at")
+  usedAt           DateTime? @map("used_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("mfa_challenges")
 }

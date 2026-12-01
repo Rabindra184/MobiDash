@@ -134,6 +134,8 @@ export interface ApiError extends Error {
   kind?: FailureKind;
   /** The permission the Hub named in a 403, e.g. `devices:control`. */
   permission?: string;
+  /** The Hub's `error` field, e.g. `mfa_challenge_expired`. */
+  code?: string;
 }
 
 export interface ApiFetchOptions extends RequestInit {
@@ -173,6 +175,8 @@ export async function failureOf(res: Response, quietUnauthorized = false): Promi
   err.kind = classifyFailure(res.status);
   const permission = (body as { permission?: unknown } | null)?.permission;
   if (typeof permission === 'string') err.permission = permission;
+  const code = (body as { error?: unknown } | null)?.error;
+  if (typeof code === 'string') err.code = code;
   if (err.kind === 'unauthenticated' && !quietUnauthorized) clearApiKeyAndSignalUnauth();
   return err;
 }
@@ -270,12 +274,82 @@ export interface LoginResult {
   user: { id: string; email: string; name: string | null };
   organizations: OrgSummary[];
   csrfToken: string;
+  /** Only after enrolling a second factor at sign-in: shown once (ADR-0052). */
+  recoveryCodes?: string[];
 }
+
+/** A right password that still needs a second step (ADR-0052): no session yet. */
+export interface MfaChallenge {
+  challenge: string;
+  kind: 'verify' | 'enroll';
+  expiresAt: string;
+}
+
+/** What `/auth/login` and `/auth/accept-invite` answer: a session, or a second step to take. */
+export type FirstStepResult = LoginResult | { mfa: MfaChallenge };
+
+export const needsSecondStep = (r: FirstStepResult): r is { mfa: MfaChallenge } => 'mfa' in r;
+
+export interface MfaEnrollment {
+  secret: string;
+  otpauthUrl: string;
+}
+
+export interface MfaStatus {
+  enabled: boolean;
+  enabledAt: string | null;
+  recoveryCodesLeft: number;
+  required: boolean;
+  requiredElsewhere: boolean;
+  available: boolean;
+}
+
+export const loginSecondStep = (
+  challenge: string,
+  answer: { code: string } | { recoveryCode: string },
+): Promise<LoginResult> =>
+  apiFetch<LoginResult>('/v1/auth/login/mfa', {
+    ...jsonBody('POST', { challenge, ...answer }),
+    quietUnauthorized: true,
+  });
+
+export const loginEnrollSecret = (challenge: string): Promise<MfaEnrollment> =>
+  apiFetch<MfaEnrollment>('/v1/auth/login/mfa/enroll', {
+    ...jsonBody('POST', { challenge }),
+    quietUnauthorized: true,
+  });
+
+export const fetchOwnMfa = (): Promise<MfaStatus> => apiFetch<MfaStatus>('/v1/auth/mfa');
+export const beginMfaEnrollment = (): Promise<MfaEnrollment> =>
+  apiFetch<MfaEnrollment>('/v1/auth/mfa/enroll', { method: 'POST' });
+export const confirmMfaEnrollment = (code: string): Promise<{ recoveryCodes: string[] }> =>
+  apiFetch<{ recoveryCodes: string[] }>('/v1/auth/mfa/confirm', jsonBody('POST', { code }));
+export const regenerateRecoveryCodes = (code: string): Promise<{ recoveryCodes: string[] }> =>
+  apiFetch<{ recoveryCodes: string[] }>('/v1/auth/mfa/recovery-codes', jsonBody('POST', { code }));
+export const disableMfa = (
+  password: string,
+  answer: { code: string } | { recoveryCode: string },
+): Promise<void> =>
+  apiFetch<void>('/v1/auth/mfa/disable', jsonBody('POST', { password, ...answer }));
+export const resetMemberMfa = (userId: string): Promise<{ removed: boolean }> =>
+  apiFetch<{ removed: boolean }>(`/v1/members/${encodeURIComponent(userId)}/mfa`, {
+    method: 'DELETE',
+  });
+
+export interface SecuritySettings {
+  mfaRequired: boolean;
+  mfaAvailable: boolean;
+  updatedAt: string | null;
+}
+export const fetchSecuritySettings = (): Promise<SecuritySettings> =>
+  apiFetch<SecuritySettings>('/v1/security/settings');
+export const saveSecuritySettings = (patch: Partial<SecuritySettings>): Promise<SecuritySettings> =>
+  apiFetch<SecuritySettings>('/v1/security/settings', jsonBody('PUT', patch));
 
 export const fetchMe = (): Promise<Me> => apiFetch<Me>('/v1/me', { quietUnauthorized: true });
 
-export const login = (email: string, password: string): Promise<LoginResult> =>
-  apiFetch<LoginResult>('/v1/auth/login', {
+export const login = (email: string, password: string): Promise<FirstStepResult> =>
+  apiFetch<FirstStepResult>('/v1/auth/login', {
     ...jsonBody('POST', { email, password }),
     quietUnauthorized: true,
   });
@@ -319,8 +393,8 @@ export const acceptInvite = (
   token: string,
   password: string,
   name?: string,
-): Promise<LoginResult> =>
-  apiFetch<LoginResult>('/v1/auth/accept-invite', {
+): Promise<FirstStepResult> =>
+  apiFetch<FirstStepResult>('/v1/auth/accept-invite', {
     ...jsonBody('POST', { token, password, ...(name ? { name } : {}) }),
     quietUnauthorized: true,
   });

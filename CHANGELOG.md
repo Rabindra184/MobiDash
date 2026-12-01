@@ -5,6 +5,19 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Added
+
+- **Two-step sign-in** (IAM-009, XEN-061, ADR-0052): local password accounts can turn on an
+  authenticator app (TOTP) with ten single-use recovery codes, from Account → Two-step sign-in.
+  A right password is then followed by a second step (`POST /xenon/api/v1/auth/login/mfa`; the
+  login answers `{ mfa: { challenge, kind } }` instead of a session, also after accepting an
+  invitation). Org admins can require it (`PUT /xenon/api/v1/security/settings`, new permission
+  `security:manage`, Organisation → Sign-in rules), break-glass accounts included: people without
+  one set it up at their next sign-in, and live password sessions that passed none end at once.
+  Admins reset a member's factor (`DELETE /xenon/api/v1/members/:userId/mfa`), and
+  `xenon-hub admin reset-mfa --email` does it from the CLI. Needs `XENON_SECRETS_KEY`. SSO
+  sign-ins keep their identity provider's MFA; API keys are unaffected.
+
 ### Fixed
 
 - **On-demand recording on an iPhone** (XEN-187, ADR-0048): `recording.start` (and so

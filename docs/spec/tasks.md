@@ -22,16 +22,16 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 
 ## Next up (recommended order)
 
-| #   | Id             | Task                                                                               | Why now                                                                                                                           |
-| --- | -------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | XEN-110 ✅     | Device cleanup and secure reset (built, ADR-0013)                                  | done 2026-11-25; reinstall not run with an ad-hoc/enterprise build; limits (store apps, keychain) in ADR-0013                     |
-| —   | XEN-065 ✅     | Signed short-lived stream tokens (done 2026-11-22, ADR-0015)                       | —                                                                                                                                 |
-| —   | XEN-066 ✅     | mTLS for Nodes; single-use, per-organisation enrollment (ADR-0016)                 | left: pin rotation and Node revocation routes (enrollment tokens are on the dashboard's Nodes page)                               |
-| —   | XEN-064 ✅     | Audit log and export (done 2026-11-22, ADR-0014)                                   | left: per-organisation retention (XEN-067), sweep-ended leases and reservations                                                   |
-| —   | XEN-052 ✅     | Artifact storage (done 2026-11-22, ADR-0012)                                       | left: producers (XEN-053, XEN-113, XEN-123), retention (XEN-067)                                                                  |
-| —   | XEN-123 🟡     | Evidence of Appium sessions: timeline, failure screenshots, device logs (ADR-0026) | re-scoped from native executions to `/wd/hub`; left: native-runtime timeline (needs XEN-122), live log view, recording on failure |
-| —   | XEN-100 ✅     | Native automation proof (done 2026-11-21, ADR-0010)                                | —                                                                                                                                 |
-| —   | XEN-060–063 ✅ | Identity, roles, scoped keys, tenant isolation (done 2026-11-21, ADR-0011)         | left: projects (teams done, XEN-150), SAML/MFA/SCIM (XEN-061; OIDC built, see there), Node-to-organisation assignment (XEN-066)   |
+| #   | Id             | Task                                                                               | Why now                                                                                                                             |
+| --- | -------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | XEN-110 ✅     | Device cleanup and secure reset (built, ADR-0013)                                  | done 2026-11-25; reinstall not run with an ad-hoc/enterprise build; limits (store apps, keychain) in ADR-0013                       |
+| —   | XEN-065 ✅     | Signed short-lived stream tokens (done 2026-11-22, ADR-0015)                       | —                                                                                                                                   |
+| —   | XEN-066 ✅     | mTLS for Nodes; single-use, per-organisation enrollment (ADR-0016)                 | left: pin rotation and Node revocation routes (enrollment tokens are on the dashboard's Nodes page)                                 |
+| —   | XEN-064 ✅     | Audit log and export (done 2026-11-22, ADR-0014)                                   | left: per-organisation retention (XEN-067), sweep-ended leases and reservations                                                     |
+| —   | XEN-052 ✅     | Artifact storage (done 2026-11-22, ADR-0012)                                       | left: producers (XEN-053, XEN-113, XEN-123), retention (XEN-067)                                                                    |
+| —   | XEN-123 🟡     | Evidence of Appium sessions: timeline, failure screenshots, device logs (ADR-0026) | re-scoped from native executions to `/wd/hub`; left: native-runtime timeline (needs XEN-122), live log view, recording on failure   |
+| —   | XEN-100 ✅     | Native automation proof (done 2026-11-21, ADR-0010)                                | —                                                                                                                                   |
+| —   | XEN-060–063 ✅ | Identity, roles, scoped keys, tenant isolation (done 2026-11-21, ADR-0011)         | left: projects (teams done, XEN-150), SAML/SCIM (XEN-061; OIDC and MFA built, see there), Node-to-organisation assignment (XEN-066) |
 
 ## Plugin parity (ADR-0027)
 
@@ -120,25 +120,25 @@ gap in `automation/pluginCompat.ts` into a translation.
 
 ## Phase 4 — Enterprise management
 
-| Id         | Task                                                                          | Catalogue                      |
-| ---------- | ----------------------------------------------------------------------------- | ------------------------------ |
-| XEN-061 🟡 | Entra OIDC built, fake IdP only (no real tenant); SAML, MFA, sessions left    | IAM-006/007/009/012            |
-| XEN-064 ✅ | Audit log and export (ADR-0014)                                               | IAM-013, SEC-006/016, CTRL-012 |
-| XEN-150    | Project and device-group permissions, fine-grained policies, IP allowlists    | IAM-004/005/014/015            |
-| XEN-151    | SCIM provisioning                                                             | IAM-008                        |
-| XEN-152    | Private device pools; multiple tenants                                        | SEC-012, IAM-016               |
-| XEN-067    | Retention policies and artifact lifecycle                                     | SEC-007, ART-006/007           |
-| XEN-153    | Analytics: utilisation, trends, failure rates, usage, cost, scheduled reports | ANA-001–006/008–010/012/013    |
-| XEN-154    | Platform health dashboard, alerting, support bundles                          | ANA-014, OPS-001/004/011       |
-| XEN-072    | Hub HA; database failover; backups and disaster recovery                      | OPS-005–008, SEC-018           |
-| XEN-155    | Node draining, remote configuration, rolling upgrades, version negotiation    | NOD-010–012, OPS-009/010       |
-| XEN-156    | Customer-managed storage                                                      | ART-013                        |
-| XEN-157    | Supply chain: dependency scanning, SBOM                                       | SEC-013/014                    |
-| XEN-073    | Observability: traces Hub → Node → agent, metrics, central Node logs          | OPS-003, DBG-013               |
-| XEN-074    | Load and soak (100 → 500 simulated devices; 24 h real-device)                 | NFR                            |
-| XEN-075    | Fault-injection suite (blueprint §13)                                         | NFR                            |
-| XEN-076    | Hosted Hub (hybrid): isolation review, monitoring, on-call                    | —                              |
-| XEN-077    | Billing and plans                                                             | —                              |
+| Id         | Task                                                                                        | Catalogue                      |
+| ---------- | ------------------------------------------------------------------------------------------- | ------------------------------ |
+| XEN-061 🟡 | Entra OIDC built, fake IdP only (no real tenant); MFA built (ADR-0052); SAML, sessions left | IAM-006/007/009/012            |
+| XEN-064 ✅ | Audit log and export (ADR-0014)                                                             | IAM-013, SEC-006/016, CTRL-012 |
+| XEN-150    | Project and device-group permissions, fine-grained policies, IP allowlists                  | IAM-004/005/014/015            |
+| XEN-151    | SCIM provisioning                                                                           | IAM-008                        |
+| XEN-152    | Private device pools; multiple tenants                                                      | SEC-012, IAM-016               |
+| XEN-067    | Retention policies and artifact lifecycle                                                   | SEC-007, ART-006/007           |
+| XEN-153    | Analytics: utilisation, trends, failure rates, usage, cost, scheduled reports               | ANA-001–006/008–010/012/013    |
+| XEN-154    | Platform health dashboard, alerting, support bundles                                        | ANA-014, OPS-001/004/011       |
+| XEN-072    | Hub HA; database failover; backups and disaster recovery                                    | OPS-005–008, SEC-018           |
+| XEN-155    | Node draining, remote configuration, rolling upgrades, version negotiation                  | NOD-010–012, OPS-009/010       |
+| XEN-156    | Customer-managed storage                                                                    | ART-013                        |
+| XEN-157    | Supply chain: dependency scanning, SBOM                                                     | SEC-013/014                    |
+| XEN-073    | Observability: traces Hub → Node → agent, metrics, central Node logs                        | OPS-003, DBG-013               |
+| XEN-074    | Load and soak (100 → 500 simulated devices; 24 h real-device)                               | NFR                            |
+| XEN-075    | Fault-injection suite (blueprint §13)                                                       | NFR                            |
+| XEN-076    | Hosted Hub (hybrid): isolation review, monitoring, on-call                                  | —                              |
+| XEN-077    | Billing and plans                                                                           | —                              |
 
 ## Phase 5 — Advanced and differentiation
 

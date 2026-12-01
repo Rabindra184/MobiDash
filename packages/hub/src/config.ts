@@ -33,6 +33,8 @@ export interface HubConfig {
   /** Counts failed one-time-link attempts per address; tests inject their own. */
   /** The sign-in limiter, shared with accept-invite's password check; tests inject their own. */
   loginLimiter?: LoginRateLimiter;
+  /** Counts wrong second-factor codes per user (ADR-0052); tests inject one. */
+  mfaLimiter?: LoginRateLimiter;
   tokenLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
   /** Tests only: where SSO sends its Entra calls (a fake), instead of login.microsoftonline.com. */
   ssoAuthorityBase?: string;

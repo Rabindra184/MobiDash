@@ -22,7 +22,7 @@ const log = createLogger('UserService');
 const EMAIL_MAX = 320;
 
 /** Why a user's existing sign-ins are being ended; decides which live connections survive. */
-export type RevokeReason = 'password' | 'role' | 'membership' | 'status';
+export type RevokeReason = 'password' | 'role' | 'membership' | 'status' | 'mfa';
 
 export interface RevokeOptions {
   /** A session to keep: the one that made the change (a password change by its own user). */
@@ -281,6 +281,14 @@ export class UserService {
       });
     }
     return null;
+  }
+
+  /**
+   * Ends the user's browser sign-ins (and their live connections) after a change made elsewhere:
+   * a second factor reset by an admin (`mfa`). Keys keep working.
+   */
+  endSignIns(userId: string, reason: 'mfa', opts?: RevokeOptions): Promise<void> {
+    return this.revoke(userId, reason, opts);
   }
 
   private async revoke(userId: string, reason: RevokeReason, opts?: RevokeOptions): Promise<void> {

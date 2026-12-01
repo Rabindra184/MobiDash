@@ -34,6 +34,7 @@ import {
 } from '../api';
 import { useMe } from '../LoginGate';
 import { initialsOf, roleLabel } from '../shell';
+import { TwoStepPanel } from './TwoStepPanel';
 
 // ───────── Shared bits ─────────
 /** Form control style (36px), shared with the Organisation screen. */
@@ -502,7 +503,7 @@ export const AccountScreen = () => {
   const who = me.email ?? (me.actor.type === 'bootstrap' ? 'Bootstrap administrator' : me.actor.id);
 
   return (
-    <Page title="Account" subtitle="Your profile, password and API keys">
+    <Page title="Account" subtitle="Your profile, password, two-step sign-in and API keys">
       <Panel title="Profile" subtitle="Who this browser is signed in as" style={sectionStyle} noPad>
         <div className="flex items-center gap-4 px-5 py-5">
           <span
@@ -550,6 +551,7 @@ export const AccountScreen = () => {
 
       {mode === 'key' && <ThisBrowserPanel />}
       {isUser && <ChangePasswordPanel />}
+      {isUser && mode === 'cookie' && <TwoStepPanel />}
       {canKeys && <OwnKeysPanel />}
       {isUser && <AgentSignInsPanel />}
     </Page>

@@ -20,6 +20,7 @@ export type Permission =
   | 'ai:manage'
   | 'healing:manage'
   | 'sso:manage'
+  | 'security:manage'
   | 'nodes:manage'
   | 'orgs:manage'
   | 'legacy:access';
@@ -97,6 +98,7 @@ const ORG_ADMIN: Permission[] = [
   'ai:manage',
   'healing:manage',
   'sso:manage',
+  'security:manage',
 ];
 
 /**

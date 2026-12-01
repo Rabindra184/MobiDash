@@ -18,6 +18,7 @@ import {
   Switch,
 } from '../primitives';
 import type { StateTone } from '../primitives';
+import { SignInRulesPanel } from './SignInRulesPanel';
 import {
   addTeamMember,
   changeMemberRole,
@@ -32,6 +33,7 @@ import {
   fetchServiceAccounts,
   inviteMember,
   memberResetLink,
+  resetMemberMfa,
   removeMember,
   updateServiceAccount,
   useResource,
@@ -138,6 +140,7 @@ export const OrganizationScreen = () => {
       title="Organisation"
       subtitle={`Members, service accounts, teams and API keys of ${me.organization?.name ?? 'this organisation'}`}
     >
+      {can('security:manage') && <SignInRulesPanel />}
       <OrganizationTabs members={members} allKeys={allKeys} selfId={me.actor.id} />
     </Page>
   );
@@ -238,10 +241,12 @@ function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
   const [link, setLink] = useState<{ title: string; link: OneTimeLink; what: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const run = async (id: string, fn: () => Promise<void>) => {
     setBusy(id);
     setActionErr(null);
+    setNotice(null);
     try {
       await fn();
     } catch (err) {
@@ -267,6 +272,25 @@ function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
       const l = await memberResetLink(m.id);
       setLink({ title: `Password reset link for ${m.email}`, link: l, what: 'reset' });
     });
+
+  // A lost phone (ADR-0052): the member's second factor goes and their browser sign-ins end.
+  const resetMfa = (m: Member) => {
+    if (
+      !window.confirm(
+        `Remove ${m.email}'s two-step sign-in? Their browser sign-ins end; they set it up again where it is required.`,
+      )
+    ) {
+      return;
+    }
+    void run(m.id, async () => {
+      const { removed } = await resetMemberMfa(m.id);
+      setNotice(
+        removed
+          ? `Two-step sign-in removed for ${m.email}.`
+          : `${m.email} had no two-step sign-in.`,
+      );
+    });
+  };
 
   const changeRole = (m: Member, next: string) =>
     run(m.id, async () => {
@@ -344,6 +368,11 @@ function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
           audited. Keep at least one admin flagged while passwords are off.
         </p>
         {actionErr && <FieldError>{actionErr}</FieldError>}
+        {notice && (
+          <div role="status">
+            <Status tone="ok">{notice}</Status>
+          </div>
+        )}
       </div>
       {error ? (
         <LoadError error={error} />
@@ -357,7 +386,7 @@ function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
               <th scope="col">Status</th>
               <th scope="col">Break-glass</th>
               <th scope="col">Last sign-in</th>
-              <th scope="col" style={{ width: 200 }}>
+              <th scope="col" style={{ width: 300 }}>
                 <span className="sr-only">Actions</span>
               </th>
             </tr>
@@ -407,6 +436,15 @@ function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
                           onClick={() => void resetLink(m)}
                         >
                           Reset link
+                        </Btn>
+                        <Btn
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={busy === m.id}
+                          onClick={() => resetMfa(m)}
+                        >
+                          Reset two-step
                         </Btn>
                         <Btn
                           type="button"

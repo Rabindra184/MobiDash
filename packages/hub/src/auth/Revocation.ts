@@ -35,7 +35,8 @@ export class Revocation {
 
   /**
    * `exceptSessionId` spares the connections of that browser session (the one making the change).
-   * After a password change (`reason: 'password'`) only cookie-authenticated connections close:
+   * After a password change (`reason: 'password'`) or a second-factor reset (`'mfa'`) only
+   * cookie-authenticated connections close:
    * API keys keep working, so their connections stay. Any other reason, or none, closes every
    * connection of the user, API-key ones included, since the user's keys stop verifying.
    */
@@ -44,7 +45,8 @@ export class Revocation {
     opts: { reason?: RevokeReason; exceptSessionId?: string } = {},
   ): Promise<void> {
     const { exceptSessionId } = opts;
-    const cookieOnly = opts.reason === 'password';
+    // A password change or a reset second factor ends sign-ins; the user's keys keep working.
+    const cookieOnly = opts.reason === 'password' || opts.reason === 'mfa';
     try {
       await this.deps.sessions.revokeAllForUser(userId, exceptSessionId);
     } catch (err) {
