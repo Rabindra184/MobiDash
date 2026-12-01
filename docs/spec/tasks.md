@@ -120,25 +120,25 @@ gap in `automation/pluginCompat.ts` into a translation.
 
 ## Phase 4 — Enterprise management
 
-| Id         | Task                                                                                        | Catalogue                      |
-| ---------- | ------------------------------------------------------------------------------------------- | ------------------------------ |
-| XEN-061 🟡 | Entra OIDC built, fake IdP only (no real tenant); MFA built (ADR-0052); SAML, sessions left | IAM-006/007/009/012            |
-| XEN-064 ✅ | Audit log and export (ADR-0014)                                                             | IAM-013, SEC-006/016, CTRL-012 |
-| XEN-150    | Project and device-group permissions, fine-grained policies (IP allowlists built, ADR-0053) | IAM-004/005/014/015            |
-| XEN-151    | SCIM provisioning                                                                           | IAM-008                        |
-| XEN-152    | Private device pools; multiple tenants                                                      | SEC-012, IAM-016               |
-| XEN-067 ✅ | Retention policies and artifact lifecycle (ADR-0051)                                        | SEC-007, ART-006/007           |
-| XEN-153    | Analytics: utilisation, trends, failure rates, usage, cost, scheduled reports               | ANA-001–006/008–010/012/013    |
-| XEN-154    | Platform health dashboard, alerting, support bundles                                        | ANA-014, OPS-001/004/011       |
-| XEN-072 🟡 | Backups, restore runbook and drill done (ADR-0050); Hub HA, failover left                   | OPS-005–008, SEC-018           |
-| XEN-155    | Node draining, remote configuration, rolling upgrades, version negotiation                  | NOD-010–012, OPS-009/010       |
-| XEN-156    | Customer-managed storage                                                                    | ART-013                        |
-| XEN-157 🟡 | Scanning gated in CI, release SBOMs + provenance; Gradle scan, APK SBOM left                | SEC-013/014                    |
-| XEN-073    | Observability: traces Hub → Node → agent, metrics, central Node logs                        | OPS-003, DBG-013               |
-| XEN-074    | Load and soak (100 → 500 simulated devices; 24 h real-device)                               | NFR                            |
-| XEN-075    | Fault-injection suite (blueprint §13)                                                       | NFR                            |
-| XEN-076    | Hosted Hub (hybrid): isolation review, monitoring, on-call                                  | —                              |
-| XEN-077    | Billing and plans                                                                           | —                              |
+| Id         | Task                                                                                                                             | Catalogue                      |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| XEN-061 🟡 | Entra and generic OIDC built (ADR-0044, ADR-0054), fake IdPs only; MFA built (ADR-0052); SAML deferred (ADR-0054), sessions left | IAM-006/007/009/012            |
+| XEN-064 ✅ | Audit log and export (ADR-0014)                                                                                                  | IAM-013, SEC-006/016, CTRL-012 |
+| XEN-150    | Project and device-group permissions, fine-grained policies (IP allowlists built, ADR-0053)                                      | IAM-004/005/014/015            |
+| XEN-151    | SCIM provisioning                                                                                                                | IAM-008                        |
+| XEN-152    | Private device pools; multiple tenants                                                                                           | SEC-012, IAM-016               |
+| XEN-067 ✅ | Retention policies and artifact lifecycle (ADR-0051)                                                                             | SEC-007, ART-006/007           |
+| XEN-153    | Analytics: utilisation, trends, failure rates, usage, cost, scheduled reports                                                    | ANA-001–006/008–010/012/013    |
+| XEN-154    | Platform health dashboard, alerting, support bundles                                                                             | ANA-014, OPS-001/004/011       |
+| XEN-072 🟡 | Backups, restore runbook and drill done (ADR-0050); Hub HA, failover left                                                        | OPS-005–008, SEC-018           |
+| XEN-155    | Node draining, remote configuration, rolling upgrades, version negotiation                                                       | NOD-010–012, OPS-009/010       |
+| XEN-156    | Customer-managed storage                                                                                                         | ART-013                        |
+| XEN-157 🟡 | Scanning gated in CI, release SBOMs + provenance; Gradle scan, APK SBOM left                                                     | SEC-013/014                    |
+| XEN-073    | Observability: traces Hub → Node → agent, metrics, central Node logs                                                             | OPS-003, DBG-013               |
+| XEN-074    | Load and soak (100 → 500 simulated devices; 24 h real-device)                                                                    | NFR                            |
+| XEN-075    | Fault-injection suite (blueprint §13)                                                                                            | NFR                            |
+| XEN-076    | Hosted Hub (hybrid): isolation review, monitoring, on-call                                                                       | —                              |
+| XEN-077    | Billing and plans                                                                                                                | —                              |
 
 ## Phase 5 — Advanced and differentiation
 

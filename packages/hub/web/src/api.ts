@@ -379,8 +379,16 @@ export const fetchAuthOptions = (): Promise<{ passwordResetByEmail: boolean }> =
   apiFetch<{ passwordResetByEmail: boolean }>('/v1/auth/options', { quietUnauthorized: true });
 
 /** Whether an organisation (by slug) signs in with Microsoft Entra (public). */
-export const fetchSsoOptions = (org: string): Promise<{ enabled: boolean }> =>
-  apiFetch<{ enabled: boolean }>(`/v1/auth/sso/options?org=${encodeURIComponent(org)}`, {
+export interface SsoOptions {
+  enabled: boolean;
+  /** Set when enabled: `entra`, or `oidc` for any OpenID Connect provider (ADR-0054). */
+  provider?: 'entra' | 'oidc';
+  /** What the sign-in button names: "Microsoft", or the admin's name for the provider. */
+  label?: string;
+}
+
+export const fetchSsoOptions = (org: string): Promise<SsoOptions> =>
+  apiFetch<SsoOptions>(`/v1/auth/sso/options?org=${encodeURIComponent(org)}`, {
     quietUnauthorized: true,
   });
 

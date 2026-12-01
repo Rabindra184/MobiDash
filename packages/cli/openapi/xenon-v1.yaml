@@ -5014,17 +5014,19 @@ paths:
     get:
       operationId: getSsoOptions
       tags: [Auth]
-      summary: Whether an organisation signs in with Microsoft Entra
+      summary: Whether an organisation signs in with single sign-on, and with what
       description: |
         `org` is the organisation's slug. An unknown slug and an organisation without SSO (or on a
-        Hub whose public address is not HTTPS) answer the same `{ enabled: false }`.
+        Hub whose public address is not HTTPS) answer the same `{ enabled: false }`. When enabled,
+        `provider` (`entra`, or `oidc` for a generic OpenID Connect provider, ADR-0054) and the
+        button's `label` ("Microsoft", or the name the admin gave the provider).
       x-xenon-permissions: []
       x-xenon-open: true
       parameters:
         - { name: org, in: query, required: true, schema: { type: string, maxLength: 200 } }
       responses:
         '200':
-          description: Whether the sign-in page may offer "Sign in with Microsoft"
+          description: Whether the sign-in page may offer "Sign in with …"
           content:
             application/json:
               schema:
@@ -5032,6 +5034,8 @@ paths:
                 required: [enabled]
                 properties:
                   enabled: { type: boolean }
+                  provider: { type: string, enum: [entra, oidc] }
+                  label: { type: string }
       security: []
 
   /xenon/api/v1/auth/sso/start:
@@ -6550,7 +6554,11 @@ components:
       type: object
       required:
         [
+          provider,
           tenantId,
+          issuer,
+          rolesClaim,
+          displayName,
           clientId,
           clientSecretHint,
           roleMap,
@@ -6563,7 +6571,14 @@ components:
           redirectUri,
         ]
       properties:
-        tenantId: { type: string }
+        provider:
+          type: string
+          enum: [entra, oidc]
+          description: '`oidc`: any OpenID Connect provider by its issuer (ADR-0054)'
+        tenantId: { type: [string, 'null'], description: Entra only }
+        issuer: { type: [string, 'null'], description: 'oidc only: exactly as discovery names it' }
+        rolesClaim: { type: string, description: 'The ID token claim read for roles' }
+        displayName: { type: [string, 'null'], description: 'oidc: the sign-in button name' }
         clientId: { type: string }
         clientSecretHint:
           { type: [string, 'null'], description: Last four characters of the stored secret }
@@ -6584,9 +6599,26 @@ components:
             unset
     SsoConfigInput:
       type: object
-      required: [tenantId, clientId, roleMap, localPasswords, sessionMaxMinutes, apiKeyMaxDays]
+      required: [clientId, roleMap, localPasswords, sessionMaxMinutes, apiKeyMaxDays]
       properties:
-        tenantId: { type: string, description: The Entra tenant GUID }
+        provider:
+          type: string
+          enum: [entra, oidc]
+          default: entra
+          description: |
+            `oidc` (ADR-0054): the issuer's discovery document is fetched once on save, through the
+            address guard (public addresses only unless `XENON_SSO_ALLOW_PRIVATE`), and must name the
+            issuer exactly (400 `bad_issuer`). Changing the provider, issuer, roles claim, client,
+            secret or role map clears the test and turns SSO off.
+        tenantId: { type: string, description: 'Entra (required there): the tenant GUID' }
+        issuer:
+          type: string
+          description: 'oidc (required there): the issuer URL, https, exactly as discovery names it'
+        rolesClaim:
+          type: string
+          maxLength: 100
+          description: 'oidc: the ID token claim holding role values (default `roles`)'
+        displayName: { type: string, maxLength: 60, description: 'oidc: the sign-in button name' }
         clientId: { type: string, maxLength: 200 }
         clientSecret:
           { type: string, minLength: 8, maxLength: 512, description: Only when it changes }

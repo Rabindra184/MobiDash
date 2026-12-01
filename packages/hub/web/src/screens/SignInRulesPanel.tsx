@@ -92,7 +92,7 @@ export function SignInRulesPanel() {
   return (
     <Panel
       title="Sign-in rules"
-      subtitle="Applies to password sign-in, break-glass accounts included; Microsoft sign-in uses Entra's own MFA"
+      subtitle="Applies to password sign-in, break-glass accounts included; single sign-on uses the identity provider's own MFA"
       style={{ flex: 'none' }}
     >
       <div className="space-y-3">

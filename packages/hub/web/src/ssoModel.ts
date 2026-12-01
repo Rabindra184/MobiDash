@@ -36,7 +36,7 @@ const DENIED: Record<DeniedReason, string> = {
   bad_token:
     'Microsoft sent an answer Xenon could not accept. Start again; if it keeps happening, ask your administrator to check the SSO settings.',
   wrong_tenant:
-    'This Microsoft account belongs to a different organisation than the one Xenon is set up for. Sign in with your work account.',
+    'This account belongs to a different organisation or provider than the one Xenon is set up for. Sign in with your work account.',
   no_role:
     "You don't have a Xenon role in Microsoft Entra. Ask your administrator to assign you one.",
   no_email:
@@ -59,6 +59,8 @@ const CODES: Record<string, string> = {
   not_https:
     'Single sign-on needs this Hub to be reached over HTTPS: its public address (XENON_PUBLIC_URL) must start with https://.',
   bad_tenant: 'The tenant ID is not a valid directory (tenant) ID. It is a GUID.',
+  bad_issuer:
+    "The issuer is not usable: it must be the https:// address your provider's discovery document names exactly, and that document must say the same.",
   tenant_taken: 'Another organisation on this Hub already uses this Microsoft tenant.',
   not_tested: 'Run a successful test sign-in with the saved settings before you turn SSO on.',
   no_break_glass:
@@ -80,7 +82,12 @@ export function ssoErrorText(code: string): string {
 
 /** `GET /xenon/api/v1/auth/sso/config`. */
 export interface SsoConfigView {
-  tenantId: string;
+  /** `entra`, or `oidc` for any OpenID Connect provider by its issuer (ADR-0054). */
+  provider?: 'entra' | 'oidc';
+  tenantId: string | null;
+  issuer?: string | null;
+  rolesClaim?: string;
+  displayName?: string | null;
   clientId: string;
   clientSecretHint: string | null;
   roleMap: Record<string, 'org_admin' | 'engineer' | 'viewer'>;
@@ -96,7 +103,14 @@ export interface SsoConfigView {
 
 /** The settings form: numbers are text while they are being typed. */
 export interface SsoForm {
+  provider: 'entra' | 'oidc';
   tenantId: string;
+  /** oidc: the issuer URL, exactly as the provider states it. */
+  issuer: string;
+  /** oidc: the ID token claim holding role values. */
+  rolesClaim: string;
+  /** oidc: what the sign-in button calls the provider. */
+  displayName: string;
   clientId: string;
   /** Empty means "leave the stored secret as it is". */
   clientSecret: string;
@@ -123,7 +137,11 @@ export const SESSION_MINUTES = { min: 5, max: 10080 } as const;
 export const KEY_DAYS = { min: 1, max: 3650 } as const;
 
 export const emptySsoForm = (): SsoForm => ({
+  provider: 'entra',
   tenantId: '',
+  issuer: '',
+  rolesClaim: 'roles',
+  displayName: '',
   clientId: '',
   clientSecret: '',
   hasSecret: false,
@@ -140,7 +158,11 @@ export function formOfConfig(c: SsoConfigView, hasBreakGlassAdmin: boolean): Sso
   const nameFor = (role: string, fallback: string) =>
     Object.entries(c.roleMap).find(([, r]) => r === role)?.[0] ?? fallback;
   return {
-    tenantId: c.tenantId,
+    provider: c.provider === 'oidc' ? 'oidc' : 'entra',
+    tenantId: c.tenantId ?? '',
+    issuer: c.issuer ?? '',
+    rolesClaim: c.rolesClaim ?? 'roles',
+    displayName: c.displayName ?? '',
     clientId: c.clientId,
     clientSecret: '',
     hasSecret: c.clientSecretHint !== null,
@@ -166,10 +188,20 @@ const wholeIn = (v: string, r: { min: number; max: number }): boolean =>
 /** What is wrong with the form, as sentences; empty when it can be saved. */
 export function validateSsoForm(f: SsoForm): string[] {
   const out: string[] = [];
-  if (!GUID.test(f.tenantId.trim())) {
+  if (f.provider === 'entra' && !GUID.test(f.tenantId.trim())) {
     out.push(
       'The tenant ID must be the directory (tenant) ID from Entra: a GUID such as 0f0e0d0c-….',
     );
+  }
+  if (f.provider === 'oidc') {
+    if (!/^https?:\/\/[^\s]+$/.test(f.issuer.trim())) {
+      out.push(
+        "Enter the provider's issuer, an https:// address (its discovery document's issuer).",
+      );
+    }
+    if (!/^[\w.:/-]{1,100}$/.test(f.rolesClaim.trim())) {
+      out.push('Name the ID token claim that carries roles, such as roles or groups.');
+    }
   }
   const client = f.clientId.trim();
   if (!client || client.length > 200) {
@@ -205,7 +237,11 @@ export function validateSsoForm(f: SsoForm): string[] {
 }
 
 export interface SsoSavePayload {
-  tenantId: string;
+  provider: 'entra' | 'oidc';
+  tenantId?: string;
+  issuer?: string;
+  rolesClaim?: string;
+  displayName?: string;
   clientId: string;
   clientSecret?: string;
   roleMap: Record<string, 'org_admin' | 'engineer' | 'viewer'>;
@@ -217,8 +253,17 @@ export interface SsoSavePayload {
 /** The `PUT /auth/sso/config` body. An unchanged (empty) secret is left out, never re-sent. */
 export function buildSavePayload(f: SsoForm): SsoSavePayload {
   const secret = f.clientSecret.trim();
+  const provider = f.provider === 'oidc' ? ('oidc' as const) : ('entra' as const);
   return {
-    tenantId: f.tenantId.trim().toLowerCase(),
+    provider,
+    ...(provider === 'entra'
+      ? { tenantId: f.tenantId.trim().toLowerCase() }
+      : {
+          // Exactly as typed (trimmed): the token's issuer must match it character for character.
+          issuer: f.issuer.trim(),
+          rolesClaim: f.rolesClaim.trim() || 'roles',
+          ...(f.displayName.trim() ? { displayName: f.displayName.trim() } : {}),
+        }),
     clientId: f.clientId.trim(),
     ...(secret ? { clientSecret: secret } : {}),
     roleMap: {

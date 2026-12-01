@@ -1,4 +1,4 @@
-// Single sign-on with Microsoft Entra for this organisation (`sso:manage`). The client secret is
+// Single sign-on with Microsoft Entra or another OpenID Connect provider (ADR-0054) for this organisation (`sso:manage`). The client secret is
 // typed here once, goes to the Hub only when it changes, and is never shown again: the form keeps
 // the last four characters the Hub reports. SSO can be turned on only after a test sign-in with
 // the saved settings has worked, and the Hub refuses to turn local passwords off while no active
@@ -93,7 +93,18 @@ export function SsoSettingsScreen() {
     !base ||
     form.clientSecret !== '' ||
     (
-      ['tenantId', 'clientId', 'roleAdmin', 'roleEngineer', 'roleViewer', 'localPasswords'] as const
+      [
+        'provider',
+        'tenantId',
+        'issuer',
+        'rolesClaim',
+        'displayName',
+        'clientId',
+        'roleAdmin',
+        'roleEngineer',
+        'roleViewer',
+        'localPasswords',
+      ] as const
     ).some((k) => form[k] !== base[k]) ||
     form.sessionMaxMinutes !== base.sessionMaxMinutes ||
     form.apiKeyMaxDays !== base.apiKeyMaxDays;
@@ -106,11 +117,21 @@ export function SsoSettingsScreen() {
 
   const tested = view?.testedAt ? Date.parse(view.testedAt) : null;
   const enabled = !!view?.enabled;
-  const showSecretField = !form.hasSecret || replacing;
+  const providerName =
+    form.provider === 'oidc' ? form.displayName.trim() || 'single sign-on' : 'Microsoft';
+  // A stored secret belongs to the provider and tenant (or issuer) it was saved for: changing
+  // either needs a new one, which the Hub insists on.
+  const identityChanged =
+    !!base &&
+    (form.provider !== base.provider ||
+      (form.provider === 'entra'
+        ? form.tenantId.trim().toLowerCase() !== base.tenantId.toLowerCase()
+        : form.issuer.trim() !== base.issuer));
+  const showSecretField = !form.hasSecret || replacing || identityChanged;
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    const found = validateSsoForm(form);
+    const found = validateSsoForm(identityChanged ? { ...form, hasSecret: false } : form);
     setProblems(found);
     if (found.length) return;
     setBusy('save');
@@ -161,7 +182,7 @@ export function SsoSettingsScreen() {
       setForm(formOfConfig(next, form.hasBreakGlassAdmin));
       setNotice(
         next.enabled
-          ? 'Single sign-on is on. People can now sign in with Microsoft.'
+          ? `Single sign-on is on. People can now sign in with ${providerName}.`
           : 'Single sign-on is off.',
       );
     } catch (err) {
@@ -201,7 +222,7 @@ export function SsoSettingsScreen() {
   return (
     <Page
       title="Single sign-on"
-      subtitle="Let people sign in to this organisation with their Microsoft Entra work account. Applies to this whole organisation."
+      subtitle="Let people sign in to this organisation with their work account at Microsoft Entra or another OpenID Connect provider. Applies to this whole organisation."
     >
       <form onSubmit={save} style={{ display: 'contents' }}>
         <section
@@ -213,7 +234,9 @@ export function SsoSettingsScreen() {
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <h2 className="m-0 text-[17px] font-semibold leading-6 text-ink">
-                  Microsoft Entra
+                  {form.provider === 'oidc'
+                    ? form.displayName.trim() || 'OpenID Connect'
+                    : 'Microsoft Entra'}
                 </h2>
                 <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink">
                   <span
@@ -244,7 +267,7 @@ export function SsoSettingsScreen() {
                     dirty ? 'Save your changes first: the test uses the saved settings' : undefined
                   }
                 >
-                  {busy === 'test' ? 'Opening Microsoft…' : 'Test sign-in'}
+                  {busy === 'test' ? `Opening ${providerName}…` : 'Test sign-in'}
                 </Btn>
                 <Btn
                   type="button"
@@ -273,10 +296,27 @@ export function SsoSettingsScreen() {
           style={sectionStyle}
         >
           <Block
-            title="Entra application"
-            description="Register Xenon in Microsoft Entra (App registrations), then copy these values from it."
+            title={form.provider === 'oidc' ? 'OpenID Connect application' : 'Entra application'}
+            description={
+              form.provider === 'oidc'
+                ? 'Register Xenon as a web application (authorization code with PKCE) at your provider, such as Okta, Ping, Auth0 or Keycloak, then copy these values from it.'
+                : 'Register Xenon in Microsoft Entra (App registrations), then copy these values from it.'
+            }
           >
             <div style={{ display: 'grid', gap: 20 }}>
+              <Field
+                label="Identity provider"
+                help="Changing it clears the test and turns single sign-on off until a new test passes."
+              >
+                <select
+                  value={form.provider}
+                  onChange={(e) => set({ provider: e.target.value as SsoForm['provider'] })}
+                  style={{ ...controlStyle, width: '100%' }}
+                >
+                  <option value="entra">Microsoft Entra ID</option>
+                  <option value="oidc">Other OpenID Connect provider</option>
+                </select>
+              </Field>
               <div>
                 <div className="text-[14px] font-medium text-ink">Redirect URI to register</div>
                 <p className="m-0 mt-1 text-xs text-text-muted">
@@ -301,16 +341,58 @@ export function SsoSettingsScreen() {
                   </p>
                 )}
               </div>
-              <Field label="Tenant ID" help="The directory (tenant) ID: a GUID.">
-                <input
-                  value={form.tenantId}
-                  onChange={(e) => set({ tenantId: e.target.value })}
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="mono"
-                  style={{ ...controlStyle, width: '100%' }}
-                />
-              </Field>
+              {form.provider === 'entra' ? (
+                <Field label="Tenant ID" help="The directory (tenant) ID: a GUID.">
+                  <input
+                    value={form.tenantId}
+                    onChange={(e) => set({ tenantId: e.target.value })}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="mono"
+                    style={{ ...controlStyle, width: '100%' }}
+                  />
+                </Field>
+              ) : (
+                <>
+                  <Field
+                    label="Issuer"
+                    help="Exactly as the provider's discovery document names it, trailing slash included (for example https://acme.okta.com)."
+                  >
+                    <input
+                      value={form.issuer}
+                      onChange={(e) => set({ issuer: e.target.value })}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="mono"
+                      style={{ ...controlStyle, width: '100%' }}
+                    />
+                  </Field>
+                  <Field
+                    label="Roles claim"
+                    help="The ID token claim whose values the role names below are matched against (roles, or groups for Okta). Values not listed grant nothing."
+                  >
+                    <input
+                      value={form.rolesClaim}
+                      onChange={(e) => set({ rolesClaim: e.target.value })}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="mono"
+                      style={{ ...controlStyle, width: '100%' }}
+                    />
+                  </Field>
+                  <Field
+                    label="Button name"
+                    help="Shown as “Sign in with …” on the sign-in page; “single sign-on” when empty."
+                  >
+                    <input
+                      value={form.displayName}
+                      onChange={(e) => set({ displayName: e.target.value })}
+                      maxLength={60}
+                      style={{ ...controlStyle, width: '100%' }}
+                    />
+                  </Field>
+                </>
+              )}
               <Field label="Client ID" help="The application (client) ID.">
                 <input
                   value={form.clientId}
@@ -420,7 +502,7 @@ export function SsoSettingsScreen() {
 
           <Block
             title="Passwords"
-            description="Whether people can still sign in with an email and password beside Microsoft."
+            description={`Whether people can still sign in with an email and password beside ${providerName}.`}
           >
             <div
               className="flex items-start gap-4 rounded-control px-4 py-3.5"
@@ -431,7 +513,7 @@ export function SsoSettingsScreen() {
                   Allow local passwords for people
                 </div>
                 <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-text-muted">
-                  When off, only Microsoft works, except for members marked break-glass on the
+                  When off, only {providerName} works, except for members marked break-glass on the
                   Organisation page. At least one active admin must be break-glass first.
                 </p>
               </div>
@@ -445,7 +527,7 @@ export function SsoSettingsScreen() {
 
           <Block
             title="Limits"
-            description="How long a Microsoft sign-in and the API keys of Microsoft users may last."
+            description="How long a single sign-on session and the API keys of its users may last."
           >
             <div className="flex flex-wrap gap-x-8 gap-y-5">
               {num(

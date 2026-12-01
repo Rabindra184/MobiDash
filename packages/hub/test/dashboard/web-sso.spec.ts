@@ -196,3 +196,34 @@ describe('dashboard SSO (web/src/ssoModel)', () => {
     expect(parseSsoRoute('#/sso-test?role=viewer&claims=oid')).to.deep.include({ email: 'ok' });
   });
 });
+
+describe('dashboard SSO: a generic OpenID Connect provider (ADR-0054)', () => {
+  const oidc = (over: Partial<SsoForm> = {}): SsoForm => ({
+    ...emptySsoForm(),
+    provider: 'oidc',
+    issuer: 'https://acme.okta.com',
+    rolesClaim: 'groups',
+    displayName: ' Acme SSO ',
+    clientId: 'client',
+    clientSecret: 'a-long-enough-secret',
+    hasBreakGlassAdmin: true,
+    ...over,
+  });
+
+  it('needs an issuer and a roles claim, not a tenant GUID', () => {
+    expect(validateSsoForm(oidc())).to.deep.equal([]);
+    expect(validateSsoForm(oidc({ issuer: 'acme.okta.com' })).join(' ')).to.match(/issuer/);
+    expect(validateSsoForm(oidc({ rolesClaim: 'has space' })).join(' ')).to.match(/claim/);
+  });
+
+  it('sends the issuer exactly as typed (trimmed), the claim and the button name', () => {
+    const body = buildSavePayload(oidc({ issuer: ' https://acme.okta.com/ ' }));
+    expect(body).to.include({
+      provider: 'oidc',
+      issuer: 'https://acme.okta.com/',
+      rolesClaim: 'groups',
+      displayName: 'Acme SSO',
+    });
+    expect(body).to.not.have.property('tenantId');
+  });
+});

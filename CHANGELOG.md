@@ -53,6 +53,14 @@ version, set from the release tag (`.github/workflows/release.yml`).
   under `XENON_TRUST_PROXY`. Other addresses get 403 `ip_not_allowed`; live connections end at
   their next re-check. A list that would cut off the admin saving it is refused; only the
   bootstrap key is exempt, and `xenon-hub admin ip-allowlist-off --org <id>` turns a list off.
+- **Single sign-on with any OpenID Connect provider** (IAM-006, XEN-061, ADR-0054): besides
+  Microsoft Entra, an organisation can sign in with Okta, Ping, Auth0, Keycloak or another
+  provider by its issuer (`provider: oidc`, `issuer`, `rolesClaim`, `displayName` on
+  `PUT /xenon/api/v1/auth/sso/config`). Roles come only from the configured claim through the role
+  map, people are keyed on issuer and subject, and the discovery, token and key fetches go through
+  the webhook address guard; a provider on a private network needs `XENON_SSO_ALLOW_PRIVATE=1`.
+  The sign-in button names the provider. SAML (IAM-007) stays open: Google Workspace and
+  SAML-only IdPs still cannot sign in.
 
 ### Changed
 

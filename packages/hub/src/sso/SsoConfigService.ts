@@ -7,6 +7,8 @@
  * SSO off, so what was tested is always what is enabled. Local passwords, the session maximum and
  * the API-key maximum change nothing a test sign-in shows, and keep it.
  */
+import { discover, type Discovered } from './genericOidc';
+import { idpUrlProblem } from './guardedHttp';
 import { createLogger } from '@xenon/core';
 import { actorOf } from '../audit/context';
 import { audited, type AuditSink } from '../audit/AuditService';
@@ -34,7 +36,8 @@ export type SsoConfigErrorCode =
   | 'discovery_failed'
   | 'bad_input'
   | 'secrets_unavailable'
-  | 'not_configured';
+  | 'not_configured'
+  | 'bad_issuer';
 
 export class SsoConfigError extends Error {
   constructor(readonly code: SsoConfigErrorCode) {
@@ -43,9 +46,18 @@ export class SsoConfigError extends Error {
   }
 }
 
+export type SsoProvider = 'entra' | 'oidc';
+
 export interface SsoConfigRow {
   organizationId: string;
+  provider?: SsoProvider;
+  /** Entra: the tenant GUID. oidc: the issuer URL. */
   tenantId: string;
+  rolesClaim?: string;
+  displayName?: string | null;
+  authorizationEndpoint?: string | null;
+  tokenEndpoint?: string | null;
+  jwksUri?: string | null;
   clientId: string;
   clientSecretEnc: string;
   clientSecretHint: string | null;
@@ -58,7 +70,13 @@ export interface SsoConfigRow {
 }
 
 export interface SsoConfigView {
-  tenantId: string;
+  provider: SsoProvider;
+  /** Entra only (null for oidc). */
+  tenantId: string | null;
+  /** oidc only (null for Entra). */
+  issuer: string | null;
+  rolesClaim: string;
+  displayName: string | null;
   clientId: string;
   clientSecretHint: string | null;
   roleMap: Record<string, SsoRole>;
@@ -73,7 +91,16 @@ export interface SsoConfigView {
 }
 
 export interface SsoConfigInput {
-  tenantId: string;
+  /** `entra` when omitted. */
+  provider?: SsoProvider;
+  /** Entra: the directory (tenant) id. */
+  tenantId?: string;
+  /** oidc: the issuer URL, exactly as the provider's discovery document states it. */
+  issuer?: string;
+  /** oidc: the ID token claim with role values; `roles` when omitted. */
+  rolesClaim?: string;
+  /** oidc: the sign-in button's name for the provider. */
+  displayName?: string;
   clientId: string;
   /** Omitted: the stored secret stays (only while the tenant is unchanged). */
   clientSecret?: string;
@@ -174,6 +201,8 @@ export class SsoConfigService {
      * the Hub closes their live event streams at once (`Revocation.forSessions`).
      */
     private readonly onSessionsRevoked: (sessionIds: string[]) => void = () => undefined,
+    /** `XENON_SSO_ALLOW_PRIVATE`: a generic provider may be at a loopback or private address. */
+    private readonly allowPrivate = false,
   ) {}
 
   /** The change is committed: a failure to close connections is logged, never thrown. */
@@ -198,13 +227,37 @@ export class SsoConfigService {
 
   async save(orgId: string, principal: Principal, input: SsoConfigInput): Promise<SsoConfigView> {
     this.requireHttps();
+    const provider: SsoProvider = input.provider ?? 'entra';
+    if (provider !== 'entra' && provider !== 'oidc') throw new SsoConfigError('bad_input');
     let tenantId: string;
-    try {
-      tenantId = tenantGuid(input.tenantId).toLowerCase();
-    } catch (err) {
-      if (err instanceof SsoError) throw new SsoConfigError('bad_tenant');
-      throw err;
+    if (provider === 'entra') {
+      try {
+        tenantId = tenantGuid(input.tenantId as string).toLowerCase();
+      } catch (err) {
+        if (err instanceof SsoError) throw new SsoConfigError('bad_tenant');
+        throw err;
+      }
+    } else {
+      // Kept exactly as typed: the token's `iss` must equal it, trailing slash and all.
+      if (
+        typeof input.issuer !== 'string' ||
+        idpUrlProblem(input.issuer, this.allowPrivate, true)
+      ) {
+        throw new SsoConfigError('bad_issuer');
+      }
+      tenantId = input.issuer;
     }
+    const rolesClaim =
+      provider === 'oidc' && typeof input.rolesClaim === 'string' && input.rolesClaim.trim()
+        ? input.rolesClaim.trim()
+        : 'roles';
+    if (rolesClaim.length > 100 || !/^[\w.:/-]+$/.test(rolesClaim)) {
+      throw new SsoConfigError('bad_input');
+    }
+    const displayName =
+      provider === 'oidc' && typeof input.displayName === 'string' && input.displayName.trim()
+        ? input.displayName.trim().slice(0, 60)
+        : null;
     const clientId = typeof input.clientId === 'string' ? input.clientId.trim() : '';
     if (!clientId || clientId.length > 200) throw new SsoConfigError('bad_input');
     this.checkLimits(input);
@@ -224,17 +277,27 @@ export class SsoConfigService {
 
     // Checked again under the organisation's lock when written; this answers before the fetch.
     if (input.localPasswords === false) await requireBreakGlass(this.db, orgId);
-    await this.discover(tenantId);
+    const endpoints =
+      provider === 'entra' ? await this.discover(tenantId) : await this.discoverIssuer(tenantId);
 
     const secretChanged = !!typed;
+    // What a test sign-in showed holds only for exactly these settings.
     const clearTest =
       !existing ||
       tenantChanged ||
       secretChanged ||
+      (existing.provider ?? 'entra') !== provider ||
+      (existing.rolesClaim ?? 'roles') !== rolesClaim ||
       existing.clientId !== clientId ||
       !sameRoleMap(existing.roleMap, roleMap);
     const sealed = typed ? this.seal(typed, orgId) : null;
     const data = {
+      provider,
+      rolesClaim,
+      displayName,
+      authorizationEndpoint: endpoints?.authorizationEndpoint ?? null,
+      tokenEndpoint: endpoints?.tokenEndpoint ?? null,
+      jwksUri: endpoints?.jwksUri ?? null,
       tenantId,
       clientId,
       roleMap,
@@ -255,6 +318,7 @@ export class SsoConfigService {
         target: { type: 'organization', id: orgId },
         // Never the secret: what happened to it, and the non-secret choices.
         detail: {
+          provider,
           tenantId,
           clientId,
           secret: secretChanged ? 'set' : 'unchanged',
@@ -372,8 +436,13 @@ export class SsoConfigService {
   }
 
   private view(row: any): SsoConfigView {
+    const provider: SsoProvider = row.provider === 'oidc' ? 'oidc' : 'entra';
     return {
-      tenantId: row.tenantId,
+      provider,
+      tenantId: provider === 'entra' ? row.tenantId : null,
+      issuer: provider === 'oidc' ? row.tenantId : null,
+      rolesClaim: row.rolesClaim ?? 'roles',
+      displayName: row.displayName ?? null,
       clientId: row.clientId,
       clientSecretHint: row.clientSecretHint ?? null,
       roleMap: row.roleMap as Record<string, SsoRole>,
@@ -425,8 +494,19 @@ export class SsoConfigService {
     }
   }
 
+  /** A generic provider's discovery document, through the guard (ADR-0054). */
+  private async discoverIssuer(issuer: string): Promise<Discovered> {
+    try {
+      return await discover(issuer, this.allowPrivate);
+    } catch (err) {
+      if (err instanceof SsoError && err.code === 'bad_issuer')
+        throw new SsoConfigError('bad_issuer');
+      throw new SsoConfigError('discovery_failed');
+    }
+  }
+
   /** One fetch of the tenant's discovery document; no redirects, and its issuer must be the tenant's. */
-  private async discover(tenantId: string): Promise<void> {
+  private async discover(tenantId: string): Promise<null> {
     try {
       const res = await this.fetchFn(
         `${this.authorityBase}/${tenantId}/v2.0/.well-known/openid-configuration`,
@@ -438,5 +518,7 @@ export class SsoConfigService {
     } catch {
       throw new SsoConfigError('discovery_failed');
     }
+    // Entra's endpoints come from the tenant GUID, never from the document.
+    return null;
   }
 }

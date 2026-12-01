@@ -417,23 +417,34 @@ model Membership {
 }
 
 model SsoConfig {
-  organizationId    String    @id @map("organization_id")
-  /// The Microsoft Entra directory (tenant) id.
-  tenantId          String    @unique @map("tenant_id")
-  clientId          String    @map("client_id")
+  organizationId        String    @id @map("organization_id")
+  /// entra, or oidc: any OpenID Connect provider by its issuer (ADR-0054).
+  provider              String    @default("entra")
+  /// The Microsoft Entra directory (tenant) id; for `oidc`, the issuer URL exactly as its
+  /// discovery document states it. Identities are keyed on it with the subject.
+  tenantId              String    @unique @map("tenant_id")
+  /// oidc: the ID token claim holding role values (`roles`, `groups`, ...).
+  rolesClaim            String    @default("roles") @map("roles_claim")
+  /// oidc: what the sign-in button calls the provider.
+  displayName           String?   @map("display_name")
+  /// oidc: endpoints from the issuer's discovery document, fetched when the settings were saved.
+  authorizationEndpoint String?   @map("authorization_endpoint")
+  tokenEndpoint         String?   @map("token_endpoint")
+  jwksUri               String?   @map("jwks_uri")
+  clientId              String    @map("client_id")
   /// `v1.<iv>.<tag>.<ciphertext>`, base64url; never returned.
-  clientSecretEnc   String    @map("client_secret_enc")
+  clientSecretEnc       String    @map("client_secret_enc")
   /// The last four characters of the secret, to tell which one is stored.
-  clientSecretHint  String?   @map("client_secret_hint")
+  clientSecretHint      String?   @map("client_secret_hint")
   /// Entra group id to Xenon role.
-  roleMap           Json      @map("role_map")
-  enabled           Boolean   @default(false)
-  localPasswords    Boolean   @default(true) @map("local_passwords")
-  sessionMaxMinutes Int       @default(480) @map("session_max_minutes")
-  apiKeyMaxDays     Int       @default(90) @map("api_key_max_days")
-  testedAt          DateTime? @map("tested_at")
-  updatedBy         String?   @map("updated_by")
-  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at")
+  roleMap               Json      @map("role_map")
+  enabled               Boolean   @default(false)
+  localPasswords        Boolean   @default(true) @map("local_passwords")
+  sessionMaxMinutes     Int       @default(480) @map("session_max_minutes")
+  apiKeyMaxDays         Int       @default(90) @map("api_key_max_days")
+  testedAt              DateTime? @map("tested_at")
+  updatedBy             String?   @map("updated_by")
+  updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at")
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
