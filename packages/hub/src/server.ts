@@ -38,6 +38,11 @@ import { TeamService } from './teams/TeamService';
 import { TeamVisibility } from './teams/TeamVisibility';
 import { StreamTokens } from './auth/StreamTokens';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
+import { secretsFromEnv as mfaSecretsFromEnv, type Secrets } from './ai/secrets';
+import { MfaService } from './auth/MfaService';
+import { IpAllowlistPolicy, stampUpgradeAddress } from './auth/ipAllowlist';
+import { SecuritySettingsService } from './auth/SecuritySettingsService';
+import { makeMfaRouter, makeSecuritySettingsRouter } from './routers/v1-mfa.router';
 import { AuditService } from './audit/AuditService';
 import { bindAuditPrincipal, openAuditContext } from './audit/context';
 import { makeAuditRouter } from './routers/audit.router';
@@ -72,6 +77,11 @@ export type HubServer = http.Server & { recoverOrphanedSessions(): Promise<numbe
 export async function createHubServer(config: HubConfig): Promise<HubServer> {
   const app = express();
   const server = http.createServer(app);
+  // A WebSocket upgrade never passes through Express, so its client address (by the same
+  // XENON_TRUST_PROXY rule as `req.ip`) is worked out here, before any channel sees it (ADR-0053).
+  server.prependListener('upgrade', (req: http.IncomingMessage) =>
+    stampUpgradeAddress(req, config.trustProxy === true),
+  );
   // Everything started below that outlives a request (intervals, sweeps, listeners) is
   // undone here when the server closes, so a closed Hub leaves nothing running in the process.
   const closers: Array<() => void> = [];
@@ -196,7 +206,10 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   });
   // Signed, view-only stream tokens for what browsers load without headers (ADR-0015).
   const streamTokens = new StreamTokens(config.streamTokenSecrets ?? null);
+  // Per-organisation IP allowlists (ADR-0053), checked wherever a principal is resolved.
+  const ipPolicy = new IpAllowlistPolicy(lazyDb, { ttlMs: config.ipPolicyTtlMs });
   const resolver = new PrincipalResolver({
+    ipPolicy,
     bootstrapKey: config.apiKey ?? null,
     devMode: config.devMode,
     keys: apiKeys,
@@ -245,12 +258,29 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     publicUrl: config.publicUrl,
   });
   const loginLimiter = config.loginLimiter ?? new LoginRateLimiter();
+  // Second factors for password sign-in (ADR-0052), sealed with XENON_SECRETS_KEY; without it
+  // nobody can enroll and no organisation can require one (a bad key is logged, not fatal).
+  let mfaSecrets: Secrets;
+  try {
+    mfaSecrets = mfaSecretsFromEnv(process.env);
+  } catch (err: any) {
+    log.error(`Two-step sign-in is off: ${err.message}`);
+    mfaSecrets = mfaSecretsFromEnv({});
+  }
+  const mfa = new MfaService(lazyDb, mfaSecrets, {
+    recordForUser: (userId, event) => userService.recordForUser(userId, event),
+  });
+  // Wrong second-factor codes, per user: one instance for the sign-in step and in-session checks.
+  const mfaLimiter = config.mfaLimiter ?? new LoginRateLimiter();
   const authDeps = {
     db: lazyDb,
     sessions: userSessions,
     users: userService,
     limiter: loginLimiter,
     onLogout: (sessionId: string) => revocationRef.current?.forSessions([sessionId]),
+    mfa,
+    mfaLimiter,
+    ipPolicy,
   };
   // Entra sign-in (docs/superpowers/specs/2026-11-28-entra-sso-and-https-design.md). Stored client
   // secrets need XENON_SECRETS_KEY; without it saving settings answers 503 and nothing else is lost.
@@ -285,6 +315,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     );
   }
   const ssoLogin = new SsoLoginService({
+    ipPolicy,
     db: lazyDb,
     config: ssoConfig,
     sessions: userSessions,
@@ -327,6 +358,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       accountLimiter: loginLimiter,
       limiter: config.tokenLimiter,
       mailer: linkMailer,
+      mfa,
+      ipPolicy,
     }),
   );
   // Agent sign-in (ADR-0045): register, authorize, token and revoke need no principal (an agent
@@ -353,6 +386,27 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   app.use('/xenon/api', csrf);
   app.use('/xenon/api/v1/auth', makeAuthRouter(authDeps));
   app.use('/xenon/api/v1/auth', makeSsoAdminRouter(ssoConfig, ssoLogin));
+  // The caller's own second factor, and the organisation's rule (ADR-0052).
+  app.use(
+    '/xenon/api/v1/auth',
+    makeMfaRouter({
+      db: lazyDb,
+      mfa,
+      sessions: userSessions,
+      limiter: mfaLimiter,
+      accountLimiter: loginLimiter,
+    }),
+  );
+  app.use(
+    '/xenon/api/v1/security',
+    makeSecuritySettingsRouter(
+      new SecuritySettingsService(lazyDb, () => mfa.available, {
+        audit,
+        onSessionsRevoked: (ids) => revocationRef.current?.forSessions(ids),
+        ipPolicy,
+      }),
+    ),
+  );
   // Identity management (/me, organisation switch, keys, members, service accounts, organisations).
   app.use(
     '/xenon/api/v1',
@@ -363,6 +417,9 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       tokens: userTokens,
       keys: apiKeys,
       mailer: linkMailer,
+      mfa,
+      audit,
+      ipPolicy,
     }),
   );
   // The audit trail: read and export only (audit:read), never change.

@@ -163,13 +163,13 @@ chmod 600 .env
 
 What each one does (all from `AGENTS.md`):
 
-| Variable                    | Purpose                                                                                                   | If lost                                                                               |
-| --------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `XENON_API_KEY`             | Bootstrap platform-admin credential. Retired in Section 3.5.                                              | Create a new admin key with the `admin` CLI                                           |
-| `XENON_STREAM_TOKEN_SECRET` | Signs stream tokens, share links and WebDriver tokens (at least 32 characters, comma-separated to rotate) | Share links and issued tokens stop working at restart                                 |
-| `XENON_SECRETS_KEY`         | Seals organisations' stored AI provider keys and SSO client secrets (at least 32 characters)              | AI keys and SSO client secrets must be re-entered; SSO sign-in is down until they are |
-| `MINIO_KMS_SECRET_KEY`      | MinIO's server-side encryption key for artifacts                                                          | **Artifacts are unrecoverable.** Back it up separately                                |
-| `DB_PASSWORD`               | Postgres password                                                                                         | Reset in Postgres                                                                     |
+| Variable                    | Purpose                                                                                                                          | If lost                                                                                                                                           |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `XENON_API_KEY`             | Bootstrap platform-admin credential. Retired in Section 3.5.                                                                     | Create a new admin key with the `admin` CLI                                                                                                       |
+| `XENON_STREAM_TOKEN_SECRET` | Signs stream tokens, share links and WebDriver tokens (at least 32 characters, comma-separated to rotate)                        | Share links and issued tokens stop working at restart                                                                                             |
+| `XENON_SECRETS_KEY`         | Seals organisations' stored AI provider keys, SSO client secrets and people's authenticator-app secrets (at least 32 characters) | AI keys and SSO client secrets must be re-entered; SSO sign-in is down until they are; two-step sign-in needs recovery codes or `admin reset-mfa` |
+| `MINIO_KMS_SECRET_KEY`      | MinIO's server-side encryption key for artifacts                                                                                 | **Artifacts are unrecoverable.** Back it up separately                                                                                            |
+| `DB_PASSWORD`               | Postgres password                                                                                                                | Reset in Postgres                                                                                                                                 |
 
 Do not keep the repository's dev defaults (`xenon_dev`, `xenon_dev_minio` and the dev MinIO KMS
 key). They exist only in `docker/docker-compose.yml`, and a production compose file must not

@@ -25,6 +25,8 @@ const METHODS = ['get', 'put', 'post', 'delete', 'patch', 'head', 'options'];
 /** Reachable with no credential: the same four the route inventory allows. */
 const OPEN = [
   'POST /xenon/api/v1/auth/login',
+  'POST /xenon/api/v1/auth/login/mfa',
+  'POST /xenon/api/v1/auth/login/mfa/enroll',
   'POST /xenon/api/v1/auth/token',
   'POST /xenon/api/v1/auth/accept-invite',
   'POST /xenon/api/v1/auth/reset-password',

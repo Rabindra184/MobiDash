@@ -128,11 +128,14 @@ This document states what protects that today, what does not yet, and the target
     session ends a live event stream at its 10 s re-check. The event stream's re-checks do not count as use (of a sign-in or a key), so an idle dashboard tab still
     reaches the 12-hour idle limit; a stream viewer's re-check does count, so a session with a
     viewer open does not idle out while it stays open.
-14. **No self-service sign-out of other sessions; MFA is Entra's, not the Hub's; OIDC is built for
-    Microsoft Entra only** (IAM-006, ADR-0044; IAM-007 SAML, IAM-008 SCIM and IAM-009 are not).
-    Entra Conditional Access enforces MFA at sign-in; the Hub has no second factor of its own, so
-    people who may use a local password (break-glass, or an organisation that allows them) have
-    only the password. No route to disable a user (service level and revocation exist).
+14. **No self-service sign-out of other sessions; OIDC is built for Microsoft Entra only**
+    (IAM-006, ADR-0044; IAM-007 SAML and IAM-008 SCIM are not). Local password sign-in has its own
+    second factor (IAM-009, ADR-0052: TOTP and recovery codes, which an organisation can require,
+    break-glass accounts included); SSO sign-ins rely on the identity provider's MFA (Entra
+    Conditional Access), which the Hub neither asks for again nor sees. API keys, service
+    accounts, agent grants and minted tokens never pass a second factor: a key minted before an
+    organisation required one stays valid until revoked or expired. The second-factor limiter is
+    in-process (one Hub). No route to disable a user (service level and revocation exist).
     Nothing of the SSO path has been run against a real Entra tenant yet
     (`docs/sso-manual-acceptance.md`).
 15. ~~Same-organisation session takeover~~ — closed: `/wd/hub` commands and session delete, and v1
@@ -233,6 +236,11 @@ This document states what protects that today, what does not yet, and the target
     for the last prepared package (measured not to on Android 10; other releases unmeasured). Anything holding the shell's identity (adb,
     an instrumentation that adopts the shell's permissions) can start or stop shaping, as it can
     do anything else adb can.
+24. **IP allowlists are per organisation, not per key, and cached** (IAM-014, ADR-0053). Every
+    principal of an organisation with a list (people, keys, agents, minted tokens) is held to it,
+    the bootstrap key excepted; Node channels and the public sign-in routes are not covered.
+    Without `XENON_TRUST_PROXY` every request behind a proxy has the proxy's address. A change
+    reaches another Hub within 10 s, and live connections at their next re-check.
 
 ## Target model (Planned)
 

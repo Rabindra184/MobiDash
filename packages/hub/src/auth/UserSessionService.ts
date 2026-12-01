@@ -8,6 +8,31 @@ import { passwordsOff, ssoPolicyOf } from '../sso/localPasswords';
 
 const log = createLogger('UserSessionService');
 
+/** Whether local password sign-in into the organisation needs a second factor (ADR-0052). */
+export async function requiresMfa(db: any, orgId: string): Promise<boolean> {
+  const row = await db.orgSecuritySettings.findUnique({
+    where: { organizationId: orgId },
+    select: { mfaRequired: true },
+  });
+  return row?.mfaRequired === true;
+}
+
+/**
+ * Whether a session counts as an SSO sign-in **of this organisation**: one recorded as SSO (or made
+ * before methods were recorded) whose user signs in through this organisation's identity provider
+ * (an identity row here). An SSO sign-in to another organisation does not carry its IdP's MFA here.
+ */
+export async function isSsoSessionIn(
+  db: any,
+  row: { userId: string; method?: string | null },
+  orgId: string,
+): Promise<boolean> {
+  if (row.method && row.method !== 'sso') return false;
+  return (
+    (await db.userIdentity.count({ where: { userId: row.userId, organizationId: orgId } })) > 0
+  );
+}
+
 export const SESSION_IDLE_MS = 12 * 60 * 60_000;
 export const SESSION_ABSOLUTE_MS = 7 * 24 * 60 * 60_000;
 /** `last_seen_at` is written at most this often per session; the idle check tolerates the lag. */
@@ -45,6 +70,8 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
       userAgent?: string;
       ip?: string;
       method?: 'password' | 'invite' | 'sso';
+      /** The second factor this sign-in passed (ADR-0052); the session is then MFA-verified. */
+      mfa?: 'totp' | 'recovery_code';
       /** A shorter absolute lifetime (an organisation's SSO maximum); never a longer one. */
       maxAgeMs?: number;
     },
@@ -69,6 +96,8 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
         expiresAt,
         userAgent: meta.userAgent ? meta.userAgent.slice(0, 512) : null,
         ipHash: meta.ip ? sha256Hex(meta.ip) : null,
+        method: meta.method ?? 'password',
+        mfaVerifiedAt: meta.mfa ? now : null,
       },
     });
     await this.audit?.record({
@@ -77,7 +106,7 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
       actor: { type: 'user', id: userId },
       target: { type: 'user', id: userId },
       ...(meta.ip ? { ip: meta.ip } : {}),
-      detail: { method: meta.method ?? 'password' },
+      detail: { method: meta.method ?? 'password', ...(meta.mfa ? { mfa: meta.mfa } : {}) },
     });
     return { token, csrfToken, expiresAt };
   }
@@ -181,6 +210,14 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
     return row.csrfToken;
   }
 
+  /** Records that this live session's user just passed a second factor (enrolled in it). */
+  async markMfaVerified(sessionId: string): Promise<void> {
+    await this.db.userSession.updateMany({
+      where: { id: sessionId, revokedAt: null },
+      data: { mfaVerifiedAt: this.now() },
+    });
+  }
+
   /** Ends one session: the user signing out. */
   async revoke(sessionId: string): Promise<void> {
     const { count } = await this.db.userSession.updateMany({
@@ -216,7 +253,8 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
    * an organisation with SSO enabled the session's expiry is cut to that organisation's SSO
    * maximum from now (never lengthened), and, when it has local passwords off, only a break-glass
    * member or someone who signs in there through SSO may switch in (a password session would get
-   * round the rule otherwise).
+   * round the rule otherwise). Into an organisation that requires a second factor (ADR-0052), a
+   * session that came from a password without one may not switch in; SSO sessions may.
    */
   async selectOrganization(sessionId: string, orgId: string): Promise<void> {
     const row = await this.db.userSession.findUnique({
@@ -231,6 +269,11 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
       if (!membership) throw new Error('User is not a member of this organisation');
     } else if (!(await this.db.organization.findUnique({ where: { id: orgId } }))) {
       throw new Error('Unknown organisation');
+    }
+    if (!row.mfaVerifiedAt && (await requiresMfa(this.db, orgId))) {
+      if (!(await isSsoSessionIn(this.db, row, orgId))) {
+        throw new Error('This organisation requires two-step sign-in');
+      }
     }
     let expiresAt: Date = row.expiresAt;
     const policy = await ssoPolicyOf(this.db, orgId);

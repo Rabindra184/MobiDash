@@ -11,7 +11,8 @@ export type DeniedReason =
   | 'no_role'
   | 'no_email'
   | 'email_taken'
-  | 'user_disabled';
+  | 'user_disabled'
+  | 'ip_not_allowed';
 
 export const DENIED_REASONS: readonly DeniedReason[] = [
   'unavailable',
@@ -23,6 +24,7 @@ export const DENIED_REASONS: readonly DeniedReason[] = [
   'no_email',
   'email_taken',
   'user_disabled',
+  'ip_not_allowed',
 ];
 
 const DENIED: Record<DeniedReason, string> = {
@@ -41,6 +43,8 @@ const DENIED: Record<DeniedReason, string> = {
     'Microsoft did not share an email address for this account, so Xenon cannot tell who you are. Ask your administrator to add one to your Entra profile.',
   email_taken: 'An account with this email already exists. Ask your administrator to resolve it.',
   user_disabled: 'Your Xenon account is disabled. Ask your administrator to turn it back on.',
+  ip_not_allowed:
+    'Your organisation does not allow sign-in from this network. Connect from an allowed network, or ask your administrator.',
 };
 
 /** A plain sentence for a person who was turned away; unknown codes read as "unavailable". */

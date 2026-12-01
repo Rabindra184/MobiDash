@@ -41,12 +41,15 @@ import {
   switchOrganization,
   UNAUTH_EVENT,
   ACCESS_CHANGED_EVENT,
+  needsSecondStep,
   type ApiError,
   type Me,
+  type MfaChallenge,
   type TokenInfo,
 } from './api';
 import { hasPermission, modeFromMe, parseLinkRoute, type AuthMode, type LinkRoute } from './auth';
 import { deniedMessage, orgSlugFrom, parseSsoRoute, type SsoRoute } from './ssoModel';
+import { SecondStepForm } from './MfaStep';
 
 // ───────── Who is signed in ─────────
 export interface MeContextValue {
@@ -325,6 +328,9 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
   // A self-service reset only when the Hub emails links (XENON_SMTP_URL and XENON_PUBLIC_URL).
   const [canReset, setCanReset] = useState(false);
   const [forgot, setForgot] = useState(false);
+  // A right password that needs a second step (ADR-0052): no session until it passes.
+  const [mfa, setMfa] = useState<MfaChallenge | null>(null);
+  const [restartNotice, setRestartNotice] = useState<string | null>(null);
   // "Sign in with Microsoft" only when this organisation has turned SSO on.
   const [sso, setSso] = useState(false);
   const orgSlug = orgSlugFrom(window.location.search, window.location.hash);
@@ -337,6 +343,18 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
       .catch(() => setSso(false));
   }, [orgSlug]);
   if (forgot) return <ForgotForm initialEmail={email} onBack={() => setForgot(false)} />;
+  if (mfa) {
+    return (
+      <SecondStepForm
+        mfa={mfa}
+        onRestart={(n) => {
+          setMfa(null);
+          setPassword('');
+          setRestartNotice(n);
+        }}
+      />
+    );
+  }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -345,7 +363,12 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
     setError(null);
     setKeyTransport(null);
     try {
-      await login(email.trim(), password);
+      const res = await login(email.trim(), password);
+      if (needsSecondStep(res)) {
+        setMfa(res.mfa);
+        setBusy(false);
+        return;
+      }
       // Full reload: /me hands over the CSRF token and the live events open with the cookie.
       window.location.reload();
     } catch (err) {
@@ -358,7 +381,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
   return (
     <form onSubmit={submit} className="space-y-6">
       <Head title="Sign in to Xenon" />
-      {notice && <GateNotice>{notice}</GateNotice>}
+      {(restartNotice ?? notice) && <GateNotice>{restartNotice ?? notice}</GateNotice>}
       {error && <GateAlert>{error}</GateAlert>}
       {sso && (
         <>
@@ -574,6 +597,7 @@ function LinkPage({
   const [repeat, setRepeat] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mfa, setMfa] = useState<MfaChallenge | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -609,6 +633,7 @@ function LinkPage({
     );
   }
   if (!info) return <div className="text-sm text-text-secondary">Checking the link…</div>;
+  if (mfa) return <SecondStepForm mfa={mfa} onRestart={(n) => onSignIn(n)} />;
 
   // The Hub's answer decides which page this is, not the path segment of the link.
   const invite = info.purpose === 'invite';
@@ -625,7 +650,13 @@ function LinkPage({
     setKeyTransport(null);
     try {
       if (invite) {
-        await acceptInvite(link.token, password, name.trim() || undefined);
+        const res = await acceptInvite(link.token, password, name.trim() || undefined);
+        if (needsSecondStep(res)) {
+          // The membership was added; signing in still needs the second step (ADR-0052).
+          setMfa(res.mfa);
+          setBusy(false);
+          return;
+        }
         window.location.reload(); // signed in: the cookie is set
         return;
       }

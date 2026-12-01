@@ -9,6 +9,7 @@
  * outcome after the binding check spends the row in the same transaction as the outcome's own
  * writes. The person is keyed on `(tenant, oid)`, never on an email address.
  */
+import { normalizeAddress, type IpPolicy } from '../auth/ipAllowlist';
 import { createLogger } from '@xenon/core';
 import { decodeJwt } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
@@ -47,7 +48,8 @@ export type DeniedReason =
   | 'no_role'
   | 'no_email'
   | 'email_taken'
-  | 'user_disabled';
+  | 'user_disabled'
+  | 'ip_not_allowed';
 
 /** Thrown by `start`: an unknown slug and an organisation without SSO are the same answer. */
 export class SsoDenied extends Error {
@@ -99,6 +101,8 @@ export interface SsoLoginServiceDeps {
    * with what the person may do now.
    */
   onMembershipChanged?: (orgId: string, userId: string, how: 'removed' | 'role') => void;
+  /** IP allowlists (ADR-0053): no SSO session is made for an address the organisation refuses. */
+  ipPolicy?: IpPolicy;
 }
 
 /**
@@ -355,6 +359,10 @@ export class SsoLoginService {
     }
     if ('denied' in decision) return this.denied(orgId, decision.denied, a.ip, decision.userId);
 
+    // A session from a refused address could make no request at all (ADR-0053).
+    if (this.deps.ipPolicy && !(await this.deps.ipPolicy.allows(orgId, normalizeAddress(a.ip)))) {
+      return this.denied(orgId, 'ip_not_allowed', a.ip, decision.userId);
+    }
     // After the commit: if this fails the state is already spent, so the browser starts again.
     const session = await this.deps.sessions.create(decision.userId, orgId, {
       method: 'sso',

@@ -3,7 +3,12 @@ import express, { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
-import { csrfGuard, describeFailedRequest, type CsrfTokenSource } from '../auth/middleware';
+import {
+  csrfGuard,
+  describeFailedRequest,
+  recordAddressDenied,
+  type CsrfTokenSource,
+} from '../auth/middleware';
 import { can } from '../auth/principal';
 import { bindAuditPrincipal } from '../audit/context';
 import type { AutomationService, WebDriverReply } from '../automation/AutomationService';
@@ -37,8 +42,16 @@ export function makeWebDriverRouter(
 
   router.use((req: Request, res: Response, next: NextFunction) => {
     resolver
-      .resolveRequest(req)
-      .then((principal) => {
+      .resolveRequestOutcome(req)
+      .then((outcome) => {
+        if (outcome.denied) {
+          recordAddressDenied(req, outcome.orgId, '/wd/hub');
+          return send(
+            res,
+            webdriverError(403, 'unknown error', 'This organisation does not allow your address'),
+          );
+        }
+        const principal = outcome.principal;
         if (!principal) {
           return send(
             res,

@@ -479,7 +479,13 @@ export class StreamRelay {
       this.dropViewer(viewer, VIEWER_CLOSE_UNAUTHORIZED, 'authentication refused');
       return;
     }
-    const credential: Credential = { kind: 'key', key, source: 'message' };
+    // Judged from the address the viewer's socket opened from (ADR-0053).
+    const credential: Credential = {
+      kind: 'key',
+      key,
+      source: 'message',
+      address: viewer.credential?.address,
+    };
     let principal: Principal | null;
     try {
       principal = await this.resolver.resolve(credential);

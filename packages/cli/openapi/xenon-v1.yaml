@@ -4595,6 +4595,12 @@ paths:
         of `organizations`) unless the user is break-glass there; when that leaves none, the
         answer is the same 401 as a wrong password. Each break-glass sign-in is audited
         `auth.sso.break_glass_login` in that organisation. The body is never logged.
+
+        When the person has a second factor, or an organisation the session may land in requires
+        one (ADR-0052), a right password answers `{ mfa: { challenge, kind, expiresAt } }` with no
+        cookie and no session: finish with `POST /auth/login/mfa` (and, for `kind: enroll`, show
+        the secret from `POST /auth/login/mfa/enroll` first). 503 `mfa_unavailable` when one is
+        needed and the Hub has no `XENON_SECRETS_KEY`.
       x-xenon-permissions: []
       x-xenon-open: true
       requestBody:
@@ -4614,8 +4620,12 @@ paths:
               schema: { type: string }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/AuthSignIn' }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/AuthSignIn' }
+                  - { $ref: '#/components/schemas/AuthMfaChallengeEnvelope' }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
         '401':
           description: 'Invalid email or password (`{ error: "Invalid email or password" }`)'
           content:
@@ -4624,6 +4634,254 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
       security: []
+
+  /xenon/api/v1/auth/login/mfa:
+    post:
+      operationId: signInSecondStep
+      tags: [Auth]
+      summary: Finish a sign-in with a second factor
+      description: |
+        The second step of `POST /auth/login` or `POST /auth/accept-invite` (ADR-0052): the
+        challenge and a six-digit code from the authenticator app, or a recovery code (spent).
+        On success sets the `xenon_session` cookie exactly as `POST /auth/login` does; after
+        enrolling at sign-in (`kind: enroll`) the answer also carries the ten recovery codes,
+        shown this once. Each attempt spends one of the challenge's five; wrong codes are also
+        counted per person (429 with `Retry-After`) and audited `auth.sign_in` failures. 401
+        `mfa_challenge_expired` for an unknown, used, expired or exhausted challenge, 401
+        `Invalid code` for a wrong code, and 401 `Invalid email or password` when the account
+        changed since the first step (disabled, password changed, no organisation open to it).
+        A TOTP code is good once: a code already used is refused. The body is never logged.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AuthMfaStepRequest' }
+      responses:
+        '200':
+          description: Signed in; the session cookie is set
+          headers:
+            Set-Cookie:
+              description: '`xenon_session=<session token>` (flags as for `POST /auth/login`)'
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthSignIn' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Expired challenge, wrong code, or an account that changed meanwhile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security: []
+
+  /xenon/api/v1/auth/login/mfa/enroll:
+    post:
+      operationId: signInEnrollSecondFactor
+      tags: [Auth]
+      summary: The secret to enroll with, at sign-in
+      description: |
+        For a challenge of `kind: enroll` (an organisation requires a second factor and the person
+        has none): the TOTP secret and its `otpauth://` URI, the same on every ask for that
+        challenge. Nothing is in force until `POST /auth/login/mfa` confirms it with a code.
+        `Cache-Control: no-store`. 401 `mfa_challenge_expired` for any other challenge.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [challenge]
+              properties:
+                challenge: { type: string, description: The challenge (secret) }
+      responses:
+        '200':
+          description: The secret to add to an authenticator app (secret)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthMfaEnrollment' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Unknown, used, expired or non-enroll challenge
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security: []
+
+  /xenon/api/v1/auth/mfa:
+    get:
+      operationId: getOwnMfa
+      tags: [Auth]
+      summary: The caller's second factor
+      description: |
+        Whether the calling user has a second factor, how many recovery codes are left, and
+        whether the current organisation (or another of theirs) requires one. 403 for an actor
+        that is not a user.
+      x-xenon-permissions: []
+      responses:
+        '200':
+          description: The caller's second factor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthMfaStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /xenon/api/v1/auth/mfa/enroll:
+    post:
+      operationId: beginOwnMfaEnrollment
+      tags: [Auth]
+      summary: Start enrolling a second factor
+      description: |
+        A new TOTP secret for the caller, not in force until `POST /auth/mfa/confirm`; asking again
+        replaces a pending one. Needs the account's password (400 without, 403 wrong, under the
+        sign-in limiter), so a stolen session cookie cannot install an authenticator. The caller's
+        own browser session only (403 for a key, an agent or a token). 409 `mfa_enabled` when one is on already; 503 `mfa_unavailable` without
+        `XENON_SECRETS_KEY`. `Cache-Control: no-store`.
+      x-xenon-permissions: []
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        '200':
+          description: The secret to add to an authenticator app (secret)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthMfaEnrollment' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /xenon/api/v1/auth/mfa/confirm:
+    post:
+      operationId: confirmOwnMfaEnrollment
+      tags: [Auth]
+      summary: Turn the second factor on with its first code
+      description: |
+        Confirms the pending secret with a code from the app: the factor is on, this session
+        counts as having passed it, and the ten recovery codes are answered this once. A wrong
+        code is 403 `Invalid code` (counted per person, 429 with `Retry-After`). Audited
+        `auth.mfa.enroll`. The caller's own browser session only.
+      x-xenon-permissions: []
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, description: Six digits from the authenticator app }
+      responses:
+        '200':
+          description: On, with the recovery codes (secrets, shown once)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, recoveryCodes]
+                properties:
+                  enabled: { type: boolean }
+                  recoveryCodes: { type: array, items: { type: string } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /xenon/api/v1/auth/mfa/recovery-codes:
+    post:
+      operationId: regenerateOwnRecoveryCodes
+      tags: [Auth]
+      summary: New recovery codes
+      description: |
+        With a current code from the app: ten new recovery codes, shown once; the old ones stop
+        working. Audited `auth.mfa.recovery_codes`. The caller's own browser session only.
+      x-xenon-permissions: []
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        '200':
+          description: The new codes (secrets)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recoveryCodes]
+                properties:
+                  recoveryCodes: { type: array, items: { type: string } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /xenon/api/v1/auth/mfa/disable:
+    post:
+      operationId: disableOwnMfa
+      tags: [Auth]
+      summary: Turn the second factor off
+      description: |
+        Needs the password and a code (or a recovery code). 409 `mfa_required` while an
+        organisation the caller belongs to requires a second factor. Audited `auth.mfa.disable`.
+        The caller's own browser session only.
+      x-xenon-permissions: []
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+                code: { type: string }
+                recoveryCode: { type: string }
+      responses:
+        '204': { description: Off }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
 
   /xenon/api/v1/auth/token:
     post:
@@ -4687,7 +4945,10 @@ paths:
               schema: { type: string }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/AuthSignIn' }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/AuthSignIn' }
+                  - { $ref: '#/components/schemas/AuthMfaChallengeEnvelope' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401':
           description: 'Wrong password for an account that already has one'
@@ -5676,6 +5937,110 @@ paths:
         - { ApiKey: [] }
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/members/{userId}/mfa:
+    delete:
+      operationId: resetMemberMfa
+      tags: [Members]
+      summary: Remove a member's second factor
+      description: |
+        For a lost phone (ADR-0052): removes the member's factor and recovery codes and ends their
+        browser sign-ins (keys keep working); they enroll again at their next sign-in where it is
+        required. The reset link's rule: a platform admin may reset anyone; an org admin only a
+        member whose every membership is in this organisation and who is not a platform admin
+        (403 otherwise), and never someone holding permissions the caller does not. 404 not a
+        member. Audited `member.mfa_reset` when something was removed.
+      x-xenon-permissions: ['members:manage']
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Whether a factor was removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/security/settings:
+    get:
+      operationId: getSecuritySettings
+      tags: [Organizations]
+      summary: The organisation's sign-in rules
+      description: |
+        Whether local password sign-in needs a second factor (ADR-0052), the IP allowlist
+        (ADR-0053), and the caller's own address as the Hub sees it.
+      x-xenon-permissions: ['security:manage']
+      responses:
+        '200':
+          description: The rules
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecuritySettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: updateSecuritySettings
+      tags: [Organizations]
+      summary: Change the organisation's sign-in rules
+      description: |
+        Each field is changed only when given; the allowlist is saved before the MFA rule, so a
+        refusal of the second leaves the first saved.
+
+        `ipAllowlistEnabled: true` (ADR-0053) makes every principal of the organisation (sessions,
+        keys, `/wd/hub`, `/xenon/mcp`, stream and WebDriver tokens) work only from an address in
+        `ipAllowlist` (at most 100 CIDRs or bare addresses, IPv4 or IPv6, host bits zero);
+        others get 403 `ip_not_allowed`. Only the bootstrap key is exempt. Refused: an empty list
+        that is on (400 `empty_allowlist`) and a list that is on without the caller's own address
+        (409 `would_lock_out`). Recovery: `xenon-hub admin ip-allowlist-off --org <id>`.
+
+        `mfaRequired: true` makes every local password sign-in into the organisation (break-glass
+        members included) pass a second factor, enrolling one at sign-in if needed; it ends, at
+        once, the organisation's live password sessions that passed none. SSO sign-ins are not
+        affected (the identity provider's MFA applies). 503 `mfa_unavailable` without
+        `XENON_SECRETS_KEY`; 409 `enroll_first` from a browser session that has not passed a
+        second factor itself. Audited `security.update`.
+      x-xenon-permissions: ['security:manage']
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mfaRequired: { type: boolean }
+                ipAllowlistEnabled: { type: boolean }
+                ipAllowlist:
+                  type: array
+                  maxItems: 100
+                  items:
+                    oneOf:
+                      - { type: string, description: 'A CIDR or a bare address' }
+                      - { $ref: '#/components/schemas/IpAllowlistEntry' }
+      responses:
+        '200':
+          description: The rules after the change
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SecuritySettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
 
   /xenon/api/v1/service-accounts:
     get:
@@ -9141,6 +9506,74 @@ components:
         csrfToken:
           type: string
           description: Secret. Send as `X-Xenon-CSRF` on cookie POST, PUT, PATCH and DELETE
+        recoveryCodes:
+          type: array
+          items: { type: string }
+          description: Only after enrolling a second factor at sign-in; secrets, shown once
+
+    AuthMfaChallengeEnvelope:
+      type: object
+      required: [mfa]
+      description: A right first factor that still needs a second one (ADR-0052); no session yet
+      properties:
+        mfa:
+          type: object
+          required: [challenge, kind, expiresAt]
+          properties:
+            challenge: { type: string, description: 'Secret, single use, five minutes' }
+            kind:
+              type: string
+              enum: [verify, enroll]
+              description: verify, a code from the person's app; enroll, set one up first
+            expiresAt: { type: string, format: date-time }
+
+    AuthMfaStepRequest:
+      type: object
+      required: [challenge]
+      properties:
+        challenge: { type: string }
+        code: { type: string, description: Six digits from the authenticator app }
+        recoveryCode: { type: string, description: 'A recovery code (verify only), spent on use' }
+
+    AuthMfaEnrollment:
+      type: object
+      required: [secret, otpauthUrl]
+      properties:
+        secret: { type: string, description: 'Base32 TOTP secret (secret)' }
+        otpauthUrl: { type: string, description: '`otpauth://totp/...` for a QR code (secret)' }
+
+    AuthMfaStatus:
+      type: object
+      required: [enabled, enabledAt, recoveryCodesLeft, required, requiredElsewhere, available]
+      properties:
+        enabled: { type: boolean }
+        enabledAt: { type: string, format: date-time, nullable: true }
+        recoveryCodesLeft: { type: integer }
+        required: { type: boolean, description: The current organisation requires one }
+        requiredElsewhere: { type: boolean, description: Another organisation of theirs does }
+        available: { type: boolean, description: False without XENON_SECRETS_KEY }
+
+    SecuritySettings:
+      type: object
+      required: [mfaRequired, mfaAvailable, ipAllowlistEnabled, ipAllowlist, yourAddress, updatedAt]
+      properties:
+        mfaRequired: { type: boolean }
+        mfaAvailable: { type: boolean }
+        ipAllowlistEnabled: { type: boolean }
+        ipAllowlist:
+          type: array
+          items: { $ref: '#/components/schemas/IpAllowlistEntry' }
+        yourAddress:
+          type: string
+          description: The caller's address as the Hub sees it (XENON_TRUST_PROXY decides)
+        updatedAt: { type: string, format: date-time, nullable: true }
+
+    IpAllowlistEntry:
+      type: object
+      required: [cidr]
+      properties:
+        cidr: { type: string, description: 'Normalised `address/prefix`, IPv4 or IPv6' }
+        label: { type: string, maxLength: 64 }
 
     AuthTokenRequest:
       type: object

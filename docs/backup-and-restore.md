@@ -19,15 +19,15 @@ own database at the first drill and write the figure down here for your install.
 
 ## What you need to keep
 
-| What                                                 | Where it lives                    | Without it                                                                               |
-| ---------------------------------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------- |
-| Database dumps                                       | `/backups/xenon` (and S3)         | no recovery                                                                              |
-| `XENON_SECRETS_KEY`                                  | secrets manager                   | AI keys and SSO client secrets must be entered again; SSO sign-in is down until they are |
-| `MINIO_KMS_SECRET_KEY`                               | secrets manager, apart from dumps | a MinIO data directory or volume snapshot cannot be read                                 |
-| `XENON_STREAM_TOKEN_SECRET`                          | secrets manager                   | share links, stream tokens and WebDriver URLs stop working (they are re-issued)          |
-| `DB_PASSWORD`, `MINIO_ROOT_PASSWORD`                 | secrets manager                   | set new ones                                                                             |
-| Node listener certificate and key (`/opt/xenon/tls`) | your CA                           | re-issue from the same CA; Nodes need nothing                                            |
-| Artifact bucket                                      | its own copy, below               | recordings, logs and app builds are gone; their rows remain                              |
+| What                                                 | Where it lives                    | Without it                                                                                                                                                                       |
+| ---------------------------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Database dumps                                       | `/backups/xenon` (and S3)         | no recovery                                                                                                                                                                      |
+| `XENON_SECRETS_KEY`                                  | secrets manager                   | AI keys and SSO client secrets must be entered again; SSO sign-in is down until they are; authenticator-app codes stop working (recovery codes still sign in; `admin reset-mfa`) |
+| `MINIO_KMS_SECRET_KEY`                               | secrets manager, apart from dumps | a MinIO data directory or volume snapshot cannot be read                                                                                                                         |
+| `XENON_STREAM_TOKEN_SECRET`                          | secrets manager                   | share links, stream tokens and WebDriver URLs stop working (they are re-issued)                                                                                                  |
+| `DB_PASSWORD`, `MINIO_ROOT_PASSWORD`                 | secrets manager                   | set new ones                                                                                                                                                                     |
+| Node listener certificate and key (`/opt/xenon/tls`) | your CA                           | re-issue from the same CA; Nodes need nothing                                                                                                                                    |
+| Artifact bucket                                      | its own copy, below               | recordings, logs and app builds are gone; their rows remain                                                                                                                      |
 
 Node machines are not backed up: a Node enrolled before the dump reconnects on its own, and any
 other Node is re-enrolled.
@@ -123,7 +123,9 @@ not download. Bucket replication removes the choice.
 
 Put every value in the table above into the secrets manager when you create it and again when you
 rotate it. A restore with a different `XENON_SECRETS_KEY` works, but every organisation's AI key
-and SSO client secret has to be entered again.
+and SSO client secret has to be entered again, and no one's authenticator app (two-step sign-in,
+ADR-0052) works any more: people sign in with a recovery code, which is hashed rather than sealed,
+or an admin clears their factor with `admin reset-mfa --email`, and they set it up again.
 
 ## Restore
 

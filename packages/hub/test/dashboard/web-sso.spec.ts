@@ -37,6 +37,7 @@ const ALL: Record<DeniedReason, true> = {
   no_email: true,
   email_taken: true,
   user_disabled: true,
+  ip_not_allowed: true,
 };
 
 describe('dashboard SSO (web/src/ssoModel)', () => {

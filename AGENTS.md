@@ -375,6 +375,29 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `/ws/nodes*` excepted; cookies are `Secure` and HSTS is sent. Plain-HTTP WebSocket upgrades bypass
   it. Only Entra, and only against a fake in tests (`test/support/FakeEntra.ts`); a real tenant is
   `docs/sso-manual-acceptance.md`.
+- **Two-step sign-in** (ADR-0052, `auth/MfaService.ts`, `auth/totp.ts`, `routers/v1-mfa.router.ts`,
+  dashboard `web/src/MfaStep.tsx`): TOTP (RFC 6238 over `crypto`) and ten SHA-256-stored recovery
+  codes per person (users are global, so the factor is too), the secret sealed with
+  `XENON_SECRETS_KEY` bound to `user:<id>`. A right password (or accepted invitation) that needs a
+  second factor answers `{ mfa: { challenge, kind } }`, never a cookie or a `user_sessions` row:
+  `mfa_challenges` (hashed, single use, 5 minutes, 5 codes), finished at the public
+  `POST /auth/login/mfa`, which checks the account again before `signIn`. `kind: enroll` when an
+  organisation the sign-in may land in requires one (`org_security_settings.mfa_required`,
+  `/xenon/api/v1/security/settings`, `security:manage`) and the person has none. Sessions record
+  `method` and `mfa_verified_at`; `selectOrganization` refuses an unverified password session
+  into a requiring organisation, and turning the rule on ends those sessions. Each TOTP step is
+  accepted once (`last_used_step`). Only the person's own browser session manages a factor;
+  `DELETE /members/:userId/mfa` follows the reset link's rule; `admin reset-mfa` is the CLI. SSO,
+  keys, agents and tokens never pass a second factor.
+- **IP allowlists** (ADR-0053, `auth/ipAllowlist.ts`): `org_security_settings.ip_allowlist(_enabled)`.
+  `extractCredential` stamps the client address on every credential (`req.ip`; for WebSocket
+  upgrades the server stamps the same one-hop trust-proxy value before any channel), and
+  `PrincipalResolver.resolveOutcome` refuses a principal whose organisation's list does not hold
+  it: `{ denied: 'ip_not_allowed' }`, answered 403 (never 401) and audited `auth.ip_denied`. A
+  credential built by hand must carry `address` or it is refused there. Only the bootstrap key is
+  exempt. Sign-in, the MFA step, accept-invite and the SSO callback land only in organisations
+  that allow the address; `POST /session/organization` refuses one that does not. Saving a list
+  without the caller's address is 409 `would_lock_out`; `admin ip-allowlist-off` recovers.
 - **OpenAPI and the `xenon` CLI** (XEN-139, `packages/cli`, `docs/cli.md`):
   `packages/cli/openapi/xenon-v1.yaml` describes every `/xenon/api/v1` route and the reservation
   routes, with each operation's permissions in `x-xenon-permissions`; it is a file, not served by

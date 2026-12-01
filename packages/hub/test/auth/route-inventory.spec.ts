@@ -100,6 +100,9 @@ function walk(stack: any[], prefix: string, out: Probe[], mounts: Set<string>): 
 /** The only routes under /xenon/api reachable without a principal: signing in needs none yet. */
 const UNAUTHENTICATED = new Set([
   'POST /xenon/api/v1/auth/login',
+  // The second step of a sign-in (ADR-0052): the challenge, not a principal, is the credential.
+  'POST /xenon/api/v1/auth/login/mfa',
+  'POST /xenon/api/v1/auth/login/mfa/enroll',
   'POST /xenon/api/v1/auth/token',
   'POST /xenon/api/v1/auth/accept-invite',
   'POST /xenon/api/v1/auth/reset-password',
@@ -231,6 +234,8 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       const open = probes.filter(isUnauthenticated).map((p) => `${p.method} ${p.path}`);
       expect(open).to.deep.equal([
         'post /xenon/api/v1/auth/login',
+        'post /xenon/api/v1/auth/login/mfa',
+        'post /xenon/api/v1/auth/login/mfa/enroll',
         'get /xenon/api/v1/auth/sso/options',
         'get /xenon/api/v1/auth/sso/start',
         'get /xenon/api/v1/auth/sso/callback',
@@ -343,6 +348,14 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'post', path: '/xenon/api/v1/auth/sso/config/disable' },
         { method: 'post', path: '/xenon/api/v1/auth/sso/config/test' },
         { method: 'put', path: '/xenon/api/v1/users/some-id/break-glass' },
+        { method: 'delete', path: '/xenon/api/v1/members/some-id/mfa' },
+        { method: 'get', path: '/xenon/api/v1/auth/mfa' },
+        { method: 'post', path: '/xenon/api/v1/auth/mfa/enroll' },
+        { method: 'post', path: '/xenon/api/v1/auth/mfa/confirm' },
+        { method: 'post', path: '/xenon/api/v1/auth/mfa/recovery-codes' },
+        { method: 'post', path: '/xenon/api/v1/auth/mfa/disable' },
+        { method: 'get', path: '/xenon/api/v1/security/settings' },
+        { method: 'put', path: '/xenon/api/v1/security/settings' },
         { method: 'get', path: '/xenon/api/v1/metrics' },
         { method: 'get', path: '/xenon/api/v1/network-capture/ca' },
         { method: 'get', path: '/xenon/api/v1/healing/events' },

@@ -36,6 +36,23 @@ version, set from the release tag (`.github/workflows/release.yml`).
   including the bucket copy, the secrets to keep, and replaying revocations made after the dump. `scripts/backup/restore-drill.sh` runs in CI: backup, restore
   into a fresh Postgres, and a production Hub started on the result. The enterprise guide's
   secrets table now says `XENON_SECRETS_KEY` also seals SSO client secrets.
+- **Two-step sign-in** (IAM-009, XEN-061, ADR-0052): local password accounts can turn on an
+  authenticator app (TOTP) with ten single-use recovery codes, from Account → Two-step sign-in.
+  A right password is then followed by a second step (`POST /xenon/api/v1/auth/login/mfa`; the
+  login answers `{ mfa: { challenge, kind } }` instead of a session, also after accepting an
+  invitation). Org admins can require it (`PUT /xenon/api/v1/security/settings`, new permission
+  `security:manage`, Organisation → Sign-in rules), break-glass accounts included: people without
+  one set it up at their next sign-in, and live password sessions that passed none end at once.
+  Admins reset a member's factor (`DELETE /xenon/api/v1/members/:userId/mfa`), and
+  `xenon-hub admin reset-mfa --email` does it from the CLI. Needs `XENON_SECRETS_KEY`. SSO
+  sign-ins keep their identity provider's MFA; API keys are unaffected.
+- **IP allowlists** (IAM-014, XEN-150, ADR-0053): an organisation's admins can limit where its
+  credentials work (`ipAllowlist`, `ipAllowlistEnabled` on `PUT /xenon/api/v1/security/settings`,
+  Organisation → Sign-in rules): sign-in sessions, API keys, `/wd/hub`, `/xenon/mcp`, agents,
+  stream tokens and share links, from IPv4 or IPv6 CIDRs, with `X-Forwarded-For` believed only
+  under `XENON_TRUST_PROXY`. Other addresses get 403 `ip_not_allowed`; live connections end at
+  their next re-check. A list that would cut off the admin saving it is refused; only the
+  bootstrap key is exempt, and `xenon-hub admin ip-allowlist-off --org <id>` turns a list off.
 
 ### Changed
 

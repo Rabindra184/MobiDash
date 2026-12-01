@@ -5,10 +5,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createLogger } from '@xenon/core';
 import { extractCredential } from '../auth/credentials';
-import type { PrincipalResolver } from '../auth/PrincipalResolver';
+import type { PrincipalResolver, ResolveOutcome } from '../auth/PrincipalResolver';
+import { recordAddressDenied } from '../auth/middleware';
 import { can, type Principal } from '../auth/principal';
 import type { AuditService } from '../audit/AuditService';
-import { actorOf, requestIp, withAuditContext } from '../audit/context';
+import { ANONYMOUS_ACTOR, actorOf, requestIp, withAuditContext } from '../audit/context';
 import { instructionsFor, ToolRefusal, type McpCaller, type McpTool } from './tools';
 import { hubOrigin, mcpChallenge } from '../oauth/rules';
 
@@ -60,7 +61,17 @@ export function makeMcpRouter(options: McpEndpointOptions): Router {
   router.post('/', async (req: Request, res: Response) => {
     let principal: Principal | null;
     try {
-      principal = await callerOf(options.resolver, req);
+      const outcome = await callerOf(options.resolver, req);
+      if (outcome.denied) {
+        // Not 401: signing in again would not help an agent on a refused network (ADR-0053).
+        // The route opens no audit context of its own before a caller exists: record through ours.
+        withAuditContext({ actor: ANONYMOUS_ACTOR, ip: requestIp(req), sink: options.audit }, () =>
+          recordAddressDenied(req, outcome.orgId, '/xenon/mcp'),
+        );
+        res.status(403).json({ error: 'ip_not_allowed' });
+        return;
+      }
+      principal = outcome.principal;
     } catch (err) {
       log.warn(`An MCP credential could not be checked: ${(err as Error).message}`);
       res.status(503).json({ error: 'unavailable' });
@@ -130,7 +141,7 @@ export function makeMcpRouter(options: McpEndpointOptions): Router {
  * (ADR-0045), or no credential at all in open dev mode. A cookie, a stream token or a WebDriver
  * token is no caller here.
  */
-async function callerOf(resolver: PrincipalResolver, req: Request): Promise<Principal | null> {
+async function callerOf(resolver: PrincipalResolver, req: Request): Promise<ResolveOutcome> {
   const credential = extractCredential(req);
   if (
     credential &&
@@ -139,10 +150,10 @@ async function callerOf(resolver: PrincipalResolver, req: Request): Promise<Prin
     credential.kind !== 'oauth_token'
   ) {
     // The cookie alone: treated as no credential at all, never as the signed-in user.
-    if (credential.kind !== 'cookie') return null;
-    return resolver.resolve(null);
+    if (credential.kind !== 'cookie') return { principal: null };
+    return resolver.resolveOutcome(null);
   }
-  return resolver.resolve(credential);
+  return resolver.resolveOutcome(credential);
 }
 
 /** One tool call: its answer as JSON text, or a tool error. Never a protocol error. */

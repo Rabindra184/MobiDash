@@ -3,6 +3,9 @@ import { withAuditContext } from '../audit/context';
 import { ApiKeyService } from '../auth/ApiKeyService';
 import { UserService } from '../auth/UserService';
 import { UserTokenService } from '../auth/UserTokenService';
+import { UserSessionService } from '../auth/UserSessionService';
+import { MfaService } from '../auth/MfaService';
+import { secretsFromEnv } from '../ai/secrets';
 import { ALL_PERMISSIONS, type Permission, type Role } from '../auth/principal';
 
 /** Roles a service account can hold; platform admin is a user flag, not a role to hand out. */
@@ -15,6 +18,8 @@ const USAGE =
   '--role <org_admin|engineer|viewer> [--platform-admin] [--name <name>]\n' +
   '       xenon-hub admin reset-link --email <email>  (needs XENON_PUBLIC_URL)\n' +
   '       xenon-hub admin set-email --email <current> --new-email <new>\n' +
+  '       xenon-hub admin reset-mfa --email <email>  (removes the second factor; sign-ins end)\n' +
+  '       xenon-hub admin ip-allowlist-off --org <id>  (turns the IP allowlist off; keeps it)\n' +
   '       (create-user reads the password from a prompt, or XENON_ADMIN_PASSWORD when stdin ' +
   'is not a terminal)';
 
@@ -294,6 +299,80 @@ async function runSetEmail(argv: string[], db: any, audit?: AuditSink): Promise<
   return `Changed the email of user ${user.id} to ${email}`;
 }
 
+export function parseResetMfaArgs(argv: string[]): { email: string } {
+  const [command, ...rest] = argv;
+  if (command !== 'reset-mfa') throw new Error(USAGE);
+  let email: string | undefined;
+  for (let i = 0; i < rest.length; i++) {
+    const eq = rest[i].indexOf('=');
+    const flag = eq < 0 ? rest[i] : rest[i].slice(0, eq);
+    if (flag !== '--email') throw new Error(`Unknown option: ${flag}\n${USAGE}`);
+    const value = eq < 0 ? rest[++i] : rest[i].slice(eq + 1);
+    if (value === undefined || value === '') throw new Error(`Option ${flag} needs a value`);
+    email = value;
+  }
+  if (!email) throw new Error(`Missing --email\n${USAGE}`);
+  return { email };
+}
+
+/**
+ * Removes a person's second factor (ADR-0052): the recovery path when they lost it and no admin
+ * can sign in. Their browser sign-ins end; they enroll again where an organisation requires it.
+ */
+async function runResetMfa(argv: string[], db: any, audit?: AuditSink): Promise<string> {
+  const { email } = parseResetMfaArgs(argv);
+  const users = new UserService(db, { audit });
+  const user = await users.findByEmail(email);
+  if (!user) throw new Error(`No user with email ${email.trim().toLowerCase()}`);
+  const removed = await new MfaService(db, secretsFromEnv({})).remove(user.id);
+  if (!removed) return `User ${user.id} has no second factor`;
+  await new UserSessionService(db).revokeAllForUser(user.id);
+  await users.recordForUser(user.id, {
+    action: 'member.mfa_reset',
+    target: { type: 'user', id: user.id },
+  });
+  return `Removed the second factor of user ${user.id}; their browser sign-ins ended`;
+}
+
+export function parseIpAllowlistOffArgs(argv: string[]): { orgId: string } {
+  const [command, ...rest] = argv;
+  if (command !== 'ip-allowlist-off') throw new Error(USAGE);
+  let orgId: string | undefined;
+  for (let i = 0; i < rest.length; i++) {
+    const eq = rest[i].indexOf('=');
+    const flag = eq < 0 ? rest[i] : rest[i].slice(0, eq);
+    if (flag !== '--org') throw new Error(`Unknown option: ${flag}\n${USAGE}`);
+    const value = eq < 0 ? rest[++i] : rest[i].slice(eq + 1);
+    if (value === undefined || value === '') throw new Error(`Option ${flag} needs a value`);
+    orgId = value;
+  }
+  if (!orgId) throw new Error(`Missing --org\n${USAGE}`);
+  return { orgId };
+}
+
+/**
+ * Turns an organisation's IP allowlist off (ADR-0053), keeping its entries: the recovery path when
+ * a list locked every admin out. Running Hubs apply it within their cache time (about 10 s).
+ */
+async function runIpAllowlistOff(argv: string[], db: any, audit?: AuditSink): Promise<string> {
+  const { orgId } = parseIpAllowlistOffArgs(argv);
+  if (!(await db.organization.findUnique({ where: { id: orgId } }))) {
+    throw new Error(`Organisation "${orgId}" does not exist`);
+  }
+  const { count } = await db.orgSecuritySettings.updateMany({
+    where: { organizationId: orgId, ipAllowlistEnabled: true },
+    data: { ipAllowlistEnabled: false, updatedBy: 'cli' },
+  });
+  if (count === 0) return `The IP allowlist of ${orgId} was already off`;
+  await audit?.record({
+    orgId,
+    action: 'security.update',
+    target: { type: 'organization', id: orgId },
+    detail: { ipAllowlistEnabled: false, source: 'cli' },
+  });
+  return `Turned the IP allowlist of ${orgId} off (its entries are kept)`;
+}
+
 /** Creates a service account in the organisation and returns its first key, the only copy. */
 export function runAdmin(argv: string[], db: any, io: RunAdminIo = {}): Promise<string> {
   return withAuditContext({ actor: CLI_ACTOR, ip: null }, () => runAdminCommand(argv, db, io));
@@ -306,6 +385,8 @@ async function runAdminCommand(argv: string[], db: any, io: RunAdminIo): Promise
   }
   if (argv[0] === 'reset-link') return runResetLink(argv, db, io.publicUrl, io.audit);
   if (argv[0] === 'set-email') return runSetEmail(argv, db, io.audit);
+  if (argv[0] === 'reset-mfa') return runResetMfa(argv, db, io.audit);
+  if (argv[0] === 'ip-allowlist-off') return runIpAllowlistOff(argv, db, io.audit);
   const args = parseAdminArgs(argv);
   if (!(await db.organization.findUnique({ where: { id: args.orgId } }))) {
     throw new Error(`Organisation "${args.orgId}" does not exist`);
@@ -342,6 +423,8 @@ export async function runAdminCli(argv: string[]): Promise<number> {
     const isLink = argv[0] === 'reset-link';
     if (isUser) parseCreateUserArgs(argv);
     else if (argv[0] === 'set-email') parseSetEmailArgs(argv);
+    else if (argv[0] === 'reset-mfa') parseResetMfaArgs(argv);
+    else if (argv[0] === 'ip-allowlist-off') parseIpAllowlistOffArgs(argv);
     else if (!isLink) parseAdminArgs(argv);
     let password: string | undefined;
     if (isUser) {

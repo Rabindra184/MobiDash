@@ -29,6 +29,9 @@ import {
 } from '../auth/UserTokenService';
 import type { LinkMailer } from '../auth/LinkMailer';
 import { organizationsOf } from './auth.router';
+import type { MfaService } from '../auth/MfaService';
+import { clientAddressOf, type IpPolicy } from '../auth/ipAllowlist';
+import type { AuditSink } from '../audit/AuditService';
 
 const log = createLogger('IdentityRouter');
 
@@ -41,6 +44,12 @@ export interface IdentityRouterDeps {
   keys: ApiKeyService;
   /** Emails invitation and reset links when configured, instead of handing them back. */
   mailer?: LinkMailer;
+  /** Second factors (ADR-0052), for an admin's reset of a member's. */
+  mfa?: MfaService;
+  /** Where an admin's reset of a member's second factor is audited. */
+  audit?: AuditSink;
+  /** IP allowlists (ADR-0053): a session never switches into an organisation that refuses it. */
+  ipPolicy?: IpPolicy;
 }
 
 function wrap(handler: (req: Request, res: Response) => Promise<void>): RequestHandler {
@@ -147,6 +156,9 @@ export function makeIdentityRouter({
   tokens,
   keys,
   mailer,
+  mfa,
+  audit,
+  ipPolicy,
 }: IdentityRouterDeps): Router {
   const deps = { mailer };
   const router = Router();
@@ -204,6 +216,17 @@ export function makeIdentityRouter({
       const { orgId } = req.body ?? {};
       if (typeof orgId !== 'string' || !orgId) {
         res.status(400).json({ error: 'orgId is required' });
+        return;
+      }
+      // Every later request would be refused, the switch back included (ADR-0053). Asked only for
+      // an organisation the caller may enter, so a refusal says nothing about anyone else's.
+      const mayEnter =
+        p.platformAdmin || (await memberRole(orgId, p.actor.id)) !== null;
+      if (mayEnter && ipPolicy && !(await ipPolicy.allows(orgId, clientAddressOf(req)))) {
+        res.status(403).json({
+          error: 'ip_not_allowed',
+          message: 'That organisation does not allow requests from your network address',
+        });
         return;
       }
       try {
@@ -584,6 +607,72 @@ export function makeIdentityRouter({
    * membership is in it and who is not a platform admin: otherwise the link would take over an
    * account with rights elsewhere.
    */
+  /**
+   * Whether the caller may take over `userId`'s sign-in (a reset link, a second-factor reset):
+   * answers 404 or 403 itself and returns null when not, else the user and their memberships. A
+   * platform admin may act on anyone; an org admin only on a member of their organisation whose
+   * every membership is in it and who is not a platform admin, and never on someone holding more
+   * than the caller.
+   */
+  async function accountTakeoverTarget(req: Request, res: Response) {
+    const p = req.principal!;
+    const userId = req.params.userId;
+    const user = await db.user.findUnique({ where: { id: userId } });
+    const memberships: Array<{ organizationId: string; role: MembershipRole }> = user
+      ? await db.membership.findMany({
+          where: { userId },
+          select: { organizationId: true, role: true },
+        })
+      : [];
+    if (!p.platformAdmin) {
+      if (!memberships.some((m: any) => m.organizationId === p.orgId)) {
+        res.status(404).json({ error: 'Member not found' });
+        return null;
+      }
+      if (user.platformAdmin || memberships.some((m: any) => m.organizationId !== p.orgId)) {
+        res
+          .status(403)
+          .json({ error: 'Only a platform admin can reset this user (rights elsewhere)' });
+        return null;
+      }
+    } else if (!user) {
+      res.status(404).json({ error: 'User not found' });
+      return null;
+    }
+    const held = new Set<Permission>(user.platformAdmin ? ALL_PERMISSIONS : []);
+    for (const m of memberships) for (const perm of ROLE_PERMISSIONS[m.role]) held.add(perm);
+    if (refuseTargetBeyondCaller(p, held, res)) return null;
+    return user;
+  }
+
+  /**
+   * Removes a member's second factor (a lost phone, ADR-0052), under the reset link's rule: the
+   * person enrolls again at their next sign-in where it is required. Their browser sign-ins end;
+   * their keys keep working.
+   */
+  router.delete(
+    '/members/:userId/mfa',
+    membersManage,
+    wrap(async (req, res) => {
+      if (!mfa) {
+        res.status(404).json({ error: 'Not found' });
+        return;
+      }
+      const user = await accountTakeoverTarget(req, res);
+      if (!user) return;
+      const removed = await mfa.remove(user.id);
+      if (removed) {
+        await users.endSignIns(user.id, 'mfa');
+        await audit?.record({
+          orgId: req.principal!.orgId,
+          action: 'member.mfa_reset',
+          target: { type: 'user', id: user.id },
+        });
+      }
+      res.json({ removed });
+    }),
+  );
+
   router.post(
     '/members/:userId/reset-link',
     membersManage,
