@@ -20,6 +20,9 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
+  # Same pinned release as supply-chain.yml.
+  TRIVY_VERSION: 0.76.2
+  TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
 
 jobs:
   build-validate:
@@ -34,13 +37,13 @@ jobs:
           - dockerfile: docker/node-rust.Dockerfile
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Build (no push)
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -53,6 +56,13 @@ jobs:
     name: Build & Push Docker Images
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    # contents: SBOMs onto the release; id-token and attestations: signed provenance pushed
+    # next to the image (docs/security-supply-chain.md).
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
     outputs:
       tag:     ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
@@ -61,12 +71,14 @@ jobs:
         include:
           - dockerfile: docker/hub.Dockerfile
             image: ghcr.io/${{ github.repository }}/hub
+            name: hub
           - dockerfile: docker/node-rust.Dockerfile
             image: ghcr.io/${{ github.repository }}/node
+            name: node
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Extract tag version
         id: meta
@@ -78,17 +90,18 @@ jobs:
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Build and push
-        uses: docker/build-push-action@v5
+        id: build
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -100,6 +113,45 @@ jobs:
           cache-to: type=gha,mode=max
           platforms: linux/amd64,linux/arm64
 
+      # Verify with: gh attestation verify oci://<image>:<tag> --repo <owner>/<repo>
+      - name: Build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ matrix.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Install Trivy
+        run: scripts/install-trivy.sh "$TRIVY_VERSION" "$TRIVY_SHA256"
+
+      # CycloneDX of what was pushed (OS packages and the Hub's npm packages), one per platform,
+      # by digest so it describes exactly the image the tag points at.
+      - name: SBOMs
+        env:
+          IMAGE: ${{ matrix.image }}@${{ steps.build.outputs.digest }}
+          NAME: ${{ matrix.name }}
+        run: |
+          mkdir -p sbom
+          for arch in amd64 arm64; do
+            trivy image --format cyclonedx --platform "linux/$arch" \
+              --output "sbom/xenon-$NAME-image-linux-$arch.cdx.json" "$IMAGE"
+          done
+          ls -l sbom
+
+      # release.yml creates the release for the same tag; wait for it rather than race it.
+      - name: Attach the SBOMs to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          for _ in $(seq 1 60); do
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && break
+            sleep 10
+          done
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || { echo "release $TAG never appeared (did release.yml fail?)"; exit 1; }
+          gh release upload "$TAG" sbom/*.cdx.json --repo "$GITHUB_REPOSITORY" --clobber
+
   smoke-test:
     name: Smoke Test (docker compose up)
     if: startsWith(github.ref, 'refs/tags/v')
@@ -110,10 +162,10 @@ jobs:
       IMAGE_TAG: ${{ needs.build-and-push.outputs.tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -154,7 +206,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Validate single-machine compose
         env:

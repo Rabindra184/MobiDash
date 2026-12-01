@@ -58,6 +58,26 @@ describe('Node protocol v1', () => {
     expect(() => parseHubMessage(heartbeat)).to.throw(ProtocolError, /cannot be sent by the Hub/);
   });
 
+  it("reads automation.start's network answer, applied before Appium (docs/adr/0049)", () => {
+    const fixture = valid.find((m) => m.payload?.command_id === 'cmd-automation-network');
+    expect(parseAutomationStartResult(fixture.payload.result)?.network).to.deep.equal({
+      profile: '3G',
+      app_traffic: 'shaped',
+      via: 'vpn',
+    });
+    // An older Node answers without it; an answer that is not device.network's is refused.
+    expect(parseAutomationStartResult({ tunnel_id: 't', appium_port: 4799 })?.network).to.equal(
+      undefined,
+    );
+    expect(
+      parseAutomationStartResult({
+        tunnel_id: 't',
+        appium_port: 4799,
+        network: { profile: '3G', app_traffic: 'fast' },
+      }),
+    ).to.equal(null);
+  });
+
   it("reads automation.start's capture CA answer strictly", () => {
     const fixture = valid.find((m) => m.payload?.command_id === 'cmd-automation-capture');
     expect(parseAutomationStartResult(fixture.payload.result)?.capture).to.deep.equal({

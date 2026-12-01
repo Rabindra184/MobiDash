@@ -129,7 +129,7 @@ For a Hub plus several Nodes, use `docker/docker-compose.multi.yml`.
 
 ### Build from source
 
-Requires Node.js 18 or newer, pnpm 9 and PostgreSQL 16 (the only supported database).
+Requires Node.js 20.9 or newer, pnpm 9 and PostgreSQL 16 (the only supported database).
 
 ```bash
 pnpm install
