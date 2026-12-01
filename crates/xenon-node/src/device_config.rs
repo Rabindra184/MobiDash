@@ -1020,13 +1020,18 @@ impl DeviceConfig {
                 _ => Ok(()),
             };
         };
+        let state = screen_lock::state(adb, udid).await.map_err(failed)?;
         if self.screen_locks.get(udid).is_some() {
-            return Err(fail(
-                "device_busy",
-                "a screen lock is already set; remove it (screen_lock null) before setting another",
-            ));
+            if state != LockState::None {
+                return Err(fail(
+                    "device_busy",
+                    "a screen lock is already set; remove it (screen_lock null) before setting another",
+                ));
+            }
+            // Recorded by an earlier attempt that never reached the device: retried below.
+            self.screen_locks.forget(udid);
         }
-        match screen_lock::state(adb, udid).await.map_err(failed)? {
+        match state {
             LockState::None => {}
             LockState::Set => {
                 return Err(fail("device_busy", "the device already has a screen lock"))
@@ -1655,6 +1660,26 @@ pub(crate) mod tests {
         let again = run(json!({"screen_lock": {"pin": "8642"}})).await;
         assert_eq!(again.error.as_ref().unwrap().code, "device_busy");
         assert!(!quoted(&again));
+
+        // A set the device refused leaves the record; a retry once it takes PINs again works.
+        let removed = run(json!({"screen_lock": null})).await;
+        assert_eq!(
+            removed.status,
+            xenon_proto::CommandStatus::Ok,
+            "{removed:?}"
+        );
+        std::fs::write(device.store.join("refuse_pin"), "").unwrap();
+        let refused = run(json!({"screen_lock": {"pin": "8642"}})).await;
+        assert_eq!(refused.error.as_ref().unwrap().code, "configure_failed");
+        assert!(!quoted(&refused));
+        assert!(locks.get("SER").is_some());
+        std::fs::remove_file(device.store.join("refuse_pin")).unwrap();
+        let retried = run(json!({"screen_lock": {"pin": "8642"}})).await;
+        assert_eq!(
+            retried.status,
+            xenon_proto::CommandStatus::Ok,
+            "{retried:?}"
+        );
 
         let removed = run(json!({"screen_lock": null})).await;
         assert_eq!(

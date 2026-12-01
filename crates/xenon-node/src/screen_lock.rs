@@ -175,12 +175,16 @@ pub async fn state(adb: &str, udid: &str) -> Result<LockState> {
     }
 }
 
-/// Set `pin` on a device with no lock, and read it back. The caller recorded it first.
+/// Set `pin` on a device with no lock, and read it back: a lock is on (`verify` without `--old`
+/// fails) and it is this PIN (`verify --old`), never trusting `set-pin`'s exit code.
+/// The caller recorded it first.
 pub async fn set(adb: &str, udid: &str, pin: &Pin) -> Result<()> {
     let pin = pin.as_str();
     let script = format!(
         "cmd lock_settings set-pin {pin} >/dev/null 2>&1; \
-         cmd lock_settings verify --old {pin} >/dev/null 2>&1 && echo @@ok || echo @@failed"
+         if cmd lock_settings verify >/dev/null 2>&1; then echo @@unlocked; \
+         elif cmd lock_settings verify --old {pin} >/dev/null 2>&1; then echo @@ok; \
+         else echo @@failed; fi"
     );
     if marker(adb, udid, &script).await? != "ok" {
         bail!("the device did not take the PIN");
@@ -252,7 +256,8 @@ pub(crate) mod fake {
   op="$1"; shift; old=""
   if [ "$1" = --old ]; then old="$2"; shift 2; fi
   pin=""; [ -f "{s}/pin" ] && pin=$(cat "{s}/pin")
-  if [ -n "$pin" ] && [ "$old" != "$pin" ]; then
+  # As the emulator does: --old must match the PIN, and with no lock any --old fails.
+  if [ "$old" != "$pin" ]; then
     echo "Old password '$old' didn't match"; return 255
   fi
   case "$op" in

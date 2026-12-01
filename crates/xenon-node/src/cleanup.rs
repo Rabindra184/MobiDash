@@ -2307,6 +2307,10 @@ mod tests {
         let script = format!(
             r#"#!/bin/sh
 echo "$@" >> "{log}"
+case "$*" in *lock_settings*)
+{lock}
+  shift 3; eval "$*"; exit ;;
+esac
 case "$*" in
   *get-state*) echo device ;;
   *"pm list packages -3"*)
@@ -2318,7 +2322,8 @@ case "$*" in
 esac
 "#,
             log = log.display(),
-            gone = gone.display()
+            gone = gone.display(),
+            lock = crate::screen_lock::fake::lock_settings_function(dir, "cmd"),
         );
         let path = dir.join("adb");
         crate::test_support::write_script(&path, &script);
@@ -2750,6 +2755,52 @@ eval "$*"
             Some(&set(&["com.example.notes", "dev.xenon.agent"]))
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The whole round, as the Hub's `device.cleanup` runs it: a PIN a session set is removed
+    /// first, and one that cannot be removed fails the round and stays recorded (docs/adr/0055).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cleanup_round_removes_the_sessions_screen_lock_or_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let adb = fake_adb(dir.path());
+        let path = dir.path().join("node.cleanup.json");
+        let cleaner = Cleaner::new(
+            adb.display().to_string(),
+            "x".into(),
+            Vec::new(),
+            path.clone(),
+        );
+        let pin = screen_lock::Pin::parse("5555").unwrap();
+        cleaner.screen_locks().record("SER", &pin).unwrap();
+        std::fs::write(dir.path().join("pin"), "5555").unwrap();
+        std::fs::write(dir.path().join("refuse_clear"), "").unwrap();
+
+        let failed = cleaner
+            .run(&command(), Some(Platform::Android), 0, Runners::none())
+            .await;
+        let error = failed.error.expect("the round fails");
+        assert!(error.message.contains("screen lock"), "{}", error.message);
+        assert!(!error.message.contains("5555"), "{}", error.message);
+        assert_eq!(cleaner.screen_locks().get("SER"), Some(pin));
+        // Nothing after it ran: the device is not handed on half clean.
+        let calls = std::fs::read_to_string(dir.path().join("calls.log")).unwrap();
+        assert!(!calls.contains("KEYCODE_HOME"));
+
+        std::fs::remove_file(dir.path().join("refuse_clear")).unwrap();
+        let cleaned = cleaner
+            .run(&command(), Some(Platform::Android), 0, Runners::none())
+            .await;
+        assert_eq!(
+            cleaned.status,
+            xenon_proto::CommandStatus::Ok,
+            "{cleaned:?}"
+        );
+        let steps = cleaned.result.unwrap()["steps"].clone();
+        assert_eq!(steps[1]["step"], "clear_screen_lock", "{steps}");
+        assert_eq!(steps[1]["status"], "done");
+        assert!(!dir.path().join("pin").exists());
+        assert_eq!(cleaner.screen_locks().get("SER"), None);
     }
 
     #[cfg(unix)]

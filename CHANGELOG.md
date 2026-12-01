@@ -7,6 +7,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Screen-lock PIN on Android devices** (XEN-135, CFG-015, ADR-0055): `screenLock: { pin }` (4
+  to 16 digits) on `POST /xenon/api/v1/sessions/:id/device-config` sets a PIN on a device with no
+  lock (capability `device.screen_lock`, Android 8+), and `null` removes it; cleanup removes it
+  first and quarantines a device it cannot unlock. A lock the lab did not set is never touched
+  (`409 device_busy`). The PIN is not logged, audited or answered. Protocol: `device.configure`
+  `screen_lock`. Run on an Android 13 emulator; not yet on a real phone.
+- **Emulator-only Appium scripts refused on real Android phones** (ADR-0055): `mobile: fingerprint`,
+  `injectEmulatorCameraImage`, `sendSms`, `gsmCall`, `gsmSignal`, `gsmVoice`, `powerAc`,
+  `powerCapacity`, `networkSpeed`, `sensorSet` and `execEmuConsoleCommand` answer
+  `unsupported operation` from the Hub instead of Appium's "emulator unexpectedly disconnected".
 - **UDP packet loss on real Android phones** (XEN-133, CFG-007, ADR-0049): `xenon:packetLoss`, a
   percent above 0 and at most 50, beside `xenon:networkProfile` `4G`, `3G` or `Edge`, and
   `packetLoss` in `xenon: setNetworkProfile` (left out, a shaping profile keeps the session's loss;

@@ -201,25 +201,25 @@ engine or WDA screenshots.
 ## 8. Device configuration and real-world conditions
 
 | Id      | Feature                               | Pri | Status |
-| ------- | ------------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ------- | ------------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | CFG-001 | GPS location simulation               | P1  | ✅     |
 | CFG-002 | Language and locale                   | P1  | ✅     |
 | CFG-003 | Time zone                             | P1  | 🟡     |
 | CFG-004 | Orientation                           | P0  | ⬜     |
-| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start (applied before Appium on a real phone, ADR-0049) and mid-session (`xenon: setNetworkProfile`, ADR-0032)                                   |
-| CFG-006 | Network throttling                    | P1  | ✅     | emulators (console, ADR-0032); Android 10+ phones over USB (the agent's VPN, ADR-0049); iOS ⬜                                                                                    |
-| CFG-007 | Latency and packet loss               | P1  | 🟡     | latency everywhere (ADR-0032, ADR-0049); UDP loss on real Android phones, `xenon:packetLoss`, run on a Galaxy S9 (2026-12-01); TCP loss ⬜ (not offered, ADR-0049)                |
-| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜                                                                                     |
+| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start (applied before Appium on a real phone, ADR-0049) and mid-session (`xenon: setNetworkProfile`, ADR-0032)                                                                     |
+| CFG-006 | Network throttling                    | P1  | ✅     | emulators (console, ADR-0032); Android 10+ phones over USB (the agent's VPN, ADR-0049); iOS ⬜                                                                                                                      |
+| CFG-007 | Latency and packet loss               | P1  | 🟡     | latency everywhere (ADR-0032, ADR-0049); UDP loss on real Android phones, `xenon:packetLoss`, run on a Galaxy S9 (2026-12-01); TCP loss ⬜ (not offered, ADR-0049)                                                  |
+| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜                                                                                                                       |
 | CFG-009 | Wi-Fi configuration                   | P1  | ⬜     |
 | CFG-010 | Cellular / SIM                        | P2  | ⬜     |
-| CFG-011 | Camera image injection                | P1  | 🟡     | Android emulators through Appium (`mobile: injectEmulatorCameraImage`, refused on phones by the Hub, ADR-0055); phones and iOS: no mechanism                                      |
+| CFG-011 | Camera image injection                | P1  | 🟡     | Android emulators through Appium (`mobile: injectEmulatorCameraImage`, refused on phones by the Hub, ADR-0055), not run in the lab; phones and iOS: no mechanism                                                    |
 | CFG-012 | Video input injection                 | P2  | ⬜     |
 | CFG-013 | Microphone audio injection            | P2  | ⬜     |
-| CFG-014 | Biometric simulation                  | P1  | 🟡     | emulators (`mobile: fingerprint`, after a PIN, CFG-015) and iOS simulators (`mobile: enrollBiometric`, `sendBiometricMatch`) through Appium (ADR-0055); real phones: no mechanism |
-| CFG-015 | Passcode and authentication scenarios | P1  | 🟡     | Android screen-lock PIN as a device setting, removed by cleanup (`screenLock`, ADR-0055), run on an API 33 emulator; real phone ⬜; iPhone passcode: no mechanism                 |
-| CFG-016 | Notifications and permissions         | P1  | 🟡     | through Appium (Android `changePermissions`, `openNotifications`; simulators `setPermission`, `pushNotification`); grants reset by cleanup (ADR-0055); real iPhones: alerts only  |
+| CFG-014 | Biometric simulation                  | P1  | 🟡     | emulators (`mobile: fingerprint`, after a PIN, CFG-015) and iOS simulators (`mobile: enrollBiometric`, `sendBiometricMatch`) through Appium (ADR-0055), not run in the lab; real phones: no mechanism               |
+| CFG-015 | Passcode and authentication scenarios | P1  | 🟡     | Android screen-lock PIN as a device setting, removed by cleanup (`screenLock`, ADR-0055), run on an API 33 emulator; real phone ⬜; iPhone passcode: no mechanism                                                   |
+| CFG-016 | Notifications and permissions         | P1  | 🟡     | through Appium (Android `changePermissions`, `openNotifications`; simulators `setPermission`, `pushNotification`); grants reset by cleanup (ADR-0055); Appium scripts not run in the lab; real iPhones: alerts only |
 | CFG-017 | Date / time manipulation              | P1  | 🟡     |
-| CFG-018 | Dark / light appearance               | P1  | 🟡     | iOS simulators only (`simctl ui`, ADR-0039); phones ⬜                                                                                                                            |
+| CFG-018 | Dark / light appearance               | P1  | 🟡     | iOS simulators only (`simctl ui`, ADR-0039); phones ⬜                                                                                                                                                              |
 | CFG-019 | Font size and display scaling         | P1  | 🟡     |
 | CFG-020 | Reset device configuration            | P0  | 🟡     |
 | CFG-021 | Media and file injection              | P1  | ⬜     |
