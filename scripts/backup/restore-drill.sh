@@ -10,7 +10,7 @@
 #   - prisma migrate deploy has nothing left to apply,
 #   - audit_events is still append-only (an UPDATE is refused),
 #   - the Node's credential hash and certificate pin survived,
-#   - the fencing-token sequence moved past every token the backup knew,
+#   - every lease's fencing token, and the sequence, moved past every token the backup knew,
 #   - the backup takes over a dead run's lock, deletes its partial dump, and prunes correctly,
 #   - the Hub starts in production mode against the restored database, answers /xenon/health,
 #     and accepts an API key minted before the backup, listing the seeded device.
@@ -147,8 +147,16 @@ grep -q 'audit_events is append-only' <<<"$TAMPER" ||
   die "the UPDATE failed, but not because of the append-only trigger: $TAMPER"
 [ "$(q "$DST" "SELECT credential_hash || '/' || certificate_sha256 FROM nodes WHERE id = 'node-drill'")" = \
   "drill-hash/$(printf 'ab%.0s' $(seq 1 32))" ] || die "the Node's credential or pin did not survive"
+# Every restored lease's token must be above any the Node could have seen since the backup,
+# or cleanup under it would be refused as stale.
+MIN_RESTORED=$(q "$DST" "SELECT min(fencing_token) FROM device_leases")
+[ "$MIN_RESTORED" -gt $((SRC_MAX_FENCING + 1000000)) ] ||
+  die "restored lease tokens not shifted (lowest $MIN_RESTORED, backup's max $SRC_MAX_FENCING)"
+[ "$(q "$DST" "SELECT count(DISTINCT fencing_token) FROM device_leases")" = 5 ] ||
+  die "restored lease tokens are no longer distinct"
 NEXT=$(q "$DST" "SELECT nextval('device_leases_fencing_token_seq')")
-[ "$NEXT" -gt $((SRC_MAX_FENCING + 1000000)) ] ||
+MAX_RESTORED=$(q "$DST" "SELECT max(fencing_token) FROM device_leases")
+[ "$NEXT" -gt "$MAX_RESTORED" ] ||
   die "fencing sequence not advanced (next $NEXT, backup's max $SRC_MAX_FENCING)"
 
 log "starting the Hub on the restored database"

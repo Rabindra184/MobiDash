@@ -66,19 +66,27 @@ restore refuses a database that already has tables. The Hub's entrypoint then ap
 migrations, so a dump from an older release restores into a newer Hub; the reverse is not
 supported (migrations are not reversible).
 
-**The fencing-token sequence is moved forward.** `device_leases.fencing_token` comes from a
-Postgres sequence, and each Node persists the newest token it has seen per device and refuses
-anything older (ADR-0004). A dump rewinds the sequence to the time it was taken; every lease
-granted after that had a higher token, so without a correction the restored Hub's next leases on
-those devices would be refused as `stale_fencing_token`. The restore sets the sequence to
-`max(last_value, max(fencing_token)) + 1,000,000,000` (`--fencing-gap`). Tokens are 64-bit
-integers handled as `bigint` in the Hub and `u64` on the Node, so the gap costs nothing.
+**Fencing tokens are moved forward.** `device_leases.fencing_token` comes from a Postgres
+sequence, and each Node persists the newest token it has seen per device and refuses anything
+older (ADR-0004). A dump rewinds both the sequence and the leases to the time it was taken; every
+lease granted after that had a higher token. Without a correction the restored Hub's new leases on
+those devices would be refused as `stale_fencing_token`, and so would the cleanup it sends when a
+restored lease ends (cleanup fences on the device's highest lease token), so the device would be
+quarantined and stay there. The restore therefore adds `max(last_value, max(fencing_token)) +
+1,000,000,000` (`--fencing-gap`) to every restored lease's token, keeping their order, and moves
+the sequence past the result. Tokens are 64-bit integers (`bigint` in the Hub, `u64` on the Node),
+and no route takes one from a client (an allocated session's answer only shows it), so the shift
+breaks nothing outside the Hub and Nodes.
 
 Everything else in the database comes back as it was at the dump. What that means:
 
-- **Leases and devices.** Ownership leases live at the dump expire at the Hub's first sweep and
-  their devices go through cleanup (ADR-0013), as after any Hub outage. Reservations still in date
-  stand. Sessions running at the time of the loss are gone; their clients see errors.
+- **Leases and devices.** Ownership leases live at the dump expire at the Hub's sweep once past
+  their expiry, and their devices go through cleanup (ADR-0013) under the shifted tokens.
+  Reservations still in date stand. Sessions running at the time of the loss are gone; their
+  clients see errors. A device that was free at the dump but used afterwards comes back free,
+  **without** a cleanup round: the previous tester's app data may still be on it (SEC-009). The
+  runbook has the operator reset those devices; making the restore send every device through
+  cleanup is a follow-up.
 - **Revocations made after the dump are undone.** A key, user, OAuth grant, sign-in session or
   enrollment token revoked or disabled after the dump is valid again; one created after it is
   gone. The audit trail for that window is lost from the database (the SIEM's copy from the audit
@@ -120,7 +128,7 @@ seconds; a production-sized database has not been measured).
 database through the Hub's own admin CLI and SQL, backs it up with the shipped script, restores it
 into a second, fresh Postgres, and checks that every table's row count matches, `prisma migrate
 deploy` has nothing to apply, `audit_events` refuses an `UPDATE`, a Node's credential and pin
-survived, the fencing sequence moved past the dump's maximum, a restore over a populated database
+survived, every lease token and the sequence moved past the dump's maximum, a restore over a populated database
 is refused, pruning keeps the newest dumps, and a production-mode Hub starts on the restored
 database and accepts an API key minted before the backup.
 
@@ -134,6 +142,9 @@ database and accepts an API key minted before the backup.
   has no record of a dump. Alerting is through the textfile metric or the scheduler's exit status.
   Showing it in `lab/health` would need the backup to write a row, a follow-up.
 - A restore undoes revocations made after the dump; the runbook's replay step is manual.
+- Devices used after the dump are not cleaned by the restore. The drill has no Node, so the
+  Node's acceptance of cleanup under shifted tokens is reasoned from the fencing rule
+  (`LeaseBook::check`), not exercised.
 - No point-in-time recovery, no encrypted dumps (the files are as sensitive as the database and
   rely on the directory's permissions and the bucket's encryption), no restore of a single
   organisation.

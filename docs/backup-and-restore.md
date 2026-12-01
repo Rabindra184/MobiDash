@@ -134,7 +134,7 @@ the time the dump was taken (its name is UTC: `xenon-20261201T021700Z.dump`); ca
 
    ```bash
    cd /opt/xenon
-   docker compose -f compose.yml --env-file .env stop hub
+   docker compose -f compose.yml --env-file .env stop hub   # the service is `xenon` in docker/docker-compose.yml
    ```
 
 2. **Put the secrets back** in `/opt/xenon/.env` (mode 0600), the same values as before the loss.
@@ -151,8 +151,8 @@ the time the dump was taken (its name is UTC: `xenon-20261201T021700Z.dump`); ca
    ```
 
 4. **Restore the dump.** Copy the dump and its `.sha256` from the off-site copy if the local one
-   is gone. The script checks the checksum, restores in one transaction, and moves the lease
-   fencing-token sequence forward so Nodes accept the new leases:
+   is gone. The script checks the checksum, restores in one transaction, and moves every lease's
+   fencing token and the token sequence forward so Nodes accept the Hub's commands:
 
    ```bash
    /opt/xenon/src/scripts/backup/xenon-restore.sh /backups/xenon/xenon-20261201T021700Z.dump \
@@ -183,8 +183,12 @@ the time the dump was taken (its name is UTC: `xenon-20261201T021700Z.dump`); ca
 7. **Check it.**
    - `curl -fsS https://xenon.corp.example/xenon/health` answers.
    - Sign in; the Devices and Nodes pages list what you expect. Nodes reconnect within a minute or
-     two (they retry on their own). Devices that were in use at **T** go through cleanup.
+     two (they retry on their own).
    - Open a recent recording older than **T**: it downloads.
+   - Devices that were in use at **T** go through cleanup on their own. Devices that were free at
+     **T** but used after it come back AVAILABLE without one, possibly with the last tester's
+     apps and data: put each in maintenance (Devices page, Block), reset it by hand or with your
+     MDM, then unblock it. If you cannot tell which ones were used, do this for every device.
 
 8. **Undo what the restore brought back.** Everything after **T** is gone from the database,
    including revocations. From the audit export in your SIEM (SEC-016) for the window from **T** to
@@ -201,8 +205,8 @@ the time the dump was taken (its name is UTC: `xenon-20261201T021700Z.dump`); ca
 10. Note the incident: **T**, when the restore finished, and what step 8 changed.
 
 Restoring a dump into an older Hub than the one that wrote it is not supported: migrations only
-go forward. Upgrade the image to at least the release named in the dump's `.meta` (`migration=`)
-first.
+go forward. The dump's `.meta` names its newest migration (`migration=`): use a Hub release whose
+`packages/core/prisma/migrations/` contains that directory.
 
 ## Drill
 

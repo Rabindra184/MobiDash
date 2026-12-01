@@ -2,10 +2,10 @@
 # Restore a Xenon Hub database from a xenon-backup.sh dump (ADR-0050, docs/backup-and-restore.md).
 #
 # Restores into an EMPTY database only (a fresh Postgres, or a dropped and recreated database),
-# whole: schema, data, triggers and sequences together, in one transaction. Then it moves the
-# lease fencing-token sequence far past anything the dump knew, because Nodes remember the
-# newest token they saw and refuse older ones. Start the Hub afterwards; its entrypoint applies
-# any newer migrations.
+# whole: schema, data, triggers and sequences together, in one transaction. Then it moves every
+# restored lease's fencing token, and the sequence, far past anything the dump knew, because
+# Nodes remember the newest token they saw and refuse older ones. Start the Hub afterwards; its
+# entrypoint applies any newer migrations.
 #
 #   xenon-restore.sh /backups/xenon/xenon-20261201T020000Z.dump --compose /opt/xenon/compose.yml
 #   xenon-restore.sh FILE --container NAME
@@ -14,7 +14,7 @@
 # Options:
 #   --compose FILE / --env-file FILE / --service NAME / --container NAME / --user / --database
 #                         as for xenon-backup.sh
-#   --fencing-gap N       how far past the restored maximum the fencing sequence moves
+#   --fencing-gap N       how far past the restored maximum the fencing tokens move
 #                         (default 1000000000: more leases than any lab grants between backups)
 #   --skip-checksum       restore even without a matching FILE.sha256 beside the dump
 set -euo pipefail
@@ -79,18 +79,25 @@ pg_tool pg_restore --no-owner --no-acl --exit-on-error --single-transaction \
   -U "$PG_USER" -d "$PG_DATABASE" <"$FILE"
 
 # Nodes persist the newest fencing token per device (ADR-0004) and refuse anything older.
-# Leases granted after this dump was taken had tokens the restored sequence would hand out
-# again, so every command to those devices would be refused as stale. Jump well past them.
-FENCING_SQL="SELECT setval('device_leases_fencing_token_seq',
-  GREATEST((SELECT last_value FROM device_leases_fencing_token_seq),
-           COALESCE((SELECT max(fencing_token) FROM device_leases), 0)) + $GAP)"
+# Leases granted after this dump was taken had higher tokens than anything in it, so both the
+# restored sequence and the restored leases are behind what Nodes have seen: new leases would be
+# refused as stale, and so would the cleanup and lease end the Hub sends under a restored lease
+# (cleanup fences on the device's highest lease token), quarantining the device. Shift every
+# restored token, and the sequence, past anything issued since. No route takes a token from a
+# client (a session's answer only shows it), so nothing outside breaks. One transaction.
+FENCING_SQL="UPDATE device_leases SET fencing_token = fencing_token + (
+    SELECT GREATEST((SELECT last_value FROM device_leases_fencing_token_seq),
+                    COALESCE((SELECT max(fencing_token) FROM device_leases), 0)) + $GAP);
+  SELECT setval('device_leases_fencing_token_seq',
+    GREATEST((SELECT last_value FROM device_leases_fencing_token_seq),
+             COALESCE((SELECT max(fencing_token) FROM device_leases), 0)) + $GAP)"
 if ! FENCING=$(psql_value "$PG_DATABASE" "$FENCING_SQL"); then
-  log "the data is restored, but the fencing-token sequence was NOT moved. Before starting the"
-  log "Hub, run this once in database $PG_DATABASE (psql), or Nodes will refuse its leases:"
+  log "the data is restored, but the fencing tokens were NOT moved. Before starting the Hub,"
+  log "run this once in database $PG_DATABASE (psql), or Nodes will refuse its leases:"
   printf '%s;\n' "$FENCING_SQL" >&2
   exit 1
 fi
-log "fencing-token sequence moved to $FENCING"
+log "fencing tokens shifted; sequence moved to $FENCING"
 
 log "restored. Next: start the Hub (it applies newer migrations), then follow the runbook's"
 log "after-restore checks: revocations made since the backup, Nodes enrolled since it."

@@ -27,7 +27,7 @@ change.
 | `native/ios-agent`        | Xenon iOS automation agent (Swift XCTest, XcodeGen); `build.sh` prints its xctestrun                     |
 | `native/android-agent`    | Xenon Android automation agent (Kotlin instrumentation); `gradle assembleDebug assembleDebugAndroidTest` |
 | `examples/xenon-tests`    | Xenon tests for the native runtime: `xenon-node run-test <file> --udid <udid>`                           |
-| `scripts/`                | Node installer (`install-node.sh`), release packaging and its container test (`docs/node-install.md`)    |
+| `scripts/`                | Node installer (`install-node.sh`), release packaging, Hub backup/restore (`scripts/backup/`, ADR-0050)  |
 | `spikes/`                 | Throwaway experiments; never imported by product code                                                    |
 
 pnpm + Turborepo for TypeScript (build order `core` → `hub`; `cli` and `tunnel` stand alone); a Cargo workspace at the root
@@ -436,6 +436,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and
   `/wd/hub`. `audit_events` is append-only (a trigger); reading and export
   (`/xenon/api/v1/audit`) need `audit:read`. Never pass a secret, capabilities or a query string.
+- **Backup and restore** (ADR-0050, `scripts/backup/`, runbook `docs/backup-and-restore.md`):
+  `xenon-backup.sh` takes a verified custom-format `pg_dump` through the Postgres container;
+  `xenon-restore.sh` restores one whole into an empty database only, then adds a large gap to
+  every lease's fencing token and the sequence, since Nodes keep the newest token they saw. A
+  new table needs nothing; a new monotonic value a Node or client remembers needs the same
+  treatment there. `restore-drill.sh` (CI, `postgres-suites`) proves a restored Hub starts and
+  takes a pre-backup key. The artifact bucket is the store's own job (replication or a copy).
 - **Health** (ADR-0023, XEN-105): the Node samples host resources and each ready device's battery,
   storage, memory and thermal status in the background (`crates/xenon-node/src/health.rs`; iOS
   battery and storage only, through lockdown) and puts the newest sample on a `node.heartbeat`.
