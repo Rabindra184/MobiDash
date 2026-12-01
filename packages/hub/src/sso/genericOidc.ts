@@ -93,11 +93,13 @@ export async function genericExchangeCode(a: {
       url: a.tokenEndpoint,
       method: 'POST',
       allowPrivate: a.allowPrivate,
-      // client_secret_post: what every provider named in ADR-0054 accepts.
+      // client_secret_basic: the one method RFC 6749 (2.3.1) obliges every server to accept, and
+      // Okta's and Ping's default; the id and secret are form-encoded before base64.
+      authorization: `Basic ${Buffer.from(
+        `${encodeURIComponent(a.clientId)}:${encodeURIComponent(a.clientSecret)}`,
+      ).toString('base64')}`,
       form: new URLSearchParams({
         grant_type: 'authorization_code',
-        client_id: a.clientId,
-        client_secret: a.clientSecret,
         code: a.code,
         redirect_uri: a.redirectUri,
         code_verifier: a.verifier,
@@ -122,13 +124,23 @@ const KEYS_REFETCH_MIN_MS = 60_000;
  */
 export class IdpKeySets {
   private readonly sets = new Map<string, { at: number; keys: JSONWebKeySet }>();
+  /** When each provider's keys were last refetched for an unknown key id. */
+  private readonly forcedAt = new Map<string, number>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
   async get(jwksUri: string, allowPrivate: boolean, fresh = false): Promise<JSONWebKeySet> {
     const hit = this.sets.get(jwksUri);
-    const age = hit ? this.now() - hit.at : Infinity;
-    if (hit && age < (fresh ? KEYS_REFETCH_MIN_MS : KEYS_TTL_MS)) return hit.keys;
+    const now = this.now();
+    if (hit) {
+      if (!fresh && now - hit.at < KEYS_TTL_MS) return hit.keys;
+      // Only forced refetches are limited, so a rotation right after a sign-in is still seen,
+      // while tokens naming made-up key ids cost the provider one request a minute at most.
+      if (fresh && now - (this.forcedAt.get(jwksUri) ?? -Infinity) < KEYS_REFETCH_MIN_MS) {
+        return hit.keys;
+      }
+    }
+    if (fresh) this.forcedAt.set(jwksUri, now);
     let doc: any;
     try {
       doc = await idpJson({ url: jwksUri, method: 'GET', allowPrivate });
@@ -138,7 +150,10 @@ export class IdpKeySets {
     }
     if (!doc || !Array.isArray(doc.keys)) throw new SsoError('bad_signature');
     const keys = { keys: doc.keys } as JSONWebKeySet;
-    if (this.sets.size > 1000) this.sets.clear();
+    if (this.sets.size > 1000) {
+      this.sets.clear();
+      this.forcedAt.clear();
+    }
     this.sets.set(jwksUri, { at: this.now(), keys });
     return keys;
   }

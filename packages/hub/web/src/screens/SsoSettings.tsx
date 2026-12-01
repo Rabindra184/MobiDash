@@ -1,4 +1,4 @@
-// Single sign-on with Microsoft Entra for this organisation (`sso:manage`). The client secret is
+// Single sign-on with Microsoft Entra or another OpenID Connect provider (ADR-0054) for this organisation (`sso:manage`). The client secret is
 // typed here once, goes to the Hub only when it changes, and is never shown again: the form keeps
 // the last four characters the Hub reports. SSO can be turned on only after a test sign-in with
 // the saved settings has worked, and the Hub refuses to turn local passwords off while no active
@@ -117,11 +117,21 @@ export function SsoSettingsScreen() {
 
   const tested = view?.testedAt ? Date.parse(view.testedAt) : null;
   const enabled = !!view?.enabled;
-  const showSecretField = !form.hasSecret || replacing;
+  const providerName =
+    form.provider === 'oidc' ? form.displayName.trim() || 'single sign-on' : 'Microsoft';
+  // A stored secret belongs to the provider and tenant (or issuer) it was saved for: changing
+  // either needs a new one, which the Hub insists on.
+  const identityChanged =
+    !!base &&
+    (form.provider !== base.provider ||
+      (form.provider === 'entra'
+        ? form.tenantId.trim().toLowerCase() !== base.tenantId.toLowerCase()
+        : form.issuer.trim() !== base.issuer));
+  const showSecretField = !form.hasSecret || replacing || identityChanged;
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    const found = validateSsoForm(form);
+    const found = validateSsoForm(identityChanged ? { ...form, hasSecret: false } : form);
     setProblems(found);
     if (found.length) return;
     setBusy('save');
@@ -172,7 +182,7 @@ export function SsoSettingsScreen() {
       setForm(formOfConfig(next, form.hasBreakGlassAdmin));
       setNotice(
         next.enabled
-          ? 'Single sign-on is on. People can now sign in with Microsoft.'
+          ? `Single sign-on is on. People can now sign in with ${providerName}.`
           : 'Single sign-on is off.',
       );
     } catch (err) {
@@ -212,7 +222,7 @@ export function SsoSettingsScreen() {
   return (
     <Page
       title="Single sign-on"
-      subtitle="Let people sign in to this organisation with their Microsoft Entra work account. Applies to this whole organisation."
+      subtitle="Let people sign in to this organisation with their work account at Microsoft Entra or another OpenID Connect provider. Applies to this whole organisation."
     >
       <form onSubmit={save} style={{ display: 'contents' }}>
         <section
@@ -224,7 +234,9 @@ export function SsoSettingsScreen() {
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <h2 className="m-0 text-[17px] font-semibold leading-6 text-ink">
-                  Microsoft Entra
+                  {form.provider === 'oidc'
+                    ? form.displayName.trim() || 'OpenID Connect'
+                    : 'Microsoft Entra'}
                 </h2>
                 <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink">
                   <span
@@ -255,7 +267,7 @@ export function SsoSettingsScreen() {
                     dirty ? 'Save your changes first: the test uses the saved settings' : undefined
                   }
                 >
-                  {busy === 'test' ? 'Opening Microsoft…' : 'Test sign-in'}
+                  {busy === 'test' ? `Opening ${providerName}…` : 'Test sign-in'}
                 </Btn>
                 <Btn
                   type="button"
@@ -490,7 +502,7 @@ export function SsoSettingsScreen() {
 
           <Block
             title="Passwords"
-            description="Whether people can still sign in with an email and password beside Microsoft."
+            description={`Whether people can still sign in with an email and password beside ${providerName}.`}
           >
             <div
               className="flex items-start gap-4 rounded-control px-4 py-3.5"
@@ -501,7 +513,7 @@ export function SsoSettingsScreen() {
                   Allow local passwords for people
                 </div>
                 <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-text-muted">
-                  When off, only Microsoft works, except for members marked break-glass on the
+                  When off, only {providerName} works, except for members marked break-glass on the
                   Organisation page. At least one active admin must be break-glass first.
                 </p>
               </div>
@@ -515,7 +527,7 @@ export function SsoSettingsScreen() {
 
           <Block
             title="Limits"
-            description="How long a Microsoft sign-in and the API keys of Microsoft users may last."
+            description="How long a single sign-on session and the API keys of its users may last."
           >
             <div className="flex flex-wrap gap-x-8 gap-y-5">
               {num(

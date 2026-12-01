@@ -67,6 +67,8 @@ export interface IdpRequest {
   method: 'GET' | 'POST';
   /** A form body (`application/x-www-form-urlencoded`), for the token endpoint. */
   form?: URLSearchParams;
+  /** An `Authorization` header (the token endpoint's client authentication); a secret. */
+  authorization?: string;
   allowPrivate: boolean;
   timeoutMs?: number;
 }
@@ -105,6 +107,7 @@ export function idpJson(req: IdpRequest): Promise<any> {
         method: req.method,
         headers: {
           Accept: 'application/json',
+          ...(req.authorization ? { Authorization: req.authorization } : {}),
           ...(body !== undefined
             ? {
                 'Content-Type': 'application/x-www-form-urlencoded',

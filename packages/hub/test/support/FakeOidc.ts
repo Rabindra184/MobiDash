@@ -37,6 +37,10 @@ export class FakeOidc {
   /** Answer discovery with a redirect instead. */
   redirectDiscovery = false;
   issuer = '';
+  /** How the last token request authenticated its client. */
+  lastClientAuth: 'basic' | 'post' | 'none' | null = null;
+  /** Set to make the token endpoint expect another secret (a rotated one): `invalid_client`. */
+  rotatedSecret: string | null = null;
   private readonly codes = new Map<
     string,
     { clientId: string; redirectUri: string; challenge: string; used: boolean }
@@ -45,7 +49,15 @@ export class FakeOidc {
   private privateKey!: KeyLike;
   private otherKey!: KeyLike;
   private publicJwk!: JWK;
-  private readonly kid = 'oidc-kid-1';
+  private kid = 'oidc-kid-1';
+
+  /** The provider rotates its signing key: a new key, published and used from now on. */
+  async rotateKey(): Promise<void> {
+    const pair = await generateKeyPair('ES256');
+    this.privateKey = pair.privateKey;
+    this.kid = `oidc-kid-${randomBytes(4).toString('hex')}`;
+    this.publicJwk = { ...(await exportJWK(pair.publicKey)), kid: this.kid, alg: 'ES256' };
+  }
 
   async start(): Promise<{ issuer: string }> {
     const pair = await generateKeyPair('ES256');
@@ -138,6 +150,12 @@ export class FakeOidc {
       req.on('data', (c) => chunks.push(c));
       req.on('end', () => {
         const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+        // client_secret_basic, as Okta and Ping are set up by default.
+        const basic = /^Basic (.+)$/.exec(String(req.headers.authorization ?? ''));
+        const [id, secret] = basic
+          ? Buffer.from(basic[1], 'base64').toString('utf8').split(':').map(decodeURIComponent)
+          : [];
+        this.lastClientAuth = basic ? 'basic' : form.has('client_secret') ? 'post' : 'none';
         const issued = this.codes.get(form.get('code') ?? '');
         const verifier = form.get('code_verifier') ?? '';
         const s256 = createHash('sha256').update(verifier).digest('base64url');
@@ -145,8 +163,8 @@ export class FakeOidc {
           form.get('grant_type') !== 'authorization_code' ||
           !issued ||
           issued.used ||
-          issued.clientId !== form.get('client_id') ||
-          form.get('client_secret') !== OIDC_CLIENT_SECRET ||
+          issued.clientId !== id ||
+          secret !== (this.rotatedSecret ?? OIDC_CLIENT_SECRET) ||
           issued.redirectUri !== form.get('redirect_uri') ||
           issued.challenge !== s256
         ) {

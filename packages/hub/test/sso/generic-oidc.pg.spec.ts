@@ -215,6 +215,8 @@ const SECRET_KEY = 'o'.repeat(40);
       expect(identity).to.include({ tenantId: idp.issuer, organizationId: o.id });
       const s = await db.userSession.findFirst({ where: { userId: identity.userId } });
       expect(s.method).to.equal('sso');
+      // client_secret_basic, which every provider must accept (RFC 6749 2.3.1).
+      expect(idp.lastClientAuth).to.equal('basic');
     });
 
     it('denies by default: a claim value the map does not name grants nothing', async () => {
@@ -230,6 +232,36 @@ const SECRET_KEY = 'o'.repeat(40);
         false,
       );
       expect(await db.userIdentity.count({ where: { oid: 'okta-user-2' } })).to.equal(0);
+    });
+
+    it("follows the provider's key rotation: an unknown key id refetches the keys once", async () => {
+      const server = await boot(true);
+      const o = await enabledOrg(server);
+      const first = await signIn(server, o.slug, {
+        sub: 'rot-1',
+        email: 'rot@acme.example',
+        groups: ['xenon-users'],
+      });
+      expect(first.headers.location).to.equal('/xenon/');
+      await idp.rotateKey();
+      const second = await signIn(server, o.slug, {
+        sub: 'rot-1',
+        email: 'rot@acme.example',
+        groups: ['xenon-users'],
+      });
+      expect(second.headers.location).to.equal('/xenon/');
+    });
+
+    it('denies when the provider refuses the code exchange (a rotated client secret)', async () => {
+      const server = await boot(true);
+      const o = await enabledOrg(server);
+      idp.rotatedSecret = 'a-secret-the-hub-does-not-have';
+      try {
+        const cb = await signIn(server, o.slug, { sub: 'u9', groups: ['xenon-admins'] });
+        expect(cb.headers.location).to.equal('/xenon/#/sso-denied?reason=bad_token');
+      } finally {
+        idp.rotatedSecret = null;
+      }
     });
 
     it('turns away a token for another audience', async () => {

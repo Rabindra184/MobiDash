@@ -36,7 +36,7 @@ const DENIED: Record<DeniedReason, string> = {
   bad_token:
     'Microsoft sent an answer Xenon could not accept. Start again; if it keeps happening, ask your administrator to check the SSO settings.',
   wrong_tenant:
-    'This Microsoft account belongs to a different organisation than the one Xenon is set up for. Sign in with your work account.',
+    'This account belongs to a different organisation or provider than the one Xenon is set up for. Sign in with your work account.',
   no_role:
     "You don't have a Xenon role in Microsoft Entra. Ask your administrator to assign you one.",
   no_email:

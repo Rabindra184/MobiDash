@@ -53,6 +53,11 @@ Generic OIDC reuses ADR-0044 unchanged except where Entra was assumed:
   opt-in for a Keycloak inside the network, like `XENON_AI_ALLOW_PRIVATE`. The JWKS is fetched by
   the Hub through that guard and handed to `jose` as a local key set, never fetched by `jose`
   itself.
+- **Client authentication** at the token endpoint is `client_secret_basic`, the one method RFC 6749
+  (2.3.1) obliges every server to accept and Okta's and Ping's default.
+- **Key rotation.** A token naming a key the Hub does not hold refetches the provider's keys;
+  such forced refetches are limited to one a minute per provider, so made-up key ids cannot make
+  the Hub hammer it.
 - **Token checks.** Signature against the issuer's keys with an allow-list of asymmetric
   algorithms (RS256/384/512, PS256/384/512, ES256/384/512; never `none` or an HMAC, so the client
   secret can never sign a token), `iss` equal to the configured issuer, `aud` containing the
