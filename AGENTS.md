@@ -464,6 +464,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`docs/spec/node-protocol.md`).
 - **Schema changes:** edit `packages/core/prisma/schema.prisma`, add a migration under
   `packages/core/prisma/migrations/`, and check drift is empty (command below).
+- **Dependency changes:** `supply-chain.yml` fails on a HIGH or CRITICAL advisory (npm, Cargo,
+  the Hub image). Fix it within the major (a bump, or a range-scoped `pnpm.overrides` entry), or
+  triage it in `.trivyignore.yaml` / `deny.toml` with a reason and an expiry
+  (`docs/security-supply-chain.md`). New actions are pinned by commit SHA.
 - **Device lifecycle changes:** go through `DeviceStateMachine`. Never write `lifecycle_state`
   without a transition from it.
 - **Ownership:** only `LeaseService` creates, renews or ends leases. Nothing else decides who owns a

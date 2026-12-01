@@ -1085,6 +1085,24 @@
   },
   {
     "protocol_version": 1,
+    "seq": 69,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-automation-network",
+      "status": "ok",
+      "result": {
+        "tunnel_id": "tun-8d2f",
+        "appium_port": 4800,
+        "network": {
+          "profile": "3G",
+          "app_traffic": "shaped",
+          "via": "vpn"
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 62,
     "type": "command",
     "payload": {
