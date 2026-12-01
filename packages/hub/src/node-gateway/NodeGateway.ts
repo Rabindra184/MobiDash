@@ -57,6 +57,11 @@ export interface SessionMetricsIngest {
 
 /** Listed in `supported_commands` by a Node that samples sessions' CPU and memory (ADR-0035). */
 export const SESSION_METRICS_CAPABILITY = 'session.metrics';
+/**
+ * Listed by a Node that applies `automation.start`'s `network_profile` before Appium starts
+ * (docs/adr/0049).
+ */
+export const NETWORK_AT_START_CAPABILITY = 'automation.network_profile';
 /** Batches one Node connection may have being stored; more are dropped, never queued. */
 const MAX_METRIC_BATCHES_IN_FLIGHT = 8;
 
@@ -321,7 +326,8 @@ export class NodeGateway extends EventEmitter {
       | nodeProtocol.CommandPayload['command_type']
       | 'session.recording'
       | typeof NETWORK_TUNNEL_CAPABILITY
-      | typeof SESSION_METRICS_CAPABILITY,
+      | typeof SESSION_METRICS_CAPABILITY
+      | typeof NETWORK_AT_START_CAPABILITY,
   ): boolean {
     return this.connections.get(nodeId)?.supported.has(commandType) ?? false;
   }

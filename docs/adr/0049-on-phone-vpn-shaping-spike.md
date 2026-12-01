@@ -524,6 +524,8 @@ departures.
 - **What `shaped` means:** connections and datagrams after the answer. Measured (C11, Android 10,
   twice): a TCP download the app had open before the VPN came up is aborted ("Software caused
   connection abort"), neither migrated nor left direct. Set the profile at session start.
+  Amended 2026-12-01: a profile asked for at session start is applied before Appium launches the
+  app (below), so "connections after the answer" includes the app's first ones.
 - **Lazy install:** the Node installs the agent at the first shaping `device.network` on a
   device (both APKs, by digest), bounded at 30 s; an install signed by another machine's key is
   replaced (measured on the emulator: 3.1 s to `shaped` including the reinstall). Node release
@@ -620,11 +622,10 @@ Both mean the default mode; the history entry stays until the package is uninsta
 
 ### Not verified (Built)
 
-- QUIC through the VPN; IPv6 on a device (the phone's network had no global IPv6 address that
-  day, so only "IPv6 left unconfigured and blocked" was seen); uploads of 16 MiB on a device (host
-  tests only); 30 minutes of short connections; a slow reader on a device.
-- A session ending under a continuing SDK lease (the stop at `automation.stop` is tested with a
-  fake phone only); a tunnel (rather than capture) with a profile on a device.
+- QUIC through the VPN; IPv6 on a device (the phone's network had no global IPv6 address on
+  either day, so only "IPv6 left unconfigured and blocked" was seen). Uploads of 16 MiB, 30
+  minutes of short connections, a slow reader, a session ending under a continuing SDK lease
+  and a tunnel with a profile were run on 2026-12-01 (above).
 - The x86_64 `.so`, the CI `android-agent` job, Android 11, 12 and 14+ (and targetSdk 34's
   foreground-service type there), other OEMs, a Play Protect dialog, an always-on VPN set by a
   real app, Wi-Fi-to-mobile handover.
@@ -632,6 +633,64 @@ Both mean the default mode; the history entry stays until the package is uninsta
 - Changes made after the device runs, checked on the host only: the loop ends when the tun
   reports an error or hang-up (it would otherwise spin), the Node bounds the whole agent install
   at 30 s, and cleanup asks the agent only on devices adb discovered.
+
+## Device runs (2026-12-01): the Hub, a real app, and shaping before Appium
+
+On the S9+ (SM-G965F, Android 10, Wi-Fi), through a real Hub and Node on `/wd/hub`, with Chrome
+(`com.android.chrome`, `appium:noReset`) as the app under test, not the spike's client. It loaded
+a page from the Mac's LAN address (never `adb reverse`, which bypasses the VPN) that timed each
+transfer in the browser and reported back. Times are the client's: the server's are meaningless
+under shaping, since the phone's socket buffers took a whole 1 MiB from it in 0.06 s at Edge.
+
+On main's build (before the fix below):
+
+| Check                                                 | Result                                                                                                                              |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Normal (no VPN)                                       | down 120–153 Mbps, up 124 Mbps (16 MiB)                                                                                             |
+| 4G                                                    | down 14.75 Mbps (8 and 16 MiB), up 7.40 Mbps (16 MiB uploads, first on a device); slow reader got all 4 MiB                         |
+| Edge, then 3G mid-session                             | Edge 0.219 Mbps (1 MiB, connect included); the switch 0.93 s; 3G down 1.93, up 0.97 Mbps                                            |
+| 3G straight after the previous session's end          | shaped, 1.93 Mbps; still shaped 5 s later                                                                                           |
+| SDK lease: a 3G session ends, an Edge session follows | the first VPN stopped at its session's end while the lease held; the second shaped (0.245 Mbps); nothing up after release           |
+| 30 minutes of short connections at 4G                 | 19,703 HTTP/1.0 requests, none failed; 19,708 connections, none refused, timed out or errored; TimeWait held at 32, at most 35 open |
+| The app's traffic during the create                   | **not shaped**: Chrome reloads its last tab as Appium launches it, at 63–92 Mbps every time, before the Hub asked for the profile   |
+
+The last row is a gap the earlier runs could not see (the spike's client sent nothing until told):
+the Hub applied the profile with `device.network` only after Appium had created the session, by
+which time the app was running. A test of an app's start under 3G ran its start unshaped, and
+any connection open when the VPN came up was cut (C11).
+
+**Fixed (2026-12-01):** `automation.start` carries `network_profile` to a Node that lists
+`automation.network_profile`, and the Node applies it as `device.network` would, after noting
+the session's app and before Appium starts (`AutomationStartResult.network`). A refused profile
+starts no Appium (`network_profile_failed`, the session not created, as before); a start that
+fails after shaping takes the profile back itself, since no `automation.stop` follows it and,
+under an SDK lease, no cleanup. The Hub does not send it when Appium may install the app during
+the create (`appium:app`, `appium:fullReset`): a fresh install can get a uid other than the one
+the VPN was built for. An `app_not_installed` answer, an older Node and iOS keep the old path
+(`device.network` after the start). A stop that ended a session now takes the device before it
+answers, so the next start's profile waits for the old VPN's teardown; before, the teardown was
+spawned after the answer and could, in principle, run after the next session's VPN came up and
+take it down (a host test shows it does, given the chance).
+
+On the fixed build:
+
+| Check                                        | Result                                                                                                                                                                                                                                  |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The app's traffic during the create          | shaped: Chrome's restored tab at 1.935 Mbps at 3G (69.5 Mbps on main's build, same session), 0.213 Mbps at Edge; create ~10 s as before                                                                                                 |
+| 4G, Edge → 3G, back-to-back 3G, SDK lease    | shaped as above; with the restored tab now shaped too, it shares the profile's one rate bucket with the page the probe opened (two 8 MiB downloads at 4G summed to ~15 Mbps), so single-transfer figures from these sessions read lower |
+| SDK lease                                    | 3G 1.873 Mbps, then Edge 0.243 Mbps in the next session; VPN down between them and after release                                                                                                                                        |
+| A tunnel session asking for 3G               | `proxied`: commands delayed 100 ms, app traffic not shaped (165 Mbps through the tunnel), no VPN                                                                                                                                        |
+| iPhone 17 Pro (iOS 27.2.1), 3G, Edge, Normal | delay only, `not_applied` `ios`; a command took ~260, ~590 and ~150 ms; Offline and airplane mode refused 400 at create and mid-session                                                                                                 |
+| After every session                          | the agent's row `state=stopped`, consent back to default                                                                                                                                                                                |
+
+The phone's snapshot after the runs matched the one before, apart from the app-op's timestamps
+and the agent's reinstall (the new build's digest; the lazy install replaced it). `http_proxy`
+read `:0`, the value the tunnel's restore writes to turn the global proxy off.
+
+Not verified on a device by these runs: airplane mode with shaping (the S9+ is Android 10;
+`network.airplane` needs 11), Offline at create through the new path (host and Postgres tests
+only), a refused profile before Appium on a device, and the Appium failure after shaping (host
+test only). IPv6 again: no global IPv6 address on the network.
 
 ## Not verified (spike)
 

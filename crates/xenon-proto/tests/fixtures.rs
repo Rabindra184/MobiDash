@@ -44,6 +44,24 @@ fn reads_the_capture_ca_answer_of_automation_start() {
 }
 
 #[test]
+fn reads_the_network_answer_of_automation_start() {
+    use xenon_proto::AutomationStartResult;
+    let fixture = fixtures("valid.json")
+        .into_iter()
+        .find(|m| m["payload"]["command_id"] == "cmd-automation-network")
+        .unwrap();
+    let result: AutomationStartResult =
+        serde_json::from_value(fixture["payload"]["result"].clone()).unwrap();
+    let network = result.network.clone().unwrap();
+    assert_eq!(network["app_traffic"], "shaped");
+    assert_eq!(network["via"], "vpn");
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        fixture["payload"]["result"]
+    );
+}
+
+#[test]
 fn rejects_every_invalid_fixture() {
     for fixture in fixtures("invalid.json") {
         let why = fixture["why"].as_str().unwrap();
