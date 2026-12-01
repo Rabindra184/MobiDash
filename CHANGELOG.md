@@ -3,6 +3,22 @@
 All published packages (`@xenon/core`, `@xenon/hub`, `@xenon/cli`, `@xenon/tunnel`) share one
 version, set from the release tag (`.github/workflows/release.yml`).
 
+## Unreleased
+
+### Added
+
+- **Backup and restore** (XEN-072, OPS-005, OPS-006, SEC-018, ADR-0050):
+  `scripts/backup/xenon-backup.sh` takes a verified custom-format `pg_dump` of the Hub database
+  through its Postgres container (or the host's client tools), with a checksum, metadata, pruning
+  that never drops the newest dumps, an optional S3 copy and a Prometheus textfile metric for a
+  stale-backup alert. `scripts/backup/xenon-restore.sh` restores a dump whole into an empty
+  database and moves the lease fencing-token sequence forward, without which Nodes would refuse
+  the restored Hub's leases as stale. `docs/backup-and-restore.md` is the runbook (RPO 1 hour for
+  the database, RTO about an hour), including the bucket copy, the secrets to keep, and replaying
+  revocations made after the dump. `scripts/backup/restore-drill.sh` runs in CI: backup, restore
+  into a fresh Postgres, and a production Hub started on the result. The enterprise guide's
+  secrets table now says `XENON_SECRETS_KEY` also seals SSO client secrets.
+
 ## 0.3.0 (2026-11-30)
 
 ### Added

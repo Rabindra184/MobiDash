@@ -122,6 +122,20 @@ nothing leaves the machine.
 - Restart the Mac with nobody at it: the Hub comes back (Colima starts at login) and so does the
   Node. If the phone stays offline, check that automatic login is on.
 
+## 7. Back up
+
+Run `scripts/backup/xenon-backup.sh` every hour so a broken disk costs at most an hour of history.
+`docs/backup-and-restore.md` has the launchd agent to copy, the restore steps and what to keep
+with the backups (above all `docker/.env`):
+
+```bash
+scripts/backup/xenon-backup.sh --dir ~/backups/xenon \
+  --compose docker/docker-compose.yml --env-file docker/.env
+```
+
+Copy `~/backups/xenon` to another machine or a cloud store, and keep `docker/.env` in your password
+manager: without its `MINIO_KMS_SECRET_KEY` the stored artifacts cannot be read.
+
 ## Later: add more Mac minis
 
 On each new Mac: do step 1 (without Docker), step 5 with `--hub-url http://<the Hub Mac's address>:4723`
@@ -135,7 +149,8 @@ Node connections on the Hub's mutual-TLS port (enterprise guide, section 6) inst
 | HTTPS for the dashboard, a reverse proxy | enterprise guide, sections 3 and 5                             |
 | Sign-in with Microsoft Entra             | enterprise guide, section 8.1; `docs/sso-manual-acceptance.md` |
 | The Hub on its own server, Nodes on Macs | enterprise guide, section 1 (topology A)                       |
-| Backups, monitoring, upgrades            | enterprise guide, sections 10 and 11                           |
+| Restoring a backup                       | `docs/backup-and-restore.md`                                   |
+| Monitoring, upgrades                     | enterprise guide, section 11                                   |
 
 Until you add HTTPS, keep the Mac mini on a trusted network: the dashboard and API are plain HTTP on
 port 4723, and sign-ins and API keys cross the network unencrypted.

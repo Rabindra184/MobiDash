@@ -148,6 +148,13 @@ jobs:
           XENON_TEST_NODE_UPLOAD_BIN: ${{ github.workspace }}/target/debug/examples/upload_artifact
         run: pnpm --filter @xenon/hub test
 
+      # ADR-0050: back up a seeded Hub database, restore it into a fresh Postgres and start the
+      # Hub on it. Uses its own throwaway Postgres containers, not the service above.
+      - name: Restore drill
+        run: |
+          pnpm --filter @xenon/hub build:server
+          scripts/backup/restore-drill.sh
+
   rust:
     name: Rust Node (fmt, clippy, test)
     runs-on: ubuntu-latest

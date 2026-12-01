@@ -453,7 +453,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                                                                        |
 | SEC-016 | Audit export                         | P1  | ✅     | `GET /xenon/api/v1/audit/export` (NDJSON, `audit:read`, own organisation only); retention `XENON_AUDIT_RETENTION_DAYS` |
 | SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors                                                   |
-| SEC-018 | Backup and disaster recovery         | P1  | ⬜     |                                                                                                                        |
+| SEC-018 | Backup and disaster recovery         | P1  | 🟡     | database: verified hourly dumps, whole restore drilled in CI; bucket by its own replication (ADR-0050)                 |
 
 ## 17. Analytics and administration
 
@@ -482,8 +482,8 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                                                                                                                        |
 | OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); session, lease and command spans, Node spans over OTLP when configured, opt-in OTLP logs, live events with heals, heal and recording metrics (ADR-0040) |
 | OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜                                                                                                    |
-| OPS-005 | Automated backup            | P1  | ⬜     |                                                                                                                                                                                                        |
-| OPS-006 | Disaster recovery           | P1  | ⬜     |                                                                                                                                                                                                        |
+| OPS-005 | Automated backup            | P1  | ✅     | `scripts/backup/xenon-backup.sh`: verified `pg_dump`, checksum, pruning, S3 copy, staleness metric; bucket by its own replication (ADR-0050)                                                           |
+| OPS-006 | Disaster recovery           | P1  | 🟡     | `xenon-restore.sh`, runbook `docs/backup-and-restore.md` (RPO 1 h, RTO about 1 h), drill in CI; bucket restore not drilled; no point-in-time                                                           |
 | OPS-007 | Hub HA                      | P2  | 🟡     | ownership logic is multi-process safe; deployment ⬜                                                                                                                                                   |
 | OPS-008 | Database failover           | P2  | ⬜     |                                                                                                                                                                                                        |
 | OPS-009 | Rolling Node upgrades       | P1  | ⬜     |                                                                                                                                                                                                        |
@@ -590,7 +590,7 @@ Counts are maintained by hand; recount when statuses change.
 | 13 Artifacts        | 13       | 1      | 5      | 7       |
 | 14 Integrations     | 19       | 3      | 3      | 13      |
 | 15 IAM              | 16       | 5      | 3      | 8       |
-| 16 Security         | 18       | 6      | 3      | 9       |
+| 16 Security         | 18       | 6      | 4      | 8       |
 | 17 Analytics        | 14       | 4      | 2      | 8       |
-| 18 Operations       | 16       | 0      | 7      | 9       |
-| **Total**           | **336**  | **88** | **88** | **160** |
+| 18 Operations       | 16       | 1      | 8      | 7       |
+| **Total**           | **336**  | **89** | **90** | **157** |
