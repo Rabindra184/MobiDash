@@ -1,0 +1,61 @@
+# cargo-deny: RustSec advisories, licences and crate sources for the Rust workspace (XEN-157,
+# docs/security-supply-chain.md). CI runs `cargo deny check` (.github/workflows/supply-chain.yml).
+
+[graph]
+# Every platform a Node archive or the Android agent's shaper is built for, so a crate pulled in
+# only on one of them is still checked.
+targets = [
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "aarch64-linux-android",
+  "x86_64-linux-android",
+]
+all-features = true
+
+[advisories]
+# Vulnerabilities always fail. Unmaintained and unsound notices fail too, for crates we depend on
+# directly or through others; each accepted one is listed below with why and until when.
+unmaintained = "all"
+yanked = "deny"
+# Each entry: the advisory, why it does not apply or cannot be fixed yet, and a review date. Past
+# that date, re-decide: fix it, or move the date with a new reason in the same pull request.
+ignore = [
+  # Review by 2027-03-01. Unmaintained, no known vulnerability. chrono is a direct dependency
+  # (timestamps in the Node); its replacement (jiff or time) is a code change of its own.
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no vulnerability; replacing it is a separate change (review 2027-03-01)" },
+  # Review by 2027-03-01. Unmaintained, no known vulnerability. Reached only through serde_yaml,
+  # which parses YAML test files the operator wrote (`xenon-node run-test`), never network input.
+  { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml unmaintained, via serde_yaml for operator-written run-test files only (review 2027-03-01)" },
+]
+
+[licenses]
+# Permissive licences only. Anything else (copyleft, unknown, none) fails until someone decides.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "0BSD",
+  "BSL-1.0",
+  "Unicode-3.0",
+  "Unlicense",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# Our own crates are publish = false and carry no licence field.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

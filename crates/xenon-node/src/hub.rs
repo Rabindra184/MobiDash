@@ -325,6 +325,7 @@ impl Agent {
                         recording::CAPABILITY.to_string(),
                         net_tunnel::CAPABILITY.to_string(),
                         crate::metrics::CAPABILITY.to_string(),
+                        crate::network_profile::AT_START.to_string(),
                     ])
                     .collect(),
             ),
@@ -594,7 +595,9 @@ impl Agent {
                             CommandType::StreamOpen => streams.open(&command).await,
                             CommandType::StreamClose => streams.close(&command),
                             CommandType::AutomationStart => {
-                                let start = automation.clone().start(&command);
+                                let start = automation
+                                    .clone()
+                                    .start_with(&command, Some(profiles.clone()));
                                 start_after_grant(
                                     automation.starting(),
                                     &settling,
@@ -605,17 +608,14 @@ impl Agent {
                             }
                             CommandType::AutomationStop => {
                                 let (result, ended) = automation.stop(&command).await;
-                                // The session's shaping VPN ends with it (ADR-0049), after the
-                                // answer: the Hub is not kept waiting on the teardown, which
-                                // takes the device lock (cleanup after it finds it done). Only
-                                // for a stop that ended a session: a duplicate or late one would
+                                // The session's shaping VPN ends with it (ADR-0049). The device is
+                                // taken before the answer, so the next session's start, which
+                                // shapes before Appium, waits for the teardown; the teardown
+                                // runs after it (cleanup after it finds it done). Only for a
+                                // stop that ended a session: a duplicate or late one would
                                 // otherwise take down the next session's VPN.
                                 if ended {
-                                    let profiles = profiles.clone();
-                                    let udid = command.device_udid.clone();
-                                    tokio::spawn(
-                                        async move { profiles.session_ended(&udid).await },
-                                    );
+                                    profiles.end_session(&command.device_udid).await;
                                 }
                                 result
                             }

@@ -118,6 +118,8 @@ export class FakeNode {
   readonly streams = new Map<string, FakeStream>();
   /** What automation.start does: run a fake Appium, fail, or start one that refuses sessions. */
   appiumBehaviour: 'ok' | 'fail-start' | 'refuse-session' = 'ok';
+  /** Profiles automation.start carried (`network_profile`, docs/adr/0049), in order. */
+  readonly startProfiles: string[] = [];
   /** More fields of a successful automation.start's result, e.g. `capture` (XEN-136). */
   automationStartExtra: Record<string, unknown> = {};
   /** Open fake Appium tunnels, by tunnel id; and every request they received. */
@@ -725,6 +727,23 @@ export class FakeNode {
       return;
     }
     this.send('command.ack', { command_id: command.command_id, accepted: true });
+    // A profile carried by the start (docs/adr/0049) is applied before Appium, as device.network
+    // answers it; a refusal starts nothing.
+    const startProfile = command.params.network_profile;
+    let startNetwork: Record<string, unknown> | undefined;
+    if (typeof startProfile === 'string') {
+      this.startProfiles.push(startProfile);
+      const answer = this.networkAnswer(startProfile, command.device_udid);
+      if (typeof answer === 'string') {
+        this.send('command.result', {
+          command_id: command.command_id,
+          status: 'error',
+          error: { code: 'network_profile_failed', message: `${answer}: simulated: ${answer}` },
+        });
+        return;
+      }
+      startNetwork = answer;
+    }
     if (this.appiumBehaviour === 'fail-start') {
       this.send('command.result', {
         command_id: command.command_id,
@@ -809,7 +828,12 @@ export class FakeNode {
     this.send('command.result', {
       command_id: command.command_id,
       status: 'ok',
-      result: { tunnel_id: tunnelId, appium_port: 4799, ...this.automationStartExtra },
+      result: {
+        tunnel_id: tunnelId,
+        appium_port: 4799,
+        ...(startNetwork ? { network: startNetwork } : {}),
+        ...this.automationStartExtra,
+      },
     });
   }
 }
