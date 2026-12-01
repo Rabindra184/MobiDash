@@ -144,7 +144,9 @@ describe('IP allowlists (ADR-0053)', () => {
         source: 'header',
         address: '8.8.8.8',
       });
-      expect(no).to.deep.equal({ principal: null, denied: 'ip_not_allowed', orgId: 'acme' });
+      expect(no).to.deep.include({ principal: null, denied: 'ip_not_allowed', orgId: 'acme' });
+      // Who it would have been, for signing out only.
+      expect((no as any).refused.actor.id).to.equal('u1');
       expect(
         await resolver.resolve({
           kind: 'key',
