@@ -3,7 +3,9 @@
   "extends": [
     "config:recommended",
     "group:monorepos",
-    ":semanticCommits"
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests",
+    "docker:pinDigests"
   ],
   "labels": ["dependencies"],
   "rangeStrategy": "bump",
@@ -48,11 +50,17 @@
       "groupSlug": "docker"
     },
     {
-      "description": "Group GitHub Actions updates",
+      "description": "Group GitHub Actions updates; reviewed by hand, since a digest bump is new third-party code running with the workflow's token",
       "matchManagers": ["github-actions"],
       "groupName": "github-actions",
       "groupSlug": "github-actions",
-      "automerge": true
+      "automerge": false
+    },
+    {
+      "description": "Gradle (native/android-agent): no lockfile, so Renovate is how its dependencies are kept current (docs/security-supply-chain.md)",
+      "matchManagers": ["gradle"],
+      "groupName": "android agent (gradle)",
+      "groupSlug": "android-agent-gradle"
     },
     {
       "description": "Do not auto-merge major updates",
@@ -64,5 +72,11 @@
   "schedule": ["before 7am on Monday"],
   "timezone": "UTC",
   "prConcurrentLimit": 5,
-  "prHourlyLimit": 2
+  "prHourlyLimit": 2,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["dependencies", "security"],
+    "schedule": ["at any time"]
+  },
+  "osvVulnerabilityAlerts": true
 }

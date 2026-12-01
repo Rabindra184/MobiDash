@@ -448,8 +448,8 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                        |
 | SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                        |
 | SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                        |
-| SEC-013 | Vulnerability / dependency scanning  | P1  | ⬜     |                                                                                                                        |
-| SEC-014 | SBOM                                 | P1  | ⬜     |                                                                                                                        |
+| SEC-013 | Vulnerability / dependency scanning  | P1  | 🟡     | npm, Cargo, Hub image gated on HIGH+ in CI, triage with expiry (XEN-157); Gradle: Renovate only ⬜                     |
+| SEC-014 | SBOM                                 | P1  | 🟡     | CycloneDX per Node archive (Rust) and image, provenance attested; APK contents ⬜                                      |
 | SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                                                                        |
 | SEC-016 | Audit export                         | P1  | ✅     | `GET /xenon/api/v1/audit/export` (NDJSON, `audit:read`, own organisation only); retention `XENON_AUDIT_RETENTION_DAYS` |
 | SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors                                                   |
@@ -590,7 +590,7 @@ Counts are maintained by hand; recount when statuses change.
 | 13 Artifacts        | 13       | 1      | 5      | 7       |
 | 14 Integrations     | 19       | 3      | 3      | 13      |
 | 15 IAM              | 16       | 5      | 3      | 8       |
-| 16 Security         | 18       | 6      | 3      | 9       |
+| 16 Security         | 18       | 6      | 5      | 7       |
 | 17 Analytics        | 14       | 4      | 2      | 8       |
 | 18 Operations       | 16       | 0      | 7      | 9       |
-| **Total**           | **336**  | **88** | **88** | **160** |
+| **Total**           | **336**  | **88** | **90** | **158** |

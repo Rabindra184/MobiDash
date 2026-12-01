@@ -5,6 +5,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Changed
+
+- **Node.js 20.9 or later** for the Hub and the TypeScript packages (root `engines`): `sharp`
+  0.35 (screenshots, vision, recording burn-in) and `nodemailer` 10 (invitation and reset email)
+  need it.
+- **The Hub image runs Node 22** (`node:22-slim`, was `node:20-slim`) and applies Debian's
+  security updates when it is built. Node 20 reached end of life and its image no longer
+  receives OS fixes. The image no longer ships pnpm.
+
 ### Fixed
 
 - **On-demand recording on an iPhone** (XEN-187, ADR-0048): `recording.start` (and so
@@ -25,6 +34,28 @@ version, set from the release tag (`.github/workflows/release.yml`).
   app during the create (`app`, `otherApps` or `fullReset`, in any spelling), older Nodes and
   iPhones keep the old path. A session's VPN is also taken down before the Node answers its stop, so the next
   session under an SDK lease can no longer lose its VPN to the previous session's teardown.
+
+### Security
+
+- **Dependency and image scanning in CI** (XEN-157, SEC-013, `docs/security-supply-chain.md`):
+  `.github/workflows/supply-chain.yml` fails a pull request, a push to `main` or the daily run
+  on a HIGH or CRITICAL finding in `pnpm-lock.yaml` or `Cargo.lock` (Trivy), in the Rust
+  workspace's advisories, licences and sources (`cargo deny`, `deny.toml`), or with a fix
+  available in the Hub image (Trivy). Accepted findings live in `.trivyignore.yaml` and
+  `deny.toml`, each with a reason and an expiry date that CI enforces. Every action in
+  `.github/workflows/` is pinned by commit SHA; Renovate now pins action and base-image digests,
+  raises vulnerability fixes at any time, and no longer auto-merges action updates.
+- **SBOMs and build provenance on every release** (XEN-157, SEC-014): CycloneDX SBOMs for each
+  Node archive's `xenon-node` (`xenon-node-<platform>.cdx.json`, from the lockfile for its
+  targets) and for the Hub and Node images per platform (`xenon-<image>-image-linux-<arch>.cdx.json`),
+  attached to the GitHub release; signed SLSA provenance for the archives, SBOMs, Android agent
+  APKs and pushed images (`gh attestation verify`). `SHA256SUMS` is unchanged.
+- **Dependencies cleared of known HIGH and CRITICAL advisories** found by the first scan:
+  `nodemailer` 7.0.13 → 10.6.2, `sharp` 0.34 → 0.35, `@xmldom/xmldom` 0.8.15, `ws` 8.23, and
+  same-major `pnpm.overrides` for transitive packages (`protobufjs`, `@grpc/grpc-js`,
+  `fast-uri`, `body-parser`, `proxy-addr`, `brace-expansion`, ...). Three remain triaged until
+  2027-03-01, each needing a major upgrade of its own: the OpenTelemetry Jaeger propagator, zod 3
+  and Vite's dev server.
 
 ## 0.3.0 (2026-11-30)
 

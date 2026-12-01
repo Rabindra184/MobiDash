@@ -133,7 +133,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | XEN-072    | Hub HA; database failover; backups and disaster recovery                      | OPS-005–008, SEC-018           |
 | XEN-155    | Node draining, remote configuration, rolling upgrades, version negotiation    | NOD-010–012, OPS-009/010       |
 | XEN-156    | Customer-managed storage                                                      | ART-013                        |
-| XEN-157    | Supply chain: dependency scanning, SBOM                                       | SEC-013/014                    |
+| XEN-157 🟡 | Scanning gated in CI, release SBOMs + provenance; Gradle scan, APK SBOM left  | SEC-013/014                    |
 | XEN-073    | Observability: traces Hub → Node → agent, metrics, central Node logs          | OPS-003, DBG-013               |
 | XEN-074    | Load and soak (100 → 500 simulated devices; 24 h real-device)                 | NFR                            |
 | XEN-075    | Fault-injection suite (blueprint §13)                                         | NFR                            |
