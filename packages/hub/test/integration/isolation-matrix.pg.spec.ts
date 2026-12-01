@@ -2023,6 +2023,52 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/retention`,
+        kind: 'self',
+        check: async () => {
+          await db.retentionSettings.deleteMany({ where: { organizationId: ORG_B } });
+          await db.retentionSettings.upsert({
+            where: { organizationId: ORG_A },
+            create: { organizationId: ORG_A, videoDays: 14, legalHold: true },
+            update: { videoDays: 14, legalHold: true },
+          });
+          const of = async (h: Headers) =>
+            (await call('get', `${V1}/retention`, h).expect(200)).body;
+          expect((await of(asA)).artifacts.video.days).to.equal(14);
+          expect((await of(asA)).legalHold).to.equal(true);
+          expect((await of(asB)).artifacts.video.days).to.equal(null);
+          expect((await of(asB)).legalHold).to.equal(false);
+          await db.retentionSettings.deleteMany({ where: { organizationId: ORG_A } });
+        },
+      },
+      {
+        method: 'put',
+        path: `${V1}/retention`,
+        kind: 'create',
+        check: async () => {
+          await db.retentionSettings.deleteMany({ where: { organizationId: ORG_A } });
+          await call('put', `${V1}/retention`, asB, {
+            artifacts: { video: 3 },
+            legalHold: true,
+          }).expect(200);
+          const b = await db.retentionSettings.findUnique({ where: { organizationId: ORG_B } });
+          expect(b.videoDays).to.equal(3);
+          expect(b.legalHold).to.equal(true);
+          // B's policy is B's alone, and audited in B.
+          expect(
+            await db.retentionSettings.findUnique({ where: { organizationId: ORG_A } }),
+          ).to.equal(null);
+          const audited = await db.auditEvent.findFirst({
+            where: { organizationId: ORG_B, action: 'retention.settings_update' },
+            orderBy: { id: 'desc' },
+          });
+          expect(audited?.outcome).to.equal('success');
+          expect(audited?.detail).to.include({ legalHoldAfter: true });
+          await db.retentionSettings.deleteMany({ where: { organizationId: ORG_B } });
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/healing/hotspots`,
         kind: 'collection',
         check: async () => {

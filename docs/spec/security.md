@@ -328,7 +328,10 @@ Covers sign-in, key and service-account changes, membership and role changes, se
 maintenance/quarantine, reservations, remote-control take and release, legacy-route use and
 permission denials, enrollment-token issue and revocation, Node enrollment and certificate pinning
 and mismatches (ADR-0016); retained `XENON_AUDIT_RETENTION_DAYS` (365); exportable as NDJSON.
-Per-organisation retention policies (XEN-067) are Planned.
+Per organisation (ADR-0051, `retention:manage`), the trail may be kept longer than the Hub's
+period, never shorter, and a legal hold keeps it whole. Artifacts are kept per organisation and
+kind (Hub default `XENON_ARTIFACT_RETENTION[_<KIND>]_DAYS`, 0 forever); a multi-Hub sweep deletes
+expired objects and rows, audited as one `artifact.retention_purge` count per organisation.
 
 ## Threat model
 

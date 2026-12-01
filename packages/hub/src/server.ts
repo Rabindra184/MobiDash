@@ -506,8 +506,30 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     } else {
       log.info('Artifact storage not configured (XENON_S3_BUCKET unset); downloads answer 503');
     }
-    artifactService = new ArtifactService(lazyDb, store, config.artifacts ?? null);
+    // Retention (docs/adr/0051): settings and their routes whether or not storage is configured.
+    const { RetentionSettingsService } = await import('./retention/RetentionSettings');
+    const { parseArtifactRetention } = await import('./retention/policy');
+    const { makeV1RetentionRouter } = await import('./routers/v1-retention.router');
+    const retention = new RetentionSettingsService({
+      db: lazyDb,
+      artifactDefaults: config.artifactRetention ?? parseArtifactRetention({}),
+      auditDays: config.auditRetentionDays ?? 365,
+      audit,
+    });
+    app.use('/xenon/api/v1/retention', makeV1RetentionRouter(retention));
+    artifactService = new ArtifactService(lazyDb, store, config.artifacts ?? null, retention);
     app.use('/xenon/api/v1/artifacts', makeV1ArtifactRouter(artifactService, visibility));
+    if (store && config.artifacts) {
+      const { ArtifactRetentionSweeper } = await import('./retention/ArtifactRetentionSweeper');
+      const sweeper = new ArtifactRetentionSweeper({
+        db: lazyDb,
+        store,
+        uploadTtlMs: config.artifacts.uploadTtlSeconds * 1000,
+        audit,
+      });
+      sweeper.start();
+      closers.push(() => sweeper.stop());
+    }
   } catch (err: any) {
     log.warn('Artifact routes not mounted: ' + err.message);
   }

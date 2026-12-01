@@ -19,6 +19,7 @@ export type Permission =
   | 'webhooks:manage'
   | 'ai:manage'
   | 'healing:manage'
+  | 'retention:manage'
   | 'sso:manage'
   | 'security:manage'
   | 'nodes:manage'
@@ -97,6 +98,7 @@ const ORG_ADMIN: Permission[] = [
   'webhooks:manage',
   'ai:manage',
   'healing:manage',
+  'retention:manage',
   'sso:manage',
   'security:manage',
 ];

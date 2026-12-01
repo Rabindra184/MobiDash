@@ -5,6 +5,8 @@ import { hexToBase64 } from './checksum';
 import { recordRecordingPart } from '../telemetry/tracing';
 import { can, type Principal } from '../auth/principal';
 import type { ArtifactStorageConfig } from './config';
+import type { ArtifactExpiryPolicy } from '../retention/RetentionSettings';
+import { FAILED_KEEP_DAYS, PENDING_GRACE_MS, DAY_MS } from '../retention/policy';
 
 const log = createLogger('ArtifactService');
 
@@ -98,6 +100,8 @@ export class ArtifactService {
     private readonly db: any,
     private readonly store: ArtifactStore | null,
     private readonly config: Pick<ArtifactStorageConfig, 'maxBytes' | 'sse'> | null,
+    /** Retention (docs/adr/0051); absent, an available artifact never expires. */
+    private readonly retention: ArtifactExpiryPolicy | null = null,
   ) {}
 
   get storageConfigured(): boolean {
@@ -228,9 +232,12 @@ export class ArtifactService {
       const settled = await this.fail(row, problem);
       return { status: 'failed', problem, settled };
     }
+    const completedAt = new Date();
+    const expiresAt =
+      (await this.retention?.artifactExpiry(row.organizationId, row.kind, completedAt)) ?? null;
     const moved = await this.db.artifact.updateMany({
       where: { id: row.id, status: 'PENDING' },
-      data: { status: 'AVAILABLE', completedAt: new Date() },
+      data: { status: 'AVAILABLE', completedAt, expiresAt },
     });
     log.info(
       `artifact ${row.id} (${row.kind}, ${row.sizeBytes} bytes) stored for ${row.organizationId}`,
@@ -249,7 +256,13 @@ export class ArtifactService {
     });
     const moved = await this.db.artifact.updateMany({
       where: { id: row.id, status: { in: ['PENDING', 'AVAILABLE'] } },
-      data: { status: 'FAILED', failureReason: problem, completedAt: new Date() },
+      data: {
+        status: 'FAILED',
+        failureReason: problem,
+        completedAt: new Date(),
+        // Kept a while so the reason can be read, then removed by the retention sweep.
+        expiresAt: new Date(Date.now() + FAILED_KEEP_DAYS * DAY_MS),
+      },
     });
     log.warn(`artifact ${row.id} rejected: ${problem}`);
     return (moved?.count ?? 0) > 0;
@@ -285,15 +298,24 @@ export class ArtifactService {
     return { row, upload: await this.uploadTarget(row) };
   }
 
-  /** A fresh presigned PUT for a PENDING row (the previous one may have expired). */
-  uploadTarget(row: any): Promise<UploadTarget> {
+  /**
+   * A fresh presigned PUT for a PENDING row (the previous one may have expired). Moves the row's
+   * `expires_at` past the URL's expiry, so the retention sweep never abandons an upload whose URL
+   * still works (docs/adr/0051).
+   */
+  async uploadTarget(row: any): Promise<UploadTarget> {
     if (!this.store) throw new ArtifactStorageUnavailable();
-    return this.store.presignUpload({
+    const target = await this.store.presignUpload({
       key: row.objectKey,
       contentType: row.contentType,
       size: Number(row.sizeBytes),
       sha256Hex: row.sha256,
     });
+    await this.db.artifact.updateMany({
+      where: { id: row.id, status: 'PENDING' },
+      data: { expiresAt: new Date(target.expiresAt.getTime() + PENDING_GRACE_MS) },
+    });
+    return target;
   }
 
   /** Bytes of a stored object, for reading an archive's index without fetching all of it. */
@@ -531,12 +553,7 @@ export class ArtifactService {
         },
       };
     }
-    const target = await this.store!.presignUpload({
-      key: row.objectKey,
-      contentType: row.contentType,
-      size: Number(row.sizeBytes),
-      sha256Hex: row.sha256,
-    });
+    const target = await this.uploadTarget(row);
     return {
       request_id: requestId,
       status: 'ok',

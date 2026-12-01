@@ -27,7 +27,7 @@ change.
 | `native/ios-agent`        | Xenon iOS automation agent (Swift XCTest, XcodeGen); `build.sh` prints its xctestrun                     |
 | `native/android-agent`    | Xenon Android automation agent (Kotlin instrumentation); `gradle assembleDebug assembleDebugAndroidTest` |
 | `examples/xenon-tests`    | Xenon tests for the native runtime: `xenon-node run-test <file> --udid <udid>`                           |
-| `scripts/`                | Node installer (`install-node.sh`), release packaging and its container test (`docs/node-install.md`)    |
+| `scripts/`                | Node installer (`install-node.sh`), release packaging, Hub backup/restore (`scripts/backup/`, ADR-0050)  |
 | `spikes/`                 | Throwaway experiments; never imported by product code                                                    |
 
 pnpm + Turborepo for TypeScript (build order `core` → `hub`; `cli` and `tunnel` stand alone); a Cargo workspace at the root
@@ -419,6 +419,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `AVAILABLE`. People read through `/xenon/api/v1/artifacts` (`artifacts:read`); downloads are 60 s
   presigned GETs. Signed URLs are bearer secrets: never log them. Uploads only read leases. The
   Rust Node uploads through `artifacts::Uploads` (`crates/xenon-node/src/artifacts.rs`).
+  Retention (ADR-0051, `packages/hub/src/retention/`): `expires_at` is a PENDING upload's
+  abandonment (moved on every URL issued), an AVAILABLE artifact's retention (stamped when it is
+  stored, restamped when the organisation changes the kind at `/xenon/api/v1/retention`,
+  `retention:manage`) or a FAILED row's removal (7 days). `ArtifactRetentionSweeper` (every Hub,
+  `FOR UPDATE SKIP LOCKED`) deletes the object before the row, never under a legal hold
+  (AVAILABLE only) or an app-library reference; `app` never expires by age.
 - **App library** (XEN-111, `packages/hub/src/apps/AppLibraryService.ts`): `/xenon/api/v1/apps`.
   Uploads are `app` artifacts (presigned PUT, then `complete`); the Hub reads package/bundle id and
   version from the stored file with ranged reads (`apps/appIdentity.ts`), never from the name,
@@ -463,6 +469,15 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and
   `/wd/hub`. `audit_events` is append-only (a trigger); reading and export
   (`/xenon/api/v1/audit`) need `audit:read`. Never pass a secret, capabilities or a query string.
+- **Backup and restore** (ADR-0050, `scripts/backup/`, runbook `docs/backup-and-restore.md`):
+  `xenon-backup.sh` takes a verified custom-format `pg_dump` through the Postgres container;
+  `xenon-restore.sh` restores one whole into an empty database only, then runs
+  `after-restore.sql`: a large gap added to every lease's fencing token and the sequence (Nodes
+  keep the newest token they saw), and every device marked as owing a cleanup, which
+  `DeviceCleanupService` opens from AVAILABLE or RESERVED (`cleanup.owed`). A
+  new table needs nothing; a new monotonic value a Node or client remembers needs the same
+  treatment there. `restore-drill.sh` (CI, `postgres-suites`) proves a restored Hub starts and
+  takes a pre-backup key. The artifact bucket is the store's own job (replication or a copy).
 - **Health** (ADR-0023, XEN-105): the Node samples host resources and each ready device's battery,
   storage, memory and thermal status in the background (`crates/xenon-node/src/health.rs`; iOS
   battery and storage only, through lockdown) and puts the newest sample on a `node.heartbeat`.
@@ -583,7 +598,11 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 of handed to the admin (`deliver: "link"` still hands one back), and the sign-in page offers
 `POST /xenon/api/v1/auth/forgot-password`, which answers the same for any address. A link is never
 logged; there is no log fallback.
-`XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
+`XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever; an organisation may
+only lengthen it, ADR-0051). `XENON_ARTIFACT_RETENTION_DAYS` and
+`XENON_ARTIFACT_RETENTION_<KIND>_DAYS` (`SCREENSHOT`, `VIDEO`, `DEVICE_LOG`, `NETWORK_CAPTURE`,
+`OTHER`): the Hub's default days an artifact is kept (0, the default, keeps forever; an
+organisation's own value wins).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_SSO_ALLOW_PRIVATE` (a generic OpenID Connect provider may be at a loopback or private
 address, ADR-0054; off). `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and

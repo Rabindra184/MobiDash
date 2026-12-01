@@ -378,8 +378,8 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | ART-003 | Device log storage            | P0  | 🟡     | as ART-001; log collection is XEN-123                                               |
 | ART-004 | Evidence linked to executions | P0  | 🟡     | artifacts link to a v1 session and device; executions ⬜ (XEN-121)                  |
 | ART-005 | Secure downloads              | P0  | ✅     | organisation-checked, 60 s presigned GET, no Xenon credential in the URL            |
-| ART-006 | Retention policies            | P1  | ⬜     | `expires_at` column reserved (XEN-067)                                              |
-| ART-007 | Automatic cleanup             | P1  | ⬜     | abandoned `PENDING` uploads are not cleaned up yet                                  |
+| ART-006 | Retention policies            | P1  | ✅     | per organisation and kind; Hub defaults; legal hold (ADR-0051)                      |
+| ART-007 | Automatic cleanup             | P1  | ✅     | multi-Hub sweep: expired, abandoned and failed uploads; audited                     |
 | ART-008 | Large / resumable uploads     | P1  | ⬜     |                                                                                     |
 | ART-009 | Search                        | P1  | 🟡     | list filtered by session, device, kind                                              |
 | ART-010 | Sharing                       | P1  | ⬜     |                                                                                     |
@@ -442,7 +442,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                               |
 | SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, live events and webhooks scoped; isolation matrix; legacy routes removed (XEN-070)        |
 | SEC-006 | Device access audit                  | P1  | ✅     | session, lease, maintenance/quarantine, reservation and control records with actor, key and address                    |
-| SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                        |
+| SEC-007 | Retention policies                   | P1  | ✅     | artifacts per organisation and kind; audit trail only lengthened; legal hold (ADR-0051)                                |
 | SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                                |
 | SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps wiped (iOS: dev-signed or library builds); Android system apps, accounts ⬜; iOS keychain: cannot  |
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                        |
@@ -453,7 +453,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                                                                        |
 | SEC-016 | Audit export                         | P1  | ✅     | `GET /xenon/api/v1/audit/export` (NDJSON, `audit:read`, own organisation only); retention `XENON_AUDIT_RETENTION_DAYS` |
 | SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors                                                   |
-| SEC-018 | Backup and disaster recovery         | P1  | ⬜     |                                                                                                                        |
+| SEC-018 | Backup and disaster recovery         | P1  | 🟡     | database: verified hourly dumps, whole restore drilled in CI; bucket by its own replication (ADR-0050)                 |
 
 ## 17. Analytics and administration
 
@@ -482,8 +482,8 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                                                                                                                        |
 | OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); session, lease and command spans, Node spans over OTLP when configured, opt-in OTLP logs, live events with heals, heal and recording metrics (ADR-0040) |
 | OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜                                                                                                    |
-| OPS-005 | Automated backup            | P1  | ⬜     |                                                                                                                                                                                                        |
-| OPS-006 | Disaster recovery           | P1  | ⬜     |                                                                                                                                                                                                        |
+| OPS-005 | Automated backup            | P1  | ✅     | `scripts/backup/xenon-backup.sh`: verified `pg_dump`, checksum, pruning, S3 copy, staleness metric; bucket by its own replication (ADR-0050)                                                           |
+| OPS-006 | Disaster recovery           | P1  | 🟡     | `xenon-restore.sh`, runbook `docs/backup-and-restore.md` (RPO 1 h, RTO about 1 h), drill in CI; bucket restore not drilled; no point-in-time                                                           |
 | OPS-007 | Hub HA                      | P2  | 🟡     | ownership logic is multi-process safe; deployment ⬜                                                                                                                                                   |
 | OPS-008 | Database failover           | P2  | ⬜     |                                                                                                                                                                                                        |
 | OPS-009 | Rolling Node upgrades       | P1  | ⬜     |                                                                                                                                                                                                        |
@@ -543,7 +543,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | EXE-019, ANA-003          | Sessions and builds pages: totals, build page, CSV export, copy failed tests  | `app/routers/build-export.ts`, `dashboard`       | built: XEN-184; no trend chart                                             |
 | CTRL                      | Shell terminal on a controlled phone                                          | `app/routers/control.ts`                         | constitution 15: no shell                                                  |
 | OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | built: ADR-0040 (Hub and Node spans, logs, `/v1/events`, heals)            |
-| SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        |                                                                            |
+| SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        | built: ADR-0051 (Data retention page); app builds kept until deleted       |
 | IAM-012                   | Password-reset email                                                          | `services/EmailService`                          | built: SMTP, forgot-password (XEN-188)                                     |
 | —                         | Xenon Control, the macOS app that installs and runs a server                  | `mac-app`                                        | Node installer: ADR-0021                                                   |
 
@@ -587,10 +587,10 @@ Counts are maintained by hand; recount when statuses change.
 | 10 Diagnostics      | 26       | 4      | 8      | 14      |
 | 11 Multi-device     | 15       | 1      | 8      | 6       |
 | 12 Performance      | 14       | 0      | 0      | 14      |
-| 13 Artifacts        | 13       | 1      | 5      | 7       |
+| 13 Artifacts        | 13       | 3      | 5      | 5       |
 | 14 Integrations     | 19       | 3      | 3      | 13      |
 | 15 IAM              | 16       | 8      | 5      | 3       |
-| 16 Security         | 18       | 6      | 5      | 7       |
+| 16 Security         | 18       | 7      | 6      | 5       |
 | 17 Analytics        | 14       | 4      | 2      | 8       |
-| 18 Operations       | 16       | 0      | 7      | 9       |
-| **Total**           | **336**  | **91** | **92** | **153** |
+| 18 Operations       | 16       | 1      | 8      | 7       |
+| **Total**           | **336**  | **95** | **94** | **147** |

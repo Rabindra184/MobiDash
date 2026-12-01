@@ -677,6 +677,18 @@ limit, offset }`; `GET /state/:strategy/:value?appId` → `{ state }` in the plu
 plus `appId`, `fixed_by`, `muted_by` and `mute_reason`, or `{ state: null }`. `*_by_api_key` is
 always null: the Hub records who acted, not with which key.
 
+## Retention — `/xenon/api/v1/retention` (Built, ADR-0051)
+
+`GET /xenon/api/v1/retention` (`artifacts:read`) answers `artifacts.<kind>` for `screenshot`,
+`video`, `device_log`, `network_capture` and `other`, and `audit`, each `{ days, hubDefault,
+effective }` (days: the organisation's own value, null for the Hub's; 0 keeps forever), plus
+`legalHold`, `legalHoldReason` and `updatedAt`. `PUT` (`retention:manage`, org admins) changes only
+the fields sent: `artifacts.<kind>` (0..3650 or null; restamps the organisation's stored artifacts
+of that kind), `auditDays` (null, 0, or at least `XENON_AUDIT_RETENTION_DAYS`), `legalHold`,
+`legalHoldReason` (at most 500 characters). Anything else is 400 `bad_request`. Audited as
+`retention.settings_update`; the sweep's deletions as `artifact.retention_purge` (actor `system`,
+counts only).
+
 ## Network capture (Built, ADR-0034)
 
 `xenon:networkCapture` (`true` or `{ captureBodies, bufferSize, includeHosts, excludeHosts,
