@@ -90,6 +90,19 @@ error: do not mark Pass on a guess.
 | F3  | A second organisation of yours (if any) is not affected: an unknown slug and an organisation without SSO both answer "not enabled".                        |                |
 | F4  | Switch a session into the SSO organisation from another organisation: its expiry is cut to the SSO maximum.                                                |                |
 
+## G. Another OpenID Connect provider (ADR-0054)
+
+For each provider to rely on (Okta, Ping, Auth0, Keycloak, ...), on a staging Hub.
+
+| #   | Step                                                                                                                                                                                        | Result / notes |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| G1  | Register a web application (authorization code, PKCE) with the redirect URI the settings page shows; add a claim with the people's roles or groups to the **ID token** (note its name).     |                |
+| G2  | Save the settings with "Other OpenID Connect provider", the issuer exactly as the provider's discovery document names it, that claim name and a role map. Saved; a wrong issuer is refused. |                |
+| G3  | Test sign-in: the role you expect, and the claim names listed include the roles claim. If it is missing, the registration needs that claim in the ID token under `openid profile email`.    |                |
+| G4  | Enable; sign in as someone in each mapped group (right role) and someone in none (denied, no account made).                                                                                 |                |
+| G5  | Note which client authentication the registration uses (Basic or POST); both must sign in.                                                                                                  |                |
+| G6  | Rotate the provider's signing key (where it allows): sign-ins keep working within a minute.                                                                                                 |                |
+
 ## Sign-off
 
 | Question                                                               | Answer |

@@ -252,6 +252,23 @@ const SECRET_KEY = 'o'.repeat(40);
       expect(second.headers.location).to.equal('/xenon/');
     });
 
+    it('falls back to client_secret_post for a registration that refuses Basic', async () => {
+      const server = await boot(true);
+      const o = await enabledOrg(server);
+      idp.onlyClientAuth = 'post';
+      try {
+        const cb = await signIn(server, o.slug, {
+          sub: 'post-1',
+          email: 'post@acme.example',
+          groups: ['xenon-users'],
+        });
+        expect(cb.headers.location).to.equal('/xenon/');
+        expect(idp.lastClientAuth).to.equal('post');
+      } finally {
+        idp.onlyClientAuth = null;
+      }
+    });
+
     it('denies when the provider refuses the code exchange (a rotated client secret)', async () => {
       const server = await boot(true);
       const o = await enabledOrg(server);

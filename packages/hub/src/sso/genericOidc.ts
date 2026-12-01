@@ -87,24 +87,49 @@ export async function genericExchangeCode(a: {
   verifier: string;
   allowPrivate: boolean;
 }): Promise<{ idToken: string }> {
-  let json: any;
-  try {
-    json = await idpJson({
+  const grant = {
+    grant_type: 'authorization_code',
+    code: a.code,
+    redirect_uri: a.redirectUri,
+    code_verifier: a.verifier,
+  };
+  const call = (basic: boolean) =>
+    idpJson({
       url: a.tokenEndpoint,
       method: 'POST',
       allowPrivate: a.allowPrivate,
-      // client_secret_basic: the one method RFC 6749 (2.3.1) obliges every server to accept, and
-      // Okta's and Ping's default; the id and secret are form-encoded before base64.
-      authorization: `Basic ${Buffer.from(
-        `${encodeURIComponent(a.clientId)}:${encodeURIComponent(a.clientSecret)}`,
-      ).toString('base64')}`,
-      form: new URLSearchParams({
-        grant_type: 'authorization_code',
-        code: a.code,
-        redirect_uri: a.redirectUri,
-        code_verifier: a.verifier,
-      }),
+      // client_secret_basic first: the one method RFC 6749 (2.3.1) obliges every server to accept,
+      // and Okta's and Ping's default; the id and secret are form-encoded before base64.
+      ...(basic
+        ? {
+            authorization: `Basic ${Buffer.from(
+              `${encodeURIComponent(a.clientId)}:${encodeURIComponent(a.clientSecret)}`,
+            ).toString('base64')}`,
+            form: new URLSearchParams(grant),
+          }
+        : {
+            form: new URLSearchParams({
+              ...grant,
+              client_id: a.clientId,
+              client_secret: a.clientSecret,
+            }),
+          }),
     });
+  let json: any;
+  try {
+    try {
+      json = await call(true);
+    } catch (err) {
+      // A registration set to client_secret_post alone (Auth0's default for web apps) refuses
+      // Basic with 400 or 401 `invalid_client` before it looks at the code, so the code is still
+      // good for one more try the way it expects.
+      if (
+        !(err instanceof IdpHttpError && err.code === 'http' && [400, 401].includes(err.status!))
+      ) {
+        throw err;
+      }
+      json = await call(false);
+    }
   } catch {
     throw new SsoError('exchange_failed');
   }

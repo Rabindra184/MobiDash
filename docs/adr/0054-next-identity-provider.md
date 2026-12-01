@@ -23,14 +23,14 @@ Keycloak, OneLogin, JumpCloud and Google Workspace cannot use it. Two ways to re
 What each named IdP can send in an ID token, which decides whether "roles from a claim, deny by
 default" admits anyone:
 
-| IdP                          | Role-bearing claim in the ID token                                                                                 | Generic OIDC works |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------ |
-| Okta                         | a `groups` claim (filtered) added to the authorization server or app                                               | yes                |
-| Ping (PingOne, PingFederate) | attribute mapping into a custom claim                                                                              | yes                |
-| Auth0                        | a namespaced custom claim set by an Action                                                                         | yes                |
-| Keycloak                     | client role or group mappers                                                                                       | yes                |
-| Google Workspace             | none: the ID token carries `hd` (hosted domain) but no groups; groups come only from a separate Cloud Identity API | **no**             |
-| ADFS                         | claims rules can emit `role` over OIDC, but many ADFS estates expose SAML only                                     | sometimes          |
+| IdP                          | Role-bearing claim in the ID token                                                                                 | Generic OIDC (expected; not yet tried on a real tenant) |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| Okta                         | a `groups` claim (filtered) added to the authorization server or app                                               | expected                                                |
+| Ping (PingOne, PingFederate) | attribute mapping into a custom claim                                                                              | expected                                                |
+| Auth0                        | a namespaced custom claim set by an Action                                                                         | expected                                                |
+| Keycloak                     | client role or group mappers                                                                                       | expected                                                |
+| Google Workspace             | none: the ID token carries `hd` (hosted domain) but no groups; groups come only from a separate Cloud Identity API | **no**                                                  |
+| ADFS                         | claims rules can emit `role` over OIDC, but many ADFS estates expose SAML only                                     | sometimes                                               |
 
 ## Decision
 
@@ -53,8 +53,8 @@ Generic OIDC reuses ADR-0044 unchanged except where Entra was assumed:
   opt-in for a Keycloak inside the network, like `XENON_AI_ALLOW_PRIVATE`. The JWKS is fetched by
   the Hub through that guard and handed to `jose` as a local key set, never fetched by `jose`
   itself.
-- **Client authentication** at the token endpoint is `client_secret_basic`, the one method RFC 6749
-  (2.3.1) obliges every server to accept and Okta's and Ping's default.
+- **Client authentication** at the token endpoint is `client_secret_basic` first, the one method
+  RFC 6749 (2.3.1) obliges every server to accept and Okta's and Ping's default.
 - **Key rotation.** A token naming a key the Hub does not hold refetches the provider's keys;
   such forced refetches are limited to one a minute per provider, so made-up key ids cannot make
   the Hub hammer it.
@@ -74,6 +74,15 @@ Generic OIDC reuses ADR-0044 unchanged except where Entra was assumed:
   MFA is the IdP's (ADR-0052) and the IP allowlist applies (ADR-0053).
 - The sign-in page's button names the provider: "Sign in with Microsoft" for Entra, "Sign in with
   single sign-on" (or the admin's display name for it) for generic OIDC; `/sso/options` carries it.
+
+- **Scopes.** The Hub asks for `openid profile email`. Whether each provider puts its role claim
+  into the ID token under those scopes alone is a registration setting there (Okta's groups claim
+  on a custom authorization server can be tied to a `groups` scope); none of the providers above
+  has been tried against a real tenant yet. If one needs another scope, an "extra scopes" setting
+  is the follow-up; until then such a registration admits nobody (deny by default).
+- **Client authentication** falls back to `client_secret_post` when the provider refuses Basic
+  with 400 or 401 (Auth0's default for web applications), the code being still unspent then.
+- The steps to prove a real provider are in `docs/sso-manual-acceptance.md` (section G).
 
 ## Alternatives rejected
 

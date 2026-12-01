@@ -37,6 +37,8 @@ export class FakeOidc {
   /** Answer discovery with a redirect instead. */
   redirectDiscovery = false;
   issuer = '';
+  /** Accept only this client authentication method at the token endpoint (null: either). */
+  onlyClientAuth: 'basic' | 'post' | null = null;
   /** How the last token request authenticated its client. */
   lastClientAuth: 'basic' | 'post' | 'none' | null = null;
   /** Set to make the token endpoint expect another secret (a rotated one): `invalid_client`. */
@@ -154,8 +156,13 @@ export class FakeOidc {
         const basic = /^Basic (.+)$/.exec(String(req.headers.authorization ?? ''));
         const [id, secret] = basic
           ? Buffer.from(basic[1], 'base64').toString('utf8').split(':').map(decodeURIComponent)
-          : [];
-        this.lastClientAuth = basic ? 'basic' : form.has('client_secret') ? 'post' : 'none';
+          : [form.get('client_id') ?? '', form.get('client_secret') ?? ''];
+        const method = basic ? 'basic' : form.has('client_secret') ? 'post' : 'none';
+        this.lastClientAuth = method;
+        // A registration allowing one method only refuses the other, before the code is looked at.
+        if (this.onlyClientAuth && method !== this.onlyClientAuth) {
+          return json(401, { error: 'invalid_client' });
+        }
         const issued = this.codes.get(form.get('code') ?? '');
         const verifier = form.get('code_verifier') ?? '';
         const s256 = createHash('sha256').update(verifier).digest('base64url');
