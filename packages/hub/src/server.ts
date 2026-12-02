@@ -580,7 +580,15 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       const { DeviceSetService } = await import('./device/DeviceSetService');
       const { makeV1DeviceSetRouter } = await import('./routers/v1-device-set.router');
       const db = getDbClient();
-      const leases = new LeaseService(db as any);
+      const { bookingQuietMsFromEnv, QUIET_MS_DEFAULT } = await import('./booking/window');
+      const bookingQuietMs = bookingQuietMsFromEnv(process.env);
+      const quietRaw = process.env.XENON_BOOKING_QUIET_MINUTES?.trim();
+      if (quietRaw && Number(quietRaw) * 60_000 !== bookingQuietMs) {
+        log.warn(
+          `XENON_BOOKING_QUIET_MINUTES must be whole minutes from 0 to 120; using ${QUIET_MS_DEFAULT / 60_000}`,
+        );
+      }
+      const leases = new LeaseService(db as any, { bookingQuietMs });
       // Pools and groups (ADR-0020): kept here, enforced by the lease query.
       const deviceSets = new DeviceSetService(db, audit);
       // Node channels on a mutual-TLS listener of their own (ADR-0016); the main one refuses them.

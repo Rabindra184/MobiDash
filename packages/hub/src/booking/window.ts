@@ -20,30 +20,49 @@ export function bookingQuietMsFromEnv(env: NodeJS.ProcessEnv): number {
 /** Stored timestamps are UTC without a zone, matching what Prisma writes. */
 const NOW = `(now() AT TIME ZONE 'utc')`;
 
+/** Which bookings hold a device within a horizon; see `bookedAheadSql`. */
+export interface BookedAhead {
+  device: string;
+  horizonMs: string;
+  quietMs: string;
+  exceptOwnerType?: string;
+  exceptOwnerId?: string;
+  /** This booking never counts: the sweep reserving for it must not be blocked by it. */
+  exceptBookingId?: string;
+}
+
+function bookedAheadFrom(o: BookedAhead): string {
+  const owner =
+    o.exceptOwnerType !== undefined && o.exceptOwnerId !== undefined
+      ? `AND NOT (xbk.owner_type = ${o.exceptOwnerType} AND xbk.owner_id = ${o.exceptOwnerId})`
+      : '';
+  const booking =
+    o.exceptBookingId !== undefined
+      ? `AND (${o.exceptBookingId}::text IS NULL OR xbk.id <> ${o.exceptBookingId})`
+      : '';
+  return `FROM device_bookings xbk
+                   WHERE xbk.device_id = ${o.device}
+                     AND xbk.state IN ('scheduled', 'delayed')
+                     AND xbk.starts_at - (${o.quietMs}::bigint * interval '1 millisecond')
+                         < ${NOW} + (${o.horizonMs}::bigint * interval '1 millisecond')
+                     AND xbk.ends_at > ${NOW}
+                     ${owner}
+                     ${booking}`;
+}
+
 /**
  * SQL: an open booking (`scheduled` or `delayed`) of `device` is inside its quiet window within
  * `horizonMs` from now and has not ended, owned by anyone but the given owner. A device it is true
  * of is granted to no one else. Each argument is a SQL expression or placeholder, like
  * `poolAllows`; `horizonMs` and `quietMs` are millisecond counts.
  */
-export function bookedAheadSql(o: {
-  device: string;
-  horizonMs: string;
-  quietMs: string;
-  exceptOwnerType?: string;
-  exceptOwnerId?: string;
-}): string {
-  const owner =
-    o.exceptOwnerType !== undefined && o.exceptOwnerId !== undefined
-      ? `AND NOT (xbk.owner_type = ${o.exceptOwnerType} AND xbk.owner_id = ${o.exceptOwnerId})`
-      : '';
-  return `EXISTS (SELECT 1 FROM device_bookings xbk
-                   WHERE xbk.device_id = ${o.device}
-                     AND xbk.state IN ('scheduled', 'delayed')
-                     AND xbk.starts_at - (${o.quietMs}::bigint * interval '1 millisecond')
-                         < ${NOW} + (${o.horizonMs}::bigint * interval '1 millisecond')
-                     AND xbk.ends_at > ${NOW}
-                     ${owner})`;
+export function bookedAheadSql(o: BookedAhead): string {
+  return `EXISTS (SELECT 1 ${bookedAheadFrom(o)})`;
+}
+
+/** SQL: the start of the first booking `bookedAheadSql` would find, or NULL when there is none. */
+export function bookedAheadStartSql(o: BookedAhead): string {
+  return `(SELECT min(xbk.starts_at) ${bookedAheadFrom(o)})`;
 }
 
 /** SQL for ORDER BY: `device` has an open booking starting within `SOON_MS`, so others take it last. */

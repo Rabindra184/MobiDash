@@ -1,7 +1,7 @@
 // packages/hub/src/reservation/ReservationManager.ts
 import { createLogger } from '@xenon/core';
 import { poolAllows, poolHasTeam } from '../teams/access';
-import type { AcquireResult, LeaseService } from '../lease/LeaseService';
+import { BookedError, type AcquireResult, type LeaseService } from '../lease/LeaseService';
 import { DeviceSetService } from '../device/DeviceSetService';
 
 import { audited, type AuditSink } from '../audit/AuditService';
@@ -150,6 +150,12 @@ export class ReservationManager {
       // Reserved before the device was pooled, or by someone since taken off the pool: it runs
       // out, it is not extended (ADR-0020).
       await this.assertOnPool(orgId, udid, owner, ownerType, team);
+      // Its end is known, so it may not be carried into someone else's booked slot (XEN-132).
+      const blocked = await this.leases.bookingBlocks(orgId, existing.device.id, ttlMs, {
+        type: ownerType ?? '',
+        id: owner,
+      });
+      if (blocked) throw booked(udid, blocked);
       const lease = await this.leases.renew(existing.lease.id, existing.lease.fencingToken, ttlMs);
       if (reason !== undefined) {
         await this.leases.annotate(lease.id, lease.fencingToken, reason);
@@ -158,15 +164,20 @@ export class ReservationManager {
       return { reservation: toReservation({ lease, device: existing.device }), extended: true };
     }
 
-    const reserved = await this.leases.reserve({
-      organizationId: orgId,
-      udid,
-      reservedBy: owner,
-      ...(ownerType !== undefined && { reservedByType: ownerType }),
-      ...(team && { team }),
-      ttlMs,
-      note: reason,
-    });
+    const reserved = await this.leases
+      .reserve({
+        organizationId: orgId,
+        udid,
+        reservedBy: owner,
+        ...(ownerType !== undefined && { reservedByType: ownerType }),
+        ...(team && { team }),
+        ttlMs,
+        note: reason,
+      })
+      .catch((err) => {
+        if (err instanceof BookedError) throw booked(udid, err.startsAt);
+        throw err;
+      });
     if (reserved) return { reservation: toReservation(reserved), extended: false };
 
     // Not reservable: say why.
@@ -329,6 +340,11 @@ export class ReservationManager {
 
 /** The reservation belongs to someone else than the caller. */
 export class ReservationOwnerError extends Error {}
+
+/** The router answers a message with "booked" in it as 409 `booked` (XEN-132). */
+function booked(udid: string, startsAt: Date): Error {
+  return new Error(`Device ${udid} is booked from ${startsAt.toISOString()}. Cannot reserve.`);
+}
 
 function alreadyReserved(udid: string, held: AcquireResult): Error {
   return new Error(
