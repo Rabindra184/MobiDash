@@ -151,6 +151,7 @@ model Device {
   organization         Organization       @relation(fields: [organizationId], references: [id])
   leases               DeviceLease[]
   stateEvents          DeviceStateEvent[]
+  bookings             DeviceBooking[]
 
   @@id([udid, host])
   @@index([lifecycleState, platform])
@@ -261,6 +262,53 @@ model DeviceLease {
   @@index([organizationId])
   @@index([groupId])
   @@map("device_leases")
+}
+
+/// A slot a person booked on a device (XEN-132). From `startsAt` minus the quiet window the device
+/// is granted to no one else; at `startsAt` a sweep turns the booking into a RESERVATION lease
+/// (`leaseId`). Overlap is checked under the device row lock, not by a constraint. A partial index
+/// on the open states (raw SQL in its migration) keeps the per-device scan cheap.
+model DeviceBooking {
+  id             String               @id @default(uuid())
+  organizationId String               @map("organization_id")
+  deviceId       String               @map("device_id")
+  /// `user` or `service_account`.
+  ownerType      String               @map("owner_type")
+  ownerId        String               @map("owner_id")
+  /// The team named or resolved at booking, as for `xenon:team`.
+  teamId         String?              @map("team_id")
+  startsAt       DateTime             @map("starts_at")
+  endsAt         DateTime             @map("ends_at")
+  /// scheduled, delayed, active, ended, missed or cancelled.
+  state          String
+  /// While delayed: in_use, offline, maintenance, quarantined, team_limit or not_allowed.
+  delayReason    String?              @map("delay_reason")
+  note           String?
+  /// The RESERVATION lease while the booking is active.
+  leaseId        String?              @map("lease_id")
+  createdAt      DateTime             @default(now()) @map("created_at")
+  updatedAt      DateTime             @default(now()) @updatedAt @map("updated_at")
+  device         Device               @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  events         DeviceBookingEvent[]
+
+  @@index([organizationId, startsAt])
+  @@index([state, startsAt])
+  @@map("device_bookings")
+}
+
+/// What happened to a booking, in order (live events read it). Append-only by convention.
+model DeviceBookingEvent {
+  id             BigInt        @id @default(autoincrement())
+  organizationId String        @map("organization_id")
+  bookingId      String        @map("booking_id")
+  /// started, delayed, missed, ended or cancelled.
+  kind           String
+  reason         String?
+  at             DateTime      @default(now())
+  booking        DeviceBooking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, id])
+  @@map("device_booking_events")
 }
 
 /// A request for a device on the v1 path. Doubles as the persisted allocation queue: QUEUED
