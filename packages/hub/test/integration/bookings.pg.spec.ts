@@ -510,6 +510,51 @@ async function refusal(p: Promise<unknown>): Promise<BookingError> {
     );
   });
 
+  it('a booking the sweep starts during a cancel still gives its lease back', async () => {
+    const id = await device('a');
+    const { booking } = await bookings.create(alice, { deviceId: id, ...slot(DAY) });
+    let started: string | null = null;
+    const real = new TeamVisibility(db);
+    // The visibility check runs between cancel's read and its update: start the booking there,
+    // as the sweep would, once.
+    const racing: any = {
+      deviceHidden: async (p: Principal, udid: string) => {
+        if (!started) {
+          const held = await leases.reserve({
+            organizationId: ORG,
+            udid: 'a',
+            reservedBy: alice.actor.id,
+            reservedByType: 'user',
+            ttlMs: HOUR,
+          });
+          started = held!.lease.id;
+          await db.deviceBooking.update({
+            where: { id: booking.id },
+            data: { state: 'active', leaseId: started },
+          });
+        }
+        return real.deviceHidden(p, udid);
+      },
+      hiddenDeviceIds: (p: Principal) => real.hiddenDeviceIds(p),
+    };
+    const raced = new BookingService({
+      db,
+      visibility: racing,
+      quietMs: QUIET,
+      releaseLease: async (_orgId, leaseId) => {
+        released.push(leaseId);
+        const lease = await db.deviceLease.findUnique({ where: { id: leaseId } });
+        await leases.release(lease.id, lease.fencingToken, 'reservation_released');
+      },
+    });
+    // An admin, so the visibility check runs (the booker's own skip it).
+    expect((await raced.cancel(admin, booking.id)).state).to.equal('cancelled');
+    expect(released).to.deep.equal([started]);
+    expect((await db.deviceLease.findUnique({ where: { id: started! } })).state).to.equal(
+      'RELEASED',
+    );
+  });
+
   it('a finished booking cannot be cancelled', async () => {
     const id = await device('a');
     for (const state of ['ended', 'missed']) {

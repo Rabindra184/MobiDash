@@ -507,30 +507,44 @@ export class BookingService {
   }
 
   private async cancelHeld(p: Principal, id: string): Promise<Booking> {
-    const booking = await this.visible(p, id);
-    const own = booking.ownerType === p.actor.type && booking.ownerId === p.actor.id;
-    if (!(own && can(p, 'reservations:own')) && !can(p, 'devices:maintain')) {
-      throw notAllowed('cancelling another person’s booking needs permission devices:maintain');
+    // What is released is decided from a read, so the change below only lands on that same read:
+    // a booking the sweep started meanwhile is read again and its new lease released too.
+    for (let attempt = 1; ; attempt++) {
+      const booking = await this.visible(p, id);
+      const own = booking.ownerType === p.actor.type && booking.ownerId === p.actor.id;
+      if (!(own && can(p, 'reservations:own')) && !can(p, 'devices:maintain')) {
+        throw notAllowed('cancelling another person’s booking needs permission devices:maintain');
+      }
+      if (!CANCELLABLE.includes(booking.state)) {
+        throw new BookingError(409, 'bad_state', `the booking is already ${booking.state}`);
+      }
+      if (booking.state === 'active' && booking.leaseId) {
+        await this.releaseLease(p.orgId, booking.leaseId, p);
+      }
+      const cancelled: boolean = await this.db.$transaction(async (tx: any) => {
+        const changed = await tx.$queryRawUnsafe(
+          `UPDATE device_bookings SET state = 'cancelled', updated_at = ${NOW}
+            WHERE id = $1 AND organization_id = $2
+              AND state = $3 AND lease_id IS NOT DISTINCT FROM $4
+            RETURNING id`,
+          id,
+          p.orgId,
+          booking.state,
+          booking.leaseId,
+        );
+        if (!changed.length) return false;
+        await recordEvent(tx, { id, organizationId: p.orgId }, 'cancelled');
+        return true;
+      }, TX_OPTIONS);
+      if (cancelled) return (await this.read(p.orgId, id))!;
+      if (attempt >= 2) {
+        throw new BookingError(
+          409,
+          'bad_state',
+          'the booking changed while it was being cancelled',
+        );
+      }
     }
-    if (!CANCELLABLE.includes(booking.state)) {
-      throw new BookingError(409, 'bad_state', `the booking is already ${booking.state}`);
-    }
-    if (booking.state === 'active' && booking.leaseId) {
-      await this.releaseLease(p.orgId, booking.leaseId, p);
-    }
-    await this.db.$transaction(async (tx: any) => {
-      const changed = await tx.$queryRawUnsafe(
-        `UPDATE device_bookings SET state = 'cancelled', updated_at = ${NOW}
-          WHERE id = $1 AND organization_id = $2 AND state IN ${OPEN_STATES}
-          RETURNING id`,
-        id,
-        p.orgId,
-      );
-      // The sweep moved it on meanwhile (missed or ended): nothing to cancel any more.
-      if (!changed.length) throw new BookingError(409, 'bad_state', 'the booking has finished');
-      await recordEvent(tx, { id, organizationId: p.orgId }, 'cancelled');
-    }, TX_OPTIONS);
-    return (await this.read(p.orgId, id))!;
   }
 
   /**
