@@ -225,7 +225,7 @@ const QUIET = 15 * MIN;
     );
     await leases.release(test!.lease.id, test!.lease.fencingToken);
     expect(await stateOf(id)).to.equal(DeviceState.CLEANUP);
-    // The Node is gone by the time the round runs: the device comes back without cleaning.
+    // A gateway whose Node does not run device.cleanup: the round gives the device back at once.
     const cleanup = new DeviceCleanupService({
       db,
       gateway: {
@@ -299,7 +299,7 @@ const QUIET = 15 * MIN;
       await sweeper.sweepOnce();
       expect((await booking(b)).delayReason).to.equal('team_limit');
 
-      // Now someone else's test holds it: a new reason, told once more.
+      // Now the team has room but the device went offline: a new reason, told once more.
       await leases.release(held!.lease.id, held!.lease.fencingToken);
       await db.device.update({
         where: { id: pay2 },
@@ -421,6 +421,20 @@ const QUIET = 15 * MIN;
     });
     expect((await sweeper.sweepOnce()).started).to.equal(1);
     expect((await booking(a)).state).to.equal('active');
+  });
+
+  it('bookings stuck waiting do not keep a later one from starting', async () => {
+    // More delayed bookings than one batch, all due before the free one.
+    for (let i = 0; i < 51; i++) {
+      const id = await device(`off-${i}`);
+      await db.device.update({ where: { id }, data: { connectionState: 'DISCONNECTED' } });
+      await due(id, alice, { ago: 10 * MIN });
+    }
+    const free = await due(await device('free'), bob, { ago: MIN });
+    expect(await sweeper.sweepOnce()).to.include({ started: 1, delayed: 51 });
+    expect((await booking(free)).state).to.equal('active');
+    // Told once: the next run changes nothing.
+    expect(await sweeper.sweepOnce()).to.include({ started: 0, delayed: 0 });
   });
 
   it('two sweeps at once start a booking once', async () => {

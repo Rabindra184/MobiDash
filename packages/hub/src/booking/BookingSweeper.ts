@@ -31,6 +31,8 @@ const log = createLogger('BookingSweeper');
 const NOW = `(now() AT TIME ZONE 'utc')`;
 const OPEN = `('scheduled', 'delayed')`;
 const BATCH = 50;
+/** Batches per run: a run ends after this many, and the next run carries on. */
+const MAX_BATCHES = 20;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 10_000 };
 /**
  * Taken off a new reservation's length. The length is worked out before `reserve` reads the
@@ -129,14 +131,23 @@ export class BookingSweeper {
 
   private async run(): Promise<SweepCounts> {
     const counts: SweepCounts = { started: 0, delayed: 0, missed: 0, ended: 0 };
-    for (const claimed of await this.claim()) {
-      try {
-        const outcome = await this.handle(claimed);
-        if (outcome) counts[outcome]++;
-      } catch (err: any) {
-        // One booking's failure leaves it for the next sweep, not the rest of the batch.
-        log.warn(`booking ${claimed.id} not swept: ${err?.message ?? err}`);
+    // Bookings already worked on in this run. A delayed booking stays due until its end, so
+    // without this a batch full of them (a Node offline with its booked phones) would keep every
+    // later booking from starting.
+    const seen: string[] = [];
+    for (let i = 0; i < MAX_BATCHES; i++) {
+      const batch = await this.claim(seen);
+      for (const claimed of batch) {
+        seen.push(claimed.id);
+        try {
+          const outcome = await this.handle(claimed);
+          if (outcome) counts[outcome]++;
+        } catch (err: any) {
+          // One booking's failure leaves it for the next sweep, not the rest of the batch.
+          log.warn(`booking ${claimed.id} not swept: ${err?.message ?? err}`);
+        }
       }
+      if (batch.length < BATCH) break;
     }
     counts.ended = await this.endGone();
     if (counts.started || counts.delayed || counts.missed || counts.ended) {
@@ -149,15 +160,16 @@ export class BookingSweeper {
   }
 
   /** Due open bookings, earliest first; another Hub picking at the same moment gets others. */
-  private claim(): Promise<Claimed[]> {
+  private claim(skip: string[]): Promise<Claimed[]> {
     return this.db.$transaction(
       (tx: any) =>
         tx.$queryRawUnsafe(
           `SELECT id, organization_id AS "organizationId" FROM device_bookings
-            WHERE state IN ${OPEN} AND starts_at <= ${NOW}
+            WHERE state IN ${OPEN} AND starts_at <= ${NOW} AND id <> ALL($1::text[])
             ORDER BY starts_at, id
             LIMIT ${BATCH}
               FOR UPDATE SKIP LOCKED`,
+          skip,
         ),
       TX_OPTIONS,
     );
@@ -229,7 +241,7 @@ export class BookingSweeper {
       try {
         await this.leases.renew(own.id, own.fencingToken, Number(own.ttlMs));
       } catch (err) {
-        // It ran out just now: the next sweep reserves afresh.
+        // It ran out just now: reserve afresh instead.
         if (err instanceof LeaseNotHeldError) return false;
         throw err;
       }
