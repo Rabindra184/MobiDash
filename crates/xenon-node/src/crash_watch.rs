@@ -280,6 +280,25 @@ impl Open {
     }
 }
 
+/// `text` within `max` bytes: whole lines, or, when even the first line is longer, that line cut
+/// at a character.
+pub fn cut_at_line(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    // A newline is always a character boundary, wherever `max` falls.
+    match text.as_bytes()[..=max].iter().rposition(|b| *b == b'\n') {
+        Some(end) => text[..end].to_string(),
+        None => {
+            let mut end = max;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text[..end].to_string()
+        }
+    }
+}
+
 fn finish_open(open: Open) -> Detected {
     Detected {
         kind: open.kind,

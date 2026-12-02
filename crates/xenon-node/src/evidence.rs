@@ -46,6 +46,9 @@ pub struct EvidenceRequest {
     pub device_logs: bool,
     /// Appium's server log, redacted. Off unless the Hub says so: it holds more than the timeline.
     pub debug_log: bool,
+    /// Report the session's crashes and ANRs (`session.crash`, ADR-0058). Off unless the Hub
+    /// says so: an older Hub does not know the message.
+    pub crashes: bool,
 }
 
 impl EvidenceRequest {
@@ -61,14 +64,18 @@ impl EvidenceRequest {
                 .and_then(Value::as_bool)
                 .unwrap_or(true)
         };
+        let asked = |name: &str| {
+            evidence
+                .and_then(|e| e.get(name))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
         Some(EvidenceRequest {
             session_id: session_id.to_string(),
             failure_screenshots: on("failure_screenshots"),
             device_logs: on("device_logs"),
-            debug_log: evidence
-                .and_then(|e| e.get("debug_log"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            debug_log: asked("debug_log"),
+            crashes: asked("crashes"),
         })
     }
 }
@@ -321,7 +328,15 @@ impl DeviceLogs {
 
     /// Start capturing, once the device's grant clear (if one is running) is over: a logcat
     /// reader attached while `logcat -c` runs may stay silent for the whole session.
-    pub async fn start(&self, ios: bool, udid: &str, session_id: &str) -> Result<LogCapture> {
+    /// With `crashes`, an Android log is also scanned for crashes and ANRs as it arrives, and a
+    /// real iPhone's crash reports are reported at the end (ADR-0058).
+    pub async fn start(
+        &self,
+        ios: bool,
+        udid: &str,
+        session_id: &str,
+        crashes: Option<Arc<CrashSink>>,
+    ) -> Result<LogCapture> {
         if !ios && !self.clears.settled(udid, CLEAR_WAIT).await {
             warn!(
                 device = udid,
@@ -349,11 +364,16 @@ impl DeviceLogs {
             )
         })?;
         let stdout = child.stdout.take().context("no log output")?;
-        let writer = tokio::spawn(spool(stdout, path.clone(), self.max_bytes));
+        let tee = crashes
+            .as_ref()
+            .filter(|_| !ios)
+            .map(|sink| CrashTee::new(sink.clone(), now_ms));
+        let writer = tokio::spawn(spool(stdout, path.clone(), self.max_bytes, tee));
         // A real iPhone's crash reports of the session's span go with its log (DBG-006).
         let crashes = (ios && !crate::simulator::is_simulator(udid)).then(|| CrashSpan {
             from: chrono::Utc::now(),
             dir: self.spool.join("crash-reports"),
+            sink: crashes,
         });
         Ok(LogCapture {
             child,
@@ -367,15 +387,179 @@ impl DeviceLogs {
     }
 }
 
+/// At most this many crashes and ANRs are reported per session (ADR-0058): a crash loop must
+/// not flood the Hub. The Hub keeps the same limit.
+pub const MAX_CRASHES: u32 = 50;
+/// How often a quiet log's open detection is checked for having finished.
+const TEE_TICK: Duration = Duration::from_secs(1);
+/// A logcat line longer than this is not a crash line: the rest of it is skipped.
+const MAX_PARTIAL_LINE: usize = 16 * 1024;
+/// The protocol's limit of a process name.
+const MAX_PROCESS: usize = 256;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Where one session's crashes and ANRs go: `session.crash` on the Node's Hub connection, at most
+/// [`MAX_CRASHES`] of them. Nothing a crash says is ever logged here.
+pub struct CrashSink {
+    session_id: String,
+    uploads: Arc<Uploads>,
+    /// Crashes seen, sent or not.
+    seen: std::sync::atomic::AtomicU32,
+}
+
+impl CrashSink {
+    pub fn new(session_id: &str, uploads: Arc<Uploads>) -> Arc<Self> {
+        Arc::new(CrashSink {
+            session_id: session_id.to_string(),
+            uploads,
+            seen: Default::default(),
+        })
+    }
+
+    /// Send one crash, made to fit the message. With the Hub away it is dropped: crashes are
+    /// evidence of a session that is still running, not worth a queue.
+    pub fn report(
+        &self,
+        found: crate::crash_watch::Detected,
+        source: xenon_proto::CrashSource,
+        artifact: Option<String>,
+    ) {
+        let seen = self.seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if seen > MAX_CRASHES {
+            if seen == MAX_CRASHES + 1 {
+                warn!(
+                    session = self.session_id,
+                    limit = MAX_CRASHES,
+                    "session crash limit reached; further crashes not reported"
+                );
+            }
+            return;
+        }
+        let mut process = found.process.trim().to_string();
+        if process.is_empty() {
+            process = "unknown".into();
+        }
+        let body = xenon_proto::Body::SessionCrash(xenon_proto::SessionCrash {
+            session_id: self.session_id.clone(),
+            kind: found.kind,
+            process: crate::crash_watch::cut_at_line(&process.replace('\n', " "), MAX_PROCESS),
+            pid: found.pid,
+            at: found.at,
+            summary: crate::crash_watch::cut_at_line(
+                &found.summary,
+                crate::crash_watch::MAX_SUMMARY,
+            ),
+            source,
+            artifact,
+        });
+        let _ = self.uploads.send(body);
+    }
+
+    /// Report a real iPhone's crash report, stored as `artifact` (its file name) when it was.
+    pub fn report_ios(&self, report: &crate::crash_reports::Report, artifact: Option<String>) {
+        let found = crate::crash_reports::crash_of(report);
+        self.report(
+            crate::crash_watch::Detected {
+                kind: found.kind,
+                process: found.process,
+                pid: found.pid,
+                at: found.at,
+                summary: found.summary,
+            },
+            xenon_proto::CrashSource::IosCrashReport,
+            artifact,
+        );
+    }
+}
+
+/// The crash scanner's view of a log byte stream: whole lines, however the reads cut them.
+pub struct CrashTee {
+    scanner: crate::crash_watch::CrashScanner,
+    sink: Arc<CrashSink>,
+    partial: Vec<u8>,
+    /// The current line outgrew [`MAX_PARTIAL_LINE`]: its rest is skipped.
+    skipping: bool,
+}
+
+impl CrashTee {
+    pub fn new(sink: Arc<CrashSink>, clock: fn() -> u64) -> Self {
+        CrashTee {
+            scanner: crate::crash_watch::CrashScanner::new(clock),
+            sink,
+            partial: Vec::new(),
+            skipping: false,
+        }
+    }
+
+    pub fn feed(&mut self, mut bytes: &[u8]) {
+        while let Some(i) = bytes.iter().position(|b| *b == b'\n') {
+            if !self.skipping {
+                self.partial.extend_from_slice(&bytes[..i]);
+                let line = std::mem::take(&mut self.partial);
+                self.line(&line);
+            }
+            self.partial.clear();
+            self.skipping = false;
+            bytes = &bytes[i + 1..];
+        }
+        if self.skipping {
+            return;
+        }
+        self.partial.extend_from_slice(bytes);
+        if self.partial.len() > MAX_PARTIAL_LINE {
+            self.partial = Vec::new();
+            self.skipping = true;
+        }
+    }
+
+    fn line(&mut self, line: &[u8]) {
+        let text = String::from_utf8_lossy(line);
+        for found in self.scanner.line(&text) {
+            self.sink
+                .report(found, xenon_proto::CrashSource::Logcat, None);
+        }
+    }
+
+    pub fn tick(&mut self, now: u64) {
+        for found in self.scanner.tick(now) {
+            self.sink
+                .report(found, xenon_proto::CrashSource::Logcat, None);
+        }
+    }
+
+    /// The log ended: its last line, even without a newline, and the open detection.
+    pub fn finish(mut self) {
+        if !self.skipping && !self.partial.is_empty() {
+            let line = std::mem::take(&mut self.partial);
+            self.line(&line);
+        }
+        for found in self.scanner.finish() {
+            self.sink
+                .report(found, xenon_proto::CrashSource::Logcat, None);
+        }
+    }
+}
+
 /// Copy the log into the spool file, keeping its **end**: a failure is usually near the end of a
 /// session, and an iPhone's syslog runs at about 1 MB/s (measured, iOS 27), so keeping the start
 /// would lose it within a minute. The log is written in two halves of `max_bytes / 2`: when the
 /// current half is full it replaces the previous one. At the end the two are joined, behind a note
 /// saying how much was dropped, so the file holds the last `max_bytes / 2` to `max_bytes` bytes.
+///
+/// With a `tee`, the same bytes are then handed to the crash scanner (after they are written, so
+/// the file is never behind it), which is ticked every second so a crash is sent while the log
+/// is quiet, and finished when the log ends.
 async fn spool(
     mut from: impl tokio::io::AsyncRead + Unpin,
     path: PathBuf,
     max_bytes: u64,
+    mut tee: Option<CrashTee>,
 ) -> Result<(u64, bool)> {
     let half = (max_bytes / 2).max(1);
     let previous = path.with_extension("previous");
@@ -384,8 +568,27 @@ async fn spool(
     let mut current = 0u64;
     let mut kept_before = 0u64;
     let mut dropped = 0u64;
+    let mut ticks = tokio::time::interval(TEE_TICK);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let n = from.read(&mut buf).await?;
+        let read = tokio::select! {
+            read = from.read(&mut buf) => read,
+            _ = ticks.tick(), if tee.is_some() => {
+                if let Some(tee) = tee.as_mut() {
+                    tee.tick(now_ms());
+                }
+                continue;
+            }
+        };
+        let n = match read {
+            Ok(n) => n,
+            Err(e) => {
+                if let Some(tee) = tee.take() {
+                    tee.finish();
+                }
+                return Err(e.into());
+            }
+        };
         if n == 0 {
             break;
         }
@@ -406,6 +609,12 @@ async fn spool(
             current += take as u64;
             chunk = &chunk[take..];
         }
+        if let Some(tee) = tee.as_mut() {
+            tee.feed(&buf[..n]);
+        }
+    }
+    if let Some(tee) = tee.take() {
+        tee.finish();
     }
     file.flush().await?;
     drop(file);
@@ -446,6 +655,8 @@ pub struct LogCapture {
 struct CrashSpan {
     from: chrono::DateTime<chrono::Utc>,
     dir: PathBuf,
+    /// Set when the Hub asked for the session's crashes.
+    sink: Option<Arc<CrashSink>>,
 }
 
 impl LogCapture {
@@ -460,6 +671,7 @@ impl LogCapture {
                 c.dir.clone(),
                 self.udid.clone(),
                 self.session_id.clone(),
+                c.sink.clone(),
             )
         });
         let log = self.stop().await;
@@ -468,10 +680,11 @@ impl LogCapture {
         if let Some(spec) = log {
             tokio::spawn(upload_patiently(uploads.clone(), spec).in_current_span());
         }
-        if let Some((from, dir, udid, session_id)) = crashes {
+        if let Some((from, dir, udid, session_id, sink)) = crashes {
             tokio::spawn(
                 async move {
-                    upload_crash_reports(uploads, from, ended, &dir, &udid, &session_id).await;
+                    upload_crash_reports(uploads, from, ended, &dir, &udid, &session_id, sink)
+                        .await;
                 }
                 .in_current_span(),
             );
@@ -515,10 +728,12 @@ impl LogCapture {
     }
 }
 
-/// Upload, retrying while the Hub is away, until it is stored, refused for good, or too old.
-async fn upload_patiently(uploads: Arc<Uploads>, spec: UploadSpec) {
+/// Upload, retrying while the Hub is away, until it is stored, refused for good, or too old;
+/// true when it was stored.
+async fn upload_patiently(uploads: Arc<Uploads>, spec: UploadSpec) -> bool {
     let started = Instant::now();
     let mut wait = Duration::from_secs(2);
+    let mut stored = false;
     loop {
         match uploads.upload(&spec).await {
             Ok(artifact) => {
@@ -528,6 +743,7 @@ async fn upload_patiently(uploads: Arc<Uploads>, spec: UploadSpec) {
                     artifact,
                     "device log stored"
                 );
+                stored = true;
                 break;
             }
             Err(UploadError::Refused { code, message }) => {
@@ -549,6 +765,7 @@ async fn upload_patiently(uploads: Arc<Uploads>, spec: UploadSpec) {
         }
     }
     let _ = tokio::fs::remove_file(&spec.path).await;
+    stored
 }
 
 /// Read the iPhone's crash reports of `from..=to` and upload each; never fails the session.
@@ -559,6 +776,7 @@ async fn upload_crash_reports(
     dir: &Path,
     udid: &str,
     session_id: &str,
+    sink: Option<Arc<CrashSink>>,
 ) {
     use crate::crash_reports;
     // A crash in the session's last moments is written (and flushed by the phone) a few seconds
@@ -597,8 +815,13 @@ async fn upload_crash_reports(
     );
     match crash_reports::specs(&reports, dir, session_id, udid) {
         Ok(specs) => {
-            for spec in specs {
-                upload_patiently(uploads.clone(), spec).await;
+            // `specs` answers one spec per report, in order.
+            for (report, spec) in reports.iter().zip(specs) {
+                let name = spec.name.clone();
+                let stored = upload_patiently(uploads.clone(), spec).await;
+                if let Some(sink) = &sink {
+                    sink.report_ios(report, name.filter(|_| stored));
+                }
             }
         }
         Err(e) => warn!(device = udid, error = %e, "crash reports not spooled"),
@@ -989,7 +1212,8 @@ mod tests {
                 session_id: "s".into(),
                 failure_screenshots: true,
                 device_logs: true,
-                debug_log: false
+                debug_log: false,
+                crashes: false,
             })
         );
         let off = EvidenceRequest::from_params(&params(
@@ -997,6 +1221,224 @@ mod tests {
         ))
         .unwrap();
         assert!(off.failure_screenshots && !off.device_logs);
+    }
+
+    #[test]
+    fn reports_crashes_only_when_the_hub_asks() {
+        let params = |v: Value| v.as_object().unwrap().clone();
+        let absent = EvidenceRequest::from_params(&params(json!({ "session_id": "s" }))).unwrap();
+        assert!(!absent.crashes);
+        let off = EvidenceRequest::from_params(&params(
+            json!({ "session_id": "s", "evidence": { "crashes": false } }),
+        ))
+        .unwrap();
+        assert!(!off.crashes);
+        let on = EvidenceRequest::from_params(&params(
+            json!({ "session_id": "s", "evidence": { "crashes": true } }),
+        ))
+        .unwrap();
+        assert!(on.crashes && on.device_logs);
+    }
+
+    fn crash_outbox() -> (Arc<Uploads>, tokio::sync::mpsc::Receiver<xenon_proto::Body>) {
+        let uploads = Arc::new(Uploads::new().unwrap());
+        // Above the cap, so a full queue never stands in for the limit.
+        let (tx, rx) = tokio::sync::mpsc::channel(256);
+        uploads.attach(tx);
+        (uploads, rx)
+    }
+
+    fn crashes_sent(
+        rx: &mut tokio::sync::mpsc::Receiver<xenon_proto::Body>,
+    ) -> Vec<xenon_proto::SessionCrash> {
+        let mut out = vec![];
+        while let Ok(body) = rx.try_recv() {
+            if let xenon_proto::Body::SessionCrash(c) = body {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    const LC: &str = "2026-12-02 10:15:03.123 +0000";
+
+    fn logcat_crash(pid: u32) -> String {
+        format!(
+            "{LC} {pid:5} {pid:5} E AndroidRuntime: FATAL EXCEPTION: main\n\
+             {LC} {pid:5} {pid:5} E AndroidRuntime: Process: com.example.app, PID: {pid}\n\
+             {LC} {pid:5} {pid:5} E AndroidRuntime: java.lang.IllegalStateException: boom\n\
+             {LC} {pid:5} {pid:5} E AndroidRuntime: \tat com.example.app.Main.onCreate(Main.java:12)\n"
+        )
+    }
+
+    /// Hands out its chunks one read at a time, as a pipe from adb may.
+    struct Chunks(std::collections::VecDeque<Vec<u8>>);
+
+    impl tokio::io::AsyncRead for Chunks {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if let Some(chunk) = self.0.pop_front() {
+                buf.put_slice(&chunk);
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_crash_split_across_reads_is_still_seen_and_the_log_is_unchanged() {
+        let (uploads, mut rx) = crash_outbox();
+        let sink = CrashSink::new("sess-1", uploads);
+        let text = logcat_crash(4242);
+        // Cut inside the `FATAL EXCEPTION` line and inside the `Process:` line.
+        let bytes = text.as_bytes();
+        let cuts = [0, 60, 75, 140, bytes.len()];
+        let chunks = cuts
+            .windows(2)
+            .map(|w| bytes[w[0]..w[1]].to_vec())
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.txt");
+        let tee = CrashTee::new(sink.clone(), || 1_000);
+        spool(Chunks(chunks), path.clone(), 1 << 20, Some(tee))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let sent = crashes_sent(&mut rx);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].session_id, "sess-1");
+        assert_eq!(sent[0].process, "com.example.app");
+        assert_eq!(sent[0].pid, Some(4242));
+        assert_eq!(sent[0].kind, xenon_proto::CrashKind::Crash);
+        assert_eq!(sent[0].source, xenon_proto::CrashSource::Logcat);
+        assert_eq!(sent[0].artifact, None);
+        assert!(sent[0].summary.starts_with("FATAL EXCEPTION"));
+    }
+
+    #[test]
+    fn invalid_utf8_and_an_endless_line_do_not_stop_the_scan() {
+        let (uploads, mut rx) = crash_outbox();
+        let mut tee = CrashTee::new(CrashSink::new("s", uploads), || 1_000);
+        tee.feed(b"\xff\xfe garbage\n");
+        tee.feed(&vec![b'x'; MAX_PARTIAL_LINE * 3]);
+        tee.feed(b"still the long line\n");
+        tee.feed(logcat_crash(7).as_bytes());
+        tee.finish();
+        let sent = crashes_sent(&mut rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].pid, Some(7));
+    }
+
+    #[test]
+    fn an_idle_crash_is_sent_on_a_tick_before_the_capture_ends() {
+        let (uploads, mut rx) = crash_outbox();
+        let mut tee = CrashTee::new(CrashSink::new("s", uploads), || 1_000);
+        tee.feed(logcat_crash(9).as_bytes());
+        tee.tick(1_500);
+        assert!(crashes_sent(&mut rx).is_empty());
+        tee.tick(3_100);
+        assert_eq!(crashes_sent(&mut rx).len(), 1);
+        tee.finish();
+        assert!(crashes_sent(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn a_crash_loop_stops_at_fifty_for_logcat_and_crash_reports_together() {
+        let (uploads, mut rx) = crash_outbox();
+        let sink = CrashSink::new("s", uploads);
+        let mut tee = CrashTee::new(sink.clone(), || 1_000);
+        for pid in 1..=45 {
+            tee.feed(logcat_crash(pid).as_bytes());
+        }
+        tee.finish();
+        let report = crate::crash_reports::Report {
+            name: "Shop-2026-12-02-005759.ips".into(),
+            at: chrono::Utc::now(),
+            bytes: b"{}\n{}".to_vec(),
+        };
+        for _ in 0..10 {
+            sink.report_ios(&report, Some("Shop-2026-12-02-005759.ips".into()));
+        }
+        let sent = crashes_sent(&mut rx);
+        assert_eq!(sent.len(), MAX_CRASHES as usize);
+        assert_eq!(
+            sent.iter()
+                .filter(|c| c.source == xenon_proto::CrashSource::IosCrashReport)
+                .count(),
+            5
+        );
+    }
+
+    #[test]
+    fn an_iphone_report_is_sent_with_the_name_it_was_stored_under() {
+        let (uploads, mut rx) = crash_outbox();
+        let sink = CrashSink::new("sess-9", uploads);
+        let bytes = concat!(
+            r#"{"app_name":"Shop","timestamp":"2026-12-02 00:57:59.00 +0000"}"#,
+            "\n",
+            r#"{"termination":{"code":2343432205}}"#
+        );
+        let report = crate::crash_reports::Report {
+            name: "Shop-2026-12-02-005759.ips".into(),
+            at: crate::crash_reports::header_time(bytes.as_bytes()).unwrap(),
+            bytes: bytes.as_bytes().to_vec(),
+        };
+        sink.report_ios(&report, Some("Shop-2026-12-02-005759.ips".into()));
+        sink.report_ios(&report, None);
+        let sent = crashes_sent(&mut rx);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].session_id, "sess-9");
+        assert_eq!(sent[0].kind, xenon_proto::CrashKind::Anr);
+        assert_eq!(sent[0].process, "Shop");
+        assert_eq!(sent[0].source, xenon_proto::CrashSource::IosCrashReport);
+        assert_eq!(
+            sent[0].artifact.as_deref(),
+            Some("Shop-2026-12-02-005759.ips")
+        );
+        assert_eq!(sent[1].artifact, None);
+    }
+
+    #[test]
+    fn a_detection_is_made_to_fit_the_message() {
+        let (uploads, mut rx) = crash_outbox();
+        let sink = CrashSink::new("s", uploads);
+        sink.report(
+            crate::crash_watch::Detected {
+                kind: xenon_proto::CrashKind::Crash,
+                process: String::new(),
+                pid: None,
+                at: 1,
+                summary: "x".into(),
+            },
+            xenon_proto::CrashSource::Logcat,
+            None,
+        );
+        sink.report(
+            crate::crash_watch::Detected {
+                kind: xenon_proto::CrashKind::Crash,
+                process: "é".repeat(300),
+                pid: None,
+                at: 1,
+                summary: format!("{}\n{}", "a".repeat(8000), "b".repeat(500)),
+            },
+            xenon_proto::CrashSource::Logcat,
+            None,
+        );
+        let sent = crashes_sent(&mut rx);
+        assert_eq!(sent[0].process, "unknown");
+        assert!(sent[1].process.len() <= 256 && sent[1].process.starts_with('é'));
+        assert_eq!(sent[1].summary, "a".repeat(8000));
+    }
+
+    #[test]
+    fn with_the_hub_away_a_crash_is_dropped_quietly() {
+        let uploads = Arc::new(Uploads::new().unwrap());
+        let sink = CrashSink::new("s", uploads);
+        let mut tee = CrashTee::new(sink, || 1_000);
+        tee.feed(logcat_crash(3).as_bytes());
+        tee.finish();
     }
 
     #[test]
@@ -1196,12 +1638,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.txt");
         // Within the limit: kept whole, no note.
-        let (written, truncated) = spool(&b"short"[..], path.clone(), 10).await.unwrap();
+        let (written, truncated) = spool(&b"short"[..], path.clone(), 10, None).await.unwrap();
         assert_eq!((written, truncated), (5, false));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "short");
         // Over it: halves of 5 bytes; the last full half and the partial one are kept.
         let input: &[u8] = b"0123456789abcdefghijKLM";
-        let (written, truncated) = spool(input, path.clone(), 10).await.unwrap();
+        let (written, truncated) = spool(input, path.clone(), 10, None).await.unwrap();
         assert_eq!((written, truncated), (8, true));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(
@@ -1229,7 +1671,7 @@ mod tests {
             max_bytes: 1024,
             clears: Arc::default(),
         };
-        let capture = logs.start(false, "SER", "sess-1").await.unwrap();
+        let capture = logs.start(false, "SER", "sess-1", None).await.unwrap();
         let path = capture.path.clone();
         for _ in 0..200 {
             if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
@@ -1247,6 +1689,48 @@ mod tests {
         assert!(std::fs::read_to_string(&path)
             .unwrap()
             .contains("ActivityManager: start"));
+    }
+
+    /// A fake logcat printing a crash: reported only when the Hub asked for crashes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_log_reports_crashes_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let adb = dir.path().join("adb");
+        let lines = logcat_crash(4242);
+        crate::test_support::write_script(
+            &adb,
+            &format!("#!/bin/sh\nprintf '%s' '{lines}'\nexec sleep 30\n"),
+        );
+        let logs = DeviceLogs {
+            adb: adb.display().to_string(),
+            idevicesyslog: "idevicesyslog".into(),
+            spool: dir.path().join("spool"),
+            max_bytes: 1 << 20,
+            clears: Arc::default(),
+        };
+        let (uploads, mut rx) = crash_outbox();
+        for asked in [false, true] {
+            let sink = asked.then(|| CrashSink::new("sess-1", uploads.clone()));
+            let capture = logs.start(false, "SER", "sess-1", sink).await.unwrap();
+            let path = capture.path.clone();
+            for _ in 0..200 {
+                if std::fs::read_to_string(&path).is_ok_and(|t| t.contains("Main.java")) {
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            let spec = capture.stop().await.unwrap();
+            // The next round's file has the same name: never read this one's as it.
+            std::fs::remove_file(spec.path).unwrap();
+            let sent = crashes_sent(&mut rx);
+            if asked {
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0].process, "com.example.app");
+            } else {
+                assert!(sent.is_empty(), "{sent:?}");
+            }
+        }
     }
 
     /// The race seen on a Galaxy S9: the grant's `logcat -c` is slow, and a reader attached
@@ -1314,7 +1798,7 @@ mod tests {
             assert!(Instant::now() < deadline, "the clear never began");
             sleep(Duration::from_millis(10)).await;
         }
-        let start = logs.start(false, "SER", "sess-1");
+        let start = logs.start(false, "SER", "sess-1", None);
         tokio::pin!(start);
         // For as long as the clear runs (a second, like the slow clear seen), the capture waits.
         assert!(timeout(Duration::from_secs(1), &mut start).await.is_err());

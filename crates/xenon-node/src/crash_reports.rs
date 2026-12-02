@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use std::path::Path;
 use std::time::Duration;
-use xenon_proto::ArtifactKind;
+use xenon_proto::{ArtifactKind, CrashKind};
 
 /// At most this many reports per session; a crash loop must not fill the bucket.
 pub const MAX_REPORTS: usize = 20;
@@ -196,6 +196,179 @@ fn safe(id: &str) -> String {
             }
         })
         .collect()
+}
+
+/// The termination code of a watchdog kill: the app did not answer in time (an ANR).
+const WATCHDOG_CODE: u64 = 0x8badf00d;
+/// Frames of the crashed thread kept in a summary.
+const SUMMARY_FRAMES: usize = 30;
+
+/// What a stored report says happened (XEN-137): the crash or ANR the Hub is told of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedCrash {
+    pub kind: CrashKind,
+    pub process: String,
+    pub pid: Option<i64>,
+    /// Epoch ms, UTC.
+    pub at: u64,
+    pub summary: String,
+}
+
+/// Read a report's process, time, kind and a short summary. Never fails: a report that does not
+/// parse is still a crash, named by its file.
+pub fn crash_of(report: &Report) -> ReportedCrash {
+    let (first, rest) = match report.bytes.iter().position(|b| *b == b'\n') {
+        Some(i) => (&report.bytes[..i], &report.bytes[i + 1..]),
+        None => (&report.bytes[..], &[][..]),
+    };
+    let header: serde_json::Value = serde_json::from_slice(first).unwrap_or_default();
+    let body: serde_json::Value = serde_json::from_slice(rest).unwrap_or_default();
+    let text = |v: &serde_json::Value, key: &str| {
+        v.get(key)
+            .and_then(|s| s.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let process = text(&header, "app_name")
+        .or_else(|| text(&body, "procName"))
+        .unwrap_or_else(|| file_process(&report.name));
+    let code = body
+        .get("termination")
+        .and_then(|t| t.get("code"))
+        .and_then(code_value);
+    let kind = if code == Some(WATCHDOG_CODE) {
+        CrashKind::Anr
+    } else {
+        CrashKind::Crash
+    };
+    let mut summary = summary_of(&body, code);
+    if summary.is_empty() {
+        summary = format!("Crash report {}", display_name(&report.name));
+    }
+    ReportedCrash {
+        kind,
+        process,
+        pid: body.get("pid").and_then(|p| p.as_i64()),
+        at: report.at.timestamp_millis().max(0) as u64,
+        summary: crate::crash_watch::cut_at_line(&summary, crate::crash_watch::MAX_SUMMARY),
+    }
+}
+
+/// A termination code as a number, or as a hex (`0x…`) or decimal string.
+fn code_value(v: &serde_json::Value) -> Option<u64> {
+    if let Some(n) = v.as_u64() {
+        return Some(n);
+    }
+    let s = v.as_str()?.trim();
+    match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => s.parse().ok(),
+    }
+}
+
+/// The process a report's file names: what comes before its date (`Shop-2026-12-02-153512.ips`,
+/// `XCTestTesting.2026-12-02-10:10:00.spindump.txt`), else before its first dot.
+fn file_process(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let dated = (0..bytes.len()).find(|&i| {
+        let digits = |from: usize, n: usize| {
+            bytes.len() >= from + n && bytes[from..from + n].iter().all(u8::is_ascii_digit)
+        };
+        (bytes[i] == b'-' || bytes[i] == b'.')
+            && digits(i + 1, 4)
+            && bytes.get(i + 5) == Some(&b'-')
+            && digits(i + 6, 2)
+            && bytes.get(i + 8) == Some(&b'-')
+            && digits(i + 9, 2)
+    });
+    let prefix = match dated {
+        Some(i) => &name[..i],
+        None => name.split('.').next().unwrap_or(""),
+    };
+    let prefix: String = prefix.chars().take(256).collect();
+    if prefix.trim().is_empty() {
+        "unknown".into()
+    } else {
+        prefix
+    }
+}
+
+/// Exception, termination and the crashed thread's first frames, as text.
+fn summary_of(body: &serde_json::Value, code: Option<u64>) -> String {
+    let field = |v: Option<&serde_json::Value>, key: &str| {
+        v.and_then(|v| v.get(key))
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let mut lines = Vec::new();
+    let exception = body.get("exception");
+    if let Some(kind) = field(exception, "type") {
+        match field(exception, "signal") {
+            Some(signal) => lines.push(format!("Exception: {kind} ({signal})")),
+            None => lines.push(format!("Exception: {kind}")),
+        }
+    }
+    let termination = body.get("termination");
+    if termination.is_some() {
+        let mut parts = vec!["Termination:".to_string()];
+        parts.extend(field(termination, "namespace"));
+        parts.extend(code.map(|c| format!("{c:#x}")));
+        parts.extend(field(termination, "indicator"));
+        if parts.len() > 1 {
+            lines.push(parts.join(" "));
+        }
+        let reasons = termination
+            .and_then(|t| t.get("reasons"))
+            .and_then(|r| r.as_array());
+        for reason in reasons.into_iter().flatten().filter_map(|r| r.as_str()) {
+            lines.push(reason.to_string());
+        }
+    }
+    let threads = body.get("threads").and_then(|t| t.as_array());
+    let faulting = body
+        .get("faultingThread")
+        .and_then(|f| f.as_u64())
+        .map(|f| f as usize)
+        .or_else(|| {
+            threads?
+                .iter()
+                .position(|t| t.get("triggered").and_then(|b| b.as_bool()) == Some(true))
+        });
+    let images = body.get("usedImages").and_then(|i| i.as_array());
+    let thread = faulting.and_then(|f| Some((f, threads?.get(f)?)));
+    if let Some((index, thread)) = thread {
+        lines.push(format!("Thread {index} crashed:"));
+        let frames = thread.get("frames").and_then(|f| f.as_array());
+        for (i, frame) in frames
+            .into_iter()
+            .flatten()
+            .take(SUMMARY_FRAMES)
+            .enumerate()
+        {
+            let image = frame
+                .get("imageIndex")
+                .and_then(|n| n.as_u64())
+                .and_then(|n| images?.get(n as usize))
+                .and_then(|image| image.get("name"))
+                .and_then(|n| n.as_str())
+                .unwrap_or("???");
+            let place = match (field(Some(frame), "symbol"), frame.get("symbolLocation")) {
+                (Some(symbol), Some(at)) => format!("{symbol} + {at}"),
+                (Some(symbol), None) => symbol,
+                (None, _) => format!(
+                    "{:#x}",
+                    frame
+                        .get("imageOffset")
+                        .and_then(|o| o.as_u64())
+                        .unwrap_or(0)
+                ),
+            };
+            lines.push(format!("{i}  {image}  {place}"));
+        }
+    }
+    lines.join("\n")
 }
 
 /// The attached iPhone's folder, through usbmuxd.
@@ -446,6 +619,107 @@ mod tests {
         );
         assert_eq!(std::fs::read(&a[0].path).unwrap(), b"spindump");
         assert_eq!(a[0].kind, ArtifactKind::DeviceLog);
+    }
+
+    /// A small synthetic report in the shape iOS writes (header line, then a JSON body); no
+    /// real device's report.
+    const WATCHDOG_IPS: &str = concat!(
+        r#"{"app_name":"Shop","timestamp":"2026-12-02 00:57:59.00 +0000","bug_type":"309","name":"Shop"}"#,
+        "\n",
+        r#"{"procName":"ShopBody","pid":412,"exception":{"type":"EXC_CRASH","signal":"SIGKILL"},"#,
+        r#""termination":{"namespace":"FRONTBOARD","code":2343432205,"indicator":"scene-update watchdog","reasons":["Shop failed to respond in time"]},"#,
+        r#""faultingThread":1,"threads":[{"frames":[{"imageIndex":0,"imageOffset":16}]},"#,
+        r#"{"triggered":true,"frames":[{"imageIndex":1,"imageOffset":4096,"symbol":"mach_msg2_trap","symbolLocation":8},{"imageIndex":0,"imageOffset":512}]}],"#,
+        r#""usedImages":[{"name":"Shop"},{"name":"libsystem_kernel.dylib"}]}"#
+    );
+
+    fn report(name: &str, bytes: &[u8]) -> Report {
+        Report {
+            name: name.into(),
+            at: header_time(bytes).unwrap_or(at("2026-12-02T01:00:00Z")),
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn reads_a_watchdog_kill_as_an_anr_of_the_app_at_its_time() {
+        let found = crash_of(&report(
+            "Shop-2026-12-02-005759.ips",
+            WATCHDOG_IPS.as_bytes(),
+        ));
+        assert_eq!(found.kind, CrashKind::Anr);
+        assert_eq!(found.process, "Shop");
+        assert_eq!(found.pid, Some(412));
+        assert_eq!(
+            found.at,
+            at("2026-12-02T00:57:59Z").timestamp_millis() as u64
+        );
+        let lines: Vec<&str> = found.summary.lines().collect();
+        assert_eq!(lines[0], "Exception: EXC_CRASH (SIGKILL)");
+        assert!(lines[1].contains("0x8badf00d"), "{}", found.summary);
+        assert!(lines[1].contains("scene-update watchdog"));
+        assert!(found.summary.contains("Shop failed to respond in time"));
+        assert!(found.summary.contains("Thread 1 crashed:"));
+        assert!(found
+            .summary
+            .contains("0  libsystem_kernel.dylib  mach_msg2_trap + 8"));
+        assert!(found.summary.contains("1  Shop  0x200"));
+    }
+
+    #[test]
+    fn any_other_termination_is_a_crash_and_the_body_names_a_headerless_process() {
+        let body = WATCHDOG_IPS
+            .replace("2343432205", "\"0xdead10cc\"")
+            .replace(r#""app_name":"Shop","#, "");
+        let found = crash_of(&report("Shop-2026-12-02-005759.ips", body.as_bytes()));
+        assert_eq!(found.kind, CrashKind::Crash);
+        assert_eq!(found.process, "ShopBody");
+        let hex = WATCHDOG_IPS.replace("2343432205", "\"0x8BADF00D\"");
+        assert_eq!(
+            crash_of(&report("x.ips", hex.as_bytes())).kind,
+            CrashKind::Anr
+        );
+    }
+
+    #[test]
+    fn a_report_that_does_not_parse_is_still_a_crash_named_by_its_file() {
+        let found = crash_of(&report(
+            "XCTestTesting.2026-12-02-10:10:00.spindump.txt",
+            b"spindump \xff not json",
+        ));
+        assert_eq!(found.kind, CrashKind::Crash);
+        assert_eq!(found.process, "XCTestTesting");
+        assert_eq!(found.pid, None);
+        assert_eq!(
+            found.at,
+            at("2026-12-02T01:00:00Z").timestamp_millis() as u64
+        );
+        assert!(!found.summary.is_empty() && found.summary.len() < 200);
+        assert_eq!(
+            crash_of(&report("My-App.v2-2026-12-02-153512.ips", b"")).process,
+            "My-App.v2"
+        );
+        assert_eq!(crash_of(&report("", b"")).process, "unknown");
+    }
+
+    #[test]
+    fn a_huge_crashed_thread_is_cut_at_a_line_within_the_limit() {
+        let frames: Vec<String> = (0..5000)
+            .map(|i| {
+                format!(
+                    r#"{{"imageIndex":0,"imageOffset":{i},"symbol":"{}"}}"#,
+                    "f".repeat(400)
+                )
+            })
+            .collect();
+        let body = format!(
+            r#"{{"faultingThread":0,"threads":[{{"frames":[{}]}}],"usedImages":[{{"name":"Shop"}}]}}"#,
+            frames.join(",")
+        );
+        let bytes = format!("{{\"app_name\":\"Shop\"}}\n{body}");
+        let found = crash_of(&report("Shop.ips", bytes.as_bytes()));
+        assert!(found.summary.len() <= crate::crash_watch::MAX_SUMMARY);
+        assert!(found.summary.lines().last().unwrap().ends_with('f'));
     }
 
     #[test]
