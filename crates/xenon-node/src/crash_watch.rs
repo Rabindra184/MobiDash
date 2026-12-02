@@ -236,13 +236,26 @@ impl Open {
                 }
             }
             CrashKind::Crash if self.native => {
-                // `pid: 1234, tid: 1250, name: RenderThread  >>> com.example.app <<<`
-                if self.process.is_empty() {
-                    if let Some((_, rest)) = message.split_once(">>> ") {
-                        if let Some((name, _)) = rest.split_once(" <<<") {
-                            self.process = name.to_string();
-                        }
+                // `pid: 1234, tid: 1250, name: RenderThread  >>> com.example.app <<<`. This is the
+                // full command line, so it replaces the `Fatal signal` line's name, which is
+                // /proc/self/comm: at most 15 characters, the tail of a long package name.
+                let Some((head, rest)) = message.split_once(">>> ") else {
+                    return;
+                };
+                let Some((name, _)) = rest.split_once(" <<<") else {
+                    return;
+                };
+                let pid = head.trim_start().strip_prefix("pid: ").and_then(number);
+                if let (Some(dump), Some(known)) = (pid, self.pid) {
+                    if dump != known {
+                        return;
                     }
+                }
+                if !name.is_empty() {
+                    self.process = name.to_string();
+                }
+                if self.pid.is_none() {
+                    self.pid = pid;
                 }
             }
             CrashKind::Crash => {
@@ -425,6 +438,44 @@ mod tests {
         let d = s.finish().remove(0);
         assert_eq!(d.process, "com.example");
         assert_eq!(d.pid, Some(77));
+    }
+
+    #[test]
+    fn a_native_crash_takes_the_full_name_from_debug_over_the_truncated_comm() {
+        let (mut s, _) = scanner();
+        let lines = vec![
+            lg(
+                4321,
+                "F",
+                "libc",
+                "Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0 in tid 4321 (xample.shopping), pid 4321 (xample.shopping)",
+            ),
+            lg(4400, "F", "DEBUG", "*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***"),
+            lg(4400, "F", "DEBUG", "pid: 4321, tid: 4321, name: xample.shopping  >>> com.example.shopping <<<"),
+            lg(4400, "F", "DEBUG", "backtrace:"),
+        ];
+        feed(&mut s, &lines);
+        let d = s.finish().remove(0);
+        assert_eq!(d.process, "com.example.shopping");
+        assert_eq!(d.pid, Some(4321));
+    }
+
+    #[test]
+    fn a_debug_header_of_another_pid_does_not_rename_the_crash() {
+        let (mut s, _) = scanner();
+        let lines = vec![
+            lg(
+                4321,
+                "F",
+                "libc",
+                "Fatal signal 6 (SIGABRT), code -1 in tid 4321 (xample.shopping), pid 4321 (xample.shopping)",
+            ),
+            lg(4400, "F", "DEBUG", "pid: 999, tid: 999, name: other  >>> com.other.process <<<"),
+        ];
+        feed(&mut s, &lines);
+        let d = s.finish().remove(0);
+        assert_eq!(d.process, "xample.shopping");
+        assert_eq!(d.pid, Some(4321));
     }
 
     #[test]

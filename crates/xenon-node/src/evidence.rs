@@ -483,6 +483,36 @@ impl CrashSink {
     }
 }
 
+/// What [`spool`] hands the log's bytes to after writing them: the crash scanner, or a test's
+/// stand-in.
+pub trait LogTee {
+    fn feed(&mut self, bytes: &[u8]);
+    fn tick(&mut self, now: u64);
+    /// The log ended.
+    fn finish(self);
+}
+
+/// Run one call on the tee. A panic in it (a scanner bug on some line) must never cost the
+/// device log: the tee is dropped for the rest of the capture, with one warning that names no
+/// line.
+fn guarded<T>(tee: &mut Option<T>, call: impl FnOnce(&mut T)) {
+    let Some(t) = tee.as_mut() else {
+        return;
+    };
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(t))).is_err() {
+        *tee = None;
+        warn!("crash scanner failed; crash detection is off for the rest of this log");
+    }
+}
+
+fn guarded_finish<T: LogTee>(tee: &mut Option<T>) {
+    if let Some(t) = tee.take() {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.finish())).is_err() {
+            warn!("crash scanner failed; crash detection is off for the rest of this log");
+        }
+    }
+}
+
 /// The crash scanner's view of a log byte stream: whole lines, however the reads cut them.
 pub struct CrashTee {
     scanner: crate::crash_watch::CrashScanner,
@@ -502,7 +532,17 @@ impl CrashTee {
         }
     }
 
-    pub fn feed(&mut self, mut bytes: &[u8]) {
+    fn line(&mut self, line: &[u8]) {
+        let text = String::from_utf8_lossy(line);
+        for found in self.scanner.line(&text) {
+            self.sink
+                .report(found, xenon_proto::CrashSource::Logcat, None);
+        }
+    }
+}
+
+impl LogTee for CrashTee {
+    fn feed(&mut self, mut bytes: &[u8]) {
         while let Some(i) = bytes.iter().position(|b| *b == b'\n') {
             if !self.skipping {
                 self.partial.extend_from_slice(&bytes[..i]);
@@ -523,15 +563,7 @@ impl CrashTee {
         }
     }
 
-    fn line(&mut self, line: &[u8]) {
-        let text = String::from_utf8_lossy(line);
-        for found in self.scanner.line(&text) {
-            self.sink
-                .report(found, xenon_proto::CrashSource::Logcat, None);
-        }
-    }
-
-    pub fn tick(&mut self, now: u64) {
+    fn tick(&mut self, now: u64) {
         for found in self.scanner.tick(now) {
             self.sink
                 .report(found, xenon_proto::CrashSource::Logcat, None);
@@ -539,7 +571,7 @@ impl CrashTee {
     }
 
     /// The log ended: its last line, even without a newline, and the open detection.
-    pub fn finish(mut self) {
+    fn finish(mut self) {
         if !self.skipping && !self.partial.is_empty() {
             let line = std::mem::take(&mut self.partial);
             self.line(&line);
@@ -560,11 +592,11 @@ impl CrashTee {
 /// With a `tee`, the same bytes are then handed to the crash scanner (after they are written, so
 /// the file is never behind it), which is ticked every second so a crash is sent while the log
 /// is quiet, and finished when the log ends.
-async fn spool(
+async fn spool<T: LogTee>(
     mut from: impl tokio::io::AsyncRead + Unpin,
     path: PathBuf,
     max_bytes: u64,
-    mut tee: Option<CrashTee>,
+    mut tee: Option<T>,
 ) -> Result<(u64, bool)> {
     let half = (max_bytes / 2).max(1);
     let previous = path.with_extension("previous");
@@ -579,18 +611,14 @@ async fn spool(
         let read = tokio::select! {
             read = from.read(&mut buf) => read,
             _ = ticks.tick(), if tee.is_some() => {
-                if let Some(tee) = tee.as_mut() {
-                    tee.tick(now_ms());
-                }
+                guarded(&mut tee, |t| t.tick(now_ms()));
                 continue;
             }
         };
         let n = match read {
             Ok(n) => n,
             Err(e) => {
-                if let Some(tee) = tee.take() {
-                    tee.finish();
-                }
+                guarded_finish(&mut tee);
                 return Err(e.into());
             }
         };
@@ -614,13 +642,9 @@ async fn spool(
             current += take as u64;
             chunk = &chunk[take..];
         }
-        if let Some(tee) = tee.as_mut() {
-            tee.feed(&buf[..n]);
-        }
+        guarded(&mut tee, |t| t.feed(&buf[..n]));
     }
-    if let Some(tee) = tee.take() {
-        tee.finish();
-    }
+    guarded_finish(&mut tee);
     file.flush().await?;
     drop(file);
     if kept_before == 0 {
@@ -1322,6 +1346,67 @@ mod tests {
         assert!(sent[0].summary.starts_with("FATAL EXCEPTION"));
     }
 
+    /// Panics on its `panic_on`th feed (or at finish), counting the calls it got.
+    struct PanickyTee {
+        feeds: Arc<std::sync::atomic::AtomicUsize>,
+        finished: Arc<std::sync::atomic::AtomicBool>,
+        panic_on: usize,
+    }
+
+    impl LogTee for PanickyTee {
+        fn feed(&mut self, _: &[u8]) {
+            let n = self.feeds.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if n == self.panic_on {
+                panic!("scanner bug");
+            }
+        }
+        fn tick(&mut self, _: u64) {}
+        fn finish(self) {
+            self.finished
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if self.panic_on == 0 {
+                panic!("scanner bug at finish");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_crash_scanner_never_loses_the_device_log() {
+        for panic_on in [0, 2] {
+            let feeds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let tee = PanickyTee {
+                feeds: feeds.clone(),
+                finished: finished.clone(),
+                panic_on,
+            };
+            let text: String = (0..5).map(logcat_crash).collect();
+            let chunks = text
+                .as_bytes()
+                .chunks(100)
+                .map(|c| c.to_vec())
+                .collect::<std::collections::VecDeque<_>>();
+            let reads = chunks.len();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("log.txt");
+            spool(Chunks(chunks), path.clone(), 1 << 20, Some(tee))
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            let finished = finished.load(std::sync::atomic::Ordering::SeqCst);
+            let feeds = feeds.load(std::sync::atomic::Ordering::SeqCst);
+            if panic_on == 0 {
+                // Fed every read, then panicked at the end.
+                assert_eq!(feeds, reads);
+                assert!(finished);
+            } else {
+                // Dropped at its panic: never fed or finished again.
+                assert_eq!(feeds, 2);
+                assert!(!finished);
+            }
+        }
+    }
+
     #[test]
     fn invalid_utf8_and_an_endless_line_do_not_stop_the_scan() {
         let (uploads, mut rx) = crash_outbox();
@@ -1737,12 +1822,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.txt");
         // Within the limit: kept whole, no note.
-        let (written, truncated) = spool(&b"short"[..], path.clone(), 10, None).await.unwrap();
+        let (written, truncated) = spool(&b"short"[..], path.clone(), 10, None::<CrashTee>)
+            .await
+            .unwrap();
         assert_eq!((written, truncated), (5, false));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "short");
         // Over it: halves of 5 bytes; the last full half and the partial one are kept.
         let input: &[u8] = b"0123456789abcdefghijKLM";
-        let (written, truncated) = spool(input, path.clone(), 10, None).await.unwrap();
+        let (written, truncated) = spool(input, path.clone(), 10, None::<CrashTee>)
+            .await
+            .unwrap();
         assert_eq!((written, truncated), (8, true));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(
