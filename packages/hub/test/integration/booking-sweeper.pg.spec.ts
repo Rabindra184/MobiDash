@@ -427,7 +427,7 @@ const QUIET = 15 * MIN;
       expect((await hooks('booking_missed')).length).to.equal(1);
     }
 
-    it('a removed member\'s due booking is missed, not started', async () => {
+    it("a removed member's due booking is missed, not started", async () => {
       const id = await device('a');
       const b = await due(id, carol);
       await db.membership.delete({
@@ -452,8 +452,7 @@ const QUIET = 15 * MIN;
         reservedByType: 'user',
         ttlMs: 10 * MIN,
       });
-      const before = (await db.deviceLease.findUnique({ where: { id: own!.lease.id } }))
-        .expiresAt;
+      const before = (await db.deviceLease.findUnique({ where: { id: own!.lease.id } })).expiresAt;
       const b = await due(id, carol, { left: HOUR });
       await db.user.update({ where: { id: carol }, data: { status: 'disabled' } });
       await sweeper.sweepOnce();
@@ -462,7 +461,7 @@ const QUIET = 15 * MIN;
       expect(after.getTime()).to.equal(before.getTime());
     });
 
-    it('a disabled service account\'s due booking is missed', async () => {
+    it("a disabled service account's due booking is missed", async () => {
       const id = await device('a');
       const sa = await db.serviceAccount.create({
         data: { organizationId: ORG, name: 'ci', role: 'engineer', createdBy: alice },
