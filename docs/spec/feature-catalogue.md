@@ -293,8 +293,8 @@ and wired headset-jack loopback is untested.
 | DBG-004 | Device logs                               | P0  | ✅     | the session span as a `device_log` artifact (ADR-0026); live, filtered view of a held device (ADR-0029)                                                                                                                                                                                                         |
 | DBG-005 | logcat collection                         | P0  | ✅     | `logcat.txt` per Appium session (ADR-0026); live view filtered by level, package and text (ADR-0029)                                                                                                                                                                                                            |
 | DBG-006 | iOS diagnostic logs                       | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); the crash reports written during a session are stored with it (iPhone 17 Pro Max, 2026-12-01); no Debug level or sysdiagnose                                                                                                                  |
-| DBG-007 | Crash detection                           | P1  | ✅     | Appium sessions: the Node reads Android's logcat live (Java and native crashes) and an iPhone's crash reports at the end (`bug_type` 309/109), `session.crash`, `session_crashes`, `GET /v1/sessions/:id/crashes`, dashboard Crashes section (ADR-0058); native runtime ⬜; real-device run recorded in the ADR |
-| DBG-008 | ANR detection                             | P1  | ✅     | Android `ANR in` from logcat live; an iPhone watchdog kill (`0x8badf00d`) is an ANR; filed as `APP_NOT_RESPONDING` (ADR-0058); a detection still open when the capture stops abruptly can be lost                                                                                                               |
+| DBG-007 | Crash detection                           | P1  | ✅     | Appium sessions: logcat read live (Java and native crashes), iPhone crash reports at the end, `session.crash`, `session_crashes`, `GET /v1/sessions/:id/crashes`, dashboard Crashes section (ADR-0058); one Java crash verified on a real Android phone, native and iPhone paths unit-tested; native runtime ⬜ |
+| DBG-008 | ANR detection                             | P1  | 🟡     | Android `ANR in` from logcat live; an iPhone watchdog kill (`0x8badf00d`) is an ANR; filed as `APP_NOT_RESPONDING` (ADR-0058); ANR detection unit-tested, no real-device ANR run yet; a detection still open when the capture stops abruptly can be lost                                                        |
 | DBG-009 | Network request/response inspection       | P1  | ✅     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence, live while the session runs (polled, XEN-136); the CA is put in rooted emulators' trust store (below API 34)                                                                                         |
 | DBG-010 | HAR export                                | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                                                                                                                                                                      |
 | DBG-011 | Request timing                            | P1  | ✅     | DNS, connect, TLS, send, wait and receive per exchange in the HAR (-1 when not applicable) and in the network panel (ADR-0034)                                                                                                                                                                                  |
@@ -584,7 +584,7 @@ Counts are maintained by hand; recount when statuses change.
 | 7 Apps              | 18       | 7       | 1       | 10      |
 | 8 Configuration     | 21       | 3       | 8       | 10      |
 | 9 Execution         | 21       | 4       | 6       | 11      |
-| 10 Diagnostics      | 26       | 8       | 11      | 7       |
+| 10 Diagnostics      | 26       | 7       | 12      | 7       |
 | 11 Multi-device     | 15       | 1       | 9       | 5       |
 | 12 Performance      | 14       | 4       | 0       | 10      |
 | 13 Artifacts        | 13       | 3       | 5       | 5       |
@@ -593,4 +593,4 @@ Counts are maintained by hand; recount when statuses change.
 | 16 Security         | 18       | 7       | 6       | 5       |
 | 17 Analytics        | 14       | 4       | 2       | 8       |
 | 18 Operations       | 16       | 1       | 8       | 7       |
-| **Total**           | **336**  | **104** | **105** | **127** |
+| **Total**           | **336**  | **103** | **106** | **127** |

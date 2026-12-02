@@ -82,10 +82,28 @@ nothing, so an older Hub never receives the new message.
 - A crash from a stale Node within 15 minutes of a session's end is accepted (still only from the
   device's own Node).
 - The Node does not scan the native runtime's tests, only Appium sessions.
+- The Node's outgoing message queue is 32 deep: a crash dropped there in a burst (or with the Hub
+  away) is lost, and it still counts toward the Node's 50 for the session.
+- A native crash's process comes from the `Fatal signal` line, which carries `/proc/self/comm`
+  (at most 15 characters, the tail of a long package name), until the DEBUG / crash_dump
+  backtrace header (`>>> name <<<`, the full command line) arrives for the same pid and replaces
+  it. A crash whose header never arrives within the detection keeps the short name and may be
+  `app: false`.
 
 ## Real device run
 
-Pending: run by the controller after this commit.
+2026-12-02, Samsung Galaxy S9+ (Android 10, over USB), a local Hub and Node from this branch,
+Appium 3.1.1 with UiAutomator2, no artifact storage. During an Appium session on
+`com.android.settings`, `adb shell am crash com.android.settings` was stored by the Hub about
+2.5 s later (the 2 s quiet period plus transport): kind `crash`, process `com.android.settings`
+with its pid, `app: true`, source `logcat`, a 10-line summary starting `FATAL EXCEPTION: main`.
+The session, ended as failed through `xenon: setSessionStatus`, was filed `APP_CRASH`, and the
+dashboard's Logs tab showed the crash in its Crashes section. Neither the Hub's nor the Node's
+log held any crash text.
+
+Not run on a device: an ANR, a native crash, iPhone crash reports, a crash of another process
+(`app: false`) and a crash re-filing a session already filed under another category; those paths
+are covered by unit and Postgres tests only.
 
 ## Consequences
 
