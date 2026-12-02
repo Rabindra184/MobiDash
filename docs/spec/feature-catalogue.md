@@ -585,7 +585,7 @@ Counts are maintained by hand; recount when statuses change.
 | 8 Configuration     | 21       | 3       | 8       | 10      |
 | 9 Execution         | 21       | 4       | 6       | 11      |
 | 10 Diagnostics      | 26       | 6       | 11      | 9       |
-| 11 Multi-device     | 15       | 1       | 8       | 6       |
+| 11 Multi-device     | 15       | 1       | 9       | 5       |
 | 12 Performance      | 14       | 4       | 0       | 10      |
 | 13 Artifacts        | 13       | 3       | 5       | 5       |
 | 14 Integrations     | 19       | 3       | 5       | 11      |

@@ -37,11 +37,16 @@ row of `device_leases` is future-dated.
   so as to reach into a window (`booked`). Session ownership leases are renewed as before: a
   running test is never cut short. For CI to keep flowing, `candidatesTx` sorts a device booked by
   someone else within the next 2 hours after one that is not.
+  Every Hub must run with the same value: the window is checked by each Hub's own setting, so
+  Hubs that differ grant or refuse the same device differently around a slot.
 - **The start** is a sweep (`BookingSweeper`, every 30 s on every Hub, `FOR UPDATE SKIP LOCKED`).
   A due booking takes the booker's own reservation, extended to its end, or a new `RESERVATION` from
   `LeaseService.reserve` by `Device.id`; the booking is marked in the grant's transaction. If it
   cannot be granted it becomes `delayed` with a reason (`in_use`, `offline`, `maintenance`,
   `quarantined`, `team_limit`, `not_allowed`) and is retried every sweep; at `ends_at` it is `missed`.
+  A booker who has left the organisation or been disabled (no membership, or a disabled user or
+  service account; the rule API keys follow) is never started for: the booking is `missed` at
+  once with reason `not_allowed`, since `LeaseService` checks pools, not membership.
   A delay never moves `ends_at`. The same sweep turns an `active` booking whose lease is no longer
   active into `ended`; `LeaseService` knows bookings only through the window condition.
 - **Cancelling** (`DELETE /:id`): the booker, or anyone with `devices:maintain`. An active booking
@@ -72,6 +77,10 @@ row of `device_leases` is future-dated.
 - Finished bookings are kept; no retention for now. Backup and restore need nothing (ADR-0050).
 - Known and left: a few milliseconds' race between the extend check and the renew can leave a rare
   late slot (shown as `delayed`); the sweep allows 1 s of slack against the strict window compare.
+- Deleting a device removes its bookings (the foreign key cascades) with no booking event,
+  webhook or audit record of its own; the device's removal is the record.
+- The calendar filters by platform and searches by name only; it has no pool filter (left out of
+  this change).
 - Not built: booking by spec ("any iPhone 15"), recurring bookings, notifications by email or
   chat, booking through MCP or the CLI beyond what the OpenAPI document gives, project quotas (they
   stay with SCH-012: there are no projects).

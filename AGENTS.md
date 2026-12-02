@@ -618,7 +618,7 @@ only lengthen it, ADR-0051). `XENON_ARTIFACT_RETENTION_DAYS` and
 `OTHER`): the Hub's default days an artifact is kept (0, the default, keeps forever; an
 organisation's own value wins).
 `XENON_BOOKING_QUIET_MINUTES` (minutes before a booking's start that its device is granted to no
-one else, default 15, 0 to 120, ADR-0057).
+one else, default 15, 0 to 120, ADR-0057; every Hub must use the same value).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_SSO_ALLOW_PRIVATE` (a generic OpenID Connect provider may be at a loopback or private
 address, ADR-0054; off). `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
