@@ -115,4 +115,19 @@ const ORG = DEFAULT_ORG_ID;
     const order = await drain();
     expect(order).to.deep.equal(['g1-0', 'b1', 'a1']);
   });
+
+  it('stops saying a request waits for its team once it goes back in line another way', async () => {
+    await add('a1', 'team-a');
+    for (const back of [
+      async () => queue.recordFailedGrant('a1', 'node refused', 5),
+      async () => queue.requeueAbandoned(-1),
+    ]) {
+      await queue.claimNext([]);
+      await queue.unclaim('a1', 'team_limit');
+      expect((await queue.get('a1'))!.waitingFor).to.equal('team_limit');
+      await queue.claimNext([]);
+      await back();
+      expect((await queue.get('a1'))!.waitingFor).to.equal(null);
+    }
+  });
 });

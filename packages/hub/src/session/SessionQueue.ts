@@ -331,7 +331,7 @@ export class SessionQueue {
   async requeueAbandoned(olderThanMs: number): Promise<{ id: string; organizationId: string }[]> {
     const rows = await this.db.$queryRawUnsafe<{ id: string; organizationId: string }[]>(
       `UPDATE session_requests
-          SET state = 'QUEUED', claimed_at = NULL
+          SET state = 'QUEUED', claimed_at = NULL, waiting_for = NULL
         WHERE state = 'DISPATCHING'
           AND claimed_at < ${NOW} - ($1::double precision * interval '1 millisecond')
         RETURNING id, organization_id AS "organizationId"`,
@@ -342,8 +342,8 @@ export class SessionQueue {
 
   /**
    * Claim the next queued request: highest priority first, then its place in the fair line
-   * (ADR-0056, arrival order within a team). `skip` lists requests
-   * already tried in this pass. Returns null when the queue has nothing else to offer.
+   * (ADR-0056, arrival order within a team). `skip` lists requests already tried in this pass.
+   * Returns null when the queue has nothing else to offer.
    */
   async claimNext(skip: string[]): Promise<ClaimedRequest | null> {
     // Only a lead is picked, so two processes never lock two members of one group crosswise.
@@ -429,7 +429,7 @@ export class SessionQueue {
       `UPDATE session_requests
           SET attempts = attempts + 1,
               failure_reason = $2,
-              claimed_at = NULL,
+              claimed_at = NULL, waiting_for = NULL,
               state = CASE WHEN attempts + 1 >= $3 THEN 'FAILED' ELSE 'QUEUED' END,
               settled_at = CASE WHEN attempts + 1 >= $3 THEN ${NOW} ELSE NULL END
         WHERE ${SAME_REQUEST} AND state = 'DISPATCHING'

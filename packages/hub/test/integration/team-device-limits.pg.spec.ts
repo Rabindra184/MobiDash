@@ -403,6 +403,19 @@ async function refusal<T extends Error>(
       expect(waiting.status).to.equal('waiting');
     });
 
+    it("queues a waiting SDK lease in its team's fair line (ADR-0056)", async () => {
+      await limit(payments, 1);
+      await take(alice, { pool: 'pay-pool' });
+      const sdk = new SdkLeaseService({ db, leases, queue });
+      await sdk.create(alice, {
+        team: payments,
+        filters: { platform: 'android', udid: 'pay-2' },
+        waitMs: 60_000,
+      });
+      const [row] = await db.sessionRequest.findMany({ where: { kind: 'sdk_lease' } });
+      expect(row.capabilities).to.deep.equal({ 'xenon:team': payments });
+    });
+
     it('refuses a reservation over the limit with quota_exceeded', async () => {
       await limit(payments, 1);
       await take(alice, { pool: 'pay-pool' });
