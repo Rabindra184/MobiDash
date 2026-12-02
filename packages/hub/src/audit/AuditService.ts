@@ -41,6 +41,10 @@ export type AuditAction =
   | 'reservation.release'
   | 'booking.create'
   | 'booking.cancel'
+  | 'booking.start'
+  | 'booking.delay'
+  | 'booking.miss'
+  | 'booking.end'
   | 'sdk_lease.create'
   | 'sdk_lease.extend'
   | 'sdk_lease.release'
@@ -150,6 +154,10 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'reservation.release',
   'booking.create',
   'booking.cancel',
+  'booking.start',
+  'booking.delay',
+  'booking.miss',
+  'booking.end',
   'sdk_lease.create',
   'sdk_lease.extend',
   'sdk_lease.release',

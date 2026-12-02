@@ -9281,6 +9281,9 @@ components:
         - healing_event
         - lab_alert
         - selector_health_digest
+        - booking_started
+        - booking_delayed
+        - booking_missed
     WebhookEventInfo:
       type: object
       required: [name, when, fields]

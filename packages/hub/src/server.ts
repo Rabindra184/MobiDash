@@ -1121,6 +1121,25 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     log.warn('Reservation routes not mounted: ' + err.message);
   }
 
+  // ── Bookings (XEN-132): due slots become reservations; delays, misses and ends ───
+  try {
+    const { LeaseService: BookingLeases } = await import('./lease/LeaseService');
+    const { BookingSweeper } = await import('./booking/BookingSweeper');
+    const { bookingQuietMsFromEnv } = await import('./booking/window');
+    const prisma: any = getDbClient();
+    const bookingSweeper = new BookingSweeper({
+      db: prisma,
+      // The Hub's quiet window, so a slot's reservation is refused for the same bookings as
+      // every other grant's.
+      leases: new BookingLeases(prisma, { bookingQuietMs: bookingQuietMsFromEnv(process.env) }),
+      audit,
+    });
+    bookingSweeper.start();
+    closers.push(() => bookingSweeper.stop());
+  } catch (err: any) {
+    log.warn('Booking sweep not started: ' + err.message);
+  }
+
   // Last of the upgrade listeners, on every listener: an upgrade no channel claimed is refused at
   // once, and a claimed one that never answers is dropped (the Socket.io engine used to close
   // unclaimed upgrades). Registered here, after every channel, whatever loaded.

@@ -1126,7 +1126,8 @@ backlog: { waiting, full } }`; `url` is only `scheme://host/…`.
 
 `events` are `device_new`, `device_offline`, `device_quarantined`, `session_started`,
 `session_stopped`, `session_failed`, `healing_event`, `lab_alert` (ADR-0033) and
-`selector_health_digest` (both healing events ADR-0031); `format` is `json` (default) or `slack`; `template` is up to 8 KB with
+`selector_health_digest` (both healing events ADR-0031), `booking_started`, `booking_delayed` and
+`booking_missed` (XEN-132, the reservation calendar); `format` is `json` (default) or `slack`; `template` is up to 8 KB with
 `{{name}}` placeholders and wins over the format. `url` must be http(s); an address literal that
 is private or local is `400 invalid_url` unless the Hub sets `XENON_WEBHOOK_ALLOW_PRIVATE`.
 

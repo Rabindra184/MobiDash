@@ -83,7 +83,7 @@ const ms = (n: string) => `(${n}::double precision * interval '1 millisecond')`;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 10_000 };
 
 /** A booking with its device and the booker's name, by one join every read shares. */
-const BOOKING_SELECT = `
+export const BOOKING_SELECT = `
   SELECT b.id, b.device_id AS "deviceId", d.udid, d.host, d.name AS "deviceName", d.platform,
          b.owner_type AS "ownerType", b.owner_id AS "ownerId",
          COALESCE(u.name, sa.name) AS "ownerName", b.team_id AS "teamId",
@@ -99,7 +99,7 @@ const BOOKING_SELECT = `
            ON b.owner_type = 'service_account' AND sa.id = b.owner_id
           AND sa.organization_id = b.organization_id`;
 
-function toBooking(row: any): Booking {
+export function toBooking(row: any): Booking {
   return {
     id: row.id,
     deviceId: row.deviceId,
