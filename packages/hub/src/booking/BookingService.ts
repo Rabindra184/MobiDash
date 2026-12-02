@@ -84,6 +84,8 @@ const MIN = 60_000;
 const MIN_SLOT_MS = 15 * MIN;
 const MAX_SLOT_MS = 8 * 60 * MIN;
 const MAX_AHEAD_MS = 14 * 24 * 60 * MIN;
+/** How far in the past a start may be: a client's clock, or a slot picked a moment ago. */
+const START_GRACE_MS = MIN;
 const MAX_UPCOMING = 10;
 const NOTE_MAX = 200;
 const LIST_RANGE_MAX_MS = 31 * 24 * 60 * MIN;
@@ -368,6 +370,9 @@ export class BookingService {
       if (!locked) throw notFound('device');
       const now: number = locked.now;
       if (endsAt <= now) throw bad('endsAt is in the past');
+      // The length limits are of the slot people get: a start already gone would count time no
+      // one can use.
+      if (startsAt < now - START_GRACE_MS) throw bad('startsAt is in the past');
       if (startsAt > now + MAX_AHEAD_MS) throw bad('a booking starts at most 14 days ahead');
 
       // Windows overlap: [startsAt − quiet, endsAt) against each open booking's own.
@@ -600,7 +605,9 @@ export class BookingService {
       if (!CANCELLABLE.includes(booking.state)) {
         throw new BookingError(409, 'bad_state', `the booking is already ${booking.state}`);
       }
-      if (booking.state === 'active' && booking.leaseId) {
+      // Only the slot's own reservation goes back: one the booker already held that outlives the
+      // slot (the sweep reused it) was theirs before the booking and stays theirs after it.
+      if (booking.state === 'active' && booking.leaseId && (await this.endsWithSlot(booking))) {
         await this.releaseLease(p.orgId, booking.leaseId, p);
         released = true;
       }
@@ -628,6 +635,18 @@ export class BookingService {
         );
       }
     }
+  }
+
+  /** The booking's reservation ends with its slot (it was granted or extended for it). */
+  private async endsWithSlot(booking: Booking): Promise<boolean> {
+    const [row] = await this.db.$queryRawUnsafe(
+      `SELECT (l.expires_at <= b.ends_at + interval '5 seconds') AS ok
+         FROM device_leases l JOIN device_bookings b ON b.id = $2
+        WHERE l.id = $1`,
+      booking.leaseId,
+      booking.id,
+    );
+    return row?.ok !== false;
   }
 
   /**

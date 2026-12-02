@@ -11,14 +11,14 @@ import { audited, NO_AUDIT, type AuditSink } from '../audit/AuditService';
 import { devicesWithDuplicateIdentity } from '../device/identity';
 import { deviceHealthWarnings } from '../node-gateway/health';
 import { nextBookings } from '../booking/BookingService';
-
-/** A booking starting within this long is shown on its device ("Booked 14:00"). */
-const NEXT_BOOKING_WITHIN_MS = 24 * 60 * 60 * 1000;
 import {
   DeviceNotFoundError,
   DeviceStateConflictError,
   type DeviceAdminService,
 } from '../device/DeviceAdminService';
+
+/** A booking starting within this long is shown on its device ("Booked 14:00"). */
+const NEXT_BOOKING_WITHIN_MS = 24 * 60 * 60 * 1000;
 
 /** Limits on people's metadata (docs/adr/0020). */
 const METADATA_MAX_KEYS = 32;

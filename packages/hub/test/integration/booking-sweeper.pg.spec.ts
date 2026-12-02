@@ -503,6 +503,30 @@ const QUIET = 15 * MIN;
     expect((await sweeper.sweepOnce()).ended).to.equal(0);
   });
 
+  it('an active booking on a reservation that outlives it ends at its slot, the reservation kept', async () => {
+    const id = await device('a');
+    const own = await leases.reserve({
+      organizationId: ORG,
+      udid: 'a',
+      reservedBy: alice,
+      reservedByType: 'user',
+      ttlMs: 3 * HOUR,
+    });
+    const b = await due(id, alice, { left: HOUR });
+    expect((await sweeper.sweepOnce()).started).to.equal(1);
+    expect((await sweeper.sweepOnce()).ended).to.equal(0);
+    // The slot is over; the reservation the booker made by hand runs on.
+    await db.deviceBooking.update({
+      where: { id: b },
+      data: { endsAt: new Date(Date.now() - MIN) },
+    });
+    expect((await sweeper.sweepOnce()).ended).to.equal(1);
+    expect((await booking(b)).state).to.equal('ended');
+    expect((await db.deviceLease.findUnique({ where: { id: own!.lease.id } })).state).to.equal(
+      'ACTIVE',
+    );
+  });
+
   it('a slot right after another booking starts at its own start', async () => {
     const id = await device('a');
     // Bob's booking begins its quiet window exactly when Alice's slot ends.

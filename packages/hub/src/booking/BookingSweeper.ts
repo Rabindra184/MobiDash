@@ -405,8 +405,9 @@ export class BookingSweeper {
   }
 
   /**
-   * Active bookings whose reservation is no longer live (released, expired, ended elsewhere)
-   * have ended. LeaseService knows nothing of bookings, so this is where it is noticed.
+   * Active bookings whose reservation is no longer live (released, expired, ended elsewhere), or
+   * whose slot is over, have ended: a reservation the booker held before the slot may outlive it.
+   * LeaseService knows nothing of bookings, so this is where it is noticed.
    */
   private async endGone(): Promise<number> {
     const ended: {
@@ -421,9 +422,10 @@ export class BookingSweeper {
           WHERE b.state = 'active' AND b.id IN (
                   SELECT x.id FROM device_bookings x
                    WHERE x.state = 'active'
-                     AND NOT EXISTS (SELECT 1 FROM device_leases l
-                                      WHERE l.id = x.lease_id AND l.state = 'ACTIVE'
-                                        AND l.expires_at > ${NOW})
+                     AND (x.ends_at <= ${NOW}
+                          OR NOT EXISTS (SELECT 1 FROM device_leases l
+                                          WHERE l.id = x.lease_id AND l.state = 'ACTIVE'
+                                            AND l.expires_at > ${NOW}))
                    ORDER BY x.starts_at, x.id
                    LIMIT ${BATCH}
                      FOR UPDATE SKIP LOCKED)

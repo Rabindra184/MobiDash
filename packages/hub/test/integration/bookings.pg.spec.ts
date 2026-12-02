@@ -195,6 +195,7 @@ async function refusal(p: Promise<unknown>): Promise<BookingError> {
       { startsAt: start, endsAt: start + 8 * HOUR + MIN },
       { startsAt: Date.now() + 14 * DAY + MIN, endsAt: Date.now() + 14 * DAY + 2 * HOUR },
       { startsAt: Date.now() - 2 * HOUR, endsAt: Date.now() - HOUR },
+      { startsAt: Date.now() - 10 * MIN, endsAt: Date.now() + HOUR },
       { startsAt: 'tomorrow', endsAt: start + HOUR },
       { startsAt: start, endsAt: start + HOUR, note: 'x'.repeat(201) },
     ];
@@ -552,6 +553,29 @@ async function refusal(p: Promise<unknown>): Promise<BookingError> {
     );
     expect((await db.device.findUnique({ where: { id } })).lifecycleState).to.not.equal(
       DeviceState.RESERVED,
+    );
+  });
+
+  it("cancelling an active booking keeps the booker's own longer reservation", async () => {
+    const id = await device('a');
+    const { booking } = await bookings.create(alice, { deviceId: id, ...slot(DAY) });
+    // The booker had reserved the device past the slot's end; the sweep reused that reservation.
+    const held = await leases.reserve({
+      organizationId: ORG,
+      udid: 'a',
+      reservedBy: alice.actor.id,
+      reservedByType: 'user',
+      ttlMs: 2 * DAY,
+    });
+    await db.deviceBooking.update({
+      where: { id: booking.id },
+      data: { state: 'active', leaseId: held!.lease.id },
+    });
+    const cancelled = await bookings.cancel(alice, booking.id);
+    expect(cancelled.state).to.equal('cancelled');
+    expect(released).to.deep.equal([]);
+    expect((await db.deviceLease.findUnique({ where: { id: held!.lease.id } })).state).to.equal(
+      'ACTIVE',
     );
   });
 
