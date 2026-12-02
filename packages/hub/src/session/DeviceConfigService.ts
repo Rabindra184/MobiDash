@@ -171,9 +171,9 @@ export interface DeviceConfigServiceOptions {
 
 /**
  * Locale, time zone, appearance, font scale, density, clock, location and screen-lock PIN of the
- * device a session holds (CFG-001–003, CFG-015, CFG-017–019; ADR-0024, ADR-0055). The command carries the lease's fencing token, so
- * nothing is changed for a lease that has moved on, and the Node's cleanup puts every change back
- * when the lease ends (CFG-020).
+ * device a session holds (CFG-001–003, CFG-015, CFG-017–019; ADR-0024, ADR-0055). The command
+ * carries the lease's fencing token, so nothing is changed for a lease that has moved on, and the
+ * Node's cleanup puts every change back when the lease ends (CFG-020).
  */
 export class DeviceConfigService {
   constructor(private readonly options: DeviceConfigServiceOptions) {}

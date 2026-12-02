@@ -80,3 +80,5 @@ that says so.
 - Run on a Galaxy S9 (SM-G965F, Android 10, 2026-12-02) through the Node's `configure_device`
   example: the PIN was set, read back, and removed by cleanup, which left no lock and no record.
   Not run through a Hub, on another vendor, or on Android 14+, where `lock_settings` may differ.
+- A PIN is removed only by cleanup's `clear_screen_lock` step, so it relies on the Node listing
+  `device.cleanup`; a Node that offers `device.screen_lock` without it would leave the PIN set.

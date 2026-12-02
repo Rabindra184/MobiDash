@@ -864,7 +864,6 @@ impl Cleaner {
             .with_context(|| format!("writing {}", self.path.display()))
     }
 
-    /// The settings records, shared with `device.configure` (docs/adr/0039).
     /// The PINs `device.configure` set, shared with it so cleanup removes them.
     pub fn screen_locks(&self) -> Arc<ScreenLocks> {
         self.screen_locks.clone()
@@ -884,6 +883,7 @@ impl Cleaner {
         })
     }
 
+    /// The settings records, shared with `device.configure` (docs/adr/0039).
     pub fn settings_store(&self) -> Arc<SettingsStore> {
         self.settings.clone()
     }
