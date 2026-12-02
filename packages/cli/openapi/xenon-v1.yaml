@@ -2521,8 +2521,7 @@ paths:
             in: query,
             required: true,
             schema: { type: integer },
-            description: Epoch milliseconds,
-            after `from`,
+            description: 'Epoch milliseconds, after `from`',
           }
         - {
             name: deviceId,
@@ -6869,7 +6868,7 @@ components:
             id: { type: string }
             startsAt: { type: integer, description: Epoch milliseconds }
             endsAt: { type: integer, description: Epoch milliseconds }
-            bookedBy: { type: string, description: The booker's name, else their id }
+            bookedBy: { type: string, description: "The booker's name, else their id" }
     Booking:
       type: object
       required: [id, deviceId, udid, host, ownerType, ownerId, startsAt, endsAt, state, leaseId]
@@ -6900,9 +6899,12 @@ components:
         deviceId: { type: string, description: The device's `id` (not its udid) }
         startsAt: { type: integer, description: Epoch milliseconds }
         endsAt:
-          { type: integer, description: Epoch milliseconds, 15 minutes to 8 hours after `startsAt` }
+          {
+            type: integer,
+            description: 'Epoch milliseconds, 15 minutes to 8 hours after `startsAt`',
+          }
         note: { type: string, maxLength: 200 }
-        team: { type: string, description: A team id or name to charge, as for a reservation }
+        team: { type: string, description: 'A team id or name to charge, as for a reservation' }
     DeviceHistoryPage:
       type: object
       required: [events, next]
