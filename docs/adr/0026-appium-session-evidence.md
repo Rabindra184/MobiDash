@@ -109,6 +109,23 @@ false` or `xenon:deviceLogs: false`. An older Node ignores both fields; an older
   task, outside the device stop and the cleanup. It is retried for 10 minutes while the Hub is
   unreachable, and dropped at once when the Hub refuses it.
 - The log child dies with the Node: `kill_on_drop`, and a dead Node closes its pipe.
+- **An iPhone's crash reports (DBG-006).** After the log upload, on the same task, the Node reads
+  the crash reports the phone wrote between the capture's start and the session's end
+  (`crash_reports.rs`) and stores each as a `device_log` artifact named like the phone's file
+  (`Preferences-2026-12-02-005759.ips`; the dashboard calls it a crash report and still opens the
+  syslog first). It uses `com.apple.crashreportcopymobile` over lockdown through the `idevice`
+  crate, not `idevicecrashreport`, which has no filter and copied all 175 reports (40 MB) of the
+  measured phone in 27 s. Only files changed since the start are read, each is placed by the
+  `timestamp` in its `.ips` header (else the file's time) and kept only inside the session's span,
+  never after its end, so the next lease's crash is not this session's. At most 20 reports of 8
+  MiB each; nothing is removed from the phone. Real phones only, behind `xenon:deviceLogs`.
+  The Node waits 4 s after the end (on the task's own time, never the session's) so a crash in
+  the last moments is written first; the span still ends at the session's end. A session id over
+  64 characters is hashed into the artifact's request id and file name.
+  The reports are the phone's, not the app's: anything that crashed during the span is kept,
+  including apps outside the test, and the `.ips` text is stored as the phone wrote it, not
+  redacted (it holds process and library paths and the app's state at the crash). Anyone
+  with `artifacts:read` on the session sees them, like its syslog.
 - The log of a session open when the Node stops is lost. On SIGTERM the capture stops with the
   session, but the upload task ends with the process. After `kill -9` nothing is uploaded at all.
   The spool is deleted at the next start rather than uploaded, because the session is over and its
@@ -196,6 +213,9 @@ button that does not exist) twice in a row, a step with a screenshot, `xenon: st
 
 ## Not verified
 
+- Crash reports: a crash the phone writes more than 4 s after the session's end is not collected. Only the top level of the phone's folder is read, so reports
+  under its subfolders (Retired, Assistant) are not. Listing 170 entries took 10 s, so a phone
+  with thousands would take minutes (the 90 s limit then drops them, with a warning).
 - A device log upload while the Hub is unreachable (the 10-minute retry), and a Node killed
   mid-session (its spool is deleted at the next start). Both were checked by reading the code
   only.
