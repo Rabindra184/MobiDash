@@ -344,12 +344,17 @@ async function refusal<T extends Error>(
       // Someone behind it, not over any limit, is served meanwhile.
       const behind: any = await sessions.create(bob, { 'appium:udid': 'shared' });
       expect(behind.status).to.equal('ALLOCATED');
-      expect((await sessions.get(waiting.sessionId, ORG))!.status).to.equal('QUEUED');
+      // It says what it waits for, and stops saying so once served (ADR-0056).
+      expect(await sessions.get(waiting.sessionId, ORG)).to.include({
+        status: 'QUEUED',
+        waitingFor: 'team_limit',
+      });
       expect(await db.sessionRequest.count({ where: { heldDeviceId: { not: null } } })).to.equal(0);
       await sessions.end(first.sessionId, ORG);
       await sessions.dispatch();
       const served: any = await sessions.get(waiting.sessionId, ORG);
       expect(served.status).to.equal('ALLOCATED');
+      expect(served).to.not.have.property('waitingFor');
     });
 
     it('refuses a group larger than its team limit, and holds nothing for one over it', async () => {

@@ -66,7 +66,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   other. A reserved device sits in `RESERVED`; only the reserving actor's sessions can take it
   (`xenon:reservedBy`, if sent, must be the caller).
 - **Sessions**: `POST /xenon/api/v1/sessions` (`LeasedSessionService`). Every request is stored in
-  `session_requests` first (`SessionQueue`) and served by priority then arrival, so waiting
+  `session_requests` first (`SessionQueue`) and served by priority, then its place in the fair
+  line (`fair_at`, ADR-0056: one second behind its team's last waiting request, so teams
+  interleave), then arrival; every "ahead of me" query uses that one order, so waiting
   requests survive a Hub restart. Clients poll `GET /xenon/api/v1/sessions/:id` or pass `waitMs`.
   `SessionHistory` records runs in the dashboard's `Session` table; end one as failed with
   `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`.

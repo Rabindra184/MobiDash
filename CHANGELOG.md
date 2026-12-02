@@ -7,6 +7,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Fair scheduling across teams** (XEN-132, SCH-013, ADR-0056): at one priority the queue no
+  longer lets a team's burst pass another team's request. Each request waits one second behind the
+  last waiting request of its own team and priority (`session_requests.fair_at`), and the queue
+  serves by priority, then that place, then arrival; `position`, the devices and team capacity a
+  waiting group holds, and the order devices are granted in all use it. A waiting session or group
+  whose team holds all the devices it may answers `waitingFor: "team_limit"`. Migration adds
+  `fair_at` and `waiting_for`.
 - **UDP packet loss on real Android phones** (XEN-133, CFG-007, ADR-0049): `xenon:packetLoss`, a
   percent above 0 and at most 50, beside `xenon:networkProfile` `4G`, `3G` or `Edge`, and
   `packetLoss` in `xenon: setNetworkProfile` (left out, a shaping profile keeps the session's loss;
