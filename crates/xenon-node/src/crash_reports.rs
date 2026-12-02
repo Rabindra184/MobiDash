@@ -203,6 +203,31 @@ const WATCHDOG_CODE: u64 = 0x8badf00d;
 /// Frames of the crashed thread kept in a summary.
 const SUMMARY_FRAMES: usize = 30;
 
+/// The `bug_type`s of a crash report (309; 109 on older iOS). A watchdog kill (an ANR) is one.
+const CRASH_BUG_TYPES: [&str; 2] = ["309", "109"];
+
+/// Whether a stored report is a crash worth telling the Hub of: its header names a crash report,
+/// or, with no readable header, it is an `.ips` whose body has an `exception` or `termination`.
+/// Spindumps, jetsam and resource reports are stored as before but are not crashes.
+pub fn is_crash_report(report: &Report) -> bool {
+    let (first, rest) = match report.bytes.iter().position(|b| *b == b'\n') {
+        Some(i) => (&report.bytes[..i], &report.bytes[i + 1..]),
+        None => (&report.bytes[..], &[][..]),
+    };
+    let header: serde_json::Value = serde_json::from_slice(first).unwrap_or_default();
+    match header.get("bug_type") {
+        Some(serde_json::Value::String(t)) => CRASH_BUG_TYPES.contains(&t.trim()),
+        Some(serde_json::Value::Number(n)) => CRASH_BUG_TYPES.contains(&n.to_string().as_str()),
+        _ => {
+            let body: serde_json::Value = serde_json::from_slice(rest).unwrap_or_default();
+            report.name.ends_with(".ips")
+                && ["exception", "termination"]
+                    .iter()
+                    .any(|key| body.get(key).is_some_and(|v| v.is_object()))
+        }
+    }
+}
+
 /// What a stored report says happened (XEN-137): the crash or ANR the Hub is told of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportedCrash {

@@ -462,7 +462,12 @@ impl CrashSink {
     }
 
     /// Report a real iPhone's crash report, stored as `artifact` (its file name) when it was.
+    /// Only crash reports: a spindump or resource report is stored, never reported, and does not
+    /// count against the limit.
     pub fn report_ios(&self, report: &crate::crash_reports::Report, artifact: Option<String>) {
+        if !crate::crash_reports::is_crash_report(report) {
+            return;
+        }
         let found = crate::crash_reports::crash_of(report);
         self.report(
             crate::crash_watch::Detected {
@@ -1356,7 +1361,7 @@ mod tests {
         let report = crate::crash_reports::Report {
             name: "Shop-2026-12-02-005759.ips".into(),
             at: chrono::Utc::now(),
-            bytes: b"{}\n{}".to_vec(),
+            bytes: b"{\"bug_type\":\"309\"}\n{}".to_vec(),
         };
         for _ in 0..10 {
             sink.report_ios(&report, Some("Shop-2026-12-02-005759.ips".into()));
@@ -1376,7 +1381,7 @@ mod tests {
         let (uploads, mut rx) = crash_outbox();
         let sink = CrashSink::new("sess-9", uploads);
         let bytes = concat!(
-            r#"{"app_name":"Shop","timestamp":"2026-12-02 00:57:59.00 +0000"}"#,
+            r#"{"app_name":"Shop","bug_type":"309","timestamp":"2026-12-02 00:57:59.00 +0000"}"#,
             "\n",
             r#"{"termination":{"code":2343432205}}"#
         );
@@ -1398,6 +1403,69 @@ mod tests {
             Some("Shop-2026-12-02-005759.ips")
         );
         assert_eq!(sent[1].artifact, None);
+    }
+
+    #[test]
+    fn only_an_iphones_crash_reports_are_reported_as_crashes() {
+        let (uploads, mut rx) = crash_outbox();
+        let sink = CrashSink::new("s", uploads);
+        let report = |name: &str, bytes: &str| crate::crash_reports::Report {
+            name: name.into(),
+            at: chrono::Utc::now(),
+            bytes: bytes.as_bytes().to_vec(),
+        };
+        let cases = [
+            // A crash, and the older crash type.
+            (
+                "Shop-1.ips",
+                "{\"bug_type\":\"309\",\"app_name\":\"Shop\"}\n{}",
+                true,
+            ),
+            ("Old-1.ips", "{\"bug_type\":109}\n{}", true),
+            // A spindump, and a jetsam (memory) report: stored, never a crash.
+            (
+                "XCTestTesting.2026-12-02-10:10:00.spindump.ips",
+                "{\"bug_type\":\"288\"}\n{}",
+                false,
+            ),
+            (
+                "JetsamEvent-2026-12-02-101000.ips",
+                "{\"bug_type\":\"298\"}\n{}",
+                false,
+            ),
+            // No readable header: a crash only when it is an .ips whose body looks like one.
+            (
+                "Shop-2.ips",
+                "not json\n{\"exception\":{\"type\":\"EXC_CRASH\"}}",
+                true,
+            ),
+            (
+                "Shop-3.ips",
+                "not json\n{\"termination\":{\"code\":5}}",
+                true,
+            ),
+            ("Shop-4.ips", "not json\n{\"procName\":\"Shop\"}", false),
+            (
+                "Shop-5.txt",
+                "not json\n{\"exception\":{\"type\":\"EXC_CRASH\"}}",
+                false,
+            ),
+            ("spindump.txt", "spindump", false),
+        ];
+        for (name, bytes, _) in &cases {
+            sink.report_ios(&report(name, bytes), None);
+        }
+        let sent: Vec<String> = crashes_sent(&mut rx)
+            .into_iter()
+            .map(|c| c.summary)
+            .collect();
+        let wanted = cases.iter().filter(|c| c.2).count();
+        assert_eq!(sent.len(), wanted, "{sent:?}");
+        // Reports that are not crashes do not use up the session's limit.
+        for _ in 0..MAX_CRASHES {
+            sink.report_ios(&report("Shop-1.ips", "{\"bug_type\":\"309\"}\n{}"), None);
+        }
+        assert_eq!(crashes_sent(&mut rx).len(), MAX_CRASHES as usize - wanted);
     }
 
     #[test]
