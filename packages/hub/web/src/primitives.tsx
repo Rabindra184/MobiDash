@@ -530,6 +530,45 @@ export interface FieldProps {
   error?: ReactNode;
 }
 
+/**
+ * A small set of mutually exclusive views or modes (List | Calendar, Day | Week): pressed
+ * buttons in an inset track, the chosen one raised.
+ */
+export function Segmented<K extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: K;
+  options: readonly (readonly [K, string])[];
+  onChange: (k: K) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className="inline-flex h-8 flex-none items-center rounded-control border border-line bg-inset p-0.5"
+    >
+      {options.map(([k, text]) => (
+        <button
+          key={k}
+          type="button"
+          aria-pressed={value === k}
+          onClick={() => onChange(k)}
+          className={`h-full whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
+            value === k ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
+          }`}
+          style={value === k ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** A visible label above its control, with optional helper or error text below. */
 export const Field = ({ label, children, help, error }: FieldProps) => (
   <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

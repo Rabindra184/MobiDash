@@ -28,6 +28,7 @@ import type {
   DashboardNode,
   DeviceHealth,
   HostHealth,
+  NextBooking,
   NodeStatus,
   Platform,
   Reservation,
@@ -43,6 +44,7 @@ import {
   type RunSession,
 } from './runModel';
 export type { BuildDevice, BuildSummary, RunCounts, RunSession } from './runModel';
+import type { Booking } from './bookingModel';
 
 const API_BASE = '/xenon/api';
 const API_KEY_STORAGE_KEY = 'xenon.apiKey';
@@ -765,6 +767,7 @@ interface RawV1Device {
   sessionId?: string | null;
   reservedBy?: string | null;
   reservedUntil?: string | null;
+  nextBooking?: NextBooking | null;
 }
 
 /**
@@ -819,6 +822,7 @@ function adaptV1Device(raw: RawV1Device): DashboardDevice {
     current_session: raw.sessionId ?? null,
     reserved_by: raw.reservedBy ?? null,
     reserved_until: raw.reservedUntil ?? null,
+    next_booking: raw.nextBooking ?? null,
     model: raw.model ?? null,
     manufacturer: raw.manufacturer ?? null,
     device_type: raw.deviceType ?? 'real',
@@ -1387,6 +1391,31 @@ export const reserveDevice = (
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }).then(() => undefined);
+
+// ───────── Bookings (XEN-132): a device for a future slot ─────────
+export const fetchBookings = (
+  from: number,
+  to: number,
+  opts: { deviceId?: string; mine?: boolean } = {},
+): Promise<Booking[]> => {
+  const q = new URLSearchParams({ from: String(from), to: String(to) });
+  if (opts.deviceId) q.set('deviceId', opts.deviceId);
+  if (opts.mine) q.set('mine', 'true');
+  return apiFetch<{ bookings: Booking[] }>(`/v1/bookings?${q}`).then((r) => r.bookings ?? []);
+};
+
+export const createBooking = (body: {
+  deviceId: string;
+  startsAt: number;
+  endsAt: number;
+  note?: string;
+}): Promise<{ booking: Booking; warnings: string[] }> =>
+  apiFetch('/v1/bookings', jsonBody('POST', body));
+
+export const cancelBooking = (id: string): Promise<Booking> =>
+  apiFetch<{ booking: Booking }>(`/v1/bookings/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  }).then((r) => r.booking);
 
 export const releaseReservation = (udid: string): Promise<void> =>
   apiFetch(`/reservation/${encodeURIComponent(udid)}/release`, {
