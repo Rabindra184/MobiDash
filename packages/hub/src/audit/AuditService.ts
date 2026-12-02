@@ -39,6 +39,8 @@ export type AuditAction =
   | 'reservation.create'
   | 'reservation.extend'
   | 'reservation.release'
+  | 'booking.create'
+  | 'booking.cancel'
   | 'sdk_lease.create'
   | 'sdk_lease.extend'
   | 'sdk_lease.release'
@@ -146,6 +148,8 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'reservation.create',
   'reservation.extend',
   'reservation.release',
+  'booking.create',
+  'booking.cancel',
   'sdk_lease.create',
   'sdk_lease.extend',
   'sdk_lease.release',
