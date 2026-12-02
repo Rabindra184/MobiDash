@@ -1600,6 +1600,8 @@ paths:
       description: |
         One ZIP of what the Hub holds about the run (ADR-0036): `manifest.json`, `README.md`,
         `commands.json`, `commands.txt`, `metrics.json` (when there are samples in the window),
+        `crashes.json` (when there are any: the session's app crashes and ANRs, oldest first, as
+        `GET /sessions/{sessionId}/crashes` answers them, in either mode, ADR-0058),
         `ai-summary.txt` (when there is an AI analysis), screenshots (at most 50), device logs,
         network captures and the recording; at most 512 MiB of artifacts, the rest named in the
         manifest's `warnings`. `full` carries every recording part whole, as

@@ -180,9 +180,22 @@ export const FAILURE_RULES: readonly FailureRule[] = [
   },
 ];
 
+/** The app under test crashed: a rule above, or a crash the Node saw (docs/adr/0058). */
+export const APP_CRASH_CATEGORY = 'APP_CRASH';
+/**
+ * The app under test stopped answering (an Android ANR, an iPhone watchdog kill), as the Node saw
+ * it (docs/adr/0058). New here; the plugin has none, and no text rule files under it.
+ */
+export const APP_NOT_RESPONDING_CATEGORY = 'APP_NOT_RESPONDING';
+
 /** Every category the failure analysis writes, upper case as stored. */
 export const ANALYSIS_CATEGORIES: readonly string[] = [
-  ...new Set([NOT_STARTED_CATEGORY, ...FAILURE_RULES.map((r) => r.category), UNMATCHED_CATEGORY]),
+  ...new Set([
+    NOT_STARTED_CATEGORY,
+    ...FAILURE_RULES.map((r) => r.category),
+    APP_NOT_RESPONDING_CATEGORY,
+    UNMATCHED_CATEGORY,
+  ]),
 ];
 
 /**
@@ -268,4 +281,43 @@ export function categorizeFailure(reason: string, failedCommands: CommandError[]
     if (category) return category;
   }
   return UNMATCHED_CATEGORY;
+}
+
+/**
+ * The category of a reason this Hub itself ended the session with ('Hub shutdown' too), else
+ * undefined. A crash never re-files such a session: the Hub knows why it ended it.
+ */
+export function hubReasonCategory(reason: string | null | undefined): string | undefined {
+  const r = (reason ?? '').trim().toLowerCase();
+  if (!r) return undefined;
+  if (r === 'hub shutdown') return HUB_RESTART_CATEGORY;
+  return HUB_REASONS[r];
+}
+
+/** What a crash the Node saw needs to be for filing (`session_crashes`, docs/adr/0058). */
+export interface CrashFact {
+  kind: 'crash' | 'anr';
+  /** The session's own app; null when the session names none (then any crash counts). */
+  app: boolean | null;
+  at: number;
+  id: string;
+}
+
+/**
+ * A failed session's category once its crashes are known: the Hub's own end reasons keep theirs;
+ * otherwise the earliest crash of the session's app (any crash when it names none) files it under
+ * APP_CRASH or APP_NOT_RESPONDING. A crash of another process never counts.
+ */
+export function categorizeWithCrashes(
+  reason: string | null | undefined,
+  category: string,
+  crashes: readonly CrashFact[],
+): string {
+  if (hubReasonCategory(reason)) return category;
+  const id = (c: CrashFact) => BigInt(/^\d+$/.test(c.id) ? c.id : '0');
+  const first = crashes
+    .filter((c) => c.app !== false)
+    .sort((a, b) => a.at - b.at || (id(a) < id(b) ? -1 : id(a) > id(b) ? 1 : 0))[0];
+  if (!first) return category;
+  return first.kind === 'anr' ? APP_NOT_RESPONDING_CATEGORY : APP_CRASH_CATEGORY;
 }

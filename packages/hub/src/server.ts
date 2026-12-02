@@ -775,8 +775,11 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         db,
         flushTimeline: () => timeline.flush(),
         diagnoser,
+        crashes: sessionCrashes,
       });
       sessionHistory.onFailed = (id) => failures.submit(id);
+      // A crash arriving after its session's failure was filed re-files it (ADR-0058).
+      sessionCrashes.onRecorded((id, row) => failures.refile(id, row));
       // Marks, bookmarks and proof bundles of recordings (ADR-0037).
       const { RecordingMarks } = await import('./recordings/RecordingMarks');
       const { ProofBundleService } = await import('./recordings/ProofBundleService');
@@ -818,6 +821,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         timeline,
         metrics: sessionMetrics,
         failures,
+        crashes: sessionCrashes,
         audit,
         hubVersion: (await import('./version')).HUB_VERSION,
       });

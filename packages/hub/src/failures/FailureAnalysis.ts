@@ -3,9 +3,20 @@
  * commands, and (when an AI provider is configured) a likely cause. Runs after the session's
  * failed end is committed, off the request that ended it; bounded, one run per session at a time,
  * and never fails anything.
+ *
+ * A crash or ANR of the session's app the Node saw (docs/adr/0058) files it under APP_CRASH or
+ * APP_NOT_RESPONDING instead, unless the Hub ended it itself; one arriving after the failure was
+ * filed re-files it (`refile`), without asking for a new likely cause.
  */
 import { createLogger } from '@xenon/core';
-import { categorizeFailure, type CommandError } from './failureCategories';
+import {
+  categorizeFailure,
+  categorizeWithCrashes,
+  hubReasonCategory,
+  type CommandError,
+  type CrashFact,
+} from './failureCategories';
+import type { SessionCrashRow, SessionCrashService } from '../session/SessionCrashService';
 
 const log = createLogger('FailureAnalysis');
 
@@ -37,6 +48,7 @@ export class FailureAnalysis {
   private readonly db: any;
   private readonly flush: () => Promise<void>;
   private readonly diagnoser: Diagnoser | null;
+  private readonly crashes: Pick<SessionCrashService, 'forSession'> | null;
   private readonly inFlight = new Set<string>();
   private readonly queue: string[] = [];
   private running = 0;
@@ -46,10 +58,13 @@ export class FailureAnalysis {
     db: any;
     flushTimeline?: () => Promise<void>;
     diagnoser?: Diagnoser | null;
+    /** The crashes the Nodes saw (docs/adr/0058); without them, only the rules file. */
+    crashes?: Pick<SessionCrashService, 'forSession'> | null;
   }) {
     this.db = opts.db;
     this.flush = opts.flushTimeline ?? (async () => {});
     this.diagnoser = opts.diagnoser ?? null;
+    this.crashes = opts.crashes ?? null;
   }
 
   /** Queue a failed session; returns at once. */
@@ -138,12 +153,44 @@ export class FailureAnalysis {
       error: r.error ?? undefined,
       message: r.message ?? undefined,
     }));
-    const category = categorizeFailure(session.failureReason ?? '', failed);
+    let category = categorizeFailure(session.failureReason ?? '', failed);
     await this.db.session.updateMany({
       where: { id: sessionId, status: 'failed' },
       data: { failureCategory: category },
     });
+    // Crashes are read only after the category is stored: one stored meanwhile is then either
+    // read here or finds the category set and re-files it itself (`refile`).
+    category = (await this.fileByCrashes(sessionId, session.failureReason)) ?? category;
     if (this.diagnoser) await this.diagnoser.diagnose(sessionId, session.organizationId);
+    return category;
+  }
+
+  /**
+   * A crash just stored for `sessionId` (SessionCrashService.onRecorded): re-files the session
+   * when it already failed and was filed. Runs on the Node's crash queue, so it is a read and an
+   * update only: no timeline flush, no likely cause, nothing from the crash logged.
+   */
+  async refile(sessionId: string, crash: Pick<SessionCrashRow, 'app'>): Promise<string | null> {
+    if (crash.app === false) return null;
+    const session = await this.db.session.findUnique({
+      where: { id: sessionId },
+      select: { status: true, failureReason: true, failureCategory: true },
+    });
+    // Not failed, or not filed yet: the analysis to come reads this crash itself.
+    if (!session || session.status !== 'failed' || session.failureCategory === null) return null;
+    return this.fileByCrashes(sessionId, session.failureReason);
+  }
+
+  /** Files a failed session under its earliest app crash, if any; the category written, or null. */
+  private async fileByCrashes(sessionId: string, reason: string | null): Promise<string | null> {
+    if (!this.crashes || hubReasonCategory(reason)) return null;
+    const rows: CrashFact[] = await this.crashes.forSession(sessionId);
+    const category = categorizeWithCrashes(reason, '', rows);
+    if (!category) return null;
+    await this.db.session.updateMany({
+      where: { id: sessionId, status: 'failed', failureCategory: { not: null } },
+      data: { failureCategory: category },
+    });
     return category;
   }
 }
