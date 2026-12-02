@@ -61,6 +61,9 @@ pub fn header_time(bytes: &[u8]) -> Option<DateTime<Utc>> {
 /// the report, so the file's time only needs to be roughly right.
 const CLOCK_SLACK_S: i64 = 10;
 
+/// How long after a session ends the phone gets to finish writing a crash report.
+pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
+
 /// The files worth reading: changed since `from` (a report is written after its event, so one
 /// written earlier cannot be from the session), small enough, newest first.
 pub fn candidates(entries: Vec<Entry>, from: DateTime<Utc>) -> Vec<Entry> {
@@ -126,11 +129,12 @@ pub fn specs(
     let mut specs = Vec::new();
     for report in reports {
         let key = name_key(&report.name);
-        let path = dir.join(format!("{}-{key:016x}.ips", safe(session_id)));
+        let id = session_token(session_id);
+        let path = dir.join(format!("{}-{key:016x}.ips", safe(&id)));
         std::fs::write(&path, &report.bytes)
             .with_context(|| format!("writing {}", path.display()))?;
         specs.push(UploadSpec {
-            request_id: format!("crash:{session_id}:{key:016x}"),
+            request_id: format!("crash:{id}:{key:016x}"),
             device_udid: udid.to_string(),
             session_id: Some(session_id.to_string()),
             kind: ArtifactKind::DeviceLog,
@@ -171,8 +175,19 @@ fn name_key(name: &str) -> u64 {
     })
 }
 
+/// The session id as it appears in a request id: itself when short, else a hash of it, so the
+/// id stays within the protocol's length whatever a client names its session.
+fn session_token(session_id: &str) -> String {
+    if session_id.len() <= 64 {
+        session_id.to_string()
+    } else {
+        format!("h{:016x}", name_key(session_id))
+    }
+}
+
 fn safe(id: &str) -> String {
     id.chars()
+        .take(64)
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' {
                 c
@@ -431,6 +446,28 @@ mod tests {
         );
         assert_eq!(std::fs::read(&a[0].path).unwrap(), b"spindump");
         assert_eq!(a[0].kind, ArtifactKind::DeviceLog);
+    }
+
+    #[test]
+    fn a_very_long_session_id_still_gives_short_names_and_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "s".repeat(400);
+        let report = Report {
+            name: "A.ips".into(),
+            at: at("2026-11-21T04:12:02Z"),
+            bytes: b"x".to_vec(),
+        };
+        let other = Report {
+            name: "A.ips".into(),
+            at: at("2026-11-21T04:12:02Z"),
+            bytes: b"x".to_vec(),
+        };
+        let a = specs(&[report], dir.path(), &long, "U1").unwrap();
+        let b = specs(&[other], dir.path(), &format!("{long}x"), "U1").unwrap();
+        assert!(a[0].request_id.len() <= 128);
+        assert_ne!(a[0].request_id, b[0].request_id);
+        assert!(a[0].path.file_name().unwrap().len() < 128);
+        assert!(a[0].path.exists());
     }
 }
 

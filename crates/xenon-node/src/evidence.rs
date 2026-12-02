@@ -561,6 +561,9 @@ async fn upload_crash_reports(
     session_id: &str,
 ) {
     use crate::crash_reports;
+    // A crash in the session's last moments is written (and flushed by the phone) a few seconds
+    // late; this runs on a task of its own, so waiting costs the session nothing.
+    tokio::time::sleep(crash_reports::SETTLE).await;
     let mut folder = crash_reports::UsbFolder::new(udid);
     let reports = match timeout(
         crash_reports::COLLECT_TIMEOUT,
