@@ -12,6 +12,7 @@ pub mod capture;
 pub mod cleanup;
 pub mod clipboard;
 pub mod config;
+pub mod crash_reports;
 pub mod device_config;
 pub mod emulator_ca;
 pub mod evidence;
