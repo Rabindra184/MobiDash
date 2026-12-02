@@ -298,6 +298,48 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       expect(diagnosed).to.deep.equal([s.sessionId]);
     });
 
+    it('waits for a crash still being stored before filing, so a stale read never wins', async () => {
+      const s = await open();
+      await crash(s.sessionId, { at: now + 1_000 });
+      await fail(s.webdriverId);
+      expect((await stored(s.sessionId)).failureCategory).to.equal('APP_CRASH');
+      // An earlier ANR is being stored (its lock held, its row not committed) while the analysis
+      // runs again: the analysis must read it once committed, not file from what it saw before.
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let locked!: () => void;
+      const holding = new Promise<void>((r) => (locked = r));
+      const inserting = db.$transaction(
+        async (tx: any) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`session_crashes:${s.sessionId}`}))`;
+          await tx.sessionCrash.create({
+            data: {
+              organizationId: 'org_default',
+              sessionId: s.sessionId,
+              kind: 'anr',
+              process: APP,
+              app: true,
+              at: new Date(now),
+              summary: 'ANR in com.example.app',
+              source: 'logcat',
+            },
+          });
+          locked();
+          await gate;
+        },
+        { timeout: 10_000 },
+      );
+      await holding;
+      const analysing = failures.analyse(s.sessionId);
+      await new Promise((r) => setTimeout(r, 300));
+      release();
+      await inserting;
+      // No refile here: the listener may have run before the analysis wrote; the analysis alone
+      // must end on the earliest crash.
+      await analysing;
+      expect((await stored(s.sessionId)).failureCategory).to.equal('APP_NOT_RESPONDING');
+    });
+
     it("puts the session's crashes, oldest first, in both kinds of bug report", async () => {
       const s = await open();
       await crash(s.sessionId, { at: now + 1_000, kind: 'anr', summary: 'ANR in com.example.app' });
@@ -332,6 +374,24 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       const zip = unzip(await collect((out) => report.write(out)));
       expect(zip.has('crashes.json')).to.equal(false);
       expect(JSON.parse(zip.get('manifest.json')!.toString()).artifacts.crashes).to.equal(0);
+      // Crashes that cannot be read are left out with a warning, and the report is still built.
+      const broken = new BugReportService({
+        db,
+        timeline,
+        failures,
+        crashes: { list: async () => Promise.reject(new Error('db gone')) },
+        hubVersion: 'test',
+      });
+      const partial = await broken.prepare({
+        orgId: 'org_default',
+        sessionId: s.sessionId,
+        ...parseBugReportQuery({ mode: 'full' }),
+        hidden: [],
+      });
+      const partialZip = unzip(await collect((out) => partial.write(out)));
+      expect(partialZip.has('crashes.json')).to.equal(false);
+      const warned = JSON.parse(partialZip.get('manifest.json')!.toString()).warnings;
+      expect(warned).to.include('crashes.json left out: the crashes could not be read');
     });
   },
 );

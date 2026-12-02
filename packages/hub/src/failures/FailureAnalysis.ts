@@ -58,7 +58,10 @@ export class FailureAnalysis {
     db: any;
     flushTimeline?: () => Promise<void>;
     diagnoser?: Diagnoser | null;
-    /** The crashes the Nodes saw (docs/adr/0058); without them, only the rules file. */
+    /**
+     * The crashes the Nodes saw (docs/adr/0058); without them, only the rules file. Read in the
+     * filing's own transaction, under the lock their service stores them under.
+     */
     crashes?: Pick<SessionCrashService, 'forSession'> | null;
   }) {
     this.db = opts.db;
@@ -158,8 +161,9 @@ export class FailureAnalysis {
       where: { id: sessionId, status: 'failed' },
       data: { failureCategory: category },
     });
-    // Crashes are read only after the category is stored: one stored meanwhile is then either
-    // read here or finds the category set and re-files it itself (`refile`).
+    // Crashes are read only after the category is stored, under the lock a crash is stored
+    // under (`fileByCrashes`): one stored meanwhile is then either read here, or committed after
+    // this filing and re-filed by its own listener (`refile`); a stale read never writes last.
     category = (await this.fileByCrashes(sessionId, session.failureReason)) ?? category;
     if (this.diagnoser) await this.diagnoser.diagnose(sessionId, session.organizationId);
     return category;
@@ -181,16 +185,33 @@ export class FailureAnalysis {
     return this.fileByCrashes(sessionId, session.failureReason);
   }
 
-  /** Files a failed session under its earliest app crash, if any; the category written, or null. */
+  /**
+   * Files a failed session under its earliest app crash, if any; the category written, or null.
+   * The read and the write hold the per-session lock SessionCrashService.record stores a crash
+   * under, so two filings (the analysis and a listener) never interleave, and none reads before
+   * a crash being stored is committed and then writes after a filing that saw it.
+   */
   private async fileByCrashes(sessionId: string, reason: string | null): Promise<string | null> {
     if (!this.crashes || hubReasonCategory(reason)) return null;
-    const rows: CrashFact[] = await this.crashes.forSession(sessionId);
-    const category = categorizeWithCrashes(reason, '', rows);
-    if (!category) return null;
-    await this.db.session.updateMany({
-      where: { id: sessionId, status: 'failed', failureCategory: { not: null } },
-      data: { failureCategory: category },
+    return this.db.$transaction(async (tx: any) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`session_crashes:${sessionId}`}))`;
+      const rows: any[] = await tx.sessionCrash.findMany({
+        where: { sessionId },
+        select: { id: true, kind: true, app: true, at: true },
+      });
+      const facts: CrashFact[] = rows.map((r) => ({
+        id: String(r.id),
+        kind: r.kind,
+        app: r.app ?? null,
+        at: r.at.getTime(),
+      }));
+      const category = categorizeWithCrashes(reason, '', facts);
+      if (!category) return null;
+      await tx.session.updateMany({
+        where: { id: sessionId, status: 'failed', failureCategory: { not: null } },
+        data: { failureCategory: category },
+      });
+      return category;
     });
-    return category;
   }
 }

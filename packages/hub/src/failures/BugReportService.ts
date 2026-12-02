@@ -198,8 +198,13 @@ export class BugReportService {
       ? await this.metrics.read(req.orgId, req.sessionId).catch(() => null)
       : null;
     const samples = (metrics?.samples ?? []).filter((s) => inWindow(new Date(s.t), window));
+    // A failed read leaves the crashes out with a warning, never fails the report; the error
+    // is not named, as nothing a crash says is logged.
     const crashes: SessionCrashRow[] = this.crashes
-      ? await this.crashes.list(req.orgId, req.sessionId)
+      ? await this.crashes.list(req.orgId, req.sessionId).catch(() => {
+          warnings.push('crashes.json left out: the crashes could not be read');
+          return [];
+        })
       : [];
 
     // The session's files this caller may read; restricted ones are named, not fetched.
