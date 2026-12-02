@@ -79,7 +79,7 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       failures = new FailureAnalysis({
         db,
         flushTimeline: () => timeline.flush(),
-        crashes,
+        fileByCrashes: true,
         diagnoser: {
           async diagnose(sessionId: string) {
             diagnosed.push(sessionId);

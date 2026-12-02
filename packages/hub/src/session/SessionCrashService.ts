@@ -206,14 +206,4 @@ export class SessionCrashService {
     });
     return rows.map(rowOf);
   }
-
-  /** A session's crashes, oldest first, for the Hub's own use (its caller checked the session). */
-  async forSession(sessionId: string): Promise<SessionCrashRow[]> {
-    const rows: any[] = await this.db.sessionCrash.findMany({
-      where: { sessionId },
-      orderBy: [{ at: 'asc' }, { id: 'asc' }],
-      select: SELECT,
-    });
-    return rows.map(rowOf);
-  }
 }

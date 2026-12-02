@@ -228,7 +228,6 @@ const member = (orgId: string, scopes: Principal['scopes'] = 'all'): Principal =
     expect(list[0].summary).to.match(/^java\.lang\.IllegalStateException: boom\n/);
     expect(list[2].pid).to.equal(null);
     expect(list[0].id).to.be.a('string');
-    expect(await crashes.forSession(sessionId)).to.deep.equal(list);
     // Another organisation's read of it is empty.
     expect(await crashes.list('org_other', sessionId)).to.deep.equal([]);
   });
@@ -280,12 +279,19 @@ const member = (orgId: string, scopes: Principal['scopes'] = 'all'): Principal =
   it('keeps at most 50 per session, even when they arrive together', async () => {
     await start();
     const { sessionId } = await session();
+    // A Node stores its crashes one at a time; only the last few race, across the cap. Ten at
+    // once, not sixty: each is an interactive transaction holding a pooled connection.
+    const before = MAX_CRASHES_PER_SESSION - 5;
+    for (let i = 0; i < before; i++) {
+      expect(await crashes.record(node.nodeId!, crash(sessionId, { at: now + i }) as any)).to.be
+        .true;
+    }
     const outcomes = await Promise.all(
-      Array.from({ length: MAX_CRASHES_PER_SESSION + 10 }, (_, i) =>
-        crashes.record(node.nodeId!, crash(sessionId, { at: now + i }) as any),
+      Array.from({ length: 10 }, (_, i) =>
+        crashes.record(node.nodeId!, crash(sessionId, { at: now + before + i }) as any),
       ),
     );
-    expect(outcomes.filter(Boolean)).to.have.length(MAX_CRASHES_PER_SESSION);
+    expect(outcomes.filter(Boolean)).to.have.length(MAX_CRASHES_PER_SESSION - before);
     expect(await rows()).to.have.length(MAX_CRASHES_PER_SESSION);
     expect(await crashes.record(node.nodeId!, crash(sessionId) as any)).to.equal(false);
   });

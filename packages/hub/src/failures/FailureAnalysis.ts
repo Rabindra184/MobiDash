@@ -16,7 +16,7 @@ import {
   type CommandError,
   type CrashFact,
 } from './failureCategories';
-import type { SessionCrashRow, SessionCrashService } from '../session/SessionCrashService';
+import type { SessionCrashRow } from '../session/SessionCrashService';
 
 const log = createLogger('FailureAnalysis');
 
@@ -48,7 +48,7 @@ export class FailureAnalysis {
   private readonly db: any;
   private readonly flush: () => Promise<void>;
   private readonly diagnoser: Diagnoser | null;
-  private readonly crashes: Pick<SessionCrashService, 'forSession'> | null;
+  private readonly crashFiling: boolean;
   private readonly inFlight = new Set<string>();
   private readonly queue: string[] = [];
   private running = 0;
@@ -59,15 +59,16 @@ export class FailureAnalysis {
     flushTimeline?: () => Promise<void>;
     diagnoser?: Diagnoser | null;
     /**
-     * The crashes the Nodes saw (docs/adr/0058); without them, only the rules file. Read in the
-     * filing's own transaction, under the lock their service stores them under.
+     * Whether a failure is also filed by the crashes the Nodes saw (docs/adr/0058); off, only the
+     * rules file. Only a switch: the rows are read straight from `session_crashes` in the
+     * filing's own transaction, under the lock SessionCrashService.record stores them under.
      */
-    crashes?: Pick<SessionCrashService, 'forSession'> | null;
+    fileByCrashes?: boolean;
   }) {
     this.db = opts.db;
     this.flush = opts.flushTimeline ?? (async () => {});
     this.diagnoser = opts.diagnoser ?? null;
-    this.crashes = opts.crashes ?? null;
+    this.crashFiling = opts.fileByCrashes ?? false;
   }
 
   /** Queue a failed session; returns at once. */
@@ -192,7 +193,7 @@ export class FailureAnalysis {
    * a crash being stored is committed and then writes after a filing that saw it.
    */
   private async fileByCrashes(sessionId: string, reason: string | null): Promise<string | null> {
-    if (!this.crashes || hubReasonCategory(reason)) return null;
+    if (!this.crashFiling || hubReasonCategory(reason)) return null;
     return this.db.$transaction(async (tx: any) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`session_crashes:${sessionId}`}))`;
       const rows: any[] = await tx.sessionCrash.findMany({

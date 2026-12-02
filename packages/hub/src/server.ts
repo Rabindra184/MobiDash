@@ -775,7 +775,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         db,
         flushTimeline: () => timeline.flush(),
         diagnoser,
-        crashes: sessionCrashes,
+        fileByCrashes: true,
       });
       sessionHistory.onFailed = (id) => failures.submit(id);
       // A crash arriving after its session's failure was filed re-files it (ADR-0058).
