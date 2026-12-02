@@ -19,6 +19,9 @@ const WRITERS = [
 ];
 /** Only read the state (filters, responses, messages). */
 const READERS = [
+  // A booking's sweep reads state to say why a slot is delayed; the grant is LeaseService's (ADR-0057).
+  'booking/BookingService.ts',
+  'booking/BookingSweeper.ts',
   // A build is offered for reinstall only while the device is in CLEANUP (ADR-0013).
   'apps/CleanupReinstall.ts',
   // The duplicate-identity rule of the grant queries (XEN-104).
