@@ -296,6 +296,31 @@ async function failure(p: Promise<unknown>): Promise<Error> {
     }
   });
 
+  it("extending an SDK lease into its creator's own window is refused too", async () => {
+    const id = await device('a');
+    const sdk = new SdkLeaseService({ db, leases, queue: new SessionQueue(db) });
+    try {
+      const me = { orgId: ORG, actor: { type: 'user' as const, id: ALICE.id } };
+      const answer = (await sdk.create(me, {
+        filters: { platform: 'android', udid: 'a' },
+        durationMs: 30 * MIN,
+      })) as any;
+      expect(answer.status).to.equal('granted');
+      const { leaseId, leaseToken } = answer.body;
+      // The sweep can take over a reservation at the slot, never an SDK lease.
+      await book(id, ALICE, HOUR);
+      const refused = await failure(sdk.extend(ORG, leaseId, leaseToken, 2 * HOUR));
+      expect(refused).to.be.instanceOf(SdkLeaseError);
+      expect((refused as SdkLeaseError).status).to.equal(409);
+      expect((refused as SdkLeaseError).code).to.equal('booked');
+      // Short of the window it still extends.
+      const ok = await sdk.extend(ORG, leaseId, leaseToken, 40 * MIN);
+      expect(ok.expiresAt - Date.now()).to.be.above(39 * MIN);
+    } finally {
+      sdk.stop();
+    }
+  });
+
   it('a running session keeps renewing inside a window', async () => {
     const id = await device('a');
     const granted = await leases.acquire({
@@ -361,6 +386,8 @@ async function failure(p: Promise<unknown>): Promise<Error> {
     const blocked = await leases.bookingBlocks(ORG, id, 2 * HOUR, BOB);
     expect(blocked).to.be.instanceOf(Date);
     expect(await leases.bookingBlocks(ORG, id, 2 * HOUR, ALICE)).to.equal(null);
+    // No owner: the booker's own booking blocks as well.
+    expect(await leases.bookingBlocks(ORG, id, 2 * HOUR, null)).to.be.instanceOf(Date);
     expect(await leases.bookingBlocks('org_elsewhere', id, 2 * HOUR, BOB)).to.equal(null);
   });
 });

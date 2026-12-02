@@ -1042,31 +1042,30 @@ export class LeaseService {
   }
 
   /**
-   * The start of the first booking of the device by anyone but `owner` whose quiet window opens
-   * within `untilMs` from now, or null (XEN-132). The extend paths ask it before carrying a
-   * reservation or SDK lease forward: nothing whose end is known may reach into another's slot.
+   * The start of the first booking of the device whose quiet window opens within `untilMs` from
+   * now, or null (XEN-132): anyone's but `owner`'s, or anyone's at all when `owner` is null. The
+   * extend paths ask it before carrying a reservation or SDK lease forward: nothing whose end is
+   * known may reach into a slot the sweep cannot take it over for.
    */
   async bookingBlocks(
     orgId: string,
     deviceId: string,
     untilMs: number,
-    owner: { type: string; id: string },
+    owner: { type: string; id: string } | null,
   ): Promise<Date | null> {
     const [row] = await this.db.$queryRawUnsafe<{ startsAt: Date | null }[]>(
       `SELECT ${bookedAheadStartSql({
         device: 'd.id',
         horizonMs: '$3',
         quietMs: '$4',
-        exceptOwnerType: '$5',
-        exceptOwnerId: '$6',
+        ...(owner && { exceptOwnerType: '$5', exceptOwnerId: '$6' }),
       })} AS "startsAt"
          FROM "Device" d WHERE d.id = $2 AND d.organization_id = $1`,
       orgId,
       deviceId,
       Math.max(0, Math.ceil(untilMs)),
       this.bookingQuietMs,
-      owner.type,
-      owner.id,
+      ...(owner ? [owner.type, owner.id] : []),
     );
     return row?.startsAt ?? null;
   }

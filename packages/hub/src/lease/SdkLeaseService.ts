@@ -913,9 +913,11 @@ export class SdkLeaseService {
   }
 
   /**
-   * Refuse an extension that would carry a member's device into someone else's booked slot
-   * (XEN-132). The end is worked out as the extend UPDATE does: at least what is left, at most
-   * 24 hours after the grant. An extension that moves nothing is never refused.
+   * Refuse an extension that would carry a member's device into a booked slot (XEN-132), the
+   * creator's own included: the sweep can extend a reservation at the slot, never an SDK lease,
+   * so BookingService refuses the reverse order too. The end is worked out as the extend UPDATE
+   * does: at least what is left, at most 24 hours after the grant. An extension that moves
+   * nothing is never refused.
    */
   private async refuseBooked(row: Row, durationMs: number): Promise<void> {
     const now = row.now.getTime();
@@ -923,14 +925,13 @@ export class SdkLeaseService {
     const cap = (row.grantedAt?.getTime() ?? now) + MAX_DURATION_MS;
     const end = Math.min(Math.max(current, now + durationMs), cap);
     if (end <= current) return;
-    const owner = { type: row.createdByType, id: row.createdById };
     for (const m of row.members) {
       if (!m.deviceId) continue;
       const startsAt = await this.leases.bookingBlocks(
         row.organizationId,
         m.deviceId,
         end - now,
-        owner,
+        null,
       );
       if (startsAt) {
         throw new SdkLeaseError(
