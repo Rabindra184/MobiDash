@@ -2561,7 +2561,8 @@ paths:
         it for them. Refusals are `{ error, message }`: 400 `bad_request`; 403 `not_allowed` (the
         bootstrap key cannot book, nor can someone off the device's pool); 404 `not_found` (an
         unknown device, another organisation's or one hidden from the caller); 409
-        `overlaps_booking` (with `bookingId`), `busy` (the slot starts inside the window and the
+        `overlaps_booking` (with `bookingId`, `own`: the caller's own booking, and
+        `quietMinutes`), `busy` (the slot starts inside the window and the
         device is in use), `booked` (a hold with a known end reaches into the window, with
         `until`) or `too_many_bookings`. A team at its device limit is not refused:
         `warnings` holds `team_limit`, and the grant at the slot's start enforces it. A key

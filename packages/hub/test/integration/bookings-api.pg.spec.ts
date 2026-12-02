@@ -180,6 +180,8 @@ type Headers = Record<string, string>;
         'overlaps_booking',
       );
       expect(over.body.bookingId).to.equal(ok.body.booking.id);
+      expect(over.body).to.include({ own: false, quietMinutes: 15 });
+      expect(over.body.message).to.match(/at least 15 minutes after the previous booking ends/);
       const busyId = await idOf('p3');
       await db.device.update({ where: { id: busyId }, data: { lifecycleState: 'LEASED' } });
       await refused(bob, { deviceId: busyId, ...slot(5 * MIN) }, 409, 'busy');

@@ -365,6 +365,9 @@ const QUIET = 15 * MIN;
     const after = (await db.deviceLease.findUnique({ where: { id: own!.lease.id } })).expiresAt;
     expect(after.getTime()).to.equal(before.getTime());
     expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(1);
+    // It already covered the slot: the audit does not claim it was extended.
+    const [covered] = await auditOf('booking.start');
+    expect(covered.detail).to.include({ leaseId: own!.lease.id, extended: false });
 
     // Reserved only until before the slot's end: extended to it.
     await leases.release(own!.lease.id, own!.lease.fencingToken);
@@ -382,6 +385,104 @@ const QUIET = 15 * MIN;
     expect(row).to.include({ state: 'active', leaseId: short!.lease.id });
     const extended = await db.deviceLease.findUnique({ where: { id: short!.lease.id } });
     expect(Math.abs(extended.expiresAt.getTime() - row.endsAt.getTime())).to.be.below(5_000);
+    const starts = await auditOf('booking.start');
+    expect(starts.find((a: any) => a.targetId === b2).detail).to.include({
+      leaseId: short!.lease.id,
+      extended: true,
+    });
+  });
+
+  describe('a booker who may no longer act in the organisation', () => {
+    let carol: string;
+
+    beforeEach(async () => {
+      const user = await db.user.create({
+        data: { email: `carol-${Date.now()}@example.com`, name: 'carol' },
+      });
+      await db.membership.create({
+        data: { userId: user.id, organizationId: ORG, role: 'engineer' },
+      });
+      carol = user.id;
+    });
+
+    async function expectNotAllowed(b: string, deviceId: string) {
+      expect(await sweeper.sweepOnce()).to.deep.equal({
+        started: 0,
+        delayed: 0,
+        missed: 1,
+        ended: 0,
+      });
+      const row = await booking(b);
+      expect(row).to.include({ state: 'missed', delayReason: 'not_allowed', leaseId: null });
+      expect(await db.deviceLease.count({ where: { deviceId } })).to.equal(0);
+      expect(await stateOf(deviceId)).to.equal(DeviceState.AVAILABLE);
+      expect(await kinds(b)).to.deep.equal(['missed:not_allowed']);
+      const [hook] = await hooks('booking_missed');
+      expect(hook.payload).to.include({ bookingId: b, state: 'missed', reason: 'not_allowed' });
+      const [audit] = await auditOf('booking.miss');
+      expect(audit).to.include({ actorType: 'system', targetId: b });
+      expect(audit.detail).to.include({ reason: 'not_allowed' });
+      // Missed is final: nothing more is said.
+      await sweeper.sweepOnce();
+      expect((await hooks('booking_missed')).length).to.equal(1);
+    }
+
+    it('a removed member\'s due booking is missed, not started', async () => {
+      const id = await device('a');
+      const b = await due(id, carol);
+      await db.membership.delete({
+        where: { userId_organizationId: { userId: carol, organizationId: ORG } },
+      });
+      await expectNotAllowed(b, id);
+    });
+
+    it("a disabled user's due booking is missed, not started", async () => {
+      const id = await device('a');
+      const b = await due(id, carol);
+      await db.user.update({ where: { id: carol }, data: { status: 'disabled' } });
+      await expectNotAllowed(b, id);
+    });
+
+    it("a disabled user's own reservation is not extended for the slot", async () => {
+      const id = await device('a');
+      const own = await leases.reserve({
+        organizationId: ORG,
+        udid: 'a',
+        reservedBy: carol,
+        reservedByType: 'user',
+        ttlMs: 10 * MIN,
+      });
+      const before = (await db.deviceLease.findUnique({ where: { id: own!.lease.id } }))
+        .expiresAt;
+      const b = await due(id, carol, { left: HOUR });
+      await db.user.update({ where: { id: carol }, data: { status: 'disabled' } });
+      await sweeper.sweepOnce();
+      expect(await booking(b)).to.include({ state: 'missed', delayReason: 'not_allowed' });
+      const after = (await db.deviceLease.findUnique({ where: { id: own!.lease.id } })).expiresAt;
+      expect(after.getTime()).to.equal(before.getTime());
+    });
+
+    it('a disabled service account\'s due booking is missed', async () => {
+      const id = await device('a');
+      const sa = await db.serviceAccount.create({
+        data: { organizationId: ORG, name: 'ci', role: 'engineer', createdBy: alice },
+      });
+      const b = (
+        await db.deviceBooking.create({
+          data: {
+            organizationId: ORG,
+            deviceId: id,
+            ownerType: 'service_account',
+            ownerId: sa.id,
+            startsAt: new Date(Date.now() - MIN),
+            endsAt: new Date(Date.now() + HOUR),
+            state: 'scheduled',
+          },
+        })
+      ).id;
+      await db.serviceAccount.update({ where: { id: sa.id }, data: { disabledAt: new Date() } });
+      await expectNotAllowed(b, id);
+    });
   });
 
   it('an active booking whose reservation went away ends', async () => {

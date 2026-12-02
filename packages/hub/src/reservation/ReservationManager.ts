@@ -375,9 +375,19 @@ export class ReservationManager {
 /** The reservation belongs to someone else than the caller. */
 export class ReservationOwnerError extends Error {}
 
-/** The router answers a message with "booked" in it as 409 `booked` (XEN-132). */
+/** A booking starts before the reservation would end; the router answers 409 `booked` (XEN-132). */
+export class ReservationBookedError extends Error {
+  constructor(
+    readonly udid: string,
+    readonly startsAt: Date,
+  ) {
+    super(`Device ${udid} is booked from ${startsAt.toISOString()}. Cannot reserve.`);
+    this.name = 'ReservationBookedError';
+  }
+}
+
 function booked(udid: string, startsAt: Date): Error {
-  return new Error(`Device ${udid} is booked from ${startsAt.toISOString()}. Cannot reserve.`);
+  return new ReservationBookedError(udid, startsAt);
 }
 
 function alreadyReserved(udid: string, held: AcquireResult): Error {

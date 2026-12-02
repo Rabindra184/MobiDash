@@ -48,6 +48,25 @@ export class BookingError extends Error {
   }
 }
 
+/**
+ * A slot that reaches into another booking's window. Back to back is refused when the quiet
+ * window is set, which surprises people, so the message says why; whose booking it is too, since
+ * the caller's own is not "someone's".
+ */
+function overlapsBooking(bookingId: string, own: boolean, quietMs: number): BookingError {
+  const quietMinutes = Math.round(quietMs / 60_000);
+  const what = own ? 'you have booked that device then' : 'the slot overlaps another booking';
+  const why =
+    quietMinutes > 0
+      ? `; a slot must start at least ${quietMinutes} minutes after the previous booking ends`
+      : '';
+  return new BookingError(409, 'overlaps_booking', `${what}${why}`, {
+    bookingId,
+    own,
+    quietMinutes,
+  });
+}
+
 export interface BookingServiceOptions {
   db: any;
   visibility: TeamVisibility;
@@ -353,7 +372,9 @@ export class BookingService {
 
       // Windows overlap: [startsAt − quiet, endsAt) against each open booking's own.
       const [overlap] = await tx.$queryRawUnsafe(
-        `SELECT b.id, b.starts_at AS "startsAt" FROM device_bookings b
+        `SELECT b.id, b.starts_at AS "startsAt",
+                (b.owner_type = $5 AND b.owner_id = $6) AS own
+           FROM device_bookings b
           WHERE b.device_id = $1 AND b.state IN ${OPEN_STATES}
             AND b.starts_at - ${ms('$4')} < ${at('$3')}
             AND b.ends_at > ${at('$2')} - ${ms('$4')}
@@ -362,12 +383,10 @@ export class BookingService {
         startsAt,
         endsAt,
         this.quietMs,
+        p.actor.type,
+        p.actor.id,
       );
-      if (overlap) {
-        throw new BookingError(409, 'overlaps_booking', 'the slot overlaps another booking', {
-          bookingId: overlap.id,
-        });
-      }
+      if (overlap) throw overlapsBooking(overlap.id, overlap.own === true, this.quietMs);
 
       // A hold whose end is known reaches into the window: say so now rather than let the slot
       // start late. An SDK lease by its own end, not its heartbeat-bounded row, and the caller's

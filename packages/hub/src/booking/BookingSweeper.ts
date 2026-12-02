@@ -196,8 +196,54 @@ export class BookingSweeper {
     const b = await this.read(claimed);
     if (!b || (b.state !== 'scheduled' && b.state !== 'delayed')) return null;
     if (b.over) return (await this.miss(b)) ? 'missed' : null;
+    // LeaseService checks pools, not membership: without this a device outside any pool would be
+    // reserved for up to 8 hours in the name of someone who has left or been disabled.
+    if (!(await this.ownerEligible(b))) return (await this.refuseOwner(b)) ? 'missed' : null;
     if (await this.extendOwn(b)) return 'started';
     return this.reserve(b);
+  }
+
+  /**
+   * Whether the booker may still act in the booking's organisation: the rule API keys follow
+   * (ApiKeyService.resolveOwner): an active user with a membership there, or a service account
+   * of it that is not disabled.
+   */
+  private async ownerEligible(b: Due): Promise<boolean> {
+    const [row] = await this.db.$queryRawUnsafe(
+      `SELECT CASE $1::text
+                WHEN 'user' THEN EXISTS (
+                  SELECT 1 FROM users u JOIN memberships m ON m.user_id = u.id
+                   WHERE u.id = $2 AND u.status = 'active' AND m.organization_id = $3)
+                WHEN 'service_account' THEN EXISTS (
+                  SELECT 1 FROM service_accounts sa
+                   WHERE sa.id = $2 AND sa.organization_id = $3 AND sa.disabled_at IS NULL)
+                ELSE false
+              END AS eligible`,
+      b.ownerType,
+      b.ownerId,
+      b.organizationId,
+    );
+    return row?.eligible === true;
+  }
+
+  /** The booker has left or been disabled: the booking is missed, never started for them. */
+  private async refuseOwner(b: Due): Promise<boolean> {
+    const reason: DelayReason = 'not_allowed';
+    const changed: boolean = await this.db.$transaction(async (tx: any) => {
+      const rows = await tx.$queryRawUnsafe(
+        `UPDATE device_bookings SET state = 'missed', delay_reason = $2, updated_at = ${NOW}
+          WHERE id = $1 AND state IN ${OPEN}
+          RETURNING id`,
+        b.id,
+        reason,
+      );
+      if (!rows.length) return false;
+      await recordEvent(tx, b, 'missed', reason);
+      await this.notify(tx, b, 'booking_missed', 'missed', reason);
+      return true;
+    }, TX_OPTIONS);
+    if (changed) await this.record(b, 'booking.miss', { reason });
+    return changed;
   }
 
   /** A booking that reaches its end without starting is missed, with the last reason it waited. */
@@ -262,7 +308,9 @@ export class BookingSweeper {
       await this.notify(tx, b, 'booking_started', 'active', null);
       return true;
     }, TX_OPTIONS);
-    if (started) await this.record(b, 'booking.start', { leaseId: own.id, extended: true });
+    if (started) {
+      await this.record(b, 'booking.start', { leaseId: own.id, extended: !own.covers });
+    }
     return started;
   }
 

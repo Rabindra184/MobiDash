@@ -266,8 +266,16 @@ export function bookingErrorText(
   const detail = err.detail ?? '';
   const iso = detail.match(ISO)?.[0];
   switch (err.code) {
-    case 'overlaps_booking':
-      return 'Someone has booked that device then';
+    case 'overlaps_booking': {
+      // The Hub says whose booking and the quiet window only in its message.
+      const who = /you have booked/i.test(detail)
+        ? 'You have booked that device then'
+        : 'Someone has booked that device then';
+      const quiet = detail.match(/at least (\d+) minutes after/)?.[1];
+      return quiet
+        ? `${who}; a slot must start at least ${quiet} minutes after the previous booking ends`
+        : who;
+    }
     case 'busy':
       return 'The device is in use right now';
     case 'too_many_bookings':

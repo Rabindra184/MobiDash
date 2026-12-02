@@ -272,6 +272,12 @@ async function refusal(p: Promise<unknown>): Promise<BookingError> {
     );
     expect(err.status).to.equal(409);
     expect(err.code).to.equal('overlaps_booking');
+    // Back to back is refused for the quiet window; the message says so, and whose it is.
+    expect(err.message).to.equal(
+      'the slot overlaps another booking; a slot must start at least 15 minutes after the ' +
+        'previous booking ends',
+    );
+    expect(err.extra).to.include({ own: false, quietMinutes: 15 });
     // Before A: A's own window opens at 09:45, so a slot ending 09:50 overlaps it.
     expect(
       (await refusal(bookings.create(bob, { deviceId: id, startsAt: at(9), endsAt: at(9, 50) })))
@@ -279,13 +285,12 @@ async function refusal(p: Promise<unknown>): Promise<BookingError> {
     ).to.equal('overlaps_booking');
     await bookings.create(bob, { deviceId: id, startsAt: at(11, 15), endsAt: at(12) });
     // The same person may not overlap their own booking either.
-    expect(
-      (
-        await refusal(
-          bookings.create(alice, { deviceId: id, startsAt: at(10, 30), endsAt: at(13) }),
-        )
-      ).code,
-    ).to.equal('overlaps_booking');
+    const own = await refusal(
+      bookings.create(alice, { deviceId: id, startsAt: at(10, 30), endsAt: at(13) }),
+    );
+    expect(own.code).to.equal('overlaps_booking');
+    expect(own.message).to.match(/^you have booked that device then; /);
+    expect(own.extra).to.include({ own: true });
     // Another device is another calendar.
     await bookings.create(alice, { deviceId: await device('b'), startsAt: at(10), endsAt: at(11) });
   });

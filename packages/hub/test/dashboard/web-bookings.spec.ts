@@ -247,6 +247,26 @@ describe('dashboard bookings model', () => {
       expect(bookingErrorText({ code: 'overlaps_booking' }, fmt)).to.equal(
         'Someone has booked that device then',
       );
+      expect(
+        bookingErrorText(
+          {
+            code: 'overlaps_booking',
+            detail:
+              'the slot overlaps another booking; a slot must start at least 15 minutes after ' +
+              'the previous booking ends',
+          },
+          fmt,
+        ),
+      ).to.equal(
+        'Someone has booked that device then; a slot must start at least 15 minutes after ' +
+          'the previous booking ends',
+      );
+      expect(
+        bookingErrorText(
+          { code: 'overlaps_booking', detail: 'you have booked that device then' },
+          fmt,
+        ),
+      ).to.equal('You have booked that device then');
       expect(bookingErrorText({ code: 'busy' }, fmt)).to.equal('The device is in use right now');
       expect(bookingErrorText({ code: 'too_many_bookings' }, fmt)).to.equal(
         'You already have 10 upcoming bookings',

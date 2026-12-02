@@ -1,6 +1,10 @@
 // packages/hub/src/routers/reservation.router.ts
 import { Router, Request, Response } from 'express';
-import { ReservationManager, ReservationOwnerError } from '../reservation/ReservationManager';
+import {
+  ReservationBookedError,
+  ReservationManager,
+  ReservationOwnerError,
+} from '../reservation/ReservationManager';
 import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
 import { can } from '../auth/principal';
@@ -109,13 +113,13 @@ export function createReservationRouter(
           .status(err instanceof TeamQuotaError ? 409 : 400)
           .json({ success: false, error: err.code, message: err.message });
       }
+      // A booked slot reaches into the reservation (XEN-132): the caller's to act on.
+      if (err instanceof ReservationBookedError) {
+        return res.status(409).json({ success: false, error: 'booked', message: err.message });
+      }
       log.error(`Failed to reserve device ${udid}: ${err.message}`);
       if (err instanceof ReservationOwnerError) {
         return res.status(403).json({ success: false, error: err.message });
-      }
-      // A booked slot reaches into the reservation (XEN-132): the caller's to act on.
-      if (err.message.includes(' is booked ')) {
-        return res.status(409).json({ success: false, error: 'booked', message: err.message });
       }
       const status = err.message.includes('not found')
         ? 404
