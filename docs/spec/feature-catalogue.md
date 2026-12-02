@@ -79,7 +79,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-008 | Atomic multi-device allocation     | P1  | ✅     | `/v1/session-groups`, ADR-0022; SDK leases of 1–8 devices, ADR-0030                    |
 | SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                                                                              |
 | SCH-010 | Priority scheduling                | P1  | ✅     |                                                                                        |
-| SCH-011 | Reservation calendar               | P1  | 🟡     | reservations with expiry; calendar ⬜                                                  |
+| SCH-011 | Reservation calendar               | P1  | ✅     | ADR-0057: book a device for a later slot, quiet window, calendar view                  |
 | SCH-012 | Team and project quotas            | P1  | 🟡     | team device limits ✅ (ADR-0046); project quotas ⬜ (no projects)                      |
 | SCH-013 | Fair scheduling across teams       | P1  | ✅     | ADR-0056: a team's burst does not pass another team's request; `waitingFor`            |
 | SCH-014 | Cross-Node allocation              | P1  | ✅     |                                                                                        |
@@ -573,24 +573,24 @@ mobile browser testing is a later expansion (product boundaries below).
 
 Counts are maintained by hand; recount when statuses change.
 
-| Area                | Features | ✅     | 🟡     | ⬜      |
-| ------------------- | -------- | ------ | ------ | ------- |
-| 1 Devices           | 18       | 10     | 3      | 5       |
-| 2 Nodes             | 20       | 9      | 4      | 7       |
-| 3 Scheduling        | 18       | 14     | 1      | 3       |
-| 4 Streaming         | 19       | 9      | 4      | 6       |
-| 5 Control           | 16       | 8      | 4      | 4       |
-| 6 Automation engine | 34       | 2      | 18     | 14      |
-| 7 Apps              | 18       | 7      | 1      | 10      |
-| 8 Configuration     | 21       | 2      | 8      | 11      |
-| 9 Execution         | 21       | 4      | 6      | 11      |
-| 10 Diagnostics      | 26       | 4      | 8      | 14      |
-| 11 Multi-device     | 15       | 1      | 8      | 6       |
-| 12 Performance      | 14       | 0      | 0      | 14      |
-| 13 Artifacts        | 13       | 3      | 5      | 5       |
-| 14 Integrations     | 19       | 3      | 3      | 13      |
-| 15 IAM              | 16       | 8      | 5      | 3       |
-| 16 Security         | 18       | 7      | 6      | 5       |
-| 17 Analytics        | 14       | 4      | 2      | 8       |
-| 18 Operations       | 16       | 1      | 8      | 7       |
-| **Total**           | **336**  | **96** | **94** | **146** |
+| Area                | Features | ✅      | 🟡      | ⬜      |
+| ------------------- | -------- | ------- | ------- | ------- |
+| 1 Devices           | 18       | 10      | 3       | 5       |
+| 2 Nodes             | 20       | 9       | 4       | 7       |
+| 3 Scheduling        | 18       | 15      | 1       | 2       |
+| 4 Streaming         | 19       | 9       | 6       | 4       |
+| 5 Control           | 16       | 8       | 4       | 4       |
+| 6 Automation engine | 34       | 2       | 20      | 12      |
+| 7 Apps              | 18       | 7       | 1       | 10      |
+| 8 Configuration     | 21       | 3       | 8       | 10      |
+| 9 Execution         | 21       | 4       | 6       | 11      |
+| 10 Diagnostics      | 26       | 6       | 11      | 9       |
+| 11 Multi-device     | 15       | 1       | 8       | 6       |
+| 12 Performance      | 14       | 4       | 0       | 10      |
+| 13 Artifacts        | 13       | 3       | 5       | 5       |
+| 14 Integrations     | 19       | 3       | 5       | 11      |
+| 15 IAM              | 16       | 8       | 5       | 3       |
+| 16 Security         | 18       | 7       | 6       | 5       |
+| 17 Analytics        | 14       | 4       | 2       | 8       |
+| 18 Operations       | 16       | 1       | 8       | 7       |
+| **Total**           | **336**  | **104** | **104** | **128** |

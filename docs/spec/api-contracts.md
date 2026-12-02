@@ -963,6 +963,43 @@ service account); a `reservedBy` in the body is accepted for old clients and ign
 | `POST /:udid/reserve` `{ duration: "1h"\  | "2h"\              | "4h"\                                                                                                                    | "8h"\  | ms, reason? }` | `reservations:own` | `200`; `400` bad input; `404` unknown or another organisation's; `409` reserved by someone else or busy. Same owner again extends it. |
 | `POST /:udid/release`                     | `reservations:own` | `200`; `400` not reserved; `403` someone else's without `devices:maintain`; `404` unknown                                |
 
+## Bookings — `/xenon/api/v1/bookings` (Built, XEN-132, ADR-0057)
+
+A booking holds a named device (`Device.id`) for a future slot; at the start the booker holds it as
+an ordinary reservation. Times are epoch milliseconds. The owner is the caller's actor; the
+bootstrap key cannot book (`403 not_allowed`).
+
+| Request                                                 | Needs                                            | Result                                                                                                                                                                      |
+| ------------------------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /?from&to&deviceId&mine`                           | `devices:read`                                   | `{ bookings: [booking] }` overlapping the range (at most 31 days; `400` otherwise), for devices the caller may see (a booker always sees their own), finished ones included |
+| `POST /` `{ deviceId, startsAt, endsAt, note?, team? }` | `reservations:own`                               | `201 { booking, warnings }`; `warnings` holds `team_limit` when the team already holds its device limit (enforced at the start, not refused)                                |
+| `GET /:id`                                              | `devices:read`                                   | `{ booking }`; `404` unknown, another organisation's or on a hidden device                                                                                                  |
+| `DELETE /:id`                                           | `reservations:own` (others': `devices:maintain`) | `{ booking }` as `cancelled`; an active one also releases its reservation by lease id; `409 bad_state` when it already ended, was missed or cancelled                       |
+
+`booking` is `{ id, deviceId, udid, host, deviceName, platform, ownerType, ownerId, ownerName,
+teamId, startsAt, endsAt, state, delayReason, note, leaseId }`. `state` is `scheduled`, `delayed`,
+`active`, `ended`, `missed` or `cancelled`; `delayReason` (with `delayed`) is `in_use`, `offline`,
+`maintenance`, `quarantined`, `team_limit` or `not_allowed`; `leaseId` is the reservation while
+active.
+
+Errors are `{ error, message }`: `400 bad_request` (length under 15 minutes or over 8 hours, start
+more than 14 days ahead, end in the past, note over 200 characters, a pooled device needing a team
+named); `403 not_allowed` (pool or team rule, bootstrap key); `404 not_found`; `409`
+`overlaps_booking` (another booking's slot, quiet window included, or the caller's own),
+`busy` (the slot's quiet window is already open and the device cannot be granted now), `booked`
+(someone else's reservation or SDK lease reaches the window; also answered when making or
+extending a reservation or SDK lease that would reach into a booking's window),
+`too_many_bookings` (10 upcoming per owner per organisation).
+
+From `XENON_BOOKING_QUIET_MINUTES` (default 15) before a slot, until it ends, is cancelled or is
+missed, the device is granted to no one else, and sessions already running are never ended.
+`GET /xenon/api/v1/devices` items carry `nextBooking { id, startsAt, endsAt, bookedBy }` (null
+when none starts within 24 hours). Booking changes are audited `booking.create`, `booking.cancel`,
+`booking.start`, `booking.delay`, `booking.miss`, `booking.end`; streamed on `GET /events` as
+`booking.started`, `booking.delayed`, `booking.missed`, `booking.ended` and `booking.cancelled`;
+and the webhook events `booking_started`, `booking_delayed` and `booking_missed` are queued with the
+change.
+
 ## Device administration — `/xenon/api/v1/devices/:id` (Built)
 
 By `Device.id` (a udid is unique only per host). Organisation-scoped; changes need
@@ -1152,7 +1189,7 @@ answer, a redirect included, fails at once.
 | OIDC sign-in                                            | enterprise (Entra built, ADR-0044) |
 
 Built since this list was written: `GET /xenon/api/v1/nodes` (Node inventory) and
-`GET /xenon/api/v1/events` (live device-state, session, Node and heal events as NDJSON,
+`GET /xenon/api/v1/events` (live device-state, session, Node, heal and booking events as NDJSON,
 ADR-0040), which replaced the dashboard's Socket.io feed; both are in `packages/cli/openapi/xenon-v1.yaml`.
 
 New endpoints go under `/api/v1` (or `/xenon/api/v1` while the dashboard prefix remains); a
