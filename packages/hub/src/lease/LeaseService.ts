@@ -357,6 +357,11 @@ export class LeaseNotHeldError extends Error {
   }
 }
 
+/** Carries an error thrown by a caller's callback past the "lost a race" handling unchanged. */
+class CallbackError {
+  constructor(readonly cause: unknown) {}
+}
+
 function isUniqueViolation(err: unknown): boolean {
   const e = err as { meta?: { code?: unknown }; message?: string };
   return String(e?.meta?.code) === '23505' || /23505|unique constraint/i.test(e?.message ?? '');
@@ -784,9 +789,10 @@ export class LeaseService {
         -- Unambiguous before ambiguous, then one its team has room for before one it has not
         -- (ADR-0046).
         ORDER BY COALESCE(ch.ambiguous, false) ASC, ${OVER_QUOTA} ASC,
-                 -- A device booked soon goes last, so the queue keeps flowing (XEN-132).
-                 ${bookedSoonSql('d.id')} ASC,
                  (d.lifecycle_state = '${DeviceState.RESERVED}') DESC,
+                 -- A device booked soon goes last, so the queue keeps flowing (XEN-132); the
+                 -- requester's own reserved device still comes first.
+                 ${bookedSoonSql('d.id')} ASC,
                  -- Members get their pool's devices only once the shared ones are taken.
                  (pd.pool_id IS NULL) DESC,
                  d.last_leased_at ASC NULLS FIRST, d.udid ASC
@@ -948,25 +954,14 @@ export class LeaseService {
                     GROUP BY held_team_id) h`,
           request.organizationId,
         );
-        const candidates = await tx.$queryRawUnsafe<(Candidate & { bookedFrom: Date | null })[]>(
+        const candidates = await tx.$queryRawUnsafe<Candidate[]>(
           `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name,
-                  d."deviceType", d.lifecycle_state AS "lifecycleState", ${CHARGE_COLUMNS},
-                  bk.starts_at AS "bookedFrom"
+                  d."deviceType", d.lifecycle_state AS "lifecycleState", ${CHARGE_COLUMNS}
              FROM "Device" d
              LEFT JOIN device_pool_devices pd
                     ON pd.organization_id = d.organization_id AND pd.udid = d.udid
              -- The device has no live lease, so nothing is reserved for anyone on it yet.
              ${chargeJoins('$4', '$5', '$6', 'NULL', 'NULL', '$7')}
-             -- Someone else's booking whose quiet window the reservation would reach (XEN-132).
-             -- Read, not filtered on, so that a booking is told apart from other refusals.
-             CROSS JOIN LATERAL (SELECT ${bookedAheadStartSql({
-               device: 'd.id',
-               horizonMs: '$9',
-               quietMs: '$10',
-               exceptOwnerType: '$11',
-               exceptOwnerId: '$5',
-               exceptBookingId: '$12',
-             })} AS starts_at) bk
             WHERE (CASE WHEN $8::text IS NOT NULL THEN d.id = $8 ELSE d.udid = $1 END)
               AND d.lifecycle_state = $2 AND d.organization_id = $3
               AND d.connection_state = '${ConnectionState.CONNECTED}'
@@ -992,17 +987,30 @@ export class LeaseService {
           request.team ?? null,
           held?.teams ? JSON.stringify(held.teams) : null,
           request.deviceId ?? null,
+        );
+        if (!candidates[0]) return null;
+        checkCharge(candidates[0]);
+        // Someone else's booking whose quiet window the reservation would reach (XEN-132). Read
+        // in a statement of its own, after the row lock is held: BookingService inserts under
+        // the same lock, and a statement that waited for it still reads its pre-wait snapshot.
+        const [bk] = await tx.$queryRawUnsafe<{ startsAt: Date | null }[]>(
+          `SELECT ${bookedAheadStartSql({
+            device: '$1',
+            horizonMs: '$2',
+            quietMs: '$3',
+            exceptOwnerType: '$4',
+            exceptOwnerId: '$5',
+            exceptBookingId: '$6',
+          })} AS "startsAt"`,
+          candidates[0].id,
           Math.max(0, Math.ceil(request.ttlMs)),
           this.bookingQuietMs,
           // Never NULL: a NULL type would let the owner id alone match a booker.
           request.reservedByType ?? '',
+          request.reservedBy,
           request.ignoreBookingId ?? null,
         );
-        if (!candidates[0]) return null;
-        checkCharge(candidates[0]);
-        if (candidates[0].bookedFrom) {
-          throw new BookedError(candidates[0].id, candidates[0].bookedFrom);
-        }
+        if (bk?.startsAt) throw new BookedError(candidates[0].id, bk.startsAt);
         const device = deviceOf(candidates[0]);
         const [lease] = await tx.$queryRawUnsafe<Lease[]>(
           `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id, note,
@@ -1031,10 +1039,16 @@ export class LeaseService {
         );
         log.info(`Reserved device ${device.udid} for ${request.reservedBy}`);
         const reserved = { lease, device };
-        await request.onReserved?.(tx, reserved);
+        try {
+          await request.onReserved?.(tx, reserved);
+        } catch (err) {
+          // Not a lost race, whatever it says: the caller's own error, passed through as it is.
+          throw new CallbackError(err);
+        }
         return reserved;
       }, TX_OPTIONS);
     } catch (err) {
+      if (err instanceof CallbackError) throw err.cause;
       // Lost a race for the same device: it is reserved, just not by this caller.
       if (isUniqueViolation(err)) return null;
       throw err;

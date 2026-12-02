@@ -379,6 +379,115 @@ async function failure(p: Promise<unknown>): Promise<Error> {
     expect(await stateOf(id)).to.equal(DeviceState.AVAILABLE);
   });
 
+  it('a booking committed while reserve waits for the device row refuses the reservation', async () => {
+    const id = await device('a');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const lockHeld = new Promise<void>((resolve) => (locked = resolve));
+    // What BookingService.create does: lock the device row, insert the booking, commit.
+    const booking = db.$transaction(
+      async (tx: any) => {
+        await tx.$queryRawUnsafe(`SELECT id FROM "Device" WHERE id = $1 FOR UPDATE`, id);
+        await tx.deviceBooking.create({
+          data: {
+            organizationId: ORG,
+            deviceId: id,
+            ownerType: ALICE.type,
+            ownerId: ALICE.id,
+            startsAt: new Date(Date.now() + HOUR),
+            endsAt: new Date(Date.now() + 2 * HOUR),
+            state: 'scheduled',
+          },
+        });
+        locked();
+        await gate;
+      },
+      { timeout: 30_000 },
+    );
+    await lockHeld;
+    const reserving = leases
+      .reserve({
+        organizationId: ORG,
+        udid: 'a',
+        reservedBy: BOB.id,
+        reservedByType: BOB.type,
+        ttlMs: 2 * HOUR,
+      })
+      .then(
+        (r) => r,
+        (err) => err,
+      );
+    try {
+      // Commit only once reserve is waiting for the row lock. The query's text is cut at
+      // track_activity_query_size, so it is matched by its start.
+      for (let i = 0; ; i++) {
+        const [w] = await db.$queryRawUnsafe(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT d.id, d.udid%'`,
+        );
+        if (w.n > 0) break;
+        if (i > 200) throw new Error('reserve never waited for the row lock');
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    } finally {
+      release();
+      await booking;
+    }
+    const outcome = await reserving;
+    expect(outcome).to.be.instanceOf(BookedError);
+    expect(await db.deviceLease.count()).to.equal(0);
+    expect(await stateOf(id)).to.equal(DeviceState.AVAILABLE);
+  });
+
+  it('a unique violation thrown by onReserved surfaces instead of reading as a lost race', async () => {
+    const id = await device('a');
+    const err = await failure(
+      leases.reserve({
+        organizationId: ORG,
+        deviceId: id,
+        reservedBy: BOB.id,
+        ttlMs: HOUR,
+        onReserved: async (tx, r) => {
+          // A real 23505: the lease's own primary key again.
+          await tx.$queryRawUnsafe(
+            `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id,
+                                        organization_id, expires_at)
+             SELECT id, device_id, kind, state, owner_type, owner_id, organization_id, expires_at
+               FROM device_leases WHERE id = $1`,
+            r.lease.id,
+          );
+        },
+      }),
+    );
+    expect(err.message).to.match(/23505|unique/i);
+    expect(await db.deviceLease.count()).to.equal(0);
+    expect(await stateOf(id)).to.equal(DeviceState.AVAILABLE);
+  });
+
+  it("a requester's own reserved device wins over a free one, booked soon or not", async () => {
+    const mine = await device('a');
+    await device('b');
+    // Bob reserves it short of Alice's window, so it is his until then.
+    const r = await leases.reserve({
+      organizationId: ORG,
+      udid: 'a',
+      reservedBy: BOB.id,
+      reservedByType: BOB.type,
+      ttlMs: 30 * MIN,
+    });
+    expect(r!.device.id).to.equal(mine);
+    await book(mine, ALICE, HOUR);
+    const granted = await leases.acquire({
+      organizationId: ORG,
+      owner: session('s1'),
+      creator: BOB,
+      reservedBy: BOB.id,
+      ttlMs: MIN,
+    });
+    expect(granted!.device.id).to.equal(mine);
+  });
+
   it('bookingBlocks names the first other-owner booking a horizon reaches', async () => {
     const id = await device('a');
     await book(id, ALICE, HOUR);
