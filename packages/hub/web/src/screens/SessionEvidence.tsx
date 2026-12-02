@@ -20,11 +20,13 @@ import { sectionStyle } from './Account';
 import {
   artifactDownloadUrl,
   fetchSessionArtifacts,
+  fetchSessionCrashes,
   fetchSessionTimeline,
   setSessionRecording,
 } from '../api';
 import { useMe } from '../LoginGate';
-import type { SessionArtifact, TimelineEntry, V1Session } from '../types';
+import type { SessionArtifact, SessionCrash, TimelineEntry, V1Session } from '../types';
+import { crashKindWord, firstLine, sortCrashes } from '../crashes';
 import { formatDur, relTime } from '../format';
 import { NetworkPanel } from './NetworkPanel';
 import { SessionPerformance } from './SessionPerformance';
@@ -399,6 +401,93 @@ function RecordingControls({ sessionId }: { sessionId: string }) {
   );
 }
 
+function CrashRow({
+  crash,
+  onOpenReport,
+}: {
+  crash: SessionCrash;
+  onOpenReport: (artifactId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const line = firstLine(crash.summary);
+  const more = crash.summary.trim() !== line;
+  return (
+    <li style={{ borderTop: '1px solid var(--line)', padding: '8px 0' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 12px' }}>
+        <span className="tabnum" style={{ color: 'var(--text-muted)' }}>
+          {new Date(crash.at).toLocaleTimeString()}
+        </span>
+        <span style={{ fontWeight: 500 }}>{crashKindWord(crash.kind)}</span>
+        <span className="mono" style={{ overflowWrap: 'anywhere' }}>
+          {crash.process}
+        </span>
+        {crash.app === true && <span style={{ color: 'var(--text-secondary)' }}>app</span>}
+        {crash.artifact && (
+          <Btn variant="outline" size="sm" onClick={() => onOpenReport(crash.artifact as string)}>
+            Open crash report
+          </Btn>
+        )}
+      </div>
+      <button
+        type="button"
+        aria-expanded={open}
+        disabled={!more}
+        onClick={() => setOpen(!open)}
+        style={{
+          background: 'none',
+          border: 0,
+          padding: 0,
+          font: 'inherit',
+          textAlign: 'left',
+          display: 'block',
+          maxWidth: '100%',
+          marginTop: 4,
+          cursor: more ? 'pointer' : 'default',
+          overflowWrap: 'anywhere',
+          color: 'var(--text-secondary)',
+        }}
+      >
+        {more ? (open ? '− ' : '+ ') : ''}
+        {line}
+      </button>
+      {open && (
+        <pre
+          className="mono"
+          style={{
+            margin: '8px 0 0',
+            maxHeight: 240,
+            overflow: 'auto',
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+            padding: 8,
+            border: '1px solid var(--line)',
+            borderRadius: 6,
+            fontSize: 12,
+          }}
+        >
+          {crash.summary}
+        </pre>
+      )}
+    </li>
+  );
+}
+
+function CrashList({
+  crashes,
+  onOpenReport,
+}: {
+  crashes: SessionCrash[];
+  onOpenReport: (artifactId: string) => void;
+}) {
+  return (
+    <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+      {crashes.map((c) => (
+        <CrashRow key={c.id} crash={c} onOpenReport={onOpenReport} />
+      ))}
+    </ul>
+  );
+}
+
 export function SessionEvidence({
   session,
   onClose,
@@ -418,6 +507,7 @@ export function SessionEvidence({
   const [entries, setEntries] = useState<TimelineEntry[] | null>(null);
   const [logs, setLogs] = useState<SessionArtifact[] | null>(null);
   const [shots, setShots] = useState<SessionArtifact[] | null>(null);
+  const [crashes, setCrashes] = useState<SessionCrash[]>([]);
   const [openLog, setOpenLog] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [onlyFailures, setOnlyFailures] = useState(false);
@@ -445,9 +535,12 @@ export function SessionEvidence({
         }),
         fetchSessionArtifacts(session.id, 'device_log'),
         fetchSessionArtifacts(session.id, 'screenshot'),
+        // Crashes are extra: a failed read hides the section, never the page.
+        fetchSessionCrashes(session.id).catch(() => [] as SessionCrash[]),
       ])
-        .then(([timeline, deviceLogs, screenshots]) => {
+        .then(([timeline, deviceLogs, screenshots, found]) => {
           if (!live) return;
+          setCrashes(sortCrashes(found));
           setEntries(timeline);
           setLogs(deviceLogs);
           setShots(screenshots);
@@ -747,6 +840,17 @@ export function SessionEvidence({
           )}
           {tab === 'logs' && (
             <>
+              {crashes.length > 0 && (
+                <section aria-label="Crashes">
+                  {sectionHead('Crashes', `${crashes.length}`)}
+                  <CrashList
+                    crashes={crashes}
+                    onOpenReport={(id) => {
+                      setOpenLog(id);
+                    }}
+                  />
+                </section>
+              )}
               <section aria-label="Logs">
                 {sectionHead('Logs')}
                 {logs === null && !failure && <Skeleton height={20} />}

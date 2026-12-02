@@ -49,6 +49,14 @@ const RUNBOOKS: Record<string, Runbook> = {
       'Check CPU and memory just before the failure in Performance.',
     ],
   },
+  APP_NOT_RESPONDING: {
+    label: 'App not responding',
+    means: 'The app’s main thread stopped responding (an ANR, or the system watchdog on iPhone).',
+    steps: [
+      'Open the Crashes section and the device log around that time.',
+      'Common causes: long work on the main thread, a deadlock, slow disk or network I/O.',
+    ],
+  },
   PERMISSION_BLOCKED: {
     label: 'Permission blocked',
     means: 'A system dialog or alert was in the way of the command.',

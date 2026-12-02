@@ -378,6 +378,22 @@ export interface SessionFailure {
   diagnosis: 'on' | 'off';
 }
 
+/** One crash or ANR of a session (`GET /v1/sessions/:id/crashes`, docs/adr/0058). */
+export interface SessionCrash {
+  id: string;
+  kind: 'crash' | 'anr';
+  process: string;
+  pid: number | null;
+  /** True when the process is the app under test; null when that is not known. */
+  app: boolean | null;
+  /** Epoch milliseconds. */
+  at: number;
+  summary: string;
+  source: 'logcat' | 'ios_crash_report';
+  /** An iPhone crash report's artifact id. */
+  artifact: string | null;
+}
+
 /** A mark over a recording (docs/adr/0037): coordinates from 0 to 1 of the picture. */
 export interface RecordingMark {
   id: string;
