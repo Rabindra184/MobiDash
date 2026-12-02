@@ -285,6 +285,20 @@ screenshotArtifactId, correlation: { appiumSessionId, tunnelId, tunnelRequestId,
 `xenon: debug`, in `message`) or `status` (a test verdict or why the session ended). No body, typed text, script, URL or stacktrace is ever stored. A failed command's
 `screenshotArtifactId` is the screenshot the Node took before answering, once it has been stored.
 
+### `GET /:sessionId/crashes` (DBG-007, DBG-008, ADR-0058)
+
+The app crashes and ANRs the device's Node saw during an Appium session, oldest first:
+`200 { crashes: [{ id, kind, process, pid, app, at, summary, source, artifact }] }`. `kind` is
+`crash` or `anr`; `at` is epoch milliseconds as the phone's log read; `app` is true when `process`
+is the session's own app (its package or bundle id, or an Android sub-process `<package>:<name>`),
+false for another process, null when the session names no app; `source` is `logcat` or
+`ios_crash_report` (then `artifact` is the stored report's file name). `summary` is the app's own
+log text (8 KiB at most), which is why it needs `artifacts:read`. At most 50 per session. `404`
+unknown, another organisation's, or on a device hidden from the caller; `503 crashes_unavailable`
+when not configured. A failed session whose app crashed (or did not respond) is filed under
+`APP_CRASH` or `APP_NOT_RESPONDING` (`GET /:sessionId/failure`), unless one of the Hub's own end
+reasons already names the cause; the bug report ZIP carries the same rows as `crashes.json`.
+
 ### `GET /:sessionId/clipboard` (CTRL-014, ADR-0029)
 
 The clipboard of the device the session holds, as plain text: `200 { text, truncated }`, `text` at

@@ -7,6 +7,18 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **App crashes and ANRs of an Appium session** (XEN-137, DBG-007, DBG-008, ADR-0058): the Node
+  reads Android's logcat live for Java and native crashes and ANRs, and an iPhone's new crash
+  reports (`bug_type` 309 and 109; a watchdog kill is an ANR) at the session's end, and reports
+  each as `session.crash` (new, optional; only when `automation.start` carries `evidence.crashes`,
+  at most 50 per session). The Hub stores them in `session_crashes`, accepted from the device's
+  own Node until 15 minutes after the lease ends, and serves them at
+  `GET /xenon/api/v1/sessions/:id/crashes` (`artifacts:read`) and as `crashes.json` in the bug
+  report. A failed session whose own app crashed is filed under `APP_CRASH`, one whose app did not
+  respond under the new `APP_NOT_RESPONDING` category, unless a Hub end reason already names the
+  cause; a late iPhone report re-files it. The session page has a Crashes section above the
+  device log.
+
 - **An iPhone session's crash reports** (DBG-006, ADR-0026): the crash reports a real iPhone writes
   between the start and end of an Appium session are stored as `device_log` artifacts of the
   session, next to its syslog, and appear in its bug report; the dashboard labels them crash
