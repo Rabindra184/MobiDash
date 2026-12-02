@@ -4,7 +4,7 @@ import { can, type Principal } from '../auth/principal';
 import { DeviceSetService } from '../device/DeviceSetService';
 import { PoolAccessError, SelectorError } from '../device/selection';
 import { SDK_LEASE_OWNER } from '../lease/LeaseService';
-import { chargedTeam, poolAllows, teamDevicesInUse } from '../teams/access';
+import { chargedTeam, poolAllows, teamAmbiguous, teamDevicesInUse } from '../teams/access';
 import type { TeamVisibility } from '../teams/TeamVisibility';
 
 /**
@@ -277,6 +277,24 @@ export class BookingService {
         `device ${device.udid} is in pool ${pool.name}, which you are not a member of`,
       );
     }
+    // A grant that would need a team named (ADR-0046) would refuse the slot at its start, every
+    // time: refuse the booking now instead of accepting one that can never start.
+    if (pool && teamId === null) {
+      const [ambiguous] = await this.db.$queryRawUnsafe(
+        `SELECT ${teamAmbiguous('pd.pool_id', '$3', '$4', 'NULL')} AS required
+           FROM device_pool_devices pd
+          WHERE pd.organization_id = $1 AND pd.udid = $2`,
+        p.orgId,
+        device.udid,
+        p.actor.type,
+        p.actor.id,
+      );
+      if (ambiguous?.required) {
+        throw bad(
+          'several of your teams could be charged for this device and one has a device limit; name one with team',
+        );
+      }
+    }
 
     const id: string = await this.db.$transaction(async (tx: any) => {
       // One owner's bookings are counted one at a time, so two at once cannot pass the cap.
@@ -314,35 +332,39 @@ export class BookingService {
         });
       }
 
-      // Someone else's hold whose end is known reaches into the window: say so now rather than
-      // let the slot start late. An SDK lease by its own end, not its heartbeat-bounded row.
+      // A hold whose end is known reaches into the window: say so now rather than let the slot
+      // start late. An SDK lease by its own end, not its heartbeat-bounded row, and the caller's
+      // own too: the sweep can extend the booker's plain reservation, never an SDK lease.
       const [hold] = await tx.$queryRawUnsafe(
         `SELECT h.until FROM (
            SELECT l.expires_at AS until FROM device_leases l
             WHERE l.device_id = $1 AND l.kind = 'RESERVATION' AND l.state = 'ACTIVE'
               AND l.expires_at > ${NOW}
-              AND l.owner_type = 'reservation' AND l.owner_id <> $4
+              AND l.owner_type = 'reservation' AND l.owner_id <> $3
            UNION ALL
            SELECT s.ends_at FROM device_leases l JOIN sdk_leases s ON s.id = l.owner_id
             WHERE l.device_id = $1 AND l.kind = 'RESERVATION' AND l.state = 'ACTIVE'
               AND l.expires_at > ${NOW}
               AND l.owner_type = '${SDK_LEASE_OWNER}' AND s.state = 'GRANTED'
               AND s.ends_at IS NOT NULL
-              AND NOT (s.created_by_type = $3 AND s.created_by_id = $4)
          ) h
-         WHERE h.until > ${at('$2')} - ${ms('$5')}
+         WHERE h.until > ${at('$2')} - ${ms('$4')}
          ORDER BY h.until DESC LIMIT 1`,
         deviceId,
         startsAt,
-        p.actor.type,
         p.actor.id,
         this.quietMs,
       );
       if (hold) {
         const until = new Date(hold.until).toISOString();
-        throw new BookingError(409, 'booked', `the device is held by someone else until ${until}`, {
-          until,
-        });
+        throw new BookingError(
+          409,
+          'booked',
+          `the device is held until ${until}, past the slot's quiet window`,
+          {
+            until,
+          },
+        );
       }
 
       // The window is already open: the device must be grantable to the booker right now.

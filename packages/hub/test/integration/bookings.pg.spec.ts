@@ -387,7 +387,47 @@ async function refusal(p: Promise<unknown>): Promise<BookingError> {
       bookings.create(alice, { deviceId: sdkDevice, ...slot(2 * HOUR) }),
     );
     expect(sdkErr.code).to.equal('booked');
-    await bookings.create(bob, { deviceId: sdkDevice, ...slot(2 * HOUR) });
+    // Their own SDK lease refuses the holder too: the sweep can take over a plain reservation
+    // of theirs, never an SDK lease.
+    expect(
+      (await refusal(bookings.create(bob, { deviceId: sdkDevice, ...slot(2 * HOUR) }))).code,
+    ).to.equal('booked');
+    // After the SDK lease's end (and the window) it is fine.
+    await bookings.create(bob, { deviceId: sdkDevice, ...slot(3 * HOUR + QUIET + MIN) });
+  });
+
+  it('refuses a booking that could never start because it must name a team', async () => {
+    const id = await device('both-1');
+    const payments = await teams.create(ORG, {
+      name: 'payments',
+      members: [{ type: 'user', id: carol.actor.id }],
+      maxDevices: 2,
+    });
+    const search = await teams.create(ORG, {
+      name: 'search',
+      members: [{ type: 'user', id: carol.actor.id }],
+    });
+    await sets.create(ORG, 'pool', {
+      name: 'shared-phones',
+      devices: ['both-1'],
+      members: [
+        { type: 'team', id: payments.id },
+        { type: 'team', id: search.id },
+      ],
+    });
+    const err = await refusal(bookings.create(carol, { deviceId: id, ...slot(DAY) }));
+    expect(err.status).to.equal(400);
+    expect(err.code).to.equal('bad_request');
+    expect(err.message).to.contain('name one with team');
+    const { booking } = await bookings.create(carol, {
+      deviceId: id,
+      ...slot(DAY),
+      team: 'search',
+    });
+    expect(booking.teamId).to.equal(search.id);
+    // Without a limit on either team, nothing needs naming.
+    await db.team.update({ where: { id: payments.id }, data: { maxDevices: null } });
+    await bookings.create(carol, { deviceId: id, ...slot(2 * DAY) });
   });
 
   it('caps upcoming bookings', async () => {
