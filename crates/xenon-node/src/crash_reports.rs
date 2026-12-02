@@ -239,7 +239,8 @@ pub struct ReportedCrash {
     pub summary: String,
 }
 
-/// Read a report's process, time, kind and a short summary. Never fails: a report that does not
+/// Read a report's process (header `bundleID`, else `app_name`, else body `procName`, else the
+/// file name), time, kind and a short summary. Never fails: a report that does not
 /// parse is still a crash, named by its file.
 pub fn crash_of(report: &Report) -> ReportedCrash {
     let (first, rest) = match report.bytes.iter().position(|b| *b == b'\n') {
@@ -255,7 +256,9 @@ pub fn crash_of(report: &Report) -> ReportedCrash {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    let process = text(&header, "app_name")
+    // The bundle id first: the Hub knows a session's app by it (`appium:bundleId`).
+    let process = text(&header, "bundleID")
+        .or_else(|| text(&header, "app_name"))
         .or_else(|| text(&body, "procName"))
         .unwrap_or_else(|| file_process(&report.name));
     let code = body
@@ -689,6 +692,35 @@ mod tests {
             .summary
             .contains("0  libsystem_kernel.dylib  mach_msg2_trap + 8"));
         assert!(found.summary.contains("1  Shop  0x200"));
+    }
+
+    #[test]
+    fn names_an_iphone_crash_by_its_bundle_id_when_the_header_has_one() {
+        let with_id = WATCHDOG_IPS.replace(
+            r#""app_name":"Shop","#,
+            r#""app_name":"Shop","bundleID":"com.example.shop","#,
+        );
+        assert_eq!(
+            crash_of(&report("Shop-2026-12-02-005759.ips", with_id.as_bytes())).process,
+            "com.example.shop"
+        );
+        let empty_id = WATCHDOG_IPS.replace(
+            r#""app_name":"Shop","#,
+            r#""app_name":"Shop","bundleID":" ","#,
+        );
+        assert_eq!(
+            crash_of(&report("Shop-2026-12-02-005759.ips", empty_id.as_bytes())).process,
+            "Shop"
+        );
+        // Without one: the app's name, as before.
+        assert_eq!(
+            crash_of(&report(
+                "Shop-2026-12-02-005759.ips",
+                WATCHDOG_IPS.as_bytes()
+            ))
+            .process,
+            "Shop"
+        );
     }
 
     #[test]
