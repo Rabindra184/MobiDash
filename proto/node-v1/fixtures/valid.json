@@ -1201,5 +1201,47 @@
         }
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 49,
+    "type": "session.crash",
+    "payload": {
+      "session_id": "s-1",
+      "kind": "crash",
+      "process": "com.example.app",
+      "pid": 4242,
+      "at": 1795700001234,
+      "summary": "FATAL EXCEPTION: main\nProcess: com.example.app, PID: 4242\njava.lang.IllegalStateException: boom\n\tat com.example.app.Main.onCreate(Main.java:12)",
+      "source": "logcat"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 50,
+    "type": "session.crash",
+    "payload": {
+      "session_id": "s-1",
+      "kind": "anr",
+      "process": "com.example.app:sync",
+      "pid": 4300,
+      "at": 1795700002000,
+      "summary": "ANR in com.example.app:sync\nPID: 4300\nReason: executing service com.example.app/.SyncService",
+      "source": "logcat"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 51,
+    "type": "session.crash",
+    "payload": {
+      "session_id": "s-1",
+      "kind": "crash",
+      "process": "ExampleApp",
+      "at": 1795700003000,
+      "summary": "EXC_BAD_ACCESS (SIGSEGV)\nTermination: Namespace SIGNAL, Code 11\nThread 0 Crashed:\n0 ExampleApp 0x0000000100001234 main + 40",
+      "source": "ios_crash_report",
+      "artifact": "ExampleApp-2026-12-02-101500.ips"
+    }
   }
 ]

@@ -697,6 +697,38 @@ pub struct SessionMetrics {
     pub r#final: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CrashKind {
+    Crash,
+    Anr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrashSource {
+    Logcat,
+    IosCrashReport,
+}
+
+/// An app crash or ANR seen during a session, Node to Hub; sent only when `automation.start`
+/// carried `evidence.crashes` (ADR-0058), at most 50 per session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCrash {
+    pub session_id: String,
+    pub kind: CrashKind,
+    pub process: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<i64>,
+    /// Epoch ms, UTC.
+    pub at: u64,
+    /// At most 8192 bytes, cut at a line.
+    pub summary: String,
+    pub source: CrashSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
+}
+
 /// The Hub's answer to [`AppReinstallRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubAppReinstall {
@@ -870,6 +902,7 @@ pub enum Body {
     AppReinstallRequest(AppReinstallRequest),
     HubAppReinstall(HubAppReinstall),
     SessionMetrics(SessionMetrics),
+    SessionCrash(SessionCrash),
 }
 
 impl Body {
@@ -889,6 +922,7 @@ impl Body {
             Body::AppReinstallRequest(_) => "app.reinstall_request",
             Body::HubAppReinstall(_) => "hub.app_reinstall",
             Body::SessionMetrics(_) => "session.metrics",
+            Body::SessionCrash(_) => "session.crash",
         }
     }
 
@@ -904,6 +938,7 @@ impl Body {
                 | Body::ArtifactUploadComplete(_)
                 | Body::AppReinstallRequest(_)
                 | Body::SessionMetrics(_)
+                | Body::SessionCrash(_)
         )
     }
 
@@ -922,6 +957,7 @@ impl Body {
             Body::HubArtifact(p) => serde_json::to_value(p),
             Body::AppReinstallRequest(p) => serde_json::to_value(p),
             Body::SessionMetrics(p) => serde_json::to_value(p),
+            Body::SessionCrash(p) => serde_json::to_value(p),
             Body::HubAppReinstall(p) => serde_json::to_value(p),
         };
         value.expect("protocol types always serialize")
@@ -1096,6 +1132,26 @@ pub fn parse(text: &str) -> Result<Message, ProtocolError> {
             Body::HubArtifact(answer)
         }
         "session.metrics" => Body::SessionMetrics(from(kind, payload)?),
+        "session.crash" => {
+            let crash: SessionCrash = from(kind, payload)?;
+            if crash.session_id.is_empty() || crash.session_id.len() > 128 {
+                return Err(invalid(
+                    "session.crash session_id must be 1 to 128 characters",
+                ));
+            }
+            if crash.process.is_empty() || crash.process.len() > 256 {
+                return Err(invalid("session.crash process must be 1 to 256 characters"));
+            }
+            if crash.summary.len() > 8192 {
+                return Err(invalid("session.crash summary must be at most 8192 bytes"));
+            }
+            if matches!(&crash.artifact, Some(a) if a.len() > 256) {
+                return Err(invalid(
+                    "session.crash artifact must be at most 256 characters",
+                ));
+            }
+            Body::SessionCrash(crash)
+        }
         "app.reinstall_request" => {
             let request: AppReinstallRequest = from(kind, payload)?;
             let too_long = |text: &Option<String>| matches!(text, Some(t) if t.len() > 255);
