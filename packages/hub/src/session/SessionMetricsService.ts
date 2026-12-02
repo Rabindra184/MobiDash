@@ -232,5 +232,23 @@ export function metricsFor(
     : {};
 }
 
+/**
+ * The app the Node stops when the session ends: `appium:appPackage` on Android when it is a plain
+ * Java package name, `appium:bundleId` on iOS when it is a bundle id; nothing else reaches a shell.
+ * With none on iOS, the Node stops the app in front instead. A crash of it is the session's own
+ * (docs/adr/0058).
+ */
+export function sessionAppPackage(
+  requested: Record<string, unknown>,
+  platform: string,
+): string | undefined {
+  if (platform.toLowerCase() === 'ios') {
+    const bundle = requested['appium:bundleId'];
+    return typeof bundle === 'string' && validPackageId('ios', bundle) ? bundle : undefined;
+  }
+  const pkg = requested['appium:appPackage'];
+  return typeof pkg === 'string' && pkg.length <= 255 && JAVA_PACKAGE.test(pkg) ? pkg : undefined;
+}
+
 /** The Node checks the same; nothing else reaches the device's shell. */
 export const JAVA_PACKAGE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;

@@ -628,12 +628,16 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       });
       sessionMetrics.start();
       closers.push(() => sessionMetrics.stop());
+      // App crashes and ANRs of Appium sessions (ADR-0058), kept from the Nodes' reports.
+      const { SessionCrashService } = await import('./session/SessionCrashService');
+      const sessionCrashes = new SessionCrashService({ db });
       const gateway = new NodeGateway({
         db,
         enrollmentToken: config.nodeToken,
         artifacts: artifactService,
         reinstalls,
         metrics: sessionMetrics,
+        crashes: sessionCrashes,
         audit,
         trustProxy: config.trustProxy === true,
       });
@@ -1030,6 +1034,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
           network,
           runs,
           metrics: sessionMetrics,
+          crashes: sessionCrashes,
           performance: sessionPerformance,
           failures,
           bugReports,

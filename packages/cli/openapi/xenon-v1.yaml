@@ -1531,6 +1531,38 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { $ref: '#/components/responses/Unavailable' }
 
+  /xenon/api/v1/sessions/{sessionId}/crashes:
+    get:
+      operationId: getSessionCrashes
+      tags: [Session evidence]
+      summary: Read a session's app crashes and ANRs
+      description: |
+        The app crashes and ANRs the device's Node saw during an Appium session (ADR-0058), from
+        its device log scan (Android) or its stored iPhone crash reports, oldest first. At most
+        50 per session. `app` says whether the crashed process is the session's own app (null when
+        the session names none). Summaries are the app's own log text, so reading them needs
+        `artifacts:read`. `404` for an unknown session or one on a device hidden from the caller;
+        `503 crashes_unavailable` when not configured.
+      x-xenon-permissions: ['artifacts:read']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The crashes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [crashes]
+                properties:
+                  crashes:
+                    type: array
+                    items: { $ref: '#/components/schemas/SessionCrash' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
   /xenon/api/v1/sessions/{sessionId}/metrics:
     get:
       operationId: getSessionMetrics
@@ -7232,6 +7264,29 @@ components:
         nextBeforeName:
           type: [string, 'null']
           description: Pass as `beforeName` for the next page; null at the end
+
+    SessionCrash:
+      type: object
+      description: 'An app crash or ANR of a session (`SessionCrashRow`, ADR-0058)'
+      required: [id, kind, process, pid, app, at, summary, source, artifact]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [crash, anr] }
+        process:
+          type: string
+          description: 'The process: an Android package (with its :sub-process suffix) or an iOS process name'
+        pid: { type: [integer, 'null'] }
+        app:
+          type: [boolean, 'null']
+          description: "Whether the process is the session's own app; null when the session names none"
+        at: { type: integer, description: 'Epoch milliseconds, UTC, as the Node read it' }
+        summary:
+          type: string
+          description: "The exception and its first lines, or the report's termination reason and crashed thread; at most 8192 bytes"
+        source: { type: string, enum: [logcat, ios_crash_report] }
+        artifact:
+          type: [string, 'null']
+          description: File name of the stored crash report (iPhone)
 
     SessionMetricPoint:
       type: object

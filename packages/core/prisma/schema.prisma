@@ -849,6 +849,34 @@ model SessionCommand {
   @@map("session_commands")
 }
 
+/// An app crash or ANR a Node saw during an Appium session (docs/adr/0058), from its device log
+/// scan (Android) or a stored iPhone crash report. Believed only from the device's own Node while
+/// the session holds its lease or within 15 minutes of its end; at most 50 per session. `app` is
+/// whether the process is the session's own app (null when the session names none). Keyed by the
+/// v1 session with no FK, like `session_commands`, and kept as long as they are.
+model SessionCrash {
+  id             BigInt   @id @default(autoincrement())
+  organizationId String   @map("organization_id")
+  sessionId      String   @map("session_id")
+  /// `crash` or `anr`.
+  kind           String
+  process        String
+  pid            Int?
+  app            Boolean?
+  /// When it happened, as the Node read it from the log line or report.
+  at             DateTime
+  /// At most 8192 bytes, cut at a line; never logged.
+  summary        String
+  /// `logcat` or `ios_crash_report`.
+  source         String
+  /// File name of the stored crash report (iPhone).
+  artifact       String?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([sessionId, at])
+  @@map("session_crashes")
+}
+
 /// An SDK lease (ADR-0030): one to eight devices held for a pipeline or an AI agent, all or
 /// none. Its devices are RESERVATION rows of `device_leases` with `owner_type` `sdk_lease`,
 /// `owner_id` and `group_id` this id, so they start, renew and end together; only a session of
