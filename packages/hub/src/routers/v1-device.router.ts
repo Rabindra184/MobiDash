@@ -10,6 +10,10 @@ import type { DeviceSetService } from '../device/DeviceSetService';
 import { audited, NO_AUDIT, type AuditSink } from '../audit/AuditService';
 import { devicesWithDuplicateIdentity } from '../device/identity';
 import { deviceHealthWarnings } from '../node-gateway/health';
+import { nextBookings } from '../booking/BookingService';
+
+/** A booking starting within this long is shown on its device ("Booked 14:00"). */
+const NEXT_BOOKING_WITHIN_MS = 24 * 60 * 60 * 1000;
 import {
   DeviceNotFoundError,
   DeviceStateConflictError,
@@ -138,6 +142,13 @@ export function makeV1DeviceRouter(
       // By device id: the same udid may be another organisation's device on another host.
       const streaming = new Map((relay?.openStreams() ?? []).map((s) => [s.deviceId, s.viewers]));
       const duplicates = await devicesWithDuplicateIdentity(db, organizationId);
+      // Only for the devices listed above, so a hidden device's booking is never named.
+      const booked = await nextBookings(
+        db,
+        organizationId,
+        devices.map((d: any) => d.id),
+        NEXT_BOOKING_WITHIN_MS,
+      );
       const sets =
         (await options.sets?.membershipOf(organizationId, [
           ...new Set<string>(devices.map((d: any) => d.udid)),
@@ -181,6 +192,8 @@ export function makeV1DeviceRouter(
           reservedUntil: reservationOf.get(d.id)?.until.toISOString() ?? null,
           // The SDK lease holding the device, when one does (ADR-0030); its token is never shown.
           sdkLeaseId: sdkLeaseOf.get(d.id) ?? null,
+          // The first booking starting within 24 hours (XEN-132); null when none does.
+          nextBooking: booked.get(d.id) ?? null,
         })),
       );
     } catch (err: any) {

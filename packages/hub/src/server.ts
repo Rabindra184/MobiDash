@@ -1108,8 +1108,11 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     const { ReservationManager } = await import('./reservation/ReservationManager');
     const { createReservationRouter } = await import('./routers/reservation.router');
     const prisma: any = getDbClient();
+    const { bookingQuietMsFromEnv: quietFromEnv } = await import('./booking/window');
+    // The Hub's quiet window, so a reservation here is refused for the same bookings as a grant.
+    const reservationQuietMs = quietFromEnv(process.env);
     const reservationManager = new ReservationManager(
-      new ReservationLeases(prisma as any),
+      new ReservationLeases(prisma as any, { bookingQuietMs: reservationQuietMs }),
       prisma,
       undefined,
       audit,
@@ -1117,6 +1120,23 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     reservationManager.startSweep();
     closers.push(() => reservationManager.stopSweep());
     app.use('/xenon/api/reservation', createReservationRouter(reservationManager, visibility));
+
+    // Bookings (XEN-132): an active booking's cancel gives its reservation back by lease id.
+    const { BookingService } = await import('./booking/BookingService');
+    const { makeV1BookingRouter } = await import('./routers/v1-booking.router');
+    app.use(
+      '/xenon/api/v1/bookings',
+      makeV1BookingRouter(
+        new BookingService({
+          db: prisma,
+          visibility,
+          audit,
+          quietMs: reservationQuietMs,
+          releaseLease: (orgId, leaseId, actor) =>
+            reservationManager.releaseLease(orgId, leaseId, actor),
+        }),
+      ),
+    );
   } catch (err: any) {
     log.warn('Reservation routes not mounted: ' + err.message);
   }

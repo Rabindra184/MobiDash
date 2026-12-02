@@ -113,6 +113,10 @@ export function createReservationRouter(
       if (err instanceof ReservationOwnerError) {
         return res.status(403).json({ success: false, error: err.message });
       }
+      // A booked slot reaches into the reservation (XEN-132): the caller's to act on.
+      if (err.message.includes(' is booked ')) {
+        return res.status(409).json({ success: false, error: 'booked', message: err.message });
+      }
       const status = err.message.includes('not found')
         ? 404
         : err.message.includes('already reserved') || err.message.includes('Cannot reserve')

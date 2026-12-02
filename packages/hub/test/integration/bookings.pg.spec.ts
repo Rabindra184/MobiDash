@@ -595,6 +595,37 @@ async function refusal(p: Promise<unknown>): Promise<BookingError> {
     );
   });
 
+  it('a sweep that ends the booking once its lease is released does not make the cancel a 409', async () => {
+    const id = await device('a');
+    const { booking } = await bookings.create(alice, { deviceId: id, ...slot(DAY) });
+    const held = await leases.reserve({
+      organizationId: ORG,
+      udid: 'a',
+      reservedBy: alice.actor.id,
+      reservedByType: 'user',
+      ttlMs: HOUR,
+    });
+    await db.deviceBooking.update({
+      where: { id: booking.id },
+      data: { state: 'active', leaseId: held!.lease.id },
+    });
+    const raced = new BookingService({
+      db,
+      visibility: new TeamVisibility(db),
+      quietMs: QUIET,
+      // The lease goes, and the sweep notices before cancel writes its own end.
+      releaseLease: async (_orgId, leaseId) => {
+        released.push(leaseId);
+        const lease = await db.deviceLease.findUnique({ where: { id: leaseId } });
+        await leases.release(lease.id, lease.fencingToken, 'reservation_released');
+        await db.deviceBooking.update({ where: { id: booking.id }, data: { state: 'ended' } });
+      },
+    });
+    const answer = await raced.cancel(alice, booking.id);
+    expect(answer.state).to.equal('ended');
+    expect(released).to.deep.equal([held!.lease.id]);
+  });
+
   it('a finished booking cannot be cancelled', async () => {
     const id = await device('a');
     for (const state of ['ended', 'missed']) {

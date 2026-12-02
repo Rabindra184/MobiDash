@@ -4,6 +4,7 @@
  * happen, and nothing another organisation does or a viewer may not see. Skipped unless XENON_TEST_DATABASE_URL is set.
  */
 import { expect } from 'chai';
+import { randomUUID } from 'crypto';
 import { DeviceState } from '@xenon/core';
 import type { Principal } from '../../src/auth/principal';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
@@ -657,6 +658,76 @@ const who = (orgId: string, id = 'u1'): Principal => ({
       expect(heals(outsider.got)).to.deep.equal([]);
     } finally {
       live.close();
+      await db.devicePool.delete({ where: { id: pool.id } });
+      await db.team.delete({ where: { id: team.id } });
+    }
+  });
+
+  it("says a booking's changes, never its creation, and hides a team pool's device from outsiders", async () => {
+    const team = await db.team.create({ data: { organizationId: ORG, name: 'book-team' } });
+    await db.teamMember.create({
+      data: { teamId: team.id, actorType: 'user', actorId: 'book-member' },
+    });
+    const pool = await db.devicePool.create({ data: { organizationId: ORG, name: 'book-pool' } });
+    await db.devicePoolMember.create({
+      data: { poolId: pool.id, actorType: 'team', actorId: team.id },
+    });
+    const open = await device('book-open');
+    const shut = await device('book-shut');
+    await db.devicePoolDevice.create({
+      data: { organizationId: ORG, udid: 'book-shut', poolId: pool.id },
+    });
+    const live = new LiveEvents(db, new TeamVisibility(db));
+    const member = viewer(who(ORG, 'book-member'));
+    const outsider = viewer(who(ORG, 'book-outsider'));
+    const booker = viewer(who(ORG, 'book-left-team'));
+    const elsewhere = viewer(who(OTHER, 'book-member'));
+    for (const v of [member, outsider, booker, elsewhere]) await live.subscribe(v.viewer);
+    const booking = async (deviceId: string, ownerId: string, kind: string) => {
+      const id = randomUUID();
+      await db.deviceBooking.create({
+        data: {
+          id,
+          organizationId: ORG,
+          deviceId,
+          ownerType: 'user',
+          ownerId,
+          startsAt: new Date(Date.now() + 3_600_000),
+          endsAt: new Date(Date.now() + 7_200_000),
+          state: 'cancelled',
+        },
+      });
+      for (const k of ['created', kind]) {
+        await db.deviceBookingEvent.create({
+          data: {
+            organizationId: ORG,
+            bookingId: id,
+            kind: k,
+            reason: k === 'delayed' ? 'in_use' : null,
+          },
+        });
+      }
+      return id;
+    };
+    const said = (got: LiveEvent[]) =>
+      got.filter((e) => e.type.startsWith('booking.')).map((e: any) => `${e.type} ${e.udid}`);
+    try {
+      const openId = await booking(open.id, 'book-member', 'delayed');
+      await booking(shut.id, 'book-left-team', 'cancelled');
+      await live.poll(ORG);
+      const all = ['booking.delayed book-open', 'booking.cancelled book-shut'];
+      expect(said(member.got)).to.deep.equal(all);
+      // The booker keeps their own booking on a device hidden from them.
+      expect(said(booker.got)).to.deep.equal(all);
+      expect(said(outsider.got)).to.deep.equal(['booking.delayed book-open']);
+      expect(said(elsewhere.got)).to.deep.equal([]);
+      const delayed: any = member.got.find((e) => e.type === 'booking.delayed');
+      expect(delayed).to.include({ bookingId: openId, deviceId: open.id, reason: 'in_use' });
+      expect(delayed.bookedBy).to.equal('book-member');
+      expect(Date.parse(delayed.startsAt)).to.be.lessThan(Date.parse(delayed.endsAt));
+    } finally {
+      live.close();
+      await db.deviceBooking.deleteMany({ where: { organizationId: ORG } });
       await db.devicePool.delete({ where: { id: pool.id } });
       await db.team.delete({ where: { id: team.id } });
     }

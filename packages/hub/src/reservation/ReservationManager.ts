@@ -5,6 +5,7 @@ import { BookedError, type AcquireResult, type LeaseService } from '../lease/Lea
 import { DeviceSetService } from '../device/DeviceSetService';
 
 import { audited, type AuditSink } from '../audit/AuditService';
+import { can, type Principal } from '../auth/principal';
 
 const log = createLogger('ReservationManager');
 
@@ -212,6 +213,39 @@ export class ReservationManager {
       { orgId, action: 'reservation.release', target: { type: 'device', id: udid } },
       async () => {
         owner = await this.releaseHeld(orgId, udid, actor, mayReleaseOthers);
+      },
+      () => ({ detail: { owner } }),
+    );
+  }
+
+  /**
+   * End one RESERVATION lease by its id (an active booking's, XEN-132), not whatever reservation
+   * the device holds now. Same rule and audit as `release`; a lease that already ended, or never
+   * existed in `orgId`, is done: a cancel and the sweep may both reach for it.
+   */
+  async releaseLease(orgId: string, leaseId: string, actor: Principal): Promise<void> {
+    const [row] = await this.prisma.$queryRawUnsafe(
+      `SELECT l.id, l.fencing_token AS "fencingToken", l.owner_id AS "ownerId", d.udid
+         FROM device_leases l JOIN "Device" d ON d.id = l.device_id
+        WHERE l.id = $1 AND l.organization_id = $2 AND l.kind = 'RESERVATION'
+          AND l.owner_type = 'reservation' AND l.state = 'ACTIVE'`,
+      leaseId,
+      orgId,
+    );
+    if (!row) return;
+    let owner: string | null = null;
+    await audited(
+      this.audit,
+      { orgId, action: 'reservation.release', target: { type: 'device', id: row.udid } },
+      async () => {
+        if (row.ownerId !== actor.actor.id && !can(actor, 'devices:maintain')) {
+          throw new ReservationOwnerError(
+            `Device ${row.udid} is reserved by another user; releasing it needs permission devices:maintain`,
+          );
+        }
+        owner = row.ownerId;
+        // release() answers false for a lease that ended since the read: nothing left to do.
+        await this.leases.release(row.id, BigInt(row.fencingToken), 'reservation_released');
       },
       () => ({ detail: { owner } }),
     );

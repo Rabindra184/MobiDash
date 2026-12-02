@@ -148,6 +148,43 @@ export async function recordEvent(
   );
 }
 
+export interface NextBooking {
+  id: string;
+  startsAt: number;
+  endsAt: number;
+  bookedBy: string;
+}
+
+/** A free function so the device list needs no BookingService (and no lease releaser). */
+export async function nextBookings(
+  db: any,
+  orgId: string,
+  deviceIds: string[],
+  withinMs: number,
+): Promise<Map<string, NextBooking>> {
+  const next = new Map<string, NextBooking>();
+  if (!deviceIds.length) return next;
+  const rows = await db.$queryRawUnsafe(
+    `SELECT DISTINCT ON (x."deviceId") x.* FROM (${BOOKING_SELECT}
+        WHERE b.organization_id = $1 AND b.device_id = ANY($2::text[])
+          AND b.state IN ('scheduled', 'delayed')
+          AND b.ends_at > ${NOW} AND b.starts_at < ${NOW} + ${ms('$3')}) x
+      ORDER BY x."deviceId", x."startsAt", x.id`,
+    orgId,
+    deviceIds,
+    withinMs,
+  );
+  for (const row of rows.map(toBooking)) {
+    next.set(row.deviceId, {
+      id: row.id,
+      startsAt: row.startsAt,
+      endsAt: row.endsAt,
+      bookedBy: row.ownerName ?? row.ownerId,
+    });
+  }
+  return next;
+}
+
 export class BookingService {
   private readonly db: any;
   private readonly visibility: TeamVisibility;
@@ -531,8 +568,12 @@ export class BookingService {
   private async cancelHeld(p: Principal, id: string): Promise<Booking> {
     // What is released is decided from a read, so the change below only lands on that same read:
     // a booking the sweep started meanwhile is read again and its new lease released too.
+    let released = false;
     for (let attempt = 1; ; attempt++) {
       const booking = await this.visible(p, id);
+      // The sweep saw the lease we just released go and ended the booking first: that end was
+      // caused by this cancel, so answer the booking as it now is rather than a spurious 409.
+      if (released && (booking.state === 'ended' || booking.state === 'cancelled')) return booking;
       const own = booking.ownerType === p.actor.type && booking.ownerId === p.actor.id;
       if (!(own && can(p, 'reservations:own')) && !can(p, 'devices:maintain')) {
         throw notAllowed('cancelling another person’s booking needs permission devices:maintain');
@@ -542,6 +583,7 @@ export class BookingService {
       }
       if (booking.state === 'active' && booking.leaseId) {
         await this.releaseLease(p.orgId, booking.leaseId, p);
+        released = true;
       }
       const cancelled: boolean = await this.db.$transaction(async (tx: any) => {
         const changed = await tx.$queryRawUnsafe(
@@ -577,31 +619,8 @@ export class BookingService {
     orgId: string,
     deviceIds: string[],
     withinMs: number,
-  ): Promise<Map<string, { id: string; startsAt: number; endsAt: number; bookedBy: string }>> {
-    const next = new Map<
-      string,
-      { id: string; startsAt: number; endsAt: number; bookedBy: string }
-    >();
-    if (!deviceIds.length) return next;
-    const rows = await this.db.$queryRawUnsafe(
-      `SELECT DISTINCT ON (x."deviceId") x.* FROM (${BOOKING_SELECT}
-          WHERE b.organization_id = $1 AND b.device_id = ANY($2::text[])
-            AND b.state IN ('scheduled', 'delayed')
-            AND b.ends_at > ${NOW} AND b.starts_at < ${NOW} + ${ms('$3')}) x
-        ORDER BY x."deviceId", x."startsAt", x.id`,
-      orgId,
-      deviceIds,
-      withinMs,
-    );
-    for (const row of rows.map(toBooking)) {
-      next.set(row.deviceId, {
-        id: row.id,
-        startsAt: row.startsAt,
-        endsAt: row.endsAt,
-        bookedBy: row.ownerName ?? row.ownerId,
-      });
-    }
-    return next;
+  ): Promise<Map<string, NextBooking>> {
+    return nextBookings(this.db, orgId, deviceIds, withinMs);
   }
 
   private async read(orgId: string, id: string): Promise<Booking | null> {
