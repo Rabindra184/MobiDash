@@ -7280,7 +7280,7 @@ components:
         pid: { type: [integer, 'null'] }
         app:
           type: [boolean, 'null']
-          description: "Whether the process is the session's own app; null when the session names none"
+          description: "Whether the process is the session's own app; null when the session names none (then it never files the session)"
         at: { type: integer, description: 'Epoch milliseconds, UTC, as the Node read it' }
         summary:
           type: string

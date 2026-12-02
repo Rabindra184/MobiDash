@@ -458,8 +458,8 @@ describe('a failed session and the crashes the Node saw (ADR-0058)', () => {
     );
   });
 
-  it('counts any crash when the session names no app, and never one of another app', () => {
-    expect(categorizeWithCrashes('', 'UNKNOWN', [c({ app: null })])).to.equal('APP_CRASH');
+  it('counts only crashes of the named app: none when it names no app, never another app', () => {
+    expect(categorizeWithCrashes('', 'UNKNOWN', [c({ app: null })])).to.equal('UNKNOWN');
     expect(categorizeWithCrashes('x', 'UNKNOWN', [c({ app: false })])).to.equal('UNKNOWN');
     expect(categorizeWithCrashes('x', 'UNKNOWN', [])).to.equal('UNKNOWN');
   });

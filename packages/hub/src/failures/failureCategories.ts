@@ -297,7 +297,10 @@ export function hubReasonCategory(reason: string | null | undefined): string | u
 /** What a crash the Node saw needs to be for filing (`session_crashes`, docs/adr/0058). */
 export interface CrashFact {
   kind: 'crash' | 'anr';
-  /** The session's own app; null when the session names none (then any crash counts). */
+  /**
+   * The session's own app; null when the session names none. Only `true` files a session: with no
+   * app named, a crash of Play services, a system app or Appium's own server would misfile it.
+   */
   app: boolean | null;
   at: number;
   id: string;
@@ -305,8 +308,9 @@ export interface CrashFact {
 
 /**
  * A failed session's category once its crashes are known: the Hub's own end reasons keep theirs;
- * otherwise the earliest crash of the session's app (any crash when it names none) files it under
- * APP_CRASH or APP_NOT_RESPONDING. A crash of another process never counts.
+ * otherwise the earliest crash of the session's named app files it under
+ * APP_CRASH or APP_NOT_RESPONDING. A crash of another process, or any crash of a session naming no
+ * app, never counts (it is still recorded and shown).
  */
 export function categorizeWithCrashes(
   reason: string | null | undefined,
@@ -316,7 +320,7 @@ export function categorizeWithCrashes(
   if (hubReasonCategory(reason)) return category;
   const id = (c: CrashFact) => BigInt(/^\d+$/.test(c.id) ? c.id : '0');
   const first = crashes
-    .filter((c) => c.app !== false)
+    .filter((c) => c.app === true)
     .sort((a, b) => a.at - b.at || (id(a) < id(b) ? -1 : id(a) > id(b) ? 1 : 0))[0];
   if (!first) return category;
   return first.kind === 'anr' ? APP_NOT_RESPONDING_CATEGORY : APP_CRASH_CATEGORY;

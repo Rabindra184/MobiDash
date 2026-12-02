@@ -230,11 +230,13 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       expect((await stored(s.sessionId)).failureCategory).to.equal('APP_CRASH');
     });
 
-    it("counts any crash when the session names no app, and never another app's", async () => {
+    it("counts no crash when the session names no app, and never another app's", async () => {
       const none = await open({});
-      await crash(none.sessionId, { process: 'system_server', kind: 'anr' });
+      await crash(none.sessionId, { process: 'com.google.android.gms', kind: 'anr' });
       await fail(none.webdriverId);
-      expect((await stored(none.sessionId)).failureCategory).to.equal('APP_NOT_RESPONDING');
+      const recorded = await db.sessionCrash.findMany({ where: { sessionId: none.sessionId } });
+      expect(recorded.map((r: any) => r.app)).to.deep.equal([null]);
+      expect((await stored(none.sessionId)).failureCategory).to.equal('ELEMENT_NOT_FOUND');
 
       const other = await open();
       await crash(other.sessionId, { process: 'com.other.app' });

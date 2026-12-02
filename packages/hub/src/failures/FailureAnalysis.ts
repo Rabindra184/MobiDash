@@ -176,7 +176,7 @@ export class FailureAnalysis {
    * update only: no timeline flush, no likely cause, nothing from the crash logged.
    */
   async refile(sessionId: string, crash: Pick<SessionCrashRow, 'app'>): Promise<string | null> {
-    if (crash.app === false) return null;
+    if (crash.app !== true) return null;
     const session = await this.db.session.findUnique({
       where: { id: sessionId },
       select: { status: true, failureReason: true, failureCategory: true },

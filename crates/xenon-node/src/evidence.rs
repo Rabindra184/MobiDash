@@ -499,7 +499,7 @@ fn guarded<T>(tee: &mut Option<T>, call: impl FnOnce(&mut T)) {
     let Some(t) = tee.as_mut() else {
         return;
     };
-    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(t))).is_err() {
+    if quiet_unwind(|| call(t)).is_err() {
         *tee = None;
         warn!("crash scanner failed; crash detection is off for the rest of this log");
     }
@@ -507,10 +507,33 @@ fn guarded<T>(tee: &mut Option<T>, call: impl FnOnce(&mut T)) {
 
 fn guarded_finish<T: LogTee>(tee: &mut Option<T>) {
     if let Some(t) = tee.take() {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.finish())).is_err() {
+        if quiet_unwind(|| t.finish()).is_err() {
             warn!("crash scanner failed; crash detection is off for the rest of this log");
         }
     }
+}
+
+std::thread_local! {
+    /// Set while the tee runs on this thread, so the panic hook stays silent for it.
+    static IN_TEE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `catch_unwind` whose panic message is never printed: the default hook writes it to stderr,
+/// and a slicing panic quotes the string, which here is the app's own log line.
+fn quiet_unwind<R>(call: impl FnOnce() -> R) -> std::thread::Result<R> {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !IN_TEE.with(|t| t.get()) {
+                previous(info);
+            }
+        }));
+    });
+    IN_TEE.with(|t| t.set(true));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+    IN_TEE.with(|t| t.set(false));
+    result
 }
 
 /// The crash scanner's view of a log byte stream: whole lines, however the reads cut them.

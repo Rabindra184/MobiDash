@@ -45,8 +45,9 @@ nothing, so an older Hub never receives the new message.
   ever logged or audited; no webhook, no live event.
 - **Filing.** When a v1 session fails, or a crash arrives for a session already failed, the
   earliest crash of the session's app files it under `APP_CRASH` (crash) or the new
-  `APP_NOT_RESPONDING` (ANR, its own runbook text). When the session names no app (`app` null),
-  any crash qualifies. Every crash the Hub attributed to the session counts; the phone's own clock
+  `APP_NOT_RESPONDING` (ANR, its own runbook text). When the session names no app (`app` null:
+  only `appium:app` given), no crash files it: Play services, a system app or Appium's own server
+  crash often enough to misfile it; the crashes are still recorded and shown. Every crash the Hub attributed to the session counts; the phone's own clock
   only orders them, so a skewed phone cannot move a crash outside the session. A session that
   passed is never re-filed. The Hub's own end reasons (`HUB_*`, lease ends) keep their category:
   they say why the Hub ended it. Re-filing runs under the same lock as the first filing, so a late
@@ -74,8 +75,8 @@ nothing, so an older Hub never receives the new message.
 - A crash during a lease timeout shows as the timeout (Hub end reasons win).
 - A spool write or rename error, or the 5 s stop timeout when the capture ends, can lose a
   detection still open.
-- A phone-wide crash with the session's app unknown (`app` null) counts: any crash qualifies. A
-  crash of another app is recorded with `app: false` and never files the session.
+- A session naming its app only by `appium:app` (no `appium:appPackage` / `appium:bundleId`) is
+  never filed by a crash, even its app's own; the crash is still shown. A crash of another app is recorded with `app: false` and never files the session.
 - An Android process renamed away from the package or `package:name` is `app: false`.
 - A crash in an unusual iPhone report type (not 309/109) is missed.
 - An ANR detection can be continued by unrelated `ActivityManager` lines for up to 2 s.

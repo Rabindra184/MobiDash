@@ -412,8 +412,9 @@ export function makeV1SessionRouter(
         return res.status(404).json({ error: 'unknown session' });
       }
       res.json({ crashes: await crashes.list(orgId, req.params.sessionId) });
-    } catch (err: any) {
-      res.status(500).json({ error: err.message });
+    } catch {
+      // Never the error's text: a database error may quote what it was reading.
+      res.status(500).json({ error: 'internal', message: 'internal error' });
     }
   });
 

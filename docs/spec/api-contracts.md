@@ -295,9 +295,10 @@ false for another process, null when the session names no app; `source` is `logc
 `ios_crash_report` (then `artifact` is the stored report's file name). `summary` is the app's own
 log text (8 KiB at most), which is why it needs `artifacts:read`. At most 50 per session. `404`
 unknown, another organisation's, or on a device hidden from the caller; `503 crashes_unavailable`
-when not configured. A failed session whose app crashed (or did not respond) is filed under
+when not configured. A failed session whose named app crashed (or did not respond) is filed under
 `APP_CRASH` or `APP_NOT_RESPONDING` (`GET /:sessionId/failure`), unless one of the Hub's own end
-reasons already names the cause; the bug report ZIP carries the same rows as `crashes.json`.
+reasons already names the cause; a crash with `app` null (the session names its app only by
+`appium:app`) is shown but never files it. The bug report ZIP carries the same rows as `crashes.json`.
 
 ### `GET /:sessionId/clipboard` (CTRL-014, ADR-0029)
 
