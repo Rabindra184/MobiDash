@@ -1503,10 +1503,41 @@ mod tests {
     #[test]
     fn with_the_hub_away_a_crash_is_dropped_quietly() {
         let uploads = Arc::new(Uploads::new().unwrap());
-        let sink = CrashSink::new("s", uploads);
-        let mut tee = CrashTee::new(sink, || 1_000);
+        let sink = CrashSink::new("s", uploads.clone());
+        let seen = |sink: &CrashSink| sink.seen.load(std::sync::atomic::Ordering::Relaxed);
+        // Never connected.
+        let mut tee = CrashTee::new(sink.clone(), || 1_000);
         tee.feed(logcat_crash(3).as_bytes());
         tee.finish();
+        assert_eq!(seen(&sink), 1, "seen, and counted against the limit");
+        // Connected, but the connection's reader is gone: the send fails, and nothing waits.
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        uploads.attach(tx);
+        drop(rx);
+        let probe = xenon_proto::Body::SessionCrash(xenon_proto::SessionCrash {
+            session_id: "s".into(),
+            kind: xenon_proto::CrashKind::Crash,
+            process: "p".into(),
+            pid: None,
+            at: 0,
+            summary: String::new(),
+            source: xenon_proto::CrashSource::Logcat,
+            artifact: None,
+        });
+        assert!(!uploads.send(probe), "the send reports it was not sent");
+        let mut tee = CrashTee::new(sink.clone(), || 1_000);
+        tee.feed(logcat_crash(4).as_bytes());
+        tee.finish();
+        assert_eq!(seen(&sink), 2);
+        // A connection back: the next crash goes, the dropped ones are not replayed.
+        let (uploads_tx, mut rx) = tokio::sync::mpsc::channel(8);
+        uploads.attach(uploads_tx);
+        let mut tee = CrashTee::new(sink.clone(), || 1_000);
+        tee.feed(logcat_crash(5).as_bytes());
+        tee.finish();
+        let sent = crashes_sent(&mut rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].pid, Some(5));
     }
 
     #[test]
@@ -1779,25 +1810,40 @@ mod tests {
         };
         let (uploads, mut rx) = crash_outbox();
         for asked in [false, true] {
+            // A spool of its own per round: never one round's file read as the next one's.
+            let logs = DeviceLogs {
+                spool: dir.path().join(format!("spool-{asked}")),
+                ..logs.clone()
+            };
             let sink = asked.then(|| CrashSink::new("sess-1", uploads.clone()));
             let capture = logs.start(false, "SER", "sess-1", sink).await.unwrap();
             let path = capture.path.clone();
-            for _ in 0..200 {
-                if std::fs::read_to_string(&path).is_ok_and(|t| t.contains("Main.java")) {
-                    break;
-                }
-                sleep(Duration::from_millis(25)).await;
-            }
-            let spec = capture.stop().await.unwrap();
-            // The next round's file has the same name: never read this one's as it.
-            std::fs::remove_file(spec.path).unwrap();
-            let sent = crashes_sent(&mut rx);
             if asked {
-                assert_eq!(sent.len(), 1);
-                assert_eq!(sent[0].process, "com.example.app");
+                // The quiet log's tick sends it (idle 2 s, ticked every 1 s) while it runs.
+                let got = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                    .await
+                    .expect("a crash within 10 s")
+                    .expect("the outbox is open");
+                let xenon_proto::Body::SessionCrash(crash) = got else {
+                    panic!("not a crash: {got:?}");
+                };
+                assert_eq!(crash.process, "com.example.app");
+                assert_eq!(crash.pid, Some(4242));
             } else {
-                assert!(sent.is_empty(), "{sent:?}");
+                // Off: wait until the log has the whole crash, so nothing sent means not asked.
+                let mut whole = false;
+                for _ in 0..400 {
+                    whole = std::fs::read_to_string(&path).is_ok_and(|t| t.contains("Main.java"));
+                    if whole {
+                        break;
+                    }
+                    sleep(Duration::from_millis(25)).await;
+                }
+                assert!(whole, "the fake logcat printed the crash");
             }
+            capture.stop().await.expect("the log caught the crash");
+            let sent = crashes_sent(&mut rx);
+            assert!(sent.is_empty(), "nothing more sent: {sent:?}");
         }
     }
 
