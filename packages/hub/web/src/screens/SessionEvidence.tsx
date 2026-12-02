@@ -26,7 +26,7 @@ import {
 } from '../api';
 import { useMe } from '../LoginGate';
 import type { SessionArtifact, SessionCrash, TimelineEntry, V1Session } from '../types';
-import { crashKindWord, firstLine, sortCrashes } from '../crashes';
+import { crashKindWord, crashReportLogId, firstLine, sortCrashes } from '../crashes';
 import { formatDur, relTime } from '../format';
 import { NetworkPanel } from './NetworkPanel';
 import { SessionPerformance } from './SessionPerformance';
@@ -403,10 +403,15 @@ function RecordingControls({ sessionId }: { sessionId: string }) {
 
 function CrashRow({
   crash,
+  reportId,
+  reportOpen,
   onOpenReport,
 }: {
   crash: SessionCrash;
-  onOpenReport: (artifactId: string) => void;
+  /** The device log holding this crash's report, when there is one. */
+  reportId: string | null;
+  reportOpen: boolean;
+  onOpenReport: (logId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const line = firstLine(crash.summary);
@@ -422,9 +427,15 @@ function CrashRow({
           {crash.process}
         </span>
         {crash.app === true && <span style={{ color: 'var(--text-secondary)' }}>app</span>}
-        {crash.artifact && (
-          <Btn variant="outline" size="sm" onClick={() => onOpenReport(crash.artifact as string)}>
-            Open crash report
+        {reportId && (
+          <Btn
+            variant="outline"
+            size="sm"
+            active={reportOpen}
+            aria-expanded={reportOpen}
+            onClick={() => onOpenReport(reportId)}
+          >
+            {reportOpen ? 'Hide crash report' : 'Open crash report'}
           </Btn>
         )}
       </div>
@@ -474,16 +485,29 @@ function CrashRow({
 
 function CrashList({
   crashes,
+  logs,
+  openLog,
   onOpenReport,
 }: {
   crashes: SessionCrash[];
-  onOpenReport: (artifactId: string) => void;
+  logs: SessionArtifact[] | null;
+  openLog: string | null;
+  onOpenReport: (logId: string) => void;
 }) {
   return (
     <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-      {crashes.map((c) => (
-        <CrashRow key={c.id} crash={c} onOpenReport={onOpenReport} />
-      ))}
+      {crashes.map((c) => {
+        const reportId = crashReportLogId(c, logs);
+        return (
+          <CrashRow
+            key={c.id}
+            crash={c}
+            reportId={reportId}
+            reportOpen={reportId !== null && openLog === reportId}
+            onOpenReport={onOpenReport}
+          />
+        );
+      })}
     </ul>
   );
 }
@@ -509,6 +533,9 @@ export function SessionEvidence({
   const [shots, setShots] = useState<SessionArtifact[] | null>(null);
   const [crashes, setCrashes] = useState<SessionCrash[]>([]);
   const [openLog, setOpenLog] = useState<string | null>(null);
+  // Set by a crash's "Open crash report": the viewer it opens is further down the tab.
+  const scrollToLog = useRef(false);
+  const viewerRef = useRef<HTMLDivElement>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [onlyFailures, setOnlyFailures] = useState(false);
   const [openShot, setOpenShot] = useState<string | null>(null);
@@ -535,12 +562,12 @@ export function SessionEvidence({
         }),
         fetchSessionArtifacts(session.id, 'device_log'),
         fetchSessionArtifacts(session.id, 'screenshot'),
-        // Crashes are extra: a failed read hides the section, never the page.
-        fetchSessionCrashes(session.id).catch(() => [] as SessionCrash[]),
+        // Crashes are extra: a failed read keeps what was shown, and never fails the page.
+        fetchSessionCrashes(session.id).catch(() => null),
       ])
         .then(([timeline, deviceLogs, screenshots, found]) => {
           if (!live) return;
-          setCrashes(sortCrashes(found));
+          if (found) setCrashes(sortCrashes(found));
           setEntries(timeline);
           setLogs(deviceLogs);
           setShots(screenshots);
@@ -571,6 +598,12 @@ export function SessionEvidence({
     // The device log opens, not Appium's or a crash report.
     setOpenLog((logs.find((l) => !isAppiumLog(l.name) && !isCrashReport(l.name)) ?? logs[0]).id);
   }, [logs]);
+
+  useEffect(() => {
+    if (!scrollToLog.current || !openLog) return;
+    scrollToLog.current = false;
+    viewerRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }, [openLog]);
 
   const download = (id: string) =>
     artifactDownloadUrl(id)
@@ -845,8 +878,11 @@ export function SessionEvidence({
                   {sectionHead('Crashes', `${crashes.length}`)}
                   <CrashList
                     crashes={crashes}
+                    logs={logs}
+                    openLog={openLog}
                     onOpenReport={(id) => {
-                      setOpenLog(id);
+                      scrollToLog.current = openLog !== id;
+                      setOpenLog(openLog === id ? null : id);
                     }}
                   />
                 </section>
@@ -905,11 +941,13 @@ export function SessionEvidence({
                       </p>
                     )}
                     {openLog && (
-                      <DeviceLogViewer
-                        key={openLog}
-                        artifactId={openLog}
-                        failedAt={firstFailed?.at}
-                      />
+                      <div ref={viewerRef}>
+                        <DeviceLogViewer
+                          key={openLog}
+                          artifactId={openLog}
+                          failedAt={firstFailed?.at}
+                        />
+                      </div>
                     )}
                   </div>
                 )}

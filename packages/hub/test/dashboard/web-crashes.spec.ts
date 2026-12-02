@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { crashKindWord, firstLine, sortCrashes } from '../../web/src/crashes';
+import { crashKindWord, crashReportLogId, firstLine, sortCrashes } from '../../web/src/crashes';
 
 const row = (over: Record<string, unknown> = {}) => ({
   id: 'c1',
@@ -36,5 +36,31 @@ describe('dashboard crashes helpers', () => {
     const out = sortCrashes(input);
     expect(out.map((c) => c.id)).to.deep.equal(['a', 'c', 'b']);
     expect(input[0].id).to.equal('b');
+  });
+});
+
+describe('crashReportLogId', () => {
+  const logs = [
+    { id: 'art-1', name: 'device.log' },
+    { id: 'art-2', name: 'Shop-2026-12-02-005759.ips' },
+  ];
+
+  it('finds the device log stored under the crash report file name', () => {
+    expect(crashReportLogId(row({ artifact: 'Shop-2026-12-02-005759.ips' }), logs)).to.equal(
+      'art-2',
+    );
+  });
+
+  it('is null when no stored log has that name, so the button is hidden', () => {
+    expect(crashReportLogId(row({ artifact: 'Other-2026-12-02-010000.ips' }), logs)).to.equal(null);
+  });
+
+  it('is null for a crash with no report or before the logs have loaded', () => {
+    expect(crashReportLogId(row({ artifact: null }), logs)).to.equal(null);
+    expect(crashReportLogId(row({ artifact: 'Shop-2026-12-02-005759.ips' }), null)).to.equal(null);
+  });
+
+  it('never treats the file name as an id', () => {
+    expect(crashReportLogId(row({ artifact: 'art-1' }), logs)).to.equal(null);
   });
 });

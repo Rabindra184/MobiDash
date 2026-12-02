@@ -390,7 +390,10 @@ export interface SessionCrash {
   at: number;
   summary: string;
   source: 'logcat' | 'ios_crash_report';
-  /** An iPhone crash report's artifact id. */
+  /**
+   * The file name an iPhone crash report was stored under, as a `device_log` of the session (not
+   * an artifact id; `crashReportLogId` finds the log). Null for a logcat crash.
+   */
   artifact: string | null;
 }
 
