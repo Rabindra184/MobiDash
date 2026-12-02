@@ -7,6 +7,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **An iPhone session's crash reports** (DBG-006, ADR-0026): the crash reports a real iPhone writes
+  between the start and end of an Appium session are stored as `device_log` artifacts of the
+  session, next to its syslog, and appear in its bug report; the dashboard labels them crash
+  reports. The Node reads only the new files over lockdown (`com.apple.crashreportcopymobile`),
+  keeps nothing after the session's end and removes nothing from the phone. Follows
+  `xenon:deviceLogs`. Measured on an iPhone 17 Pro Max: a deliberate crash of Settings was stored
+  within a minute of the session's end.
 - **UDP packet loss on real Android phones** (XEN-133, CFG-007, ADR-0049): `xenon:packetLoss`, a
   percent above 0 and at most 50, beside `xenon:networkProfile` `4G`, `3G` or `Edge`, and
   `packetLoss` in `xenon: setNetworkProfile` (left out, a shaping profile keeps the session's loss;
