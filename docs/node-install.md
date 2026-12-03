@@ -270,19 +270,32 @@ Three tests, all in CI:
   since the installer only copies them. CI runs it on every pull request (the `node-installer` job). No Hub
   is involved: the Node points at a closed port and keeps retrying.
 
-Not yet verified:
+Verified on a real Mac in the 2026-12 run (macOS, per-user LaunchAgent, a Hub in Docker on the
+same Mac, one Android phone over USB): `launchctl bootstrap` loads the agent and starts the Node;
+`kill -9` of its pid is followed by a new pid within 30 s (`KeepAlive`), the Node reconnecting
+and reporting its phone again; enrollment with a single-use organisation token through the
+installed service (the token is in `node.env` only, never in the Node's log); and Android over
+USB seen by the Node started from launchd. Not yet confirmed from that run: the Nodes page
+showing the Node `ONLINE` (the run read the Hub's log, not the page).
 
-- that the Node comes back after a real reboot (on Linux the container test restarts systemd, which
-  is the closest stand-in; on macOS it also depends on automatic login);
-- launchd loading and restarting the agent (`launchctl bootstrap`, `KeepAlive`); the macOS test
-  deliberately registers nothing;
-- a clean Mac, and the Homebrew dependency step;
-- a clean Linux virtual machine or bare-metal host (only the Ubuntu 24.04 container);
+Not yet verified (not settled by the 2026-12 run unless the reason says otherwise):
+
+- that the Node comes back after a real reboot: not settled by the 2026-12 run, the Mac was not
+  restarted (on Linux the container test restarts systemd, which is the closest stand-in; on macOS
+  it also depends on automatic login);
+- a dedicated service user on macOS: not settled by the 2026-12 run, which used the laptop owner's
+  own account;
+- a clean Mac, and the Homebrew dependency step: not settled by the 2026-12 run, the Mac already
+  had every tool;
+- a clean Linux virtual machine or bare-metal host (only the Ubuntu 24.04 container): not settled
+  by the 2026-12 run, which was a Mac;
 - the tag-triggered release jobs, including the cross-linked `linux-aarch64` build and the
   `android-agent` job (its signing with and without `ANDROID_AGENT_KEYSTORE`, the release-asset
-  hand-off to the archive jobs);
-- downloading through `gh` under `sudo` from the private repository;
-- Android devices over USB as the `xenon` user through the udev rule;
-- an iOS stream and its camera prompt from the Node when launchd starts it;
-- enrollment against a real Hub through an installed service (the Node's own mutual-TLS enrollment
-  is tested by the Hub's `node-mtls.pg.spec.ts`, not through the installer).
+  hand-off to the archive jobs): not settled by the 2026-12 run, which installed a locally built
+  binary;
+- downloading through `gh` under `sudo` from the private repository: not settled by the 2026-12
+  run, no download was made;
+- Android devices over USB as the `xenon` user through the udev rule: Linux only, not settled by
+  the 2026-12 run;
+- an iOS stream and its camera prompt from the Node when launchd starts it: not settled yet, it
+  waits for the iPhone run of the same acceptance work.

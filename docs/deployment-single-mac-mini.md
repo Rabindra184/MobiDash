@@ -139,8 +139,43 @@ lost, so treat it like a root password (the file stays mode 0600; never paste it
    Run it as `xenon`, not with `sudo`. Add `--dry-run` first to see what it would do. More detail in
    `docs/node-install.md`.
 
-3. The first iPhone stream asks for camera permission at the Mac: allow it once.
-4. Plug in a phone (Android: allow USB debugging; iPhone: trust the Mac and enable Developer Mode).
+3. The Node starts Appium itself for `/wd/hub` sessions, so Appium and its two drivers must be
+   installed and found from the service's `PATH`, not only from your shell's:
+
+   ```bash
+   npm i -g appium
+   appium driver install uiautomator2    # Android
+   appium driver install xcuitest        # iPhone
+   appium driver list --installed
+   ```
+
+   The installer writes `/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin` ahead of your own
+   `PATH` into the service wrapper (`~/.xenon/bin/xenon-node-service`). Check what the service
+   will find, using that same `PATH`:
+
+   ```bash
+   P=$(grep '^PATH=' ~/.xenon/bin/xenon-node-service | sed "s/^PATH='//;s/'\$//")
+   env -i PATH="$P" HOME="$HOME" sh -c 'command -v appium adb; node -v; appium --version'
+   ```
+
+   If `node` fails there (on the 2026-12 run a Homebrew `node@24` was left behind by an updated
+   `simdjson` and aborted with "Library not loaded", although the shell's own nvm Node worked),
+   Appium cannot start under the service. Repair that Node (`brew reinstall node@24`) or remove
+   it, then run the check again.
+
+4. For iPhone WebDriver sessions, build WebDriverAgent and pass the `.xctestrun` it prints as one
+   more `--env` on the install command (without it iOS sessions are refused):
+
+   ```bash
+   native/ios-wda/build.sh        # prints the .xctestrun path; needs Xcode and a signing team
+   # then add:  --env XENON_IOS_WDA_XCTESTRUN=<that path>
+   ```
+
+   On the 2026-12 run this built without the phone attached. A free team's profile expires after
+   seven days.
+
+5. The first iPhone stream asks for camera permission at the Mac: allow it once.
+6. Plug in a phone (Android: allow USB debugging; iPhone: trust the Mac and enable Developer Mode).
    It appears under **Devices**.
 
 Because the Node and the Hub are on the same Mac, the Node talks to the Hub over `localhost`, so
