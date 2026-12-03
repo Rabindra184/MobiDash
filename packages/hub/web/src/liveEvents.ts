@@ -206,6 +206,8 @@ export const DashboardEvents = {
   NODE_CONNECTED: 'node_connected',
   NODE_DISCONNECTED: 'node_disconnected',
   SESSION_HEALED: 'session_healed',
+  /** A booking started, waited, was missed, ended or was cancelled (XEN-132). */
+  BOOKING_CHANGED: 'booking_changed',
 } as const;
 
 export type DashboardEventName = (typeof DashboardEvents)[keyof typeof DashboardEvents];
@@ -246,6 +248,16 @@ export function dashboardEventOf(e: any): { event: DashboardEventName; payload: 
       healedStrategy: e.healedStrategy,
       healedSelector: e.healedSelector,
       confidence: e.confidence,
+    });
+  } else if (typeof e?.type === 'string' && e.type.startsWith('booking.')) {
+    return mapped(DashboardEvents.BOOKING_CHANGED, {
+      id: e.bookingId,
+      deviceId: e.deviceId,
+      udid: e.udid,
+      deviceName: e.deviceName ?? null,
+      state: e.type.slice('booking.'.length),
+      bookedBy: e.bookedBy,
+      reason: e.reason ?? null,
     });
   } else if (e?.type === 'session.ended') {
     return mapped(DashboardEvents.SESSION_STOPPED, {

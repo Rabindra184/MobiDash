@@ -15,7 +15,10 @@ export type WebhookEvent =
   | 'session_failed'
   | 'healing_event'
   | 'lab_alert'
-  | 'selector_health_digest';
+  | 'selector_health_digest'
+  | 'booking_started'
+  | 'booking_delayed'
+  | 'booking_missed';
 
 interface EventDef {
   when: string;
@@ -75,6 +78,18 @@ const HEAL_FIELDS = [
   'time',
   'appId',
 ];
+/** A device booking (XEN-132); `bookedBy` is the booker's name, else their id. */
+export const BOOKING_FIELDS = [
+  'bookingId',
+  'udid',
+  'deviceName',
+  'platform',
+  'bookedBy',
+  'startsAt',
+  'endsAt',
+  'state',
+  'reason',
+];
 /** The plugin's digest payload; each hotspot is `GET /healing/hotspots`' row. */
 const DIGEST_FIELDS = ['windowDays', 'totalHeals', 'distinctSelectors', 'hotspots'];
 
@@ -91,6 +106,21 @@ const sampleDevice = () => ({
   reason: '',
   time: new Date().toISOString(),
 });
+
+const sampleBooking = (state: string, reason: string) => {
+  const start = new Date(Date.now() - 60_000);
+  return {
+    bookingId: 'test-booking-id',
+    udid: 'test-device-udid',
+    deviceName: 'Test Device',
+    platform: 'android',
+    bookedBy: 'Alice',
+    startsAt: start.toISOString(),
+    endsAt: new Date(start.getTime() + 3_600_000).toISOString(),
+    state,
+    reason,
+  };
+};
 
 const sampleSession = (ended: boolean, failed: boolean) => {
   const start = new Date(Date.now() - 150_000);
@@ -214,6 +244,25 @@ export const WEBHOOK_EVENTS: Record<WebhookEvent, EventDef> = {
         ],
       };
     },
+  },
+  booking_started: {
+    when: 'A booked slot starts (XEN-132): the device is now reserved for the booker until the slot ends.',
+    fields: BOOKING_FIELDS,
+    sample: () => sampleBooking('active', ''),
+  },
+  booking_delayed: {
+    when:
+      'A booked slot could not start on time, and again whenever the reason changes. `reason` is ' +
+      'in_use, offline, maintenance, quarantined, team_limit or not_allowed.',
+    fields: BOOKING_FIELDS,
+    sample: () => sampleBooking('delayed', 'in_use'),
+  },
+  booking_missed: {
+    when:
+      'A booked slot ended without ever starting. `reason` is the last delay reason, empty when ' +
+      'there was none.',
+    fields: BOOKING_FIELDS,
+    sample: () => sampleBooking('missed', 'offline'),
   },
 };
 

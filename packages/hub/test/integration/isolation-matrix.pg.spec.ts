@@ -270,6 +270,17 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       });
       expect(res.status).to.be.oneOf([204, 404]);
     }
+    /** A booking of org A on pixel-a, two hours ahead (XEN-132). */
+    async function bookingOfA(): Promise<{ id: string }> {
+      const device = await db.device.findFirst({ where: { udid: 'pixel-a' } });
+      const res = await call('post', `${V1}/bookings`, asA, {
+        deviceId: device.id,
+        startsAt: Date.now() + 2 * 3_600_000,
+        endsAt: Date.now() + 3 * 3_600_000,
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body.booking;
+    }
     /** An available artifact of `orgId`, written straight to the table (the matrix runs no store). */
     async function artifactOf(orgId: string) {
       const id = randomUUID();
@@ -1668,6 +1679,72 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           },
         }),
       ),
+
+      // ── bookings (XEN-132) ───
+      {
+        method: 'get',
+        path: `${V1}/bookings`,
+        kind: 'collection',
+        check: async () => {
+          const booking = await bookingOfA();
+          const range = `from=${Date.now()}&to=${Date.now() + 24 * 3_600_000}`;
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/bookings?${range}`, h).expect(200)).body.bookings.map(
+              (b: any) => b.id,
+            );
+          expect(await ids(asA)).to.include(booking.id);
+          expect(await ids(asB)).to.not.include(booking.id);
+          await call('delete', `${V1}/bookings/${booking.id}`, asA).expect(200);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/bookings`,
+        kind: 'create',
+        check: async () => {
+          const ofA = await db.device.findFirst({ where: { udid: 'pixel-a' } });
+          const ofB = await db.device.findFirst({
+            where: { udid: 'shared', organizationId: ORG_B },
+          });
+          const slot = { startsAt: Date.now() + 2 * 3_600_000, endsAt: Date.now() + 3 * 3_600_000 };
+          // A's device id is as unknown to B as a made-up one.
+          const aimed = await call('post', `${V1}/bookings`, asB, { deviceId: ofA.id, ...slot });
+          const none = await call('post', `${V1}/bookings`, asB, {
+            deviceId: `missing-${randomUUID()}`,
+            ...slot,
+          });
+          expect(aimed.status).to.equal(404);
+          expect(aimed.body).to.deep.equal(none.body);
+          const own = await call('post', `${V1}/bookings`, asB, { deviceId: ofB.id, ...slot });
+          expect(own.status, JSON.stringify(own.body)).to.equal(201);
+          const row = await db.deviceBooking.findUnique({ where: { id: own.body.booking.id } });
+          expect(row.organizationId).to.equal(ORG_B);
+          await call('delete', `${V1}/bookings/${own.body.booking.id}`, asB).expect(200);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/bookings/:id`,
+        kind: 'by-id',
+        check: async () => {
+          const booking = await bookingOfA();
+          await expectHiddenFromB('get', (id) => `${V1}/bookings/${id}`, booking.id);
+          await call('get', `${V1}/bookings/${booking.id}`, asA).expect(200);
+          await call('delete', `${V1}/bookings/${booking.id}`, asA).expect(200);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/bookings/:id`,
+        kind: 'by-id',
+        check: async () => {
+          const booking = await bookingOfA();
+          await expectHiddenFromB('delete', (id) => `${V1}/bookings/${id}`, booking.id);
+          // B's attempt changed nothing: the booking is still A's, and A may cancel it.
+          const own = await call('delete', `${V1}/bookings/${booking.id}`, asA).expect(200);
+          expect(own.body.booking.state).to.equal('cancelled');
+        },
+      },
 
       // ── network capture (ADR-0034) ───
       {
@@ -3492,6 +3569,10 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       await until('no session left running', async () => {
         const open = await db.deviceLease.count({ where: { state: 'ACTIVE', kind: 'OWNERSHIP' } });
         return open === 0;
+      });
+      await db.deviceBooking.updateMany({
+        where: { state: { in: ['scheduled', 'delayed'] } },
+        data: { state: 'cancelled' },
       });
       // A row that failed half-way may leave a reservation behind.
       await db.deviceLease.updateMany({

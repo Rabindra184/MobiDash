@@ -585,6 +585,9 @@ export class SdkLeaseService {
     return this.leases.acquireGroup({
       organizationId: row.organizationId,
       ttlMs: this.reservationTtlMs(row, row.durationMs),
+      // The lease ends `durationMs` after its grant: no device it would hold into someone's
+      // booked slot is taken (XEN-132).
+      holdMs: row.durationMs,
       members: row.members.map((m) => criteriaOf(m.filters, creator)),
       excludeDeviceIds,
       heldTeams,
@@ -888,6 +891,7 @@ export class SdkLeaseService {
       this.audit,
       { orgId, action: 'sdk_lease.extend', target: { type: 'sdk_lease', id } },
       async () => {
+        await this.refuseBooked(row, Math.max(0, durationMs));
         const [updated] = await this.db.$queryRawUnsafe(
           `UPDATE sdk_leases
               SET heartbeat_at = ${NOW},
@@ -906,6 +910,38 @@ export class SdkLeaseService {
       },
       (r) => ({ detail: { until: new Date(r.expiresAt).toISOString() } }),
     );
+  }
+
+  /**
+   * Refuse an extension that would carry a member's device into a booked slot (XEN-132), the
+   * creator's own included: the sweep can extend a reservation at the slot, never an SDK lease,
+   * so BookingService refuses the reverse order too. The end is worked out as the extend UPDATE
+   * does: at least what is left, at most 24 hours after the grant. An extension that moves
+   * nothing is never refused.
+   */
+  private async refuseBooked(row: Row, durationMs: number): Promise<void> {
+    const now = row.now.getTime();
+    const current = row.endsAt?.getTime() ?? now;
+    const cap = (row.grantedAt?.getTime() ?? now) + MAX_DURATION_MS;
+    const end = Math.min(Math.max(current, now + durationMs), cap);
+    if (end <= current) return;
+    for (const m of row.members) {
+      if (!m.deviceId) continue;
+      const startsAt = await this.leases.bookingBlocks(
+        row.organizationId,
+        m.deviceId,
+        end - now,
+        null,
+      );
+      if (startsAt) {
+        throw new SdkLeaseError(
+          409,
+          'booked',
+          `A device of the lease is booked from ${startsAt.toISOString()}`,
+          { startsAt: startsAt.getTime() },
+        );
+      }
+    }
   }
 
   /** `DELETE /:id`: give the devices back, or give up the wait. 404 when it had already ended. */

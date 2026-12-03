@@ -65,6 +65,16 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   running session, `RESERVATION` for a reservation (`/xenon/api/reservation`), separate from each
   other. A reserved device sits in `RESERVED`; only the reserving actor's sessions can take it
   (`xenon:reservedBy`, if sent, must be the caller).
+- **Bookings** (ADR-0057, `packages/hub/src/booking/`, `routers/v1-booking.router.ts`): a future
+  slot on one `Device.id` in `device_bookings` (never a future-dated `device_leases` row). From
+  `XENON_BOOKING_QUIET_MINUTES` (15, 0 to 120) before it, `LeaseService.candidatesTx` and
+  `reserveForSdkLeaseTx` grant the device to no one (the booker's sessions too), `reserve` and the
+  extend paths refuse to reach into the window (`booked`), and a device booked within 2 hours sorts
+  last for others. `BookingSweeper` (30 s, every Hub, `SKIP LOCKED`) turns a due booking into a
+  `RESERVATION` through `LeaseService.reserve` with an `onReserved` callback, or marks it `delayed`
+  with a reason, `missed` at its end, and `ended` once its lease is no longer active; a running
+  test is never ended for a booking. Cancelling an active one releases by lease id through
+  `ReservationManager`. Overlap is checked under the device row lock.
 - **Sessions**: `POST /xenon/api/v1/sessions` (`LeasedSessionService`). Every request is stored in
   `session_requests` first (`SessionQueue`) and served by priority, then its place in the fair
   line (`fair_at`, ADR-0056: one second behind its team's last waiting request, so teams
@@ -611,6 +621,8 @@ only lengthen it, ADR-0051). `XENON_ARTIFACT_RETENTION_DAYS` and
 `XENON_ARTIFACT_RETENTION_<KIND>_DAYS` (`SCREENSHOT`, `VIDEO`, `DEVICE_LOG`, `NETWORK_CAPTURE`,
 `OTHER`): the Hub's default days an artifact is kept (0, the default, keeps forever; an
 organisation's own value wins).
+`XENON_BOOKING_QUIET_MINUTES` (minutes before a booking's start that its device is granted to no
+one else, default 15, 0 to 120, ADR-0057; every Hub must use the same value).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_SSO_ALLOW_PRIVATE` (a generic OpenID Connect provider may be at a loopback or private
 address, ADR-0054; off). `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and

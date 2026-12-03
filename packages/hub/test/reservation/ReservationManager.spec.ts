@@ -39,6 +39,7 @@ describe('ReservationManager', () => {
       listActive: sinon.stub().resolves([]),
       reserve: sinon.stub().resolves(null),
       renew: sinon.stub(),
+      bookingBlocks: sinon.stub().resolves(null),
       annotate: sinon.stub().resolves(),
       release: sinon.stub().resolves(true),
       expireDue: sinon.stub().resolves(0),
