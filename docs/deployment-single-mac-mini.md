@@ -4,8 +4,9 @@ The simple setup: **one Mac mini runs the Hub and the Node, and the phones plug 
 Mac minis (Nodes) later without changing the Hub. For hardening, SSO and an enterprise network, read
 `docs/deployment-enterprise-mac-mini.md` after this.
 
-> **Status.** Written from the repository's code and compose files; the steps have not been run end
-> to end on a fresh Mac mini. If a step differs from what you see, fix this page.
+> **Status.** Steps 1 to 3 were run on a MacBook (Colima, Docker Compose) and the Hub came up
+> healthy; later steps have not been run end to end on a fresh Mac mini. If a step differs from what
+> you see, fix this page.
 
 ## What you end up with
 
@@ -60,6 +61,10 @@ XENON_API_KEY=$(openssl rand -hex 32)
 MINIO_ROOT_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/')
 MINIO_KMS_SECRET_KEY=xenon-key:$(head -c32 /dev/urandom | base64)
 XENON_S3_PUBLIC_ENDPOINT=http://<the Mac mini's address>:9000
+NODE_ENV=production
+XENON_SECRETS_KEY=$(openssl rand -hex 32)
+XENON_STREAM_TOKEN_SECRET=$(openssl rand -hex 32)
+XENON_WEBHOOK_ALLOW_PRIVATE=1
 EOF
 docker compose -f docker/docker-compose.yml --env-file docker/.env up -d --build
 docker compose -f docker/docker-compose.yml logs -f xenon     # wait until it is listening
@@ -72,6 +77,14 @@ Notes:
 - `XENON_S3_PUBLIC_ENDPOINT` is where phones' recordings, logs and app builds are uploaded and
   downloaded from. Use the Mac mini's name or address, reachable from the Node (the same Mac) and from
   people's browsers.
+- `XENON_SECRETS_KEY` seals the AI keys, SSO secrets and two-step sign-in factors the Hub stores;
+  `XENON_STREAM_TOKEN_SECRET` signs share links and WebDriver tokens (unset, they end at every
+  restart). Losing the first makes those stored secrets unreadable, so keep it with the file.
+  `XENON_WEBHOOK_ALLOW_PRIVATE=1` lets webhooks reach addresses on your own network; drop it if
+  every webhook target is public. `NODE_ENV=production` turns the open development mode off.
+  The compose file passes all four to the Hub.
+- Check the Hub with `curl http://<the Mac mini's address>:4723/xenon/health` (answers
+  `{"status":"ok",...}`) and MinIO with `curl http://<the Mac mini's address>:9000/minio/health/live`.
 - Keep `docker/.env` and the `MINIO_KMS_SECRET_KEY` somewhere safe. Without that key the stored
   artifacts cannot be read.
 
@@ -135,6 +148,22 @@ scripts/backup/xenon-backup.sh --dir ~/backups/xenon \
 
 Copy `~/backups/xenon` to another machine or a cloud store, and keep `docker/.env` in your password
 manager: without its `MINIO_KMS_SECRET_KEY` the stored artifacts cannot be read.
+
+## On one person's Mac
+
+Everything above also works on a laptop or desktop you use yourself, with these differences:
+
+- **Your own account.** There is no `xenon` user: run every command as yourself. The Node then runs
+  in your login session, so you must be logged in for it to run.
+- **Quit other Appium servers on port 4723.** The Hub listens there. If something else holds it
+  (`lsof -nP -iTCP:4723 -sTCP:LISTEN`), quit that app first; do not change the Hub's port.
+- **Personal phones: keep their apps.** Ending a lease otherwise clears the data of every third-party
+  app. Start the Node with `XENON_CLEANUP_KEEP='*'` (see `docs/node-install.md`).
+- **Skip the reboot check.** Automatic login, `pmset` and the "restart the Mac with nobody at it" test
+  in step 6 are for an unattended Mac mini and do not apply. The Hub comes back when Colima does
+  (`brew services start colima`).
+- **Use the Mac's `.local` name** (System Settings, General, Sharing) as `<the Mac mini's address>`
+  everywhere, including `XENON_S3_PUBLIC_ENDPOINT`, so the address stays valid when the IP changes.
 
 ## Later: add more Mac minis
 

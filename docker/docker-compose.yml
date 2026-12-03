@@ -6,6 +6,7 @@
 #   XENON_NODE_TOKEN   — optional shared Node enrollment into the default organisation
 #   MINIO_ROOT_PASSWORD, MINIO_KMS_SECRET_KEY — object storage for artifacts (defaults are dev-only;
 #                        generate a key with: echo "xenon-key:$(head -c32 /dev/urandom | base64)")
+#   XENON_SECRETS_KEY, XENON_STREAM_TOKEN_SECRET — `openssl rand -hex 32` each (see the guide)
 #   XENON_S3_PUBLIC_ENDPOINT — the MinIO address Nodes and browsers reach (default localhost:9000)
 #
 # Prisma 5 does not support env-var datasource provider, so PostgreSQL is used
@@ -56,6 +57,13 @@ services:
       XENON_DB_LOG:      "false"
       XENON_API_KEY:     ${XENON_API_KEY:?XENON_API_KEY is required}
       XENON_NODE_TOKEN:  ${XENON_NODE_TOKEN:-}
+      NODE_ENV:          ${NODE_ENV:-production}
+      # Seals stored AI keys, SSO secrets and MFA factors (32+ characters).
+      XENON_SECRETS_KEY: ${XENON_SECRETS_KEY:-}
+      # Signs stream tokens, share links and WebDriver tokens; unset, they end at every restart.
+      XENON_STREAM_TOKEN_SECRET: ${XENON_STREAM_TOKEN_SECRET:-}
+      # Lets webhooks reach loopback and private addresses (a lab on a LAN); off by default.
+      XENON_WEBHOOK_ALLOW_PRIVATE: ${XENON_WEBHOOK_ALLOW_PRIVATE:-}
       XENON_S3_BUCKET:            xenon-artifacts
       XENON_S3_ENDPOINT:          http://minio:9000
       XENON_S3_PUBLIC_ENDPOINT:   ${XENON_S3_PUBLIC_ENDPOINT:-http://localhost:9000}
