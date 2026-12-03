@@ -65,6 +65,7 @@ NODE_ENV=production
 XENON_SECRETS_KEY=$(openssl rand -hex 32)
 XENON_STREAM_TOKEN_SECRET=$(openssl rand -hex 32)
 XENON_WEBHOOK_ALLOW_PRIVATE=1
+XENON_PUBLIC_URL=http://<the Mac mini's address>:4723
 EOF
 docker compose -f docker/docker-compose.yml --env-file docker/.env up -d --build
 docker compose -f docker/docker-compose.yml logs -f xenon     # wait until it is listening
@@ -82,7 +83,8 @@ Notes:
   restart). Losing the first makes those stored secrets unreadable, so keep it with the file.
   `XENON_WEBHOOK_ALLOW_PRIVATE=1` lets webhooks reach addresses on your own network; drop it if
   every webhook target is public. `NODE_ENV=production` turns the open development mode off.
-  The compose file passes all four to the Hub.
+  `XENON_PUBLIC_URL` is the address people type, and the base of invitation, reset and share links.
+  The compose file passes all five to the Hub.
 - Check the Hub with `curl http://<the Mac mini's address>:4723/xenon/health` (answers
   `{"status":"ok",...}`) and MinIO with `curl http://<the Mac mini's address>:9000/minio/health/live`.
 - Keep `docker/.env` and the `MINIO_KMS_SECRET_KEY` somewhere safe. Without that key the stored
@@ -94,8 +96,12 @@ Notes:
 docker compose -f docker/docker-compose.yml exec xenon \
   node packages/hub/dist/index.js admin create-user \
   --email you@example.com --org org_default --role org_admin --platform-admin
-# it asks for a password: use a long passphrase
+# it asks for a password: at least 12 characters (a shorter one is refused); use a long passphrase
 ```
+
+To create the admin without a terminal (a script), put the password in `XENON_ADMIN_PASSWORD` and
+add `-T` and `-e XENON_ADMIN_PASSWORD` to `docker compose exec`; the 12-character minimum applies.
+Never put the password on the command line.
 
 Open `http://<the Mac mini's address>:4723/xenon/` and sign in. Keep `XENON_API_KEY` in
 `docker/.env`: the compose file requires it, and it is your way back in if every admin password is
@@ -163,7 +169,8 @@ Everything above also works on a laptop or desktop you use yourself, with these 
   in step 6 are for an unattended Mac mini and do not apply. The Hub comes back when Colima does
   (`brew services start colima`).
 - **Use the Mac's `.local` name** (System Settings, General, Sharing) as `<the Mac mini's address>`
-  everywhere, including `XENON_S3_PUBLIC_ENDPOINT`, so the address stays valid when the IP changes.
+  everywhere, including `XENON_S3_PUBLIC_ENDPOINT` and `XENON_PUBLIC_URL`, so the address stays
+  valid when the IP changes.
 
 ## Later: add more Mac minis
 

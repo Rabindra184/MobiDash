@@ -64,6 +64,8 @@ services:
       XENON_STREAM_TOKEN_SECRET: ${XENON_STREAM_TOKEN_SECRET:-}
       # Lets webhooks reach loopback and private addresses (a lab on a LAN); off by default.
       XENON_WEBHOOK_ALLOW_PRIVATE: ${XENON_WEBHOOK_ALLOW_PRIVATE:-}
+      # Base of invite, reset and share links (and of an https SSO redirect URI).
+      XENON_PUBLIC_URL: ${XENON_PUBLIC_URL:-}
       XENON_S3_BUCKET:            xenon-artifacts
       XENON_S3_ENDPOINT:          http://minio:9000
       XENON_S3_PUBLIC_ENDPOINT:   ${XENON_S3_PUBLIC_ENDPOINT:-http://localhost:9000}
