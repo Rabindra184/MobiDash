@@ -1071,6 +1071,18 @@ export async function downloadRuns(
 export const fetchSessionFailure = (sessionId: string): Promise<import('./types').SessionFailure> =>
   apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/failure`);
 
+/** A session's crashes and ANRs (docs/adr/0058). Without artifacts:read the Hub answers 403: none. */
+export const fetchSessionCrashes = (sessionId: string): Promise<import('./types').SessionCrash[]> =>
+  apiFetch<{ crashes: import('./types').SessionCrash[] }>(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/crashes`,
+  ).then(
+    (r) => r.crashes,
+    (err) => {
+      if ((err as { status?: number })?.status === 403) return [];
+      throw err;
+    },
+  );
+
 /** Build and save a session's bug report ZIP (docs/adr/0036). */
 export async function downloadBugReport(
   sessionId: string,

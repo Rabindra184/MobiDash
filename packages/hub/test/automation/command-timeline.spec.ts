@@ -82,15 +82,21 @@ describe('Appium command timeline (XEN-123)', () => {
     expect(xenonScript('nope')).to.equal(null);
   });
 
-  it('collects failure screenshots and device logs unless the client says not to', () => {
+  it('collects failure screenshots, device logs and their crashes unless the client says not to', () => {
     expect(evidenceFor({})).to.deep.equal({
       failure_screenshots: true,
       device_logs: true,
       debug_log: false,
+      crashes: true,
     });
     expect(
       evidenceFor({ 'xenon:deviceLogs': false, 'xenon:failureScreenshots': false }),
-    ).to.deep.equal({ failure_screenshots: false, device_logs: false, debug_log: false });
+    ).to.deep.equal({
+      failure_screenshots: false,
+      device_logs: false,
+      debug_log: false,
+      crashes: false,
+    });
     // Appium's own log is the one thing a test has to ask for.
     expect(evidenceFor({ 'xenon:debugLog': true }).debug_log).to.equal(true);
   });

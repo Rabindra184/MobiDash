@@ -308,6 +308,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `GET /xenon/api/v1/sessions/:id/commands`; `xenon: step` / `xenon: status` scripts are answered by
   the Hub. The Node (`crates/xenon-node/src/evidence.rs`) screenshots a failed command before it
   replies and uploads the session's logcat or iOS syslog as a `device_log` artifact at its end, and on a real iPhone the crash reports written during the session (`crash_reports.rs`).
+  The Node also scans that logcat live for app crashes and ANRs (`crash_watch.rs`) and, for an
+  iPhone, reads the new crash reports (`bug_type` 309/109), reporting each as `session.crash` (ADR-0058, only when
+  `automation.start` carries `evidence.crashes`); the Hub keeps them in `session_crashes`
+  (`session/SessionCrashService.ts`, accepted until 15 minutes after the lease ends), files a failed
+  session under `APP_CRASH` or `APP_NOT_RESPONDING` (the Hub's own end reasons win), and serves
+  `GET /xenon/api/v1/sessions/:id/crashes` and `crashes.json` in the bug report.
   `xenon:screenshotOnEveryCommand` makes the Hub ask for a screenshot after each command that
   changes the screen, filed on its timeline entry (`StepShots`); `xenon:debugLog` makes the Node
   upload Appium's own log, masked, as a second `device_log` named `appium-server.log`.

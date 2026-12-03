@@ -139,7 +139,7 @@ import {
   type CaptureParams,
   type CaptureScript,
 } from './networkCapture';
-import { JAVA_PACKAGE, metricsFor } from '../session/SessionMetricsService';
+import { metricsFor, sessionAppPackage } from '../session/SessionMetricsService';
 import {
   describeBreaches,
   parseThresholds,
@@ -147,25 +147,9 @@ import {
   type SessionPerformance,
   type Thresholds,
 } from '../session/SessionPerformance';
-import { validPackageId } from '../apps/appIdentity';
 import { parseCapabilities } from '../device/capabilities';
 
-/**
- * The app the Node stops when the session ends: `appium:appPackage` on Android when it is a plain
- * Java package name, `appium:bundleId` on iOS when it is a bundle id; nothing else reaches a shell.
- * With none on iOS, the Node stops the app in front instead.
- */
-export function sessionAppPackage(
-  requested: Record<string, unknown>,
-  platform: string,
-): string | undefined {
-  if (platform.toLowerCase() === 'ios') {
-    const bundle = requested['appium:bundleId'];
-    return typeof bundle === 'string' && validPackageId('ios', bundle) ? bundle : undefined;
-  }
-  const pkg = requested['appium:appPackage'];
-  return typeof pkg === 'string' && pkg.length <= 255 && JAVA_PACKAGE.test(pkg) ? pkg : undefined;
-}
+export { sessionAppPackage };
 
 /** A vision command, as the request named it (docs/adr/0041). */
 type VisionCommand =
@@ -617,12 +601,17 @@ export function evidenceFor(requested: Record<string, unknown>): {
   failure_screenshots: boolean;
   device_logs: boolean;
   debug_log: boolean;
+  crashes: boolean;
 } {
   const debug = requested['xenon:debugLog'];
+  const deviceLogs = requested['xenon:deviceLogs'] !== false;
   return {
     failure_screenshots: requested['xenon:failureScreenshots'] !== false,
-    device_logs: requested['xenon:deviceLogs'] !== false,
+    device_logs: deviceLogs,
     debug_log: debug === true || debug === 'true',
+    // The Node scans the device log it already reads for crashes and ANRs and sends session.crash
+    // (docs/adr/0058); an older Node ignores the flag and sends nothing.
+    crashes: deviceLogs,
   };
 }
 

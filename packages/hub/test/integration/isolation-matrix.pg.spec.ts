@@ -1286,6 +1286,30 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/sessions/:sessionId/crashes`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          // A crash of A's session, as the gateway stores them (ADR-0058).
+          await db.sessionCrash.create({
+            data: {
+              organizationId: ORG_A,
+              sessionId: id,
+              kind: 'crash',
+              process: 'com.example.a',
+              at: new Date(),
+              summary: 'java.lang.RuntimeException: a',
+              source: 'logcat',
+            },
+          });
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/crashes`, id);
+          const own = await call('get', `${V1}/sessions/${id}/crashes`, asA).expect(200);
+          expect(own.body.crashes.map((c: any) => c.process)).to.deep.equal(['com.example.a']);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/sessions/:sessionId/failure`,
         kind: 'by-id',
         check: async () => {

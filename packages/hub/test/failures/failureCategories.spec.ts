@@ -5,6 +5,9 @@ import {
   ANALYSIS_CATEGORIES,
   HUB_REASONS,
   categorizeFailure,
+  categorizeWithCrashes,
+  hubReasonCategory,
+  type CrashFact,
   type CommandError,
 } from '../../src/failures/failureCategories';
 
@@ -417,5 +420,60 @@ describe("the Hub's own end reasons", () => {
 
   it('files every reason under a category the analysis writes', () => {
     for (const c of Object.values(HUB_REASONS)) expect(ANALYSIS_CATEGORIES).to.include(c);
+  });
+});
+
+describe('a failed session and the crashes the Node saw (ADR-0058)', () => {
+  const c = (over: Partial<CrashFact>): CrashFact => ({
+    kind: 'crash',
+    app: true,
+    at: 1_000,
+    id: '1',
+    ...over,
+  });
+
+  it("files it under its app's crash, whatever the rules said", () => {
+    expect(categorizeWithCrashes('no such element', 'ELEMENT_NOT_FOUND', [c({})])).to.equal(
+      'APP_CRASH',
+    );
+  });
+
+  it("files it under its app's ANR as App not responding", () => {
+    expect(categorizeWithCrashes('', 'UNKNOWN', [c({ kind: 'anr' })])).to.equal(
+      'APP_NOT_RESPONDING',
+    );
+    expect(ANALYSIS_CATEGORIES).to.include('APP_NOT_RESPONDING');
+  });
+
+  it('lets the earliest crash of the app decide, by time then id, skipping other apps', () => {
+    const crashes = [
+      c({ kind: 'crash', at: 3_000, id: '1' }),
+      c({ kind: 'crash', at: 1_000, id: '2', app: false }),
+      c({ kind: 'anr', at: 2_000, id: '10' }),
+      c({ kind: 'crash', at: 2_000, id: '9' }),
+    ];
+    expect(categorizeWithCrashes('', 'UNKNOWN', crashes)).to.equal('APP_CRASH');
+    expect(categorizeWithCrashes('', 'UNKNOWN', crashes.slice(0, 3))).to.equal(
+      'APP_NOT_RESPONDING',
+    );
+  });
+
+  it('counts only crashes of the named app: none when it names no app, never another app', () => {
+    expect(categorizeWithCrashes('', 'UNKNOWN', [c({ app: null })])).to.equal('UNKNOWN');
+    expect(categorizeWithCrashes('x', 'UNKNOWN', [c({ app: false })])).to.equal('UNKNOWN');
+    expect(categorizeWithCrashes('x', 'UNKNOWN', [])).to.equal('UNKNOWN');
+  });
+
+  it("keeps a category the Hub's own end reason gave", () => {
+    for (const reason of [...Object.keys(HUB_REASONS), 'Hub shutdown', ' Lease Lost ']) {
+      const category = categorizeFailure(reason, []);
+      expect(hubReasonCategory(reason), reason).to.equal(category);
+      expect(categorizeWithCrashes(reason, category, [c({})]), reason).to.equal(category);
+    }
+    // A test's own reason that a rule files as Session lost is not the Hub's.
+    expect(hubReasonCategory('Session heartbeat timeout')).to.equal(undefined);
+    expect(categorizeWithCrashes('Session heartbeat timeout', 'SESSION_LOST', [c({})])).to.equal(
+      'APP_CRASH',
+    );
   });
 });

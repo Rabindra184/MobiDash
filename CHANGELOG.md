@@ -7,6 +7,17 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **App crashes and ANRs of an Appium session** (XEN-137, DBG-007, DBG-008, ADR-0058): the Node
+  reads Android's logcat live for Java and native crashes and ANRs, and an iPhone's new crash
+  reports (`bug_type` 309 and 109; a watchdog kill is an ANR) at the session's end, and reports
+  each as `session.crash` (new, optional; only when `automation.start` carries `evidence.crashes`,
+  at most 50 per session). The Hub stores them in `session_crashes`, accepted from the device's
+  own Node until 15 minutes after the lease ends, and serves them at
+  `GET /xenon/api/v1/sessions/:id/crashes` (`artifacts:read`) and as `crashes.json` in the bug
+  report. A failed session whose own app crashed is filed under `APP_CRASH`, one whose app did not
+  respond under the new `APP_NOT_RESPONDING` category, unless a Hub end reason already names the
+  cause; a late iPhone report re-files it. The session page has a Crashes section above the
+  device log.
 - **Reservation calendar** (XEN-132, SCH-011, ADR-0057): book a named device for a slot up to 14
   days ahead (15 minutes to 8 hours, at most 10 upcoming per person) at `/xenon/api/v1/bookings`,
   and see who has booked what on the Reservations page's Calendar view; the Devices page's reserve

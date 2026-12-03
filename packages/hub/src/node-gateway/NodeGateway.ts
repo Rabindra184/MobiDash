@@ -48,6 +48,13 @@ export interface NodeGatewayOptions {
   reinstalls?: CleanupReinstalls;
   /** Keeps session.metrics batches (docs/adr/0035); without it they are dropped. */
   metrics?: SessionMetricsIngest;
+  /** Keeps session.crash reports (docs/adr/0058); without it they are dropped. */
+  crashes?: SessionCrashIngest;
+}
+
+/** What the gateway needs from SessionCrashService. */
+export interface SessionCrashIngest {
+  record(nodeId: string, crash: nodeProtocol.SessionCrashPayload): Promise<boolean>;
 }
 
 /** What the gateway needs from SessionMetricsService. */
@@ -66,6 +73,13 @@ export const NETWORK_AT_START_CAPABILITY = 'automation.network_profile';
 export const NETWORK_LOSS_CAPABILITY = 'network.loss';
 /** Batches one Node connection may have being stored; more are dropped, never queued. */
 const MAX_METRIC_BATCHES_IN_FLIGHT = 8;
+/**
+ * Crash reports one Node connection may have waiting to be stored, one at a time. An iPhone's
+ * arrive together at a session's end and are never sent again, and one Node may end several
+ * sessions at once, so the bound is well above the 50 a session may have (each is under 9 KiB);
+ * more are dropped.
+ */
+const MAX_CRASHES_QUEUED = 512;
 
 /** What the gateway needs from CleanupReinstallService. */
 export interface CleanupReinstalls {
@@ -158,6 +172,9 @@ interface Connection {
   supported: Set<string>;
   artifactRequests: number;
   metricBatches: number;
+  /** Crash reports waiting on `crashQueue`, stored in arrival order off the message queue. */
+  crashesQueued: number;
+  crashQueue: Promise<void>;
   /** SHA-256 of the client certificate presented on this connection; null without mutual TLS. */
   certificateSha256: string | null;
   ip: string | null;
@@ -191,6 +208,7 @@ export class NodeGateway extends EventEmitter {
   private readonly artifacts: ArtifactUploads | null;
   private readonly reinstalls: CleanupReinstalls | null;
   private readonly metrics: SessionMetricsIngest | null;
+  private readonly crashes: SessionCrashIngest | null;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   private readonly connections = new Map<string, Connection>();
   /** Every open socket, registered or not, so shutdown can wait for each to finish. */
@@ -233,6 +251,7 @@ export class NodeGateway extends EventEmitter {
     this.artifacts = options.artifacts ?? null;
     this.reinstalls = options.reinstalls ?? null;
     this.metrics = options.metrics ?? null;
+    this.crashes = options.crashes ?? null;
     this.registry = new DeviceRegistry(options.db);
   }
 
@@ -411,6 +430,8 @@ export class NodeGateway extends EventEmitter {
       supported: new Set(ORIGINAL_COMMANDS),
       artifactRequests: 0,
       metricBatches: 0,
+      crashesQueued: 0,
+      crashQueue: Promise.resolve(),
     };
     this.sockets.add(connection);
     connection.helloTimer = setTimeout(
@@ -544,6 +565,9 @@ export class NodeGateway extends EventEmitter {
       case 'session.metrics':
         this.onMetrics(connection, connection.nodeId, message.payload);
         break;
+      case 'session.crash':
+        this.onCrash(connection, connection.nodeId, message.payload);
+        break;
     }
   }
 
@@ -598,6 +622,34 @@ export class NodeGateway extends EventEmitter {
       })
       .catch((err) => log.error(`session.metrics from ${nodeId} failed: ${err?.message ?? err}`))
       .finally(() => connection.metricBatches--);
+  }
+
+  /**
+   * Stored off the message queue, one at a time per connection; nothing is answered. Only the
+   * outcome is logged: a crash's process and summary are the app's own text (docs/adr/0058).
+   */
+  private onCrash(
+    connection: Connection,
+    nodeId: string,
+    crash: nodeProtocol.SessionCrashPayload,
+  ): void {
+    if (!this.crashes) return;
+    if (connection.crashesQueued >= MAX_CRASHES_QUEUED) {
+      log.debug(`session.crash from ${nodeId} dropped: too many queued`);
+      return;
+    }
+    const crashes = this.crashes;
+    connection.crashesQueued++;
+    connection.crashQueue = connection.crashQueue
+      .then(() => crashes.record(nodeId, crash))
+      .then((kept) => {
+        if (!kept) log.debug(`session.crash from ${nodeId} not kept`);
+      })
+      // Never the error's message: a database error may quote what was being stored.
+      .catch((err) =>
+        log.error(`session.crash from ${nodeId} failed: ${err?.code ?? err?.name ?? 'error'}`),
+      )
+      .finally(() => connection.crashesQueued--);
   }
 
   /** Off the message queue and bounded, like artifact requests: it signs a download. */

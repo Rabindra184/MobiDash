@@ -24,6 +24,7 @@ import {
   type NetworkLiveService,
 } from '../session/NetworkLiveService';
 import type { SessionMetricsService } from '../session/SessionMetricsService';
+import type { SessionCrashService } from '../session/SessionCrashService';
 import { MAX_TREND_DAYS, type SessionPerformance } from '../session/SessionPerformance';
 import type { FailureAnalysis } from '../failures/FailureAnalysis';
 import {
@@ -81,6 +82,8 @@ const optionalNumber = (value: unknown): number | undefined =>
  *                            displayDensity?, time?, location? }: set them on the session's
  *                            device until the lease ends (ADR-0024)
  *   GET    /:sessionId/commands     the timeline of an Appium session (?after=<seq>&limit=)
+ *   GET    /:sessionId/crashes      its app crashes and ANRs, oldest first (artifacts:read;
+ *                            ADR-0058)
  *   GET    /:sessionId/clipboard    the device's clipboard as text (ADR-0029)
  *   GET    /:sessionId/network/requests  the capture's exchanges changed after a cursor, as HAR
  *                            entries without bodies (?since=&limit=), while the lease is held
@@ -115,6 +118,8 @@ export function makeV1SessionRouter(
     network?: NetworkLiveService;
     runs?: RunHistory;
     metrics?: SessionMetricsService;
+    /** App crashes and ANRs the Node saw (docs/adr/0058). */
+    crashes?: Pick<SessionCrashService, 'list'>;
     /** Thresholds and trends (docs/adr/0035). */
     performance?: Pick<SessionPerformance, 'verdictOf' | 'trends'>;
     failures?: FailureAnalysis;
@@ -391,6 +396,25 @@ export function makeV1SessionRouter(
       res.json({ ...view, performance });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // App crashes and ANRs (docs/adr/0058). Their summaries are the app's own log text, so they are
+  // read like the device log: with artifacts:read.
+  router.get('/:sessionId/crashes', requirePermission('artifacts:read'), async (req, res) => {
+    const crashes = live?.crashes;
+    if (!crashes) {
+      return res.status(503).json({ error: 'crashes_unavailable', message: 'not configured' });
+    }
+    try {
+      const orgId = req.principal!.orgId;
+      if (!(await sessions.creatorOf(req.params.sessionId, orgId))) {
+        return res.status(404).json({ error: 'unknown session' });
+      }
+      res.json({ crashes: await crashes.list(orgId, req.params.sessionId) });
+    } catch {
+      // Never the error's text: a database error may quote what it was reading.
+      res.status(500).json({ error: 'internal', message: 'internal error' });
     }
   });
 

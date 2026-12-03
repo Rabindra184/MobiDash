@@ -639,12 +639,16 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       });
       sessionMetrics.start();
       closers.push(() => sessionMetrics.stop());
+      // App crashes and ANRs of Appium sessions (ADR-0058), kept from the Nodes' reports.
+      const { SessionCrashService } = await import('./session/SessionCrashService');
+      const sessionCrashes = new SessionCrashService({ db });
       const gateway = new NodeGateway({
         db,
         enrollmentToken: config.nodeToken,
         artifacts: artifactService,
         reinstalls,
         metrics: sessionMetrics,
+        crashes: sessionCrashes,
         audit,
         trustProxy: config.trustProxy === true,
       });
@@ -782,8 +786,11 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         db,
         flushTimeline: () => timeline.flush(),
         diagnoser,
+        fileByCrashes: true,
       });
       sessionHistory.onFailed = (id) => failures.submit(id);
+      // A crash arriving after its session's failure was filed re-files it (ADR-0058).
+      sessionCrashes.onRecorded((id, row) => failures.refile(id, row));
       // Marks, bookmarks and proof bundles of recordings (ADR-0037).
       const { RecordingMarks } = await import('./recordings/RecordingMarks');
       const { ProofBundleService } = await import('./recordings/ProofBundleService');
@@ -825,6 +832,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         timeline,
         metrics: sessionMetrics,
         failures,
+        crashes: sessionCrashes,
         audit,
         hubVersion: (await import('./version')).HUB_VERSION,
       });
@@ -1041,6 +1049,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
           network,
           runs,
           metrics: sessionMetrics,
+          crashes: sessionCrashes,
           performance: sessionPerformance,
           failures,
           bugReports,

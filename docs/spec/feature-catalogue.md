@@ -291,34 +291,34 @@ and wired headset-jack loopback is untested.
 
 ## 10. Diagnostics, logs and debugging
 
-| Id      | Feature                                   | Pri | Status | Notes                                                                                                                                                                                                                   |
-| ------- | ----------------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DBG-001 | Automatic screenshots                     | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                                                                                 |
-| DBG-002 | Full test video                           | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`, or `xenon: startRecording` mid-session (ADR-0048); not on by default (ADR-0026); Android recordings were empty 2026-11-22 to 11-25, fixed (ADR-0018)                     |
-| DBG-003 | Step-level screenshots                    | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                                                                                        |
-| DBG-004 | Device logs                               | P0  | ✅     | the session span as a `device_log` artifact (ADR-0026); live, filtered view of a held device (ADR-0029)                                                                                                                 |
-| DBG-005 | logcat collection                         | P0  | ✅     | `logcat.txt` per Appium session (ADR-0026); live view filtered by level, package and text (ADR-0029)                                                                                                                    |
-| DBG-006 | iOS diagnostic logs                       | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); the crash reports written during a session are stored with it (iPhone 17 Pro Max, 2026-12-01); no Debug level or sysdiagnose                          |
-| DBG-007 | Crash detection                           | P1  | ⬜     |
-| DBG-008 | ANR detection                             | P1  | ⬜     |
-| DBG-009 | Network request/response inspection       | P1  | ✅     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence, live while the session runs (polled, XEN-136); the CA is put in rooted emulators' trust store (below API 34) |
-| DBG-010 | HAR export                                | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                                                                              |
-| DBG-011 | Request timing                            | P1  | ✅     | DNS, connect, TLS, send, wait and receive per exchange in the HAR (-1 when not applicable) and in the network panel (ADR-0034)                                                                                          |
+| Id      | Feature                                   | Pri | Status | Notes                                                                                                                                                                                                                                                                                                           |
+| ------- | ----------------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DBG-001 | Automatic screenshots                     | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                                                                                                                                                                         |
+| DBG-002 | Full test video                           | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`, or `xenon: startRecording` mid-session (ADR-0048); not on by default (ADR-0026); Android recordings were empty 2026-11-22 to 11-25, fixed (ADR-0018)                                                                                                             |
+| DBG-003 | Step-level screenshots                    | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                                                                                                                                                                                |
+| DBG-004 | Device logs                               | P0  | ✅     | the session span as a `device_log` artifact (ADR-0026); live, filtered view of a held device (ADR-0029)                                                                                                                                                                                                         |
+| DBG-005 | logcat collection                         | P0  | ✅     | `logcat.txt` per Appium session (ADR-0026); live view filtered by level, package and text (ADR-0029)                                                                                                                                                                                                            |
+| DBG-006 | iOS diagnostic logs                       | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); the crash reports written during a session are stored with it (iPhone 17 Pro Max, 2026-12-01); no Debug level or sysdiagnose                                                                                                                  |
+| DBG-007 | Crash detection                           | P1  | ✅     | Appium sessions: logcat read live (Java and native crashes), iPhone crash reports at the end, `session.crash`, `session_crashes`, `GET /v1/sessions/:id/crashes`, dashboard Crashes section (ADR-0058); one Java crash verified on a real Android phone, native and iPhone paths unit-tested; native runtime ⬜ |
+| DBG-008 | ANR detection                             | P1  | 🟡     | Android `ANR in` from logcat live; an iPhone watchdog kill (`0x8badf00d`) is an ANR; filed as `APP_NOT_RESPONDING` (ADR-0058); ANR detection unit-tested, no real-device ANR run yet; a detection still open when the capture stops abruptly can be lost                                                        |
+| DBG-009 | Network request/response inspection       | P1  | ✅     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence, live while the session runs (polled, XEN-136); the CA is put in rooted emulators' trust store (below API 34)                                                                                         |
+| DBG-010 | HAR export                                | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                                                                                                                                                                      |
+| DBG-011 | Request timing                            | P1  | ✅     | DNS, connect, TLS, send, wait and receive per exchange in the HAR (-1 when not applicable) and in the network panel (ADR-0034)                                                                                                                                                                                  |
 | DBG-012 | Console and app logs                      | P1  | ⬜     |
-| DBG-013 | Distributed trace correlation             | P1  | 🟡     | the test's `traceparent` joins the Hub's spans and, through `automation.start` and tunnel requests, the Node's (ADR-0040); native agents ⬜                                                                             |
-| DBG-014 | Command timeline                          | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Sessions (ADR-0026); native runtime ⬜                                                                                             |
+| DBG-013 | Distributed trace correlation             | P1  | 🟡     | the test's `traceparent` joins the Hub's spans and, through `automation.start` and tunnel requests, the Node's (ADR-0040); native agents ⬜                                                                                                                                                                     |
+| DBG-014 | Command timeline                          | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Sessions (ADR-0026); native runtime ⬜                                                                                                                                                                                     |
 | DBG-015 | Device state timeline                     | P1  | ⬜     |
-| DBG-016 | Failure classification                    | P1  | 🟡     |
-| DBG-017 | Automatic failure evidence                | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016, ADR-0036) 🟡                                                                                               |
-| DBG-018 | Correlation ids across subsystems         | P0  | 🟡     | `X-Xenon-Command-Id` / `X-Xenon-Session-Id`, tunnel request ids in Hub and Node logs and artifact names, client `X-Request-Id` / `traceparent` (ADR-0026)                                                               |
-| DBG-019 | Shareable debug report                    | P1  | 🟡     | a session's bug report ZIP, whole or a slice whose recording the Hub cuts to the window at a keyframe, no ffmpeg (ADR-0036); not the plugin's path                                                                      |
+| DBG-016 | Failure classification                    | P1  | 🟡     | categories ported, plus `APP_NOT_RESPONDING`; a crash or ANR the Node recorded files a failed session (ADR-0036, ADR-0058)                                                                                                                                                                                      |
+| DBG-017 | Automatic failure evidence                | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016, ADR-0036) 🟡; crashes and ANRs (DBG-007/008, ADR-0058)                                                                                                                                             |
+| DBG-018 | Correlation ids across subsystems         | P0  | 🟡     | `X-Xenon-Command-Id` / `X-Xenon-Session-Id`, tunnel request ids in Hub and Node logs and artifact names, client `X-Request-Id` / `traceparent` (ADR-0026)                                                                                                                                                       |
+| DBG-019 | Shareable debug report                    | P1  | 🟡     | a session's bug report ZIP, whole or a slice whose recording the Hub cuts to the window at a keyframe, no ffmpeg (ADR-0036); not the plugin's path                                                                                                                                                              |
 | DBG-020 | Failure comparison across devices         | P1  | ⬜     |
 | DBG-021 | Flaky-test identification                 | P2  | ⬜     |
-| DBG-022 | AI failure diagnosis                      | P2  | 🟡     | likely cause of a failed session from the organisation's provider: Anthropic, OpenAI or compatible, Gemini, Ollama (ADR-0036, ADR-0043); no re-run                                                                      |
+| DBG-022 | AI failure diagnosis                      | P2  | 🟡     | likely cause of a failed session from the organisation's provider: Anthropic, OpenAI or compatible, Gemini, Ollama (ADR-0036, ADR-0043); no re-run                                                                                                                                                              |
 | DBG-023 | Visual regression testing                 | P1  | ⬜     |
 | DBG-024 | Automated accessibility audit             | P1  | ⬜     |
-| DBG-025 | Network mocking                           | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                                                                                     |
-| DBG-026 | Healing events in the live activity panel | P2  | ⬜     | the legacy Socket.io feed that carried them is gone (XEN-070); `/v1/events` has no healing events, so the Overview panel does not show heals; ADR-0031                                                                  |
+| DBG-025 | Network mocking                           | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                                                                                                                                                                             |
+| DBG-026 | Healing events in the live activity panel | P2  | ⬜     | the legacy Socket.io feed that carried them is gone (XEN-070); `/v1/events` has no healing events, so the Overview panel does not show heals; ADR-0031                                                                                                                                                          |
 
 The single execution timeline (allocation → install → steps → network → assertion → evidence →
 cleanup), every event carrying execution, device, session and trace ids, is a core feature.
@@ -583,6 +583,10 @@ Counts are maintained by hand; recount when statuses change.
 | ------------------- | -------- | ------- | ------- | ------- |
 | 1 Devices           | 18       | 10      | 3       | 5       |
 | 2 Nodes             | 20       | 9       | 4       | 7       |
+| Area                | Features | ✅      | 🟡      | ⬜      |
+| ---                 | ---      | ---     | ---     | ---     |
+| 1 Devices           | 18       | 10      | 3       | 5       |
+| 2 Nodes             | 20       | 9       | 4       | 7       |
 | 3 Scheduling        | 18       | 15      | 1       | 2       |
 | 4 Streaming         | 19       | 9       | 6       | 4       |
 | 5 Control           | 16       | 8       | 4       | 4       |
@@ -590,7 +594,7 @@ Counts are maintained by hand; recount when statuses change.
 | 7 Apps              | 18       | 7       | 1       | 10      |
 | 8 Configuration     | 21       | 3       | 12      | 6       |
 | 9 Execution         | 21       | 4       | 6       | 11      |
-| 10 Diagnostics      | 26       | 6       | 11      | 9       |
+| 10 Diagnostics      | 26       | 7       | 12      | 7       |
 | 11 Multi-device     | 15       | 1       | 9       | 5       |
 | 12 Performance      | 14       | 4       | 0       | 10      |
 | 13 Artifacts        | 13       | 3       | 5       | 5       |
@@ -599,4 +603,60 @@ Counts are maintained by hand; recount when statuses change.
 | 16 Security         | 18       | 7       | 6       | 5       |
 | 17 Analytics        | 14       | 4       | 2       | 8       |
 | 18 Operations       | 16       | 1       | 8       | 7       |
-| **Total**           | **336**  | **104** | **108** | **124** |
+| **Total**           | **336**  | **105** | **109** | **122** |
+| 4 Streaming         | 19       | 9       | 6       | 4       |
+| 5 Control           | 16       | 8       | 4       | 4       |
+| 6 Automation engine | 34       | 2       | 20      | 12      |
+| 7 Apps              | 18       | 7       | 1       | 10      |
+| 8 Configuration     | 21       | 3       | 12      | 6       |
+| 9 Execution         | 21       | 4       | 6       | 11      |
+| Area                | Features | ✅      | 🟡      | ⬜      |
+| ---                 | ---      | ---     | ---     | ---     |
+| 1 Devices           | 18       | 10      | 3       | 5       |
+| 2 Nodes             | 20       | 9       | 4       | 7       |
+| 3 Scheduling        | 18       | 15      | 1       | 2       |
+| 4 Streaming         | 19       | 9       | 6       | 4       |
+| 5 Control           | 16       | 8       | 4       | 4       |
+| 6 Automation engine | 34       | 2       | 20      | 12      |
+| 7 Apps              | 18       | 7       | 1       | 10      |
+| 8 Configuration     | 21       | 3       | 12      | 6       |
+| 9 Execution         | 21       | 4       | 6       | 11      |
+| 10 Diagnostics      | 26       | 7       | 12      | 7       |
+| 11 Multi-device     | 15       | 1       | 9       | 5       |
+| 12 Performance      | 14       | 4       | 0       | 10      |
+| 13 Artifacts        | 13       | 3       | 5       | 5       |
+| 14 Integrations     | 19       | 3       | 5       | 11      |
+| 15 IAM              | 16       | 8       | 5       | 3       |
+| 16 Security         | 18       | 7       | 6       | 5       |
+| 17 Analytics        | 14       | 4       | 2       | 8       |
+| 18 Operations       | 16       | 1       | 8       | 7       |
+| **Total**           | **336**  | **105** | **109** | **122** |
+| 11 Multi-device     | 15       | 1       | 9       | 5       |
+| 12 Performance      | 14       | 4       | 0       | 10      |
+| 13 Artifacts        | 13       | 3       | 5       | 5       |
+| 14 Integrations     | 19       | 3       | 5       | 11      |
+| 15 IAM              | 16       | 8       | 5       | 3       |
+| 16 Security         | 18       | 7       | 6       | 5       |
+| 17 Analytics        | 14       | 4       | 2       | 8       |
+| 18 Operations       | 16       | 1       | 8       | 7       |
+| Area                | Features | ✅      | 🟡      | ⬜      |
+| ---                 | ---      | ---     | ---     | ---     |
+| 1 Devices           | 18       | 10      | 3       | 5       |
+| 2 Nodes             | 20       | 9       | 4       | 7       |
+| 3 Scheduling        | 18       | 15      | 1       | 2       |
+| 4 Streaming         | 19       | 9       | 6       | 4       |
+| 5 Control           | 16       | 8       | 4       | 4       |
+| 6 Automation engine | 34       | 2       | 20      | 12      |
+| 7 Apps              | 18       | 7       | 1       | 10      |
+| 8 Configuration     | 21       | 3       | 12      | 6       |
+| 9 Execution         | 21       | 4       | 6       | 11      |
+| 10 Diagnostics      | 26       | 7       | 12      | 7       |
+| 11 Multi-device     | 15       | 1       | 9       | 5       |
+| 12 Performance      | 14       | 4       | 0       | 10      |
+| 13 Artifacts        | 13       | 3       | 5       | 5       |
+| 14 Integrations     | 19       | 3       | 5       | 11      |
+| 15 IAM              | 16       | 8       | 5       | 3       |
+| 16 Security         | 18       | 7       | 6       | 5       |
+| 17 Analytics        | 14       | 4       | 2       | 8       |
+| 18 Operations       | 16       | 1       | 8       | 7       |
+| **Total**           | **336**  | **105** | **109** | **122** |

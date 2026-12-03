@@ -1,7 +1,9 @@
 /**
  * A session's bug report (docs/adr/0036): one ZIP with what the Hub holds about the run, to attach
  * to a ticket. The Xenon plugin's format (`manifest.json`, `README.md`), filled from the v1 path's
- * own stores: the command timeline, the session's artifacts, CPU and memory, and its failure.
+ * own stores: the command timeline, the session's artifacts, CPU and memory, its failure, and the
+ * app crashes and ANRs the Node saw (`crashes.json`, docs/adr/0058: all of them in either mode, as
+ * their times are the phone's clock, not the Hub's).
  *
  * Every read takes the organisation; an artifact kind the caller may not read is left out with a
  * warning, never fetched. No capabilities, no command bodies (the timeline never has them).
@@ -18,6 +20,7 @@ import type { AuditSink } from '../audit/AuditService';
 import type { ArtifactService, ArtifactView } from '../artifacts/ArtifactService';
 import type { CommandTimeline, TimelineView } from '../automation/CommandTimeline';
 import type { SessionMetricsService } from '../session/SessionMetricsService';
+import type { SessionCrashRow, SessionCrashService } from '../session/SessionCrashService';
 import type { FailureAnalysis, FailureView } from './FailureAnalysis';
 import { planCut, readIndex, type CutPlan } from '../recordings/mp4Cut';
 import type { RecordingPart } from '../recordings/RecordingMarks';
@@ -127,6 +130,7 @@ export class BugReportService {
   private readonly timeline: CommandTimeline | null;
   private readonly metrics: SessionMetricsService | null;
   private readonly failures: FailureAnalysis | null;
+  private readonly crashes: Pick<SessionCrashService, 'list'> | null;
   private readonly audit: AuditSink | null;
   private readonly hubVersion: string;
   /** Reports being streamed; taken by the caller while one is written. */
@@ -138,6 +142,7 @@ export class BugReportService {
     timeline?: CommandTimeline | null;
     metrics?: SessionMetricsService | null;
     failures?: FailureAnalysis | null;
+    crashes?: Pick<SessionCrashService, 'list'> | null;
     audit?: AuditSink | null;
     hubVersion: string;
   }) {
@@ -146,6 +151,7 @@ export class BugReportService {
     this.timeline = opts.timeline ?? null;
     this.metrics = opts.metrics ?? null;
     this.failures = opts.failures ?? null;
+    this.crashes = opts.crashes ?? null;
     this.audit = opts.audit ?? null;
     this.hubVersion = opts.hubVersion;
   }
@@ -192,6 +198,14 @@ export class BugReportService {
       ? await this.metrics.read(req.orgId, req.sessionId).catch(() => null)
       : null;
     const samples = (metrics?.samples ?? []).filter((s) => inWindow(new Date(s.t), window));
+    // A failed read leaves the crashes out with a warning, never fails the report; the error
+    // is not named, as nothing a crash says is logged.
+    const crashes: SessionCrashRow[] = this.crashes
+      ? await this.crashes.list(req.orgId, req.sessionId).catch(() => {
+          warnings.push('crashes.json left out: the crashes could not be read');
+          return [];
+        })
+      : [];
 
     // The session's files this caller may read; restricted ones are named, not fetched.
     let files: ArtifactView[] = [];
@@ -433,6 +447,7 @@ export class BugReportService {
         logs: take.filter((t) => t.path.startsWith('device-log/')).map((t) => t.path),
         network: take.filter((t) => t.path.startsWith('network/')).map((t) => t.path),
         metrics: samples.length,
+        crashes: crashes.length,
         recording,
         aiSummary: failure?.analysis ? 'ai-summary.txt' : null,
       },
@@ -469,6 +484,7 @@ export class BugReportService {
       '',
       `- commands.json, commands.txt: ${commands.length} timeline entries in the window`,
       ...(samples.length ? [`- metrics.json: ${samples.length} CPU and memory samples`] : []),
+      ...(crashes.length ? [`- crashes.json: ${crashes.length} app crashes and ANRs`] : []),
       ...take.map((t) => `- ${t.path}`),
       ...(warnings.length ? ['', '## Warnings', '', ...warnings.map((w) => `- ${w}`)] : []),
       '',
@@ -500,6 +516,10 @@ export class BugReportService {
       { name: 'commands.txt', text: commandsText },
       ...(samples.length
         ? [{ name: 'metrics.json', text: JSON.stringify({ ...metrics, samples }, null, 2) }]
+        : []),
+      // The route's own shape (GET /sessions/:id/crashes), oldest first.
+      ...(crashes.length
+        ? [{ name: 'crashes.json', text: JSON.stringify({ crashes }, null, 2) }]
         : []),
       ...(failure?.analysis ? [{ name: 'ai-summary.txt', text: failure.analysis }] : []),
       ...take.map((t) => ({ name: t.path, open: t.open, store: t.store })),
