@@ -201,25 +201,25 @@ engine or WDA screenshots.
 ## 8. Device configuration and real-world conditions
 
 | Id      | Feature                               | Pri | Status |
-| ------- | ------------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| ------- | ------------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | CFG-001 | GPS location simulation               | P1  | ✅     |
 | CFG-002 | Language and locale                   | P1  | ✅     |
 | CFG-003 | Time zone                             | P1  | 🟡     |
 | CFG-004 | Orientation                           | P0  | ⬜     |
-| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start (applied before Appium on a real phone, ADR-0049) and mid-session (`xenon: setNetworkProfile`, ADR-0032)                    |
-| CFG-006 | Network throttling                    | P1  | ✅     | emulators (console, ADR-0032); Android 10+ phones over USB (the agent's VPN, ADR-0049); iOS ⬜                                                                     |
-| CFG-007 | Latency and packet loss               | P1  | 🟡     | latency everywhere (ADR-0032, ADR-0049); UDP loss on real Android phones, `xenon:packetLoss`, run on a Galaxy S9 (2026-12-01); TCP loss ⬜ (not offered, ADR-0049) |
-| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜                                                                      |
+| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start (applied before Appium on a real phone, ADR-0049) and mid-session (`xenon: setNetworkProfile`, ADR-0032)                                                                     |
+| CFG-006 | Network throttling                    | P1  | ✅     | emulators (console, ADR-0032); Android 10+ phones over USB (the agent's VPN, ADR-0049); iOS ⬜                                                                                                                      |
+| CFG-007 | Latency and packet loss               | P1  | 🟡     | latency everywhere (ADR-0032, ADR-0049); UDP loss on real Android phones, `xenon:packetLoss`, run on a Galaxy S9 (2026-12-01); TCP loss ⬜ (not offered, ADR-0049)                                                  |
+| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜                                                                                                                       |
 | CFG-009 | Wi-Fi configuration                   | P1  | ⬜     |
 | CFG-010 | Cellular / SIM                        | P2  | ⬜     |
-| CFG-011 | Camera image injection                | P1  | ⬜     |
+| CFG-011 | Camera image injection                | P1  | 🟡     | Android emulators through Appium (`mobile: injectEmulatorCameraImage`, refused on phones by the Hub, ADR-0055), not run in the lab; phones and iOS: no mechanism                                                    |
 | CFG-012 | Video input injection                 | P2  | ⬜     |
 | CFG-013 | Microphone audio injection            | P2  | ⬜     |
-| CFG-014 | Biometric simulation                  | P1  | ⬜     |
-| CFG-015 | Passcode and authentication scenarios | P1  | ⬜     |
-| CFG-016 | Notifications and permissions         | P1  | ⬜     |
+| CFG-014 | Biometric simulation                  | P1  | 🟡     | emulators (`mobile: fingerprint`, after a PIN, CFG-015) and iOS simulators (`mobile: enrollBiometric`, `sendBiometricMatch`) through Appium (ADR-0055), not run in the lab; real phones: no mechanism               |
+| CFG-015 | Passcode and authentication scenarios | P1  | 🟡     | Android screen-lock PIN as a device setting, removed by cleanup (`screenLock`, ADR-0055), run on an API 33 emulator and a Galaxy S9 (2026-12-02); other vendors ⬜; iPhone passcode: no mechanism                   |
+| CFG-016 | Notifications and permissions         | P1  | 🟡     | through Appium (Android `changePermissions`, `openNotifications`; simulators `setPermission`, `pushNotification`); grants reset by cleanup (ADR-0055); Appium scripts not run in the lab; real iPhones: alerts only |
 | CFG-017 | Date / time manipulation              | P1  | 🟡     |
-| CFG-018 | Dark / light appearance               | P1  | 🟡     | iOS simulators only (`simctl ui`, ADR-0039); phones ⬜                                                                                                             |
+| CFG-018 | Dark / light appearance               | P1  | 🟡     | iOS simulators only (`simctl ui`, ADR-0039); phones ⬜                                                                                                                                                              |
 | CFG-019 | Font size and display scaling         | P1  | 🟡     |
 | CFG-020 | Reset device configuration            | P0  | 🟡     |
 | CFG-021 | Media and file injection              | P1  | ⬜     |
@@ -237,6 +237,12 @@ text size cannot be set from a Mac on an unsupervised iPhone (lockdown ignores t
 value cannot be read back to restore), so they are not offered. iOS simulators (ADR-0039): locale,
 appearance and GPS through `xcrun simctl`; a locale change restarts the simulator's home screen, so
 it is refused (`device_busy`) while an Appium session runs on it.
+
+CFG-015 (XEN-135, ADR-0055): `screenLock: { pin }` on the same route sets an Android screen-lock PIN
+on a device with no lock (`device.screen_lock`), recorded by the Node before it is set and removed
+by cleanup first; `null` removes it mid-session. CFG-011, CFG-014 and CFG-016 are Appium's own
+`mobile:` scripts, unchanged through `/wd/hub`; the emulator-only ones are refused on real Android
+phones by the Hub with a message that says so.
 
 CFG-020 so far: after every lease the Node removes session-installed apps, clears app data
 (Android), returns to the home screen and drops port forwards (ADR-0013). On Android it also puts
@@ -582,7 +588,7 @@ Counts are maintained by hand; recount when statuses change.
 | 5 Control           | 16       | 8      | 4      | 4       |
 | 6 Automation engine | 34       | 2      | 18     | 14      |
 | 7 Apps              | 18       | 7      | 1      | 10      |
-| 8 Configuration     | 21       | 2      | 8      | 11      |
+| 8 Configuration     | 21       | 2      | 12     | 7       |
 | 9 Execution         | 21       | 4      | 6      | 11      |
 | 10 Diagnostics      | 26       | 4      | 8      | 14      |
 | 11 Multi-device     | 15       | 1      | 8      | 6       |
@@ -593,4 +599,4 @@ Counts are maintained by hand; recount when statuses change.
 | 16 Security         | 18       | 7      | 6      | 5       |
 | 17 Analytics        | 14       | 4      | 2      | 8       |
 | 18 Operations       | 16       | 1      | 8      | 7       |
-| **Total**           | **336**  | **95** | **94** | **147** |
+| **Total**           | **336**  | **95** | **98** | **143** |

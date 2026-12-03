@@ -258,6 +258,53 @@ export function asksAppInstall(caps: Record<string, unknown>): boolean {
 }
 
 /**
+ * Appium's `mobile:` scripts that only an Android emulator answers (ADR-0055): they go through
+ * the emulator's console (`adb emu`) or its virtual camera. On a real phone Appium answers them
+ * with "The emulator ... was unexpectedly disconnected", which reads like a lab fault, so the Hub
+ * refuses them first. Names as appium-uiautomator2-driver 6.4.1 lists them. iOS needs no list:
+ * XCUITest refuses its simulator-only scripts on an iPhone with a message that says so.
+ */
+const EMULATOR_ONLY_SCRIPTS = new Set(
+  [
+    'fingerprint',
+    'injectEmulatorCameraImage',
+    'sendSms',
+    'gsmCall',
+    'gsmSignal',
+    'gsmVoice',
+    'powerAc',
+    'powerCapacity',
+    'networkSpeed',
+    'sensorSet',
+    'execEmuConsoleCommand',
+  ].map((name) => name.toLowerCase()),
+);
+
+/**
+ * The `mobile:` script a command runs, if it is one that only an Android emulator answers and
+ * the device is a real Android phone; else null.
+ */
+export function emulatorOnlyScript(
+  device: { platform?: string | null; deviceType?: string | null },
+  method: string,
+  rest: string,
+  body: string | undefined,
+): string | null {
+  if ((device.platform ?? '').toLowerCase() !== 'android') return null;
+  if ((device.deviceType ?? 'real') !== 'real') return null;
+  if (method !== 'POST' || (rest !== '/execute/sync' && rest !== '/execute/async')) return null;
+  let script: unknown;
+  try {
+    script = JSON.parse(body ?? '{}')?.script;
+  } catch {
+    return null;
+  }
+  if (typeof script !== 'string') return null;
+  const name = /^\s*mobile\s*:\s*([A-Za-z]+)\s*$/.exec(script)?.[1];
+  return name && EMULATOR_ONLY_SCRIPTS.has(name.toLowerCase()) ? `mobile: ${name}` : null;
+}
+
+/**
  * Whether a WebDriver command installs an app: the `mobile: installApp` script (sync or async)
  * or Appium's own install route.
  */

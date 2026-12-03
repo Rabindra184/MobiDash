@@ -7,6 +7,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Screen-lock PIN on Android devices** (XEN-135, CFG-015, ADR-0055): `screenLock: { pin }` (4
+  to 16 digits) on `POST /xenon/api/v1/sessions/:id/device-config` sets a PIN on a device with no
+  lock (capability `device.screen_lock`, Android 8+), and `null` removes it; cleanup removes it
+  first and quarantines a device it cannot unlock. A lock the lab did not set is never touched
+  (`409 device_busy`). The PIN is not logged, audited or answered. Protocol: `device.configure`
+  `screen_lock`. Run on an Android 13 emulator and a Galaxy S9 (Android 10).
+- **Emulator-only Appium scripts refused on real Android phones** (ADR-0055): `mobile: fingerprint`,
+  `injectEmulatorCameraImage`, `sendSms`, `gsmCall`, `gsmSignal`, `gsmVoice`, `powerAc`,
+  `powerCapacity`, `networkSpeed`, `sensorSet` and `execEmuConsoleCommand` answer
+  `unsupported operation` from the Hub instead of Appium's "emulator unexpectedly disconnected".
 - **An iPhone session's crash reports** (DBG-006, ADR-0026): the crash reports a real iPhone writes
   between the start and end of an Appium session are stored as `device_log` artifacts of the
   session, next to its syslog, and appear in its bug report; the dashboard labels them crash
