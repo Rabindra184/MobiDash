@@ -598,9 +598,27 @@ resolve_config() {
   for sdk_var in ANDROID_HOME ANDROID_SDK_ROOT JAVA_HOME; do
     sdk_val="${!sdk_var:-}"
     [ -n "$sdk_val" ] || continue
-    check_value "$sdk_var" "$sdk_val"
+    case "$sdk_val" in
+      *"'"* | *\\* | *$'\n'* | *$'\r'*)
+        warn "$sdk_var in this shell has a quote, backslash or line break; not passing it to the service (use --env $sdk_var=... with a plain path)"
+        continue
+        ;;
+    esac
     SVC_SDK_ENV+=("$sdk_var=$sdk_val")
   done
+  # An earlier install's node.env is kept, so a setting made then still counts.
+  if [ "$OS" = macos ]; then
+    local have_sdk=0 k
+    for kv in ${SVC_SDK_ENV[@]+"${SVC_SDK_ENV[@]}"} ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"}; do
+      case "${kv%%=*}" in ANDROID_HOME | ANDROID_SDK_ROOT) have_sdk=1 ;; esac
+    done
+    for k in ANDROID_HOME ANDROID_SDK_ROOT; do
+      if [ "$have_sdk" = 0 ] && config_get "$k" "$CONFIG" >/dev/null 2>&1; then have_sdk=1; fi
+    done
+    if [ "$have_sdk" = 0 ]; then
+      warn "neither ANDROID_HOME nor ANDROID_SDK_ROOT is set here or with --env: Android sessions will fail ('Neither ANDROID_HOME nor ANDROID_SDK_ROOT environment variable was exported'). Re-run from a shell that has them, or pass --env ANDROID_HOME=/path/to/sdk (and --env JAVA_HOME=...)."
+    fi
+  fi
 }
 
 # Prints the config file. With "redact" the token is replaced, for --dry-run.

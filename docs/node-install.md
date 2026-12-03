@@ -178,6 +178,11 @@ starts `xenon-node-service`, which loads `node.env`.
   service wrapper exports them; `--dry-run` shows them. `--env ANDROID_HOME=...` (likewise the
   other two) sets one explicitly and wins over the captured value. Without them every Android
   session fails with "Neither ANDROID_HOME nor ANDROID_SDK_ROOT environment variable was exported".
+  The installer warns when neither is set, and a re-run from a shell without them (an upgrade over
+  SSH, say) drops the captured values: set them there too, or pass `--env`. A captured value with
+  a quote, backslash or line break is skipped with a warning.
+- The Linux service captures nothing: it runs as its own user under systemd. For Android sessions
+  pass `--env ANDROID_HOME=/path/to/sdk` (and `--env JAVA_HOME=...`).
 
 ### The Android agent
 

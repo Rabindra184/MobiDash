@@ -160,10 +160,12 @@ if XENON_INSTALL_OS=macos HOME="$home" bash "$installer" --dry-run --hub-url htt
   --enrollment-token-file "$work/token" --env "JAVA_HOME=/it's" >/dev/null 2>&1 </dev/null; then
   fail "--env JAVA_HOME with a quote accepted"
 fi
-if XENON_INSTALL_OS=macos HOME="$home" ANDROID_HOME="/bad'dir" bash "$installer" --dry-run --hub-url http://hub:4723 \
-  --name lab-01 --enrollment-token-file "$work/token" >/dev/null 2>&1 </dev/null; then
-  fail "a quote in the shell's ANDROID_HOME accepted"
-fi
+out="$(XENON_INSTALL_OS=macos HOME="$home" ANDROID_HOME="/bad'dir" JAVA_HOME=/jdk bash "$installer" --dry-run \
+  --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" 2>&1 </dev/null)" ||
+  fail "a quote in the shell's ANDROID_HOME killed the dry run"
+case "$out" in *"ANDROID_HOME in this shell has a quote"*) ;; *) fail "no warning for the unsafe ANDROID_HOME" ;; esac
+section "$out" "$home/.xenon/bin/xenon-node-service" | grep -q '^ANDROID_HOME=' && fail "unsafe ANDROID_HOME reached the wrapper"
+section "$out" "$home/.xenon/bin/xenon-node-service" | grep -qx "JAVA_HOME='/jdk'" || fail "JAVA_HOME dropped with it"
 pass "--env still refuses other non-XENON keys and unsafe values; the token stays out of --env"
 
 # No token, no terminal, no credential: the dry run reports what a real run would refuse.
@@ -189,3 +191,18 @@ fi
 pass "refuses a platform override outside a dry run, a token on the command line, a bad URL"
 
 echo "all dry-run checks passed"
+
+# macOS: no SDK location from the shell or --env warns that Android sessions will fail; one silences it.
+out="$(env -u ANDROID_HOME -u ANDROID_SDK_ROOT XENON_INSTALL_OS=macos HOME="$home" bash "$installer" --dry-run \
+  --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" 2>&1 </dev/null)" || fail "dry run without SDK variables"
+case "$out" in *"Android sessions will fail"*) ;; *) fail "no warning when ANDROID_HOME is missing" ;; esac
+for have in "ANDROID_HOME=/sdk" "--env ANDROID_SDK_ROOT=/sdk"; do
+  case "$have" in
+    --env*) out="$(env -u ANDROID_HOME -u ANDROID_SDK_ROOT XENON_INSTALL_OS=macos HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" $have 2>&1 </dev/null)" ;;
+    *) out="$(env -u ANDROID_SDK_ROOT XENON_INSTALL_OS=macos HOME="$home" "$have" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" 2>&1 </dev/null)" ;;
+  esac
+  case "$out" in *"Android sessions will fail"*) fail "warned although $have is given" ;; esac
+done
+out="$(env -u ANDROID_HOME -u ANDROID_SDK_ROOT XENON_INSTALL_OS=linux HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" 2>&1 </dev/null)"
+case "$out" in *"Android sessions will fail"*) fail "linux warned about the macOS wrapper" ;; esac
+pass "macos warns that Android sessions will fail without ANDROID_HOME or ANDROID_SDK_ROOT; --env or the shell silences it"
