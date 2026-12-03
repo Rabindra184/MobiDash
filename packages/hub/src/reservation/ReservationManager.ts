@@ -1,10 +1,11 @@
 // packages/hub/src/reservation/ReservationManager.ts
 import { createLogger } from '@xenon/core';
 import { poolAllows, poolHasTeam } from '../teams/access';
-import type { AcquireResult, LeaseService } from '../lease/LeaseService';
+import { BookedError, type AcquireResult, type LeaseService } from '../lease/LeaseService';
 import { DeviceSetService } from '../device/DeviceSetService';
 
 import { audited, type AuditSink } from '../audit/AuditService';
+import { can, type Principal } from '../auth/principal';
 
 const log = createLogger('ReservationManager');
 
@@ -150,6 +151,12 @@ export class ReservationManager {
       // Reserved before the device was pooled, or by someone since taken off the pool: it runs
       // out, it is not extended (ADR-0020).
       await this.assertOnPool(orgId, udid, owner, ownerType, team);
+      // Its end is known, so it may not be carried into someone else's booked slot (XEN-132).
+      const blocked = await this.leases.bookingBlocks(orgId, existing.device.id, ttlMs, {
+        type: ownerType ?? '',
+        id: owner,
+      });
+      if (blocked) throw booked(udid, blocked);
       const lease = await this.leases.renew(existing.lease.id, existing.lease.fencingToken, ttlMs);
       if (reason !== undefined) {
         await this.leases.annotate(lease.id, lease.fencingToken, reason);
@@ -158,15 +165,20 @@ export class ReservationManager {
       return { reservation: toReservation({ lease, device: existing.device }), extended: true };
     }
 
-    const reserved = await this.leases.reserve({
-      organizationId: orgId,
-      udid,
-      reservedBy: owner,
-      ...(ownerType !== undefined && { reservedByType: ownerType }),
-      ...(team && { team }),
-      ttlMs,
-      note: reason,
-    });
+    const reserved = await this.leases
+      .reserve({
+        organizationId: orgId,
+        udid,
+        reservedBy: owner,
+        ...(ownerType !== undefined && { reservedByType: ownerType }),
+        ...(team && { team }),
+        ttlMs,
+        note: reason,
+      })
+      .catch((err) => {
+        if (err instanceof BookedError) throw booked(udid, err.startsAt);
+        throw err;
+      });
     if (reserved) return { reservation: toReservation(reserved), extended: false };
 
     // Not reservable: say why.
@@ -201,6 +213,39 @@ export class ReservationManager {
       { orgId, action: 'reservation.release', target: { type: 'device', id: udid } },
       async () => {
         owner = await this.releaseHeld(orgId, udid, actor, mayReleaseOthers);
+      },
+      () => ({ detail: { owner } }),
+    );
+  }
+
+  /**
+   * End one RESERVATION lease by its id (an active booking's, XEN-132), not whatever reservation
+   * the device holds now. Same rule and audit as `release`; a lease that already ended, or never
+   * existed in `orgId`, is done: a cancel and the sweep may both reach for it.
+   */
+  async releaseLease(orgId: string, leaseId: string, actor: Principal): Promise<void> {
+    const [row] = await this.prisma.$queryRawUnsafe(
+      `SELECT l.id, l.fencing_token AS "fencingToken", l.owner_id AS "ownerId", d.udid
+         FROM device_leases l JOIN "Device" d ON d.id = l.device_id
+        WHERE l.id = $1 AND l.organization_id = $2 AND l.kind = 'RESERVATION'
+          AND l.owner_type = 'reservation' AND l.state = 'ACTIVE'`,
+      leaseId,
+      orgId,
+    );
+    if (!row) return;
+    let owner: string | null = null;
+    await audited(
+      this.audit,
+      { orgId, action: 'reservation.release', target: { type: 'device', id: row.udid } },
+      async () => {
+        if (row.ownerId !== actor.actor.id && !can(actor, 'devices:maintain')) {
+          throw new ReservationOwnerError(
+            `Device ${row.udid} is reserved by another user; releasing it needs permission devices:maintain`,
+          );
+        }
+        owner = row.ownerId;
+        // release() answers false for a lease that ended since the read: nothing left to do.
+        await this.leases.release(row.id, BigInt(row.fencingToken), 'reservation_released');
       },
       () => ({ detail: { owner } }),
     );
@@ -329,6 +374,21 @@ export class ReservationManager {
 
 /** The reservation belongs to someone else than the caller. */
 export class ReservationOwnerError extends Error {}
+
+/** A booking starts before the reservation would end; the router answers 409 `booked` (XEN-132). */
+export class ReservationBookedError extends Error {
+  constructor(
+    readonly udid: string,
+    readonly startsAt: Date,
+  ) {
+    super(`Device ${udid} is booked from ${startsAt.toISOString()}. Cannot reserve.`);
+    this.name = 'ReservationBookedError';
+  }
+}
+
+function booked(udid: string, startsAt: Date): Error {
+  return new ReservationBookedError(udid, startsAt);
+}
 
 function alreadyReserved(udid: string, held: AcquireResult): Error {
   return new Error(

@@ -1,6 +1,7 @@
 import { createLogger } from '@xenon/core';
 import type { Principal } from '../auth/principal';
 import { NODE_STALE_MS, nodeIsUp } from '../node-gateway/health';
+import { BOOKING_SELECT } from '../booking/BookingService';
 
 const log = createLogger('LiveEvents');
 
@@ -69,6 +70,27 @@ export type LiveEvent =
       confidence: number;
     }
   | {
+      /**
+       * A booking changed state (XEN-132), from `device_booking_events` (creation is not one).
+       * Times are ISO strings like `at`; `reason` is a delay or miss reason, else null.
+       */
+      type:
+        | 'booking.started'
+        | 'booking.delayed'
+        | 'booking.missed'
+        | 'booking.ended'
+        | 'booking.cancelled';
+      at: string;
+      bookingId: string;
+      deviceId: string;
+      udid: string;
+      deviceName: string | null;
+      bookedBy: string;
+      startsAt: string;
+      endsAt: string;
+      reason: string | null;
+    }
+  | {
       /** By `nodeIsUp`, the lab's one rule: a heartbeat going stale is `node.offline` too. */
       type: 'node.online' | 'node.offline';
       at: string;
@@ -92,6 +114,8 @@ interface OrgPoll {
   viewers: Set<LiveViewer>;
   timer: NodeJS.Timeout;
   deviceCursor: bigint;
+  /** The newest `device_booking_events.id` read, as `deviceCursor` is for device events. */
+  bookingCursor: bigint;
   sessionCursor: Date;
   /** When the poll began: sessions that started before it are not announced as starting. */
   openedAt: Date;
@@ -171,6 +195,10 @@ export class LiveEvents {
       `SELECT COALESCE(max(id), 0) AS id FROM device_events WHERE organization_id = $1`,
       orgId,
     );
+    const [bookingCursor] = await this.db.$queryRawUnsafe(
+      `SELECT COALESCE(max(id), 0) AS id FROM device_booking_events WHERE organization_id = $1`,
+      orgId,
+    );
     // Where the Nodes stand now is the baseline: only changes from it are events.
     const nodes = new Map<string, { name: string; up: boolean }>();
     for (const n of await this.readNodes(orgId)) {
@@ -183,6 +211,7 @@ export class LiveEvents {
       viewers: new Set(),
       timer: undefined as unknown as NodeJS.Timeout,
       deviceCursor: BigInt(cursor?.id ?? 0),
+      bookingCursor: BigInt(bookingCursor?.id ?? 0),
       sessionCursor: new Date(),
       openedAt: new Date(),
       reported: new Map(),
@@ -284,6 +313,16 @@ export class LiveEvents {
       orgId,
       poll.deviceCursor,
     );
+    const bookingRows: any[] = await this.db.$queryRawUnsafe(
+      `SELECT e.id AS "eventId", e.kind, e.reason, e.at, x.id AS "bookingId", x."deviceId", x.udid,
+              x."deviceName", x."ownerType", x."ownerId", x."ownerName", x."startsAt", x."endsAt"
+         FROM device_booking_events e
+         JOIN (${BOOKING_SELECT}) x ON x.id = e.booking_id
+        WHERE e.organization_id = $1 AND e.id > $2
+        ORDER BY e.id LIMIT ${BATCH}`,
+      orgId,
+      poll.bookingCursor,
+    );
     const since = poll.sessionCursor;
     const sessions: any[] = await this.db.$queryRawUnsafe(
       `SELECT s.id, s.name, s.status, s.failure_reason, s.device_udid, s.device_name,
@@ -326,6 +365,26 @@ export class LiveEvents {
           to: r.to_state,
           cause: r.cause ?? null,
         },
+      });
+    }
+    for (const r of bookingRows) {
+      poll.bookingCursor = BigInt(r.eventId);
+      if (r.kind === 'created') continue;
+      out.push({
+        event: {
+          type: `booking.${r.kind}` as 'booking.started',
+          at: new Date(r.at).toISOString(),
+          bookingId: r.bookingId,
+          deviceId: r.deviceId,
+          udid: r.udid,
+          deviceName: r.deviceName ?? null,
+          bookedBy: r.ownerName ?? r.ownerId,
+          startsAt: new Date(r.startsAt).toISOString(),
+          endsAt: new Date(r.endsAt).toISOString(),
+          reason: r.reason ?? null,
+        },
+        // A booker always sees their own, even on a device hidden from them.
+        creator: { type: r.ownerType, id: r.ownerId },
       });
     }
     // From the cursor inclusive, so a row written in the cursor's millisecond after the last read

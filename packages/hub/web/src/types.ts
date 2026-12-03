@@ -94,6 +94,16 @@ export interface DashboardDevice {
   health_reported_at?: string | null;
   /** What in `health` deserves a look: battery_low, storage_low, thermal_throttling, … */
   health_warnings?: string[];
+  /** The first booking starting within 24 hours (XEN-132); null when none does. */
+  next_booking?: NextBooking | null;
+}
+
+/** `GET /v1/devices` `nextBooking`; times in epoch milliseconds. */
+export interface NextBooking {
+  id: string;
+  startsAt: number;
+  endsAt: number;
+  bookedBy: string;
 }
 
 export interface Session {

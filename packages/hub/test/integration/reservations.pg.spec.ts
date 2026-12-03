@@ -286,6 +286,39 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
   });
 
+  it('releases exactly the reservation lease it is given, and a lease already ended is done', async () => {
+    await addDevice('a');
+    const held = await reservations.reserve(ORG, 'a', 'alice', '1h');
+    expect(held.reservedBy).to.equal('alice');
+    const [{ lease }] = await leases.listActive(ORG, 'RESERVATION', 'a', 'reservation');
+    const asUser = (id: string, role: 'engineer' | 'org_admin') => ({
+      orgId: ORG,
+      actor: { type: 'user' as const, id },
+      role,
+      platformAdmin: false,
+      scopes: 'all' as const,
+      via: 'key' as const,
+    });
+    // Someone else's reservation is not theirs to end without devices:maintain.
+    expect(
+      await failure(reservations.releaseLease(ORG, lease.id, asUser('mallory', 'engineer'))),
+    ).to.contain('devices:maintain');
+    // Another organisation does not see the lease at all: nothing to do.
+    await reservations.releaseLease('org_elsewhere', lease.id, asUser('alice', 'org_admin'));
+    expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
+
+    await reservations.releaseLease(ORG, lease.id, asUser('alice', 'engineer'));
+    expect(await stateOf('a')).to.not.equal(DeviceState.RESERVED);
+    // Twice is fine, and never touches a reservation made since.
+    await reservations.releaseLease(ORG, lease.id, asUser('alice', 'engineer'));
+    await db.device.updateMany({
+      data: { lifecycleState: DeviceState.AVAILABLE, cleanupId: null },
+    });
+    await reservations.reserve(ORG, 'a', 'bob', '1h');
+    await reservations.releaseLease(ORG, lease.id, asUser('alice', 'engineer'));
+    expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
+  });
+
   it('a reserved device that was unplugged comes back RESERVED', async () => {
     await addDevice('a');
     await reservations.reserve(ORG, 'a', 'alice', '1h');

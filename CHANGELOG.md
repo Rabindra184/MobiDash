@@ -18,6 +18,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
   respond under the new `APP_NOT_RESPONDING` category, unless a Hub end reason already names the
   cause; a late iPhone report re-files it. The session page has a Crashes section above the
   device log.
+- **Reservation calendar** (XEN-132, SCH-011, ADR-0057): book a named device for a slot up to 14
+  days ahead (15 minutes to 8 hours, at most 10 upcoming per person) at `/xenon/api/v1/bookings`,
+  and see who has booked what on the Reservations page's Calendar view; the Devices page's reserve
+  dialog has "Later...". From `XENON_BOOKING_QUIET_MINUTES` (15) before a slot no session, group
+  or SDK lease is granted the device, and reservations cannot reach into it; running tests are never
+  ended. A sweep (30 s) turns the booking into the booker's reservation at the start, or marks it
+  `delayed` with a reason (`in_use`, `offline`, `maintenance`, `quarantined`, `team_limit`,
+  `not_allowed`) and `missed` at its end. Audited `booking.*`, live events `booking.*`, webhooks
+  `booking_started`, `booking_delayed`, `booking_missed`; devices carry `nextBooking`. Migration adds
+  `device_bookings`.
 - **Fair scheduling across teams** (XEN-132, SCH-013, ADR-0056): at one priority the queue no
   longer lets a team's burst pass another team's request. Each request waits one second behind the
   last waiting request of its own team and priority (`session_requests.fair_at`), and the queue

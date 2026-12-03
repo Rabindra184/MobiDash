@@ -15,6 +15,7 @@ import helmet from 'helmet';
 import { createLogger, getDbClient } from '@xenon/core';
 import type { HubConfig } from './config';
 import { healthRouter } from './routers/health.router';
+import { bookingQuietMsFromEnv, QUIET_MS_DEFAULT } from './booking/window';
 import { refuseUnclaimedUpgrades } from './http/upgradeClaim';
 import { ApiKeyService } from './auth/ApiKeyService';
 import { PrincipalResolver } from './auth/PrincipalResolver';
@@ -557,6 +558,16 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   // The v1 path's session history, if it is wired, for startup recovery.
   let sessionHistoryForRecovery: import('./session/SessionHistory').SessionHistory | null = null;
 
+  // The booking quiet window (XEN-132), read once: every LeaseService below refuses grants for
+  // the same bookings, and BookingService books with the same window.
+  const bookingQuietMs = bookingQuietMsFromEnv(process.env);
+  const quietRaw = process.env.XENON_BOOKING_QUIET_MINUTES?.trim();
+  if (quietRaw && Number(quietRaw) * 60_000 !== bookingQuietMs) {
+    log.warn(
+      `XENON_BOOKING_QUIET_MINUTES must be whole minutes from 0 to 120; using ${QUIET_MS_DEFAULT / 60_000}`,
+    );
+  }
+
   // ── Node protocol v1: lease-backed allocation over /ws/nodes (docs/adr/0003, 0004) ───
   // Always on: the dashboard and every client read v1 only. Nodes enroll with an organisation's
   // single-use token; XENON_NODE_TOKEN only adds the shared one into the default organisation.
@@ -580,7 +591,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       const { DeviceSetService } = await import('./device/DeviceSetService');
       const { makeV1DeviceSetRouter } = await import('./routers/v1-device-set.router');
       const db = getDbClient();
-      const leases = new LeaseService(db as any);
+      const leases = new LeaseService(db as any, { bookingQuietMs });
       // Pools and groups (ADR-0020): kept here, enforced by the lease query.
       const deviceSets = new DeviceSetService(db, audit);
       // Node channels on a mutual-TLS listener of their own (ADR-0016); the main one refuses them.
@@ -1110,7 +1121,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     const { createReservationRouter } = await import('./routers/reservation.router');
     const prisma: any = getDbClient();
     const reservationManager = new ReservationManager(
-      new ReservationLeases(prisma as any),
+      new ReservationLeases(prisma as any, { bookingQuietMs }),
       prisma,
       undefined,
       audit,
@@ -1118,8 +1129,38 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     reservationManager.startSweep();
     closers.push(() => reservationManager.stopSweep());
     app.use('/xenon/api/reservation', createReservationRouter(reservationManager, visibility));
+
+    // Bookings (XEN-132): mounted only once their sweep runs, or slots would be accepted and
+    // never start. An active booking's cancel gives its reservation back by lease id.
+    try {
+      const { BookingService } = await import('./booking/BookingService');
+      const { BookingSweeper } = await import('./booking/BookingSweeper');
+      const { makeV1BookingRouter } = await import('./routers/v1-booking.router');
+      const bookingSweeper = new BookingSweeper({
+        db: prisma,
+        leases: new ReservationLeases(prisma, { bookingQuietMs }),
+        audit,
+      });
+      bookingSweeper.start();
+      closers.push(() => bookingSweeper.stop());
+      app.use(
+        '/xenon/api/v1/bookings',
+        makeV1BookingRouter(
+          new BookingService({
+            db: prisma,
+            visibility,
+            audit,
+            quietMs: bookingQuietMs,
+            releaseLease: (orgId, leaseId, actor) =>
+              reservationManager.releaseLease(orgId, leaseId, actor),
+          }),
+        ),
+      );
+    } catch (err: any) {
+      log.warn('Bookings not available (routes and sweep): ' + err.message);
+    }
   } catch (err: any) {
-    log.warn('Reservation routes not mounted: ' + err.message);
+    log.warn('Reservation routes and bookings not mounted: ' + err.message);
   }
 
   // Last of the upgrade listeners, on every listener: an upgrade no channel claimed is refused at

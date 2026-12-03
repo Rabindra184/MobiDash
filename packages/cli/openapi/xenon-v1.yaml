@@ -74,6 +74,8 @@ tags:
     description: Screenshots, videos, logs and other files of sessions
   - name: SDK leases
     description: Heartbeat-kept leases of one to eight devices, as the Xenon plugin's SDK uses them
+  - name: Bookings
+    description: Devices booked for a future slot; the Hub reserves a booked device when its slot starts
   - name: Pools
     description: Sets of devices only listed people and service accounts may use
   - name: Teams
@@ -2532,6 +2534,156 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SessionCommandError' }
 
+  /xenon/api/v1/bookings:
+    get:
+      operationId: listBookings
+      tags: [Bookings]
+      summary: List bookings overlapping a time range
+      description: |
+        Bookings of devices the caller may see (team pools hide devices, ADR-0038; a booker always
+        sees their own), overlapping `[from, to)`, oldest start first. At most 31 days. Every state
+        is listed, cancelled ones included. Times are epoch milliseconds.
+      x-xenon-permissions: ['devices:read']
+      parameters:
+        - {
+            name: from,
+            in: query,
+            required: true,
+            schema: { type: integer },
+            description: Epoch milliseconds,
+          }
+        - {
+            name: to,
+            in: query,
+            required: true,
+            schema: { type: integer },
+            description: 'Epoch milliseconds, after `from`',
+          }
+        - {
+            name: deviceId,
+            in: query,
+            schema: { type: string },
+            description: Only this device (`Device.id`),
+          }
+        - {
+            name: mine,
+            in: query,
+            schema: { type: boolean },
+            description: Only the caller's own bookings,
+          }
+      responses:
+        '200':
+          description: The bookings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bookings]
+                properties:
+                  bookings:
+                    type: array
+                    items: { $ref: '#/components/schemas/Booking' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createBooking
+      tags: [Bookings]
+      summary: Book a device for a future slot
+      description: |
+        A slot is 15 minutes to 8 hours, starts at most 14 days ahead, and a person holds at most
+        10 upcoming bookings. The device is kept free for the booker from a quiet window before the
+        slot (`XENON_BOOKING_QUIET_MINUTES`, 15 by default); at the slot's start the Hub reserves
+        it for them. Refusals are `{ error, message }`: 400 `bad_request`; 403 `not_allowed` (the
+        bootstrap key cannot book, nor can someone off the device's pool); 404 `not_found` (an
+        unknown device, another organisation's or one hidden from the caller); 409
+        `overlaps_booking` (with `bookingId`, `own`: the caller's own booking, and
+        `quietMinutes`), `busy` (the slot starts inside the window and the
+        device is in use), `booked` (a hold with a known end reaches into the window, with
+        `until`) or `too_many_bookings`. A team at its device limit is not refused:
+        `warnings` holds `team_limit`, and the grant at the slot's start enforces it. A key
+        limited to a team books for that team.
+      x-xenon-permissions: ['reservations:own']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookingCreate' }
+      responses:
+        '201':
+          description: Booked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [booking, warnings]
+                properties:
+                  booking: { $ref: '#/components/schemas/Booking' }
+                  warnings: { type: array, items: { type: string, enum: [team_limit] } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/bookings/{id}:
+    get:
+      operationId: getBooking
+      tags: [Bookings]
+      summary: Read one booking
+      description: |
+        404 for another organisation's booking, or one on a device team pools hide from the
+        caller (its booker still sees it).
+      x-xenon-permissions: ['devices:read']
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The booking
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [booking]
+                properties:
+                  booking: { $ref: '#/components/schemas/Booking' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: cancelBooking
+      tags: [Bookings]
+      summary: Cancel a booking
+      description: |
+        Its booker, or anyone with `devices:maintain`. An active booking also gives its
+        reservation back. 409 `bad_state` once a booking has ended, been missed or cancelled
+        before the call.
+      x-xenon-permissions: ['reservations:own']
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The booking as it now is
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [booking]
+                properties:
+                  booking: { $ref: '#/components/schemas/Booking' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
   /xenon/api/v1/events:
     get:
       operationId: streamEvents
@@ -2550,6 +2702,11 @@ paths:
           goes `node.offline` without its row changing, and a Node deleted while up gives
           `node.offline` too. Every Node of the organisation is included, whatever team pools
           hide;
+        - `booking.started`, `booking.delayed`, `booking.missed`, `booking.ended` and
+          `booking.cancelled` (XEN-132; creation is not an event): `at`, `bookingId`, `deviceId`,
+          `udid`, `deviceName`, `bookedBy` (the booker's name, else their id), `startsAt`,
+          `endsAt` (ISO times), `reason` (a delay reason, else null). Left out for a device team
+          pools hide from the caller, except their own bookings;
         - `healing.healed`: a `find element` self-healing answered with another locator
           (ADR-0031): `at`, `sessionId`, `udid`, `platform`, `command`, `strategy`, `selector`,
           `healedStrategy`, `healedSelector`, `confidence` (0 to 1). Never a fingerprint or a
@@ -6740,6 +6897,51 @@ components:
             type: [string, 'null'],
             description: The SDK lease holding it; its token is never shown,
           }
+        nextBooking:
+          type: [object, 'null']
+          description: The first booking starting within 24 hours, else null (XEN-132)
+          required: [id, startsAt, endsAt, bookedBy]
+          properties:
+            id: { type: string }
+            startsAt: { type: integer, description: Epoch milliseconds }
+            endsAt: { type: integer, description: Epoch milliseconds }
+            bookedBy: { type: string, description: "The booker's name, else their id" }
+    Booking:
+      type: object
+      required: [id, deviceId, udid, host, ownerType, ownerId, startsAt, endsAt, state, leaseId]
+      properties:
+        id: { type: string }
+        deviceId: { type: string, description: The device's `id` }
+        udid: { type: string }
+        host: { type: string }
+        deviceName: { type: [string, 'null'] }
+        platform: { type: [string, 'null'] }
+        ownerType: { type: string, enum: [user, service_account] }
+        ownerId: { type: string }
+        ownerName:
+          { type: [string, 'null'], description: Null once the booker left the organisation }
+        teamId: { type: [string, 'null'] }
+        startsAt: { type: integer, description: Epoch milliseconds }
+        endsAt: { type: integer, description: Epoch milliseconds }
+        state: { type: string, enum: [scheduled, delayed, active, ended, missed, cancelled] }
+        delayReason:
+          type: [string, 'null']
+          enum: [in_use, offline, maintenance, quarantined, team_limit, not_allowed, null]
+        note: { type: [string, 'null'] }
+        leaseId: { type: [string, 'null'], description: The reservation lease while active }
+    BookingCreate:
+      type: object
+      required: [deviceId, startsAt, endsAt]
+      properties:
+        deviceId: { type: string, description: The device's `id` (not its udid) }
+        startsAt: { type: integer, description: Epoch milliseconds }
+        endsAt:
+          {
+            type: integer,
+            description: 'Epoch milliseconds, 15 minutes to 8 hours after `startsAt`',
+          }
+        note: { type: string, maxLength: 200 }
+        team: { type: string, description: 'A team id or name to charge, as for a reservation' }
     DeviceHistoryPage:
       type: object
       required: [events, next]
@@ -9351,6 +9553,9 @@ components:
         - healing_event
         - lab_alert
         - selector_health_digest
+        - booking_started
+        - booking_delayed
+        - booking_missed
     WebhookEventInfo:
       type: object
       required: [name, when, fields]
@@ -10028,6 +10233,12 @@ components:
         - reservation.create
         - reservation.extend
         - reservation.release
+        - booking.create
+        - booking.cancel
+        - booking.start
+        - booking.delay
+        - booking.miss
+        - booking.end
         - sdk_lease.create
         - sdk_lease.extend
         - sdk_lease.release

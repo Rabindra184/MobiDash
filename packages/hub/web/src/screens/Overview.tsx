@@ -41,6 +41,7 @@ import {
 } from '../api';
 import type { Alert, ActivityItem, DashboardBuild, DashboardNode, Session } from '../types';
 import { formatDur, relTime } from '../format';
+import { stateLabel, type BookingState } from '../bookingModel';
 import { useEventStream, useRealtime, DashboardEvents, type DashboardEnvelope } from '../realtime';
 
 interface OverviewScreenProps {
@@ -832,6 +833,17 @@ function eventToActivity(env: DashboardEnvelope): ActivityItem {
         msg: `Device ${payload.udid ?? ''} → ${payload.status ?? '?'}`,
         sub: payload.sessionId ?? '',
       };
+    case DashboardEvents.BOOKING_CHANGED: {
+      const state = String(payload.state ?? '');
+      const words = stateLabel(state as BookingState, payload.reason ?? null);
+      return {
+        at: ageSec,
+        kind: 'reserve',
+        level: state === 'missed' ? 'error' : state === 'delayed' ? 'warn' : undefined,
+        msg: `Booking of ${payload.deviceName ?? payload.udid ?? 'a device'}: ${words.toLowerCase()}`,
+        sub: payload.bookedBy ?? '',
+      };
+    }
     default:
       return { at: ageSec, kind: 'start', msg: String(env.event), sub: '' };
   }

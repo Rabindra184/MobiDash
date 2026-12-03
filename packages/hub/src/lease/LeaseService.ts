@@ -18,6 +18,12 @@ import {
   transition,
 } from '@xenon/core';
 import { deviceCauseTx, type DeviceCause } from '../device/deviceHistory';
+import {
+  bookedAheadSql,
+  bookedAheadStartSql,
+  bookedSoonSql,
+  QUIET_MS_DEFAULT,
+} from '../booking/window';
 import { noDuplicateClaim } from '../device/identity';
 
 const log = createLogger('LeaseService');
@@ -223,6 +229,11 @@ export interface DeviceCriteria {
 export interface AcquireRequest extends DeviceCriteria {
   owner: LeaseOwner;
   ttlMs: number;
+  /**
+   * How long the grant is known to last (XEN-132): 0 for a session, whose end is not known. A
+   * device booked by anyone whose quiet window opens within it is not granted.
+   */
+  holdMs?: number;
 }
 
 /** One device of a multi-device grant: who holds it and what it must be. */
@@ -236,6 +247,8 @@ export interface GroupMember extends Omit<
 export interface AcquireGroupRequest {
   organizationId: string;
   ttlMs: number;
+  /** How long the grant is known to last: an SDK lease's duration; see AcquireRequest.holdMs. */
+  holdMs?: number;
   members: GroupMember[];
   excludeDeviceIds?: string[];
   /** Team capacity waiting groups ahead keep (ADR-0046); see DeviceCriteria.heldTeams. */
@@ -279,7 +292,10 @@ export type AcquireGroupResult =
 export interface ReserveRequest {
   /** The device must belong to this organisation; the reservation is stamped with it. */
   organizationId: string;
-  udid: string;
+  /** The device by udid; ignored when `deviceId` is given. One of the two is required. */
+  udid?: string;
+  /** The device row (`Device.id`): two rows may share a udid (XEN-104). */
+  deviceId?: string;
   /** Who the device is held for. */
   reservedBy: string;
   /** The holder's actor type (`user`, `service_account`, `bootstrap`); a pooled device needs it. */
@@ -288,6 +304,10 @@ export interface ReserveRequest {
   team?: string | null;
   ttlMs: number;
   note?: string;
+  /** This booking does not block the reservation: the sweep reserving for it (XEN-132). */
+  ignoreBookingId?: string;
+  /** Runs inside the grant's transaction once the reservation is made; a throw undoes it. */
+  onReserved?: (tx: LeaseTx, reserved: AcquireResult) => Promise<void>;
 }
 
 export interface AcquireResult {
@@ -311,6 +331,21 @@ export class TeamQuotaError extends Error {
   }
 }
 
+/**
+ * The device could have been reserved but someone else's booking (XEN-132) opens its quiet
+ * window before the reservation would end. Nothing was granted.
+ */
+export class BookedError extends Error {
+  readonly code = 'booked';
+  constructor(
+    readonly deviceId: string,
+    readonly startsAt: Date,
+  ) {
+    super(`The device is booked from ${startsAt.toISOString()}`);
+    this.name = 'BookedError';
+  }
+}
+
 /** The caller no longer holds the lease: wrong token, released, or expired. */
 export class LeaseNotHeldError extends Error {
   constructor(
@@ -320,6 +355,11 @@ export class LeaseNotHeldError extends Error {
     super(`Lease ${leaseId} is not held with fencing token ${fencingToken}`);
     this.name = 'LeaseNotHeldError';
   }
+}
+
+/** Carries an error thrown by a caller's callback past the "lost a race" handling unchanged. */
+class CallbackError {
+  constructor(readonly cause: unknown) {}
 }
 
 function isUniqueViolation(err: unknown): boolean {
@@ -462,8 +502,15 @@ export function assignDevices(options: string[][]): (string | null)[] {
 
 export class LeaseService {
   private sweepTimer: NodeJS.Timeout | null = null;
+  /** How long before a booked slot the device is held for its booker (XEN-132). */
+  private readonly bookingQuietMs: number;
 
-  constructor(private readonly db: LeaseDb) {}
+  constructor(
+    private readonly db: LeaseDb,
+    opts: { bookingQuietMs?: number } = {},
+  ) {
+    this.bookingQuietMs = opts.bookingQuietMs ?? QUIET_MS_DEFAULT;
+  }
 
   /**
    * Grant the least-recently-used matching device, or return null when none is free.
@@ -488,7 +535,7 @@ export class LeaseService {
     await this.expireDueTx(tx);
     // A device its team has room for comes first, so this candidate is over the limit only when
     // every one is.
-    const [candidate] = await this.candidatesTx(tx, request, 1);
+    const [candidate] = await this.candidatesTx(tx, request, 1, false, request.holdMs);
     if (!candidate) {
       // A device of an ambiguous pool is never granted (ADR-0046). When nothing else could ever
       // serve the request, waiting would be in vain: it must name its team. Only a creator in a
@@ -540,6 +587,8 @@ export class LeaseService {
                   heldTeams: request.heldTeams,
                 },
                 GROUP_CANDIDATES,
+                false,
+                request.holdMs,
               ),
             );
           }
@@ -647,12 +696,15 @@ export class LeaseService {
    * Free devices that may serve `criteria`, best first, locked for this transaction. Rows another
    * transaction holds are skipped, never waited for. With `anyState`, every device of the
    * organisation that matches and that the requester may use, free or not, unlocked.
+   * `holdMs` is how long the grant is known to last (XEN-132): a free device someone's booking
+   * holds within it is not a candidate.
    */
   private async candidatesTx(
     tx: LeaseTx,
     request: DeviceCriteria,
     limit: number,
     anyState = false,
+    holdMs = 0,
   ): Promise<Candidate[]> {
     const tags = request.tags?.length ? JSON.stringify(request.tags) : null;
     const capabilities = request.capabilities?.length ? JSON.stringify(request.capabilities) : null;
@@ -671,7 +723,10 @@ export class LeaseService {
                                  WHERE r.device_id = d.id AND r.kind = '${RESERVATION}'
                                    AND r.state = 'ACTIVE'
                                    AND ($8::text IS NULL OR r.owner_id <> $8
-                                        OR r.owner_type <> $30)))
+                                        OR r.owner_type <> $30))
+                -- A booking's quiet window (XEN-132), the booker's own included: only the sweep
+                -- takes the device then. A device reserved for the requester (below) stays theirs.
+                AND NOT ${bookedAheadSql({ device: 'd.id', horizonMs: '$33', quietMs: '$34' })})
             OR ($8::text IS NOT NULL AND d.lifecycle_state = '${DeviceState.RESERVED}'
                 AND EXISTS (SELECT 1 FROM device_leases r
                              WHERE r.device_id = d.id AND r.kind = '${RESERVATION}'
@@ -735,6 +790,9 @@ export class LeaseService {
         -- (ADR-0046).
         ORDER BY COALESCE(ch.ambiguous, false) ASC, ${OVER_QUOTA} ASC,
                  (d.lifecycle_state = '${DeviceState.RESERVED}') DESC,
+                 -- A device booked soon goes last, so the queue keeps flowing (XEN-132); the
+                 -- requester's own reserved device still comes first.
+                 ${bookedSoonSql('d.id')} ASC,
                  -- Members get their pool's devices only once the shared ones are taken.
                  (pd.pool_id IS NULL) DESC,
                  d.last_leased_at ASC NULLS FIRST, d.udid ASC
@@ -772,6 +830,8 @@ export class LeaseService {
       request.reservedByType ?? 'reservation',
       request.team ?? null,
       request.heldTeams ? JSON.stringify(request.heldTeams) : null,
+      Math.max(0, Math.ceil(holdMs)),
+      this.bookingQuietMs,
     );
   }
 
@@ -867,10 +927,15 @@ export class LeaseService {
    * already reserved. The device stays RESERVED between that owner's sessions until the
    * reservation is released or runs out. Throws TeamQuotaError when the device would take the
    * team it is charged to over its limit, counting the capacity waiting groups keep, and
-   * TeamRequiredError when the team must be named (ADR-0046).
+   * TeamRequiredError when the team must be named (ADR-0046). Throws BookedError when the device
+   * was otherwise free to reserve but someone else's booking opens its quiet window before the
+   * reservation would end (XEN-132).
    */
   async reserve(request: ReserveRequest): Promise<AcquireResult | null> {
     if (!(request.ttlMs > 0)) throw new Error('ttlMs must be positive');
+    if (request.deviceId === undefined && request.udid === undefined) {
+      throw new Error('a device id or udid is required');
+    }
     const creator = request.reservedByType
       ? { type: request.reservedByType, id: request.reservedBy }
       : null;
@@ -897,7 +962,8 @@ export class LeaseService {
                     ON pd.organization_id = d.organization_id AND pd.udid = d.udid
              -- The device has no live lease, so nothing is reserved for anyone on it yet.
              ${chargeJoins('$4', '$5', '$6', 'NULL', 'NULL', '$7')}
-            WHERE d.udid = $1 AND d.lifecycle_state = $2 AND d.organization_id = $3
+            WHERE (CASE WHEN $8::text IS NOT NULL THEN d.id = $8 ELSE d.udid = $1 END)
+              AND d.lifecycle_state = $2 AND d.organization_id = $3
               AND d.connection_state = '${ConnectionState.CONNECTED}'
               AND d.cleanup_id IS NULL
               -- The duplicate-identity rule of acquire (XEN-104).
@@ -913,16 +979,38 @@ export class LeaseService {
               FOR UPDATE OF d`,
           // Wait for the row rather than SKIP LOCKED: this names one device, so skipping it while
           // a reconcile briefly holds the row would report a free device as busy.
-          request.udid,
+          request.udid ?? null,
           DeviceState.AVAILABLE,
           request.organizationId,
           request.reservedByType ?? null,
           request.reservedBy,
           request.team ?? null,
           held?.teams ? JSON.stringify(held.teams) : null,
+          request.deviceId ?? null,
         );
         if (!candidates[0]) return null;
         checkCharge(candidates[0]);
+        // Someone else's booking whose quiet window the reservation would reach (XEN-132). Read
+        // in a statement of its own, after the row lock is held: BookingService inserts under
+        // the same lock, and a statement that waited for it still reads its pre-wait snapshot.
+        const [bk] = await tx.$queryRawUnsafe<{ startsAt: Date | null }[]>(
+          `SELECT ${bookedAheadStartSql({
+            device: '$1',
+            horizonMs: '$2',
+            quietMs: '$3',
+            exceptOwnerType: '$4',
+            exceptOwnerId: '$5',
+            exceptBookingId: '$6',
+          })} AS "startsAt"`,
+          candidates[0].id,
+          Math.max(0, Math.ceil(request.ttlMs)),
+          this.bookingQuietMs,
+          // Never NULL: a NULL type would let the owner id alone match a booker.
+          request.reservedByType ?? '',
+          request.reservedBy,
+          request.ignoreBookingId ?? null,
+        );
+        if (bk?.startsAt) throw new BookedError(candidates[0].id, bk.startsAt);
         const device = deviceOf(candidates[0]);
         const [lease] = await tx.$queryRawUnsafe<Lease[]>(
           `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id, note,
@@ -950,13 +1038,50 @@ export class LeaseService {
           transition(DeviceState.AVAILABLE, DeviceEvent.RESERVE),
         );
         log.info(`Reserved device ${device.udid} for ${request.reservedBy}`);
-        return { lease, device };
+        const reserved = { lease, device };
+        try {
+          await request.onReserved?.(tx, reserved);
+        } catch (err) {
+          // Not a lost race, whatever it says: the caller's own error, passed through as it is.
+          throw new CallbackError(err);
+        }
+        return reserved;
       }, TX_OPTIONS);
     } catch (err) {
+      if (err instanceof CallbackError) throw err.cause;
       // Lost a race for the same device: it is reserved, just not by this caller.
       if (isUniqueViolation(err)) return null;
       throw err;
     }
+  }
+
+  /**
+   * The start of the first booking of the device whose quiet window opens within `untilMs` from
+   * now, or null (XEN-132): anyone's but `owner`'s, or anyone's at all when `owner` is null. The
+   * extend paths ask it before carrying a reservation or SDK lease forward: nothing whose end is
+   * known may reach into a slot the sweep cannot take it over for.
+   */
+  async bookingBlocks(
+    orgId: string,
+    deviceId: string,
+    untilMs: number,
+    owner: { type: string; id: string } | null,
+  ): Promise<Date | null> {
+    const [row] = await this.db.$queryRawUnsafe<{ startsAt: Date | null }[]>(
+      `SELECT ${bookedAheadStartSql({
+        device: 'd.id',
+        horizonMs: '$3',
+        quietMs: '$4',
+        ...(owner && { exceptOwnerType: '$5', exceptOwnerId: '$6' }),
+      })} AS "startsAt"
+         FROM "Device" d WHERE d.id = $2 AND d.organization_id = $1`,
+      orgId,
+      deviceId,
+      Math.max(0, Math.ceil(untilMs)),
+      this.bookingQuietMs,
+      ...(owner ? [owner.type, owner.id] : []),
+    );
+    return row?.startsAt ?? null;
   }
 
   /**

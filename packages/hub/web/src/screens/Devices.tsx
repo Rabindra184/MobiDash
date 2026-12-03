@@ -36,6 +36,7 @@ import { FilterPill } from './Sessions';
 import type { FilterPillOption } from './Sessions';
 import { Page, sectionStyle } from './Account';
 import { ReserveDialog, runBulk } from './Reservations';
+import { shortWhen } from '../bookingModel';
 import type { BulkResult } from './Reservations';
 import { BulkResults, TagDialog } from './Other';
 import { DeviceDetailBody } from './DeviceDetail';
@@ -52,6 +53,21 @@ const STATUS_TONE: Record<string, { tone: StateTone; label: string }> = {
   offline: { tone: 'off', label: 'Offline' },
 };
 const statusTone = (s: string) => STATUS_TONE[s] ?? STATUS_TONE.offline;
+
+/** "Booked 14:00": someone's booking starts within a day (XEN-132), beside the state word. */
+const BookedNote = ({ d }: { d: DashboardDevice }) => {
+  const b = d.next_booking;
+  if (!b) return null;
+  const until = new Date(b.endsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return (
+    <span
+      className="tabnum text-[11px] text-text-muted"
+      title={`Booked by ${b.bookedBy}, ${shortWhen(b.startsAt)} to ${until}`}
+    >
+      Booked {shortWhen(b.startsAt)}
+    </span>
+  );
+};
 
 /**
  * The one status a device shows first. A phone its Node cannot reach is not usable, so a
@@ -419,10 +435,11 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
 
   // The Hub's routes take a udid, and one udid can sit on two hosts: targets are by udid.
   const targetsOf = (ids: string[]) => {
-    const byUdid = new Map<string, { udid: string; name: string; tags: string[] }>();
+    // `id` lets the reserve dialog book the device for later (bookings are by Device.id).
+    const byUdid = new Map<string, { udid: string; name: string; tags: string[]; id: string }>();
     for (const d of devices) {
       if (ids.includes(d.id) && !byUdid.has(d.udid))
-        byUdid.set(d.udid, { udid: d.udid, name: d.name, tags: d.tags ?? [] });
+        byUdid.set(d.udid, { udid: d.udid, name: d.name, tags: d.tags ?? [], id: d.id });
     }
     return [...byUdid.values()];
   };
@@ -782,9 +799,12 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                         </div>
                       </td>
                       <td>
-                        <Status tone={s.tone} size="sm">
-                          {s.label}
-                        </Status>
+                        <span className="inline-flex flex-wrap items-center gap-x-2">
+                          <Status tone={s.tone} size="sm">
+                            {s.label}
+                          </Status>
+                          <BookedNote d={d} />
+                        </span>
                         {note && (
                           <div className="text-[11px]" style={{ color: 'var(--state-warn)' }}>
                             {note.label}
@@ -857,6 +877,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                     <Status tone={s.tone} size="sm">
                       {s.label}
                     </Status>
+                    <BookedNote d={d} />
                     {issuesOf(d)
                       .filter((i) => i !== s.label)
                       .map((i) => (
@@ -977,6 +998,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
               <Status tone={primaryStatus(open).tone} size="sm">
                 {primaryStatus(open).label}
               </Status>
+              <BookedNote d={open} />
               <span style={caption}>
                 {open.platform === 'ios' ? 'iOS' : 'Android'} {open.version}
                 {open.node_host ? ` · ${open.node_host.split('.')[0]}` : ''}
