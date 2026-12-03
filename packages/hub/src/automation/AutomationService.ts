@@ -52,6 +52,7 @@ import type { SessionHistory } from '../session/SessionHistory';
 import {
   asksAppInstall,
   installsApp,
+  emulatorOnlyScript,
   pluginText,
   pluginVerdict,
   translatePluginCapabilities,
@@ -1454,6 +1455,14 @@ export class AutomationService {
         500,
         'unsupported operation',
         'Xenon does not install apps on this simulator: its Node did not opt in (XENON_SIMULATOR_APP_INSTALL)',
+      );
+    }
+    const emulatorOnly = emulatorOnlyScript(session.leaseSession.device, method, rest, body);
+    if (emulatorOnly) {
+      return webdriverError(
+        500,
+        'unsupported operation',
+        `${emulatorOnly} works on Android emulators only; this session's device is a real phone`,
       );
     }
     if (method === 'POST' && rest === '/execute/sync') {

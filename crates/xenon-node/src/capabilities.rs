@@ -29,6 +29,8 @@ pub const FONT_SCALE: &str = "device.font_scale";
 pub const DISPLAY_DENSITY: &str = "device.display_density";
 pub const TIME: &str = "device.time";
 pub const LOCATION: &str = "device.location";
+/// A screen-lock PIN the session sets and cleanup removes (CFG-015, docs/adr/0055).
+pub const SCREEN_LOCK: &str = "device.screen_lock";
 
 /// The parts of the Node's configuration that decide what it can do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -155,7 +157,8 @@ fn settings(platform: Platform, features: Features) -> Vec<&'static str> {
         Platform::Android => {
             // Not dark mode: `cmd uimode night` is refused by Samsung's lock, and no phone was
             // seen to take it. The Node can still set and restore it; it is not offered.
-            let mut all = vec![TIME_ZONE, FONT_SCALE, DISPLAY_DENSITY, TIME];
+            // The screen lock through `cmd lock_settings` (Android 8+; refused at run time below).
+            let mut all = vec![TIME_ZONE, FONT_SCALE, DISPLAY_DENSITY, TIME, SCREEN_LOCK];
             // Locale and mock location go through Appium Settings, which the Node installs.
             if features.android_settings {
                 all.extend([LOCALE, LOCATION]);
@@ -177,7 +180,7 @@ fn settings(platform: Platform, features: Features) -> Vec<&'static str> {
 }
 
 /// Every setting capability, for the Node's own checks of `device.configure`.
-pub const SETTINGS: [&str; 7] = [
+pub const SETTINGS: [&str; 8] = [
     LOCALE,
     TIME_ZONE,
     APPEARANCE,
@@ -185,6 +188,7 @@ pub const SETTINGS: [&str; 7] = [
     DISPLAY_DENSITY,
     TIME,
     LOCATION,
+    SCREEN_LOCK,
 ];
 
 /// Whether `name` is in the vocabulary at all: lease and stream-close commands are not device

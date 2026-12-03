@@ -17,6 +17,7 @@ use crate::cleanup::SettingsStore;
 use crate::ios_device::{IosDevice, LANGUAGE, LANGUAGE_SETTLE, REGION};
 use crate::ios_location::LocationSim;
 use crate::leases::LeaseBook;
+use crate::screen_lock::{self, LockState, Pin, ScreenLocks};
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
@@ -140,10 +141,12 @@ pub struct Request {
     pub time: Option<DateTime<Utc>>,
     /// `Some(None)`: stop simulating.
     pub location: Option<Option<Location>>,
+    /// `Some(None)`: remove the PIN this Node set (docs/adr/0055).
+    pub screen_lock: Option<Option<Pin>>,
 }
 
 /// The settings in the order they are applied: the clock's zone before the clock.
-pub const ORDER: [&str; 7] = [
+pub const ORDER: [&str; 8] = [
     "time_zone",
     "time",
     "locale",
@@ -151,6 +154,7 @@ pub const ORDER: [&str; 7] = [
     "font_scale",
     "display_density",
     "location",
+    "screen_lock",
 ];
 
 /// An IANA zone id (`Europe/Berlin`, `Etc/GMT+5`); it reaches `adb shell`, so nothing else passes.
@@ -237,6 +241,19 @@ impl Request {
                         })
                     });
                 }
+                "screen_lock" => {
+                    request.screen_lock = Some(if value.is_null() {
+                        None
+                    } else {
+                        // The value is never quoted back: it is the PIN.
+                        let pin = value
+                            .get("pin")
+                            .and_then(Value::as_str)
+                            .and_then(Pin::parse)
+                            .ok_or("screen_lock must be { pin: 4 to 16 digits } or null")?;
+                        Some(pin)
+                    });
+                }
                 // A newer Hub asking for a setting this Node does not know: refused whole.
                 other => return Err(format!("unknown setting: {other}")),
             }
@@ -259,6 +276,7 @@ impl Request {
                 "font_scale" => self.font_scale.is_some(),
                 "display_density" => self.display_density.is_some(),
                 "location" => self.location.is_some(),
+                "screen_lock" => self.screen_lock.is_some(),
                 _ => false,
             })
             .collect()
@@ -700,7 +718,9 @@ getprop() {{
   esac
 }}
 date() {{ echo $(( $(/bin/date +%s) + $(cat "$S/offset") )); }}
+{lock}
 cmd() {{
+  case "$1" in lock_settings|-l) lock_cmd "$@"; return $? ;; esac
   case "$1 $2" in
     "alarm set-timezone") printf '%s' "$3" > "$S/tz" ;;
     "alarm set-time") echo $(( $3 / 1000 - $(/bin/date +%s) )) > "$S/offset" ;;
@@ -750,7 +770,8 @@ dumpsys() {{
 shift 3
 eval "$*"
 "#,
-                store = store.display()
+                store = store.display(),
+                lock = crate::screen_lock::fake::lock_settings_function(&store, "lock_cmd"),
             );
             for (file, value) in [
                 ("tz", "Asia/Kolkata"),
@@ -790,6 +811,8 @@ pub struct DeviceConfig {
     language_settle: Duration,
     /// Simulators' settings records, the Cleaner's (docs/adr/0039).
     simulator_records: Arc<SettingsStore>,
+    /// The PINs this Node set, the Cleaner's (docs/adr/0055).
+    screen_locks: Arc<ScreenLocks>,
 }
 
 /// A simulator's whole `device.configure`, inside the Hub's 120 s: a boot, a locale write and
@@ -816,7 +839,14 @@ impl DeviceConfig {
             locations,
             language_settle: LANGUAGE_SETTLE,
             simulator_records: Arc::new(SettingsStore::in_memory()),
+            screen_locks: Arc::new(ScreenLocks::in_memory()),
         }
+    }
+
+    /// Share the Cleaner's record of screen-lock PINs, so cleanup removes what a session set.
+    pub fn with_screen_locks(mut self, locks: Arc<ScreenLocks>) -> Self {
+        self.screen_locks = locks;
+        self
     }
 
     /// Share the Cleaner's settings records, so a simulator's value is recorded before a change
@@ -957,11 +987,67 @@ impl DeviceConfig {
                 "location" => android_set_location(adb, udid, request.location.unwrap())
                     .await
                     .map_err(failed)?,
+                "screen_lock" => {
+                    self.android_screen_lock(udid, request.screen_lock.clone().unwrap())
+                        .await?
+                }
                 _ => {}
             }
             applied.push(name);
         }
         Ok(())
+    }
+
+    /// Set a PIN on a device with no lock, recorded before it is set; or remove the one this
+    /// Node set. A lock the Node did not set is never touched (docs/adr/0055).
+    async fn android_screen_lock(&self, udid: &str, pin: Option<Pin>) -> Result<(), Failure> {
+        let adb = self.adb.as_str();
+        let failed = |e: anyhow::Error| fail("configure_failed", format!("{e:#}"));
+        let Some(pin) = pin else {
+            return match screen_lock::remove_recorded(adb, udid, &self.screen_locks)
+                .await
+                .map_err(failed)?
+            {
+                screen_lock::Removed::NoneRecorded => {
+                    match screen_lock::state(adb, udid).await.map_err(failed)? {
+                        LockState::Set => Err(fail(
+                            "device_busy",
+                            "the device has a screen lock this session did not set",
+                        )),
+                        _ => Ok(()),
+                    }
+                }
+                _ => Ok(()),
+            };
+        };
+        let state = screen_lock::state(adb, udid).await.map_err(failed)?;
+        if self.screen_locks.get(udid).is_some() {
+            if state != LockState::None {
+                return Err(fail(
+                    "device_busy",
+                    "a screen lock is already set; remove it (screen_lock null) before setting another",
+                ));
+            }
+            // Recorded by an earlier attempt that never reached the device: retried below.
+            self.screen_locks.forget(udid);
+        }
+        match state {
+            LockState::None => {}
+            LockState::Set => {
+                return Err(fail("device_busy", "the device already has a screen lock"))
+            }
+            LockState::Unavailable => {
+                return Err(fail(
+                    "unsupported",
+                    "the device has no `cmd lock_settings` (Android 8 or later)",
+                ))
+            }
+        }
+        // Written before the PIN is set: a Node that stops in between must still know it.
+        self.screen_locks
+            .record(udid, &pin)
+            .map_err(|e| fail("configure_failed", format!("recording the PIN: {e:#}")))?;
+        screen_lock::set(adb, udid, &pin).await.map_err(failed)
     }
 
     async fn ios(
@@ -1241,7 +1327,10 @@ pub(crate) mod tests {
             )
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
-        let applied: Vec<&str> = ORDER.into_iter().filter(|n| *n != "appearance").collect();
+        let applied: Vec<&str> = ORDER
+            .into_iter()
+            .filter(|n| !["appearance", "screen_lock"].contains(n))
+            .collect();
         assert_eq!(result.result.as_ref().unwrap()["applied"], json!(applied));
         assert_eq!(device.get("tz").unwrap(), "Europe/Berlin");
         assert_eq!(device.get("locale").unwrap(), "de-DE");
@@ -1537,5 +1626,87 @@ pub(crate) mod tests {
         let result = config.run(&command, Some(Platform::Ios), &|| false).await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(sim.get("AppleLocale").as_deref(), Some("de_DE\n"));
+    }
+
+    /// A PIN is recorded before it is set, one lock at a time; a lock the Node did not set is
+    /// never replaced or removed, and no answer quotes the PIN (docs/adr/0055).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sets_and_removes_only_its_own_screen_lock_and_never_quotes_the_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        let locks = Arc::new(ScreenLocks::in_memory());
+        let config = android_config(&device.adb, granted()).with_screen_locks(locks.clone());
+        let run = |params: Value| {
+            let config = &config;
+            async move {
+                config
+                    .run(&configure(params, 7), Some(Platform::Android), &|| false)
+                    .await
+            }
+        };
+        let quoted = |r: &CommandResult| format!("{r:?}").contains("8642");
+
+        let bad = run(json!({"screen_lock": {"pin": "86x42"}})).await;
+        assert_eq!(bad.error.as_ref().unwrap().code, "invalid_params");
+        assert!(!format!("{bad:?}").contains("86x42"));
+
+        let set = run(json!({"screen_lock": {"pin": "8642"}})).await;
+        assert_eq!(set.status, xenon_proto::CommandStatus::Ok, "{set:?}");
+        assert_eq!(device.get("pin").as_deref(), Some("8642"));
+        assert_eq!(locks.get("SER"), Pin::parse("8642"));
+        assert!(!quoted(&set));
+
+        let again = run(json!({"screen_lock": {"pin": "8642"}})).await;
+        assert_eq!(again.error.as_ref().unwrap().code, "device_busy");
+        assert!(!quoted(&again));
+
+        // A set the device refused leaves the record; a retry once it takes PINs again works.
+        let removed = run(json!({"screen_lock": null})).await;
+        assert_eq!(
+            removed.status,
+            xenon_proto::CommandStatus::Ok,
+            "{removed:?}"
+        );
+        std::fs::write(device.store.join("refuse_pin"), "").unwrap();
+        let refused = run(json!({"screen_lock": {"pin": "8642"}})).await;
+        assert_eq!(refused.error.as_ref().unwrap().code, "configure_failed");
+        assert!(!quoted(&refused));
+        assert!(locks.get("SER").is_some());
+        std::fs::remove_file(device.store.join("refuse_pin")).unwrap();
+        let retried = run(json!({"screen_lock": {"pin": "8642"}})).await;
+        assert_eq!(
+            retried.status,
+            xenon_proto::CommandStatus::Ok,
+            "{retried:?}"
+        );
+
+        let removed = run(json!({"screen_lock": null})).await;
+        assert_eq!(
+            removed.status,
+            xenon_proto::CommandStatus::Ok,
+            "{removed:?}"
+        );
+        assert_eq!(device.get("pin"), None);
+        assert_eq!(locks.get("SER"), None);
+
+        // Someone else's lock: neither replaced nor removed, and nothing recorded.
+        device.set("pin", "1357");
+        let over = run(json!({"screen_lock": {"pin": "8642"}})).await;
+        assert_eq!(over.error.as_ref().unwrap().code, "device_busy");
+        let off = run(json!({"screen_lock": null})).await;
+        assert_eq!(off.error.as_ref().unwrap().code, "device_busy");
+        assert_eq!(device.get("pin").as_deref(), Some("1357"));
+        assert_eq!(locks.get("SER"), None);
+
+        // iOS has no such setting.
+        let ios = config
+            .run(
+                &configure(json!({"screen_lock": {"pin": "8642"}}), 7),
+                Some(Platform::Ios),
+                &|| false,
+            )
+            .await;
+        assert_eq!(ios.error.unwrap().code, "unsupported");
     }
 }

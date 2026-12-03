@@ -25,6 +25,8 @@ export const DEVICE_SETTINGS = {
   displayDensity: { param: 'display_density', capability: 'device.display_density' },
   time: { param: 'time', capability: 'device.time' },
   location: { param: 'location', capability: 'device.location' },
+  // A PIN the session sets and cleanup removes, Android only (CFG-015, ADR-0055).
+  screenLock: { param: 'screen_lock', capability: 'device.screen_lock' },
 } as const;
 
 export type DeviceSetting = keyof typeof DEVICE_SETTINGS;
@@ -54,6 +56,8 @@ const NODE_CODE_STATUS: Record<string, number> = {
 
 const LOCALE = /^[A-Za-z]{2,3}([-_][A-Za-z]{4})?([-_]([A-Za-z]{2}|[0-9]{3}))?$/;
 const TIME_ZONE = /^[A-Za-z0-9_+-]+(\/[A-Za-z0-9_+-]+)*$/;
+/** Android's PIN range. It reaches `adb shell` on the Node, which checks again. */
+const PIN = /^[0-9]{4,16}$/;
 
 const bad = (message: string) => new DeviceConfigError(400, 'invalid_request', message);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -111,6 +115,19 @@ export function parseDeviceSettings(body: unknown): {
         params[DEVICE_SETTINGS.time.param] = new Date(value).toISOString();
         settings.push(setting);
         continue;
+      case 'screenLock': {
+        // The value is never quoted back: it is the PIN.
+        const pin = (value as Record<string, unknown> | null)?.pin;
+        if (
+          value !== null &&
+          (typeof value !== 'object' || typeof pin !== 'string' || !PIN.test(pin))
+        ) {
+          throw bad('screenLock must be { pin: 4 to 16 digits } or null');
+        }
+        params.screen_lock = value === null ? null : { pin };
+        settings.push(setting);
+        continue;
+      }
       case 'location': {
         if (value !== null) {
           const v = value as Record<string, unknown>;
@@ -153,10 +170,10 @@ export interface DeviceConfigServiceOptions {
 }
 
 /**
- * Locale, time zone, appearance, font scale, density, clock and location of the device a session
- * holds (CFG-001–003, CFG-017–019; ADR-0024). The command carries the lease's fencing token, so
- * nothing is changed for a lease that has moved on, and the Node's cleanup puts every change back
- * when the lease ends (CFG-020).
+ * Locale, time zone, appearance, font scale, density, clock, location and screen-lock PIN of the
+ * device a session holds (CFG-001–003, CFG-015, CFG-017–019; ADR-0024, ADR-0055). The command
+ * carries the lease's fencing token, so nothing is changed for a lease that has moved on, and the
+ * Node's cleanup puts every change back when the lease ends (CFG-020).
  */
 export class DeviceConfigService {
   constructor(private readonly options: DeviceConfigServiceOptions) {}

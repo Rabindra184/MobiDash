@@ -1201,5 +1201,37 @@
         }
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 72,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-screen-lock",
+      "command_type": "device.configure",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-12-02T12:00:00.000Z",
+      "params": {
+        "screen_lock": {
+          "pin": "8642"
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 73,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-screen-unlock",
+      "command_type": "device.configure",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-12-02T12:00:00.000Z",
+      "params": {
+        "screen_lock": null
+      }
+    }
   }
 ]
