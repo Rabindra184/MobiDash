@@ -4,8 +4,9 @@ The simple setup: **one Mac mini runs the Hub and the Node, and the phones plug 
 Mac minis (Nodes) later without changing the Hub. For hardening, SSO and an enterprise network, read
 `docs/deployment-enterprise-mac-mini.md` after this.
 
-> **Status.** Steps 1 to 3 were run on a MacBook (Colima, Docker Compose) and the Hub came up
-> healthy; later steps have not been run end to end on a fresh Mac mini. If a step differs from what
+> **Status.** Steps 1 to 4 were run on a MacBook (Colima, Docker Compose): the Hub came up healthy
+> and an admin signed in. Later steps, and Colima starting by itself at login, have not been checked
+> on a fresh Mac mini. If a step differs from what
 > you see, fix this page.
 
 ## What you end up with
@@ -99,9 +100,20 @@ docker compose -f docker/docker-compose.yml exec xenon \
 # it asks for a password: at least 12 characters (a shorter one is refused); use a long passphrase
 ```
 
-To create the admin without a terminal (a script), put the password in `XENON_ADMIN_PASSWORD` and
-add `-T` and `-e XENON_ADMIN_PASSWORD` to `docker compose exec`; the 12-character minimum applies.
-Never put the password on the command line.
+To create the admin from a script (no terminal on the container's input), read the password into
+your shell without echo and pass the variable through. `-e XENON_ADMIN_PASSWORD` forwards nothing
+unless the variable is set in the calling shell:
+
+```bash
+read -rs XENON_ADMIN_PASSWORD && export XENON_ADMIN_PASSWORD
+docker compose -f docker/docker-compose.yml exec -T -e XENON_ADMIN_PASSWORD xenon \
+  node packages/hub/dist/index.js admin create-user \
+  --email you@example.com --org org_default --role org_admin --platform-admin < /dev/null
+unset XENON_ADMIN_PASSWORD
+```
+
+The 12-character minimum applies. Never type the password on the command line itself (for example
+`XENON_ADMIN_PASSWORD=... docker compose ...`): it would land in your shell history.
 
 Open `http://<the Mac mini's address>:4723/xenon/` and sign in. Keep `XENON_API_KEY` in
 `docker/.env`: the compose file requires it, and it is your way back in if every admin password is
@@ -138,8 +150,8 @@ nothing leaves the machine.
 
 - **Nodes** shows your Mac `ONLINE`, and **Devices** lists the phone.
 - Start a test session on the phone, watch its screen, end it: the device returns to `AVAILABLE`.
-- Restart the Mac with nobody at it: the Hub comes back (Colima starts at login) and so does the
-  Node. If the phone stays offline, check that automatic login is on.
+- Restart the Mac with nobody at it: the Hub comes back (if Colima was installed with Homebrew and
+  `brew services start colima` was run in step 1, it starts at login) and so does the Node. If the phone stays offline, check that automatic login is on.
 
 ## 7. Back up
 
@@ -153,7 +165,8 @@ scripts/backup/xenon-backup.sh --dir ~/backups/xenon \
 ```
 
 Copy `~/backups/xenon` to another machine or a cloud store, and keep `docker/.env` in your password
-manager: without its `MINIO_KMS_SECRET_KEY` the stored artifacts cannot be read.
+manager (the notes in step 3 say why): without its `MINIO_KMS_SECRET_KEY` the stored artifacts
+cannot be read.
 
 ## On one person's Mac
 
@@ -164,10 +177,14 @@ Everything above also works on a laptop or desktop you use yourself, with these 
 - **Quit other Appium servers on port 4723.** The Hub listens there. If something else holds it
   (`lsof -nP -iTCP:4723 -sTCP:LISTEN`), quit that app first; do not change the Hub's port.
 - **Personal phones: keep their apps.** Ending a lease otherwise clears the data of every third-party
-  app. Start the Node with `XENON_CLEANUP_KEEP='*'` (see `docs/node-install.md`).
+  app. Install the Node with that setting, which the installer takes as a repeatable `--env`
+  (step 5): add `--env 'XENON_CLEANUP_KEEP=*'` to the `scripts/install-node.sh` command (see
+  `docs/node-install.md`). Quote the value so your shell does not expand the `*`.
 - **Skip the reboot check.** Automatic login, `pmset` and the "restart the Mac with nobody at it" test
-  in step 6 are for an unattended Mac mini and do not apply. The Hub comes back when Colima does
-  (`brew services start colima`).
+  in step 6 are for an unattended Mac mini and do not apply. Whether the Hub comes back after a restart
+  depends on Colima starting at login: that works with `brew services start colima` only if Colima
+  came from Homebrew, and it has not been checked on this setup. If Colima does not start, run
+  `colima start` and then `docker compose -f docker/docker-compose.yml up -d`.
 - **Use the Mac's `.local` name** (System Settings, General, Sharing) as `<the Mac mini's address>`
   everywhere, including `XENON_S3_PUBLIC_ENDPOINT` and `XENON_PUBLIC_URL`, so the address stays
   valid when the IP changes.
