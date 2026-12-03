@@ -57,7 +57,8 @@ Install or upgrade:
                                 the first Apple Development certificate in the keychain (a free
                                 Apple ID has one once Xcode is signed in); or a certificate's
                                 SHA-1; "-" goes back to ad hoc. Remembered for upgrades.
-  --env KEY=VALUE               extra Node setting (XENON_* or RUST_LOG), repeatable; not for secrets
+  --env KEY=VALUE               extra Node setting (XENON_*, RUST_LOG, ANDROID_HOME, ANDROID_SDK_ROOT or
+                                JAVA_HOME), repeatable; not for secrets
   --user NAME                   Linux: run the service as NAME instead of the "xenon" user
   --no-deps                     do not install adb / libimobiledevice / ideviceinstaller
   --no-start                    write the service but do not start it
@@ -582,11 +583,23 @@ resolve_config() {
     key="${kv%%=*}"
     case "$key" in
       XENON_ENROLLMENT_TOKEN) die "pass the token with --enrollment-token-file, not --env" ;;
-      XENON_[A-Z0-9_]* | RUST_LOG) ;;
-      *) die "--env takes XENON_*=value or RUST_LOG=value, not $kv" ;;
+      XENON_[A-Z0-9_]* | RUST_LOG | ANDROID_HOME | ANDROID_SDK_ROOT | JAVA_HOME) ;;
+      *) die "--env takes XENON_*, RUST_LOG, ANDROID_HOME, ANDROID_SDK_ROOT or JAVA_HOME, not $kv" ;;
     esac
     [ "$kv" != "$key" ] || die "--env needs KEY=VALUE, got $kv"
     check_value "$key" "${kv#*=}"
+  done
+
+  # Appium's uiautomator2 driver needs the SDK and JDK locations, which launchd does not pass on.
+  # Snapshot them from this shell like PATH (not secrets, so the wrapper holds them); a value given
+  # with --env is loaded from node.env after the wrapper's and wins.
+  SVC_SDK_ENV=()
+  local sdk_var sdk_val
+  for sdk_var in ANDROID_HOME ANDROID_SDK_ROOT JAVA_HOME; do
+    sdk_val="${!sdk_var:-}"
+    [ -n "$sdk_val" ] || continue
+    check_value "$sdk_var" "$sdk_val"
+    SVC_SDK_ENV+=("$sdk_var=$sdk_val")
   done
 }
 
@@ -739,7 +752,7 @@ sign_capture() {
 render_wrapper() {
   # launchd starts agents with PATH=/usr/bin:/bin:/usr/sbin:/sbin; adb, idevice_id and appium live
   # in Homebrew or npm prefixes, so the wrapper carries the installer's PATH.
-  local svc_path="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:${PATH}"
+  local svc_path="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:${PATH}" kv
   # shellcheck disable=SC2016 # single-quoted lines are the wrapper's own shell code
   {
     printf '#!/bin/sh\n'
@@ -752,6 +765,9 @@ render_wrapper() {
     printf 'exec >>"$log" 2>&1\n'
     printf 'PATH=%s\n' "$(shq "$svc_path")"
     printf 'export PATH\n'
+    for kv in ${SVC_SDK_ENV[@]+"${SVC_SDK_ENV[@]}"}; do
+      printf '%s=%s\nexport %s\n' "${kv%%=*}" "$(shq "${kv#*=}")" "${kv%%=*}"
+    done
     printf '# The log is a file, not a terminal: no colour codes.\n'
     printf 'NO_COLOR=1\n'
     printf 'export NO_COLOR\n'

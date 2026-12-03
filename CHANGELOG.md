@@ -5,6 +5,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Fixed
+
+- **Android sessions on a macOS Node service** (`scripts/install-node.sh`): the launchd service had
+  neither `ANDROID_HOME` nor `JAVA_HOME`, so every Android `/wd/hub` session failed with "Neither
+  ANDROID_HOME nor ANDROID_SDK_ROOT environment variable was exported". The installer now captures
+  `ANDROID_HOME`, `ANDROID_SDK_ROOT` and `JAVA_HOME` from the installing shell into the service
+  wrapper, like `PATH`, and `--env` accepts those three keys (winning over the capture); every
+  other non-`XENON_*` key is still refused. `--dry-run` shows the values. Re-run the installer
+  from a shell that has them to fix an existing install.
+
 ### Added
 
 - **App crashes and ANRs of an Appium session** (XEN-137, DBG-007, DBG-008, ADR-0058): the Node
