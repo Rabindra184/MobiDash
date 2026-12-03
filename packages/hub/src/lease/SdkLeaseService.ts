@@ -556,10 +556,11 @@ export class SdkLeaseService {
         organizationId: orgId,
         createdBy: principal.actor,
         // The lead's id is the lease's, so the line is found from the lease.
-        members: l.members.map((_, i) => ({
+        // The lease's team goes in so the queue puts it in that team's fair line (ADR-0056).
+        members: l.members.map((m, i) => ({
           id: i === 0 ? l.id : `${l.id}:${i}`,
           role: `member-${i}`,
-          capabilities: {},
+          capabilities: m.team ? { 'xenon:team': m.team } : {},
         })),
         leaseTtlMs: l.durationMs,
         queueTimeoutMs: l.waitMs,

@@ -287,6 +287,10 @@ model SessionRequest {
   createdByType  String?      @map("created_by_type")
   createdById    String?      @map("created_by_id")
   queuedAt       DateTime     @default(now()) @map("queued_at")
+  /// Where the request stands in the fair line (ADR-0056): its arrival, pushed back by one slot
+  /// for each request of the same team already waiting at its priority. The queue serves by
+  /// priority, then this, then arrival, so a team's burst does not pass another team's request.
+  fairAt         DateTime     @default(now()) @map("fair_at")
   deadlineAt     DateTime     @map("deadline_at")
   /// Set while one Hub process is trying to allocate this request.
   claimedAt      DateTime?    @map("claimed_at")
@@ -301,6 +305,9 @@ model SessionRequest {
   /// The team this member of a group waiting on its team's device limit would be charged to
   /// (ADR-0046): requests behind the group count it against that team, so they cannot starve it.
   heldTeamId     String?      @map("held_team_id")
+  /// Why the request last went back in line unserved, when it is something the person can act on:
+  /// `team_limit`, its team holds all the devices it may (ADR-0056). Null otherwise.
+  waitingFor     String?      @map("waiting_for")
   /// `session`, or `sdk_lease`: a waiting SDK lease (ADR-0030), served by reserving its devices.
   /// Both wait in one line, so neither is passed over by the other.
   kind           String       @default("session")
@@ -315,7 +322,7 @@ model SessionRequest {
   @@unique([groupId, groupIndex])
   @@unique([groupId, groupRole])
   @@index([heldDeviceId])
-  @@index([state, priority, queuedAt])
+  @@index([state, priority, fairAt])
   @@index([organizationId])
   @@map("session_requests")
 }

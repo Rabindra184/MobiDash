@@ -108,5 +108,5 @@ it.
   A key limited to a team therefore spends the team's devices even on shared ones.
 - Grants of one team serialise on its lock. Teams without a limit take no lock.
 - The plugin has no quotas, so nothing is translated (ADR-0027).
-- Not built: project quotas (projects wait for executions, XEN-122), fair scheduling across teams
-  (SCH-013), and a reason on a waiting session that says it is waiting for its team.
+- Not built: project quotas (projects wait for executions, XEN-122). Fair scheduling across teams
+  and a waiting reason (`waitingFor: team_limit`) came with ADR-0056.

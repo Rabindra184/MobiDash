@@ -344,12 +344,17 @@ async function refusal<T extends Error>(
       // Someone behind it, not over any limit, is served meanwhile.
       const behind: any = await sessions.create(bob, { 'appium:udid': 'shared' });
       expect(behind.status).to.equal('ALLOCATED');
-      expect((await sessions.get(waiting.sessionId, ORG))!.status).to.equal('QUEUED');
+      // It says what it waits for, and stops saying so once served (ADR-0056).
+      expect(await sessions.get(waiting.sessionId, ORG)).to.include({
+        status: 'QUEUED',
+        waitingFor: 'team_limit',
+      });
       expect(await db.sessionRequest.count({ where: { heldDeviceId: { not: null } } })).to.equal(0);
       await sessions.end(first.sessionId, ORG);
       await sessions.dispatch();
       const served: any = await sessions.get(waiting.sessionId, ORG);
       expect(served.status).to.equal('ALLOCATED');
+      expect(served).to.not.have.property('waitingFor');
     });
 
     it('refuses a group larger than its team limit, and holds nothing for one over it', async () => {
@@ -396,6 +401,19 @@ async function refusal<T extends Error>(
         waitMs: 60_000,
       });
       expect(waiting.status).to.equal('waiting');
+    });
+
+    it("queues a waiting SDK lease in its team's fair line (ADR-0056)", async () => {
+      await limit(payments, 1);
+      await take(alice, { pool: 'pay-pool' });
+      const sdk = new SdkLeaseService({ db, leases, queue });
+      await sdk.create(alice, {
+        team: payments,
+        filters: { platform: 'android', udid: 'pay-2' },
+        waitMs: 60_000,
+      });
+      const [row] = await db.sessionRequest.findMany({ where: { kind: 'sdk_lease' } });
+      expect(row.capabilities).to.deep.equal({ 'xenon:team': payments });
     });
 
     it('refuses a reservation over the limit with quota_exceeded', async () => {
