@@ -445,7 +445,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   ...); a request with one the device lacks is refused whole. Android locale and mock location go
   through Appium Settings; iOS language and region through lockdown, GPS through the developer
   location service (`ios_location.rs`, a held connection). Cleanup records all of it at the grant
-  and puts it back (`cleanup.rs`).
+  and puts it back (`cleanup.rs`). `screenLock: { pin }` sets an Android screen-lock PIN
+  (ADR-0055, `screen_lock.rs`) only on a device with no lock: the PIN is written to a 0600 file
+  before it is set and removed by cleanup's first step, and `cmd lock_settings` output (which
+  echoes it) is never read. The Hub refuses emulator-only `mobile:` scripts on a real Android
+  phone (`emulatorOnlyScript`); biometrics, camera injection and permissions are Appium's.
 - **Session history** (XEN-184, `session/RunHistory.ts`): the Sessions and Builds pages read
   `GET /xenon/api/v1/sessions` (filters, `(startTime, id)` cursor), `/sessions/summary`,
   `/sessions/export` and `/xenon/api/v1/builds` (a build by `?name=`, never in the path). Counts

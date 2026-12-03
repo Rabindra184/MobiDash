@@ -203,7 +203,8 @@ impl Agent {
                 Box::new(Usb),
                 locations,
             )
-            .with_settings_store(cleaner.settings_store()),
+            .with_settings_store(cleaner.settings_store())
+            .with_screen_locks(cleaner.screen_locks()),
         );
         let live_logs = Arc::new(
             LiveLogs::new(&config.adb, &config.hub_url, config.tls.clone()).with_clears(log_clears),

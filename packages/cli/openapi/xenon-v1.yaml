@@ -2044,8 +2044,10 @@ paths:
         Sends the Node `device.configure` with the lease's fencing token (ADR-0024); the Node's
         cleanup puts every setting back when the lease ends. Each setting is a device capability
         of its own (`device.locale`, `device.time_zone`, `device.appearance`,
-        `device.font_scale`, `device.display_density`, `device.time`, `device.location`); a
-        request naming one the device lacks is refused whole. Audited (setting names only).
+        `device.font_scale`, `device.display_density`, `device.time`, `device.location`,
+        `device.screen_lock`); a request naming one the device lacks is refused whole. Audited
+        (setting names only). A screen-lock PIN (Android, ADR-0055) is set only on a device with
+        no lock, one at a time, and removed by cleanup; it is never logged, audited or answered.
 
         Bound to the session's creator: someone else's session of the organisation answers
         `403 forbidden` ("session belongs to another user") unless the caller acts on others'
@@ -7620,6 +7622,16 @@ components:
                 longitude: { type: number, minimum: -180, maximum: 180 }
                 altitude: { type: [number, 'null'] }
             - type: 'null'
+        screenLock:
+          description: |
+            A screen-lock PIN to set on an Android device with no lock (ADR-0055), or null to
+            remove the one this session set; `409 device_busy` when another lock is on
+          oneOf:
+            - type: object
+              required: [pin]
+              properties:
+                pin: { type: string, pattern: '^[0-9]{4,16}$' }
+            - type: 'null'
 
     SessionDeviceConfigApplied:
       type: object
@@ -7629,7 +7641,8 @@ components:
           type: array
           items:
             type: string
-            enum: [locale, timeZone, appearance, fontScale, displayDensity, time, location]
+            enum:
+              [locale, timeZone, appearance, fontScale, displayDensity, time, location, screenLock]
 
     InspectSource:
       type: object
