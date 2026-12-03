@@ -82,9 +82,11 @@ export interface RecordingLimits {
 export interface QueuedSession {
   status: 'QUEUED';
   sessionId: string;
-  /** Requests ahead of this one. */
+  /** Requests ahead of this one, in the fair line (ADR-0056). */
   position: number;
   deadlineAt: string;
+  /** `team_limit`: its team holds all the devices it may, so it waits for one to be given back. */
+  waitingFor?: 'team_limit';
 }
 
 export interface SettledSession {
@@ -496,7 +498,11 @@ export class LeasedSessionService {
       return {
         groupId,
         status,
-        ...(lead.status === 'QUEUED' && { position: lead.position, deadlineAt: lead.deadlineAt }),
+        ...(lead.status === 'QUEUED' && {
+          position: lead.position,
+          deadlineAt: lead.deadlineAt,
+          ...(lead.waitingFor && { waitingFor: lead.waitingFor }),
+        }),
         ...('reason' in lead && { reason: lead.reason }),
         members,
       };
@@ -649,6 +655,7 @@ export class LeasedSessionService {
         sessionId,
         position: (await this.queue.positionOf(sessionId)) ?? 0,
         deadlineAt: request.deadlineAt.toISOString(),
+        ...(request.waitingFor && { waitingFor: request.waitingFor }),
       };
     }
     return { status: request.state, sessionId, reason: request.failureReason };
@@ -883,7 +890,7 @@ export class LeasedSessionService {
       // Its team holds all the devices it may (ADR-0046): it keeps its place and is passed by,
       // holding nothing, until one of the team's devices is given back.
       if (err instanceof TeamQuotaError) {
-        await this.queue.unclaim(request.id);
+        await this.queue.unclaim(request.id, 'team_limit');
         return;
       }
       // A team limit set since it was queued makes its team ambiguous: it must name one.
@@ -986,7 +993,7 @@ export class LeasedSessionService {
       // it could ever fit, it keeps its teams' capacity (`teams`), so later requests of the same
       // team cannot starve it; one that never fits keeps nothing.
       await this.queue.hold(request.groupId!, result.partial, result.teams);
-      await this.queue.unclaim(request.id);
+      await this.queue.unclaim(request.id, result.quota ? 'team_limit' : null);
       return;
     }
 

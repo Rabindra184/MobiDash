@@ -6829,8 +6829,14 @@ components:
       properties:
         status: { type: string, const: QUEUED }
         sessionId: { type: string }
-        position: { type: integer, description: Requests ahead of this one }
+        position:
+          type: integer
+          description: Requests ahead of this one, in the fair line (ADR-0056)
         deadlineAt: { type: string, format: date-time, description: When the request gives up }
+        waitingFor:
+          type: string
+          enum: [team_limit]
+          description: Present while its team holds all the devices it may (`max_devices`)
     SessionSettled:
       type: object
       required: [status, sessionId, reason]
@@ -7833,6 +7839,10 @@ components:
           type: string
           format: date-time
           description: While QUEUED, when the group gives up
+        waitingFor:
+          type: string
+          enum: [team_limit]
+          description: While QUEUED, present when a team's device limit is what it waits for
         reason: { type: [string, 'null'], description: Once settled, why }
         members:
           type: array

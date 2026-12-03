@@ -55,7 +55,11 @@ export interface SessionRequest {
   traced: boolean;
   /** Its inbound W3C `traceparent`, normalised; null when it sent none. */
   traceParent: string | null;
+  /** `team_limit` while its team holds all the devices it may (ADR-0056); else null. */
+  waitingFor: WaitingFor | null;
 }
+
+export type WaitingFor = 'team_limit';
 
 export type SessionRequestKind = 'session' | 'sdk_lease';
 
@@ -97,11 +101,28 @@ const COLUMNS = `id, organization_id AS "organizationId", state, capabilities, p
   recording, queued_at AS "queuedAt", deadline_at AS "deadlineAt",
   created_by_type AS "createdByType", created_by_id AS "createdById", group_id AS "groupId",
   group_index AS "groupIndex", group_role AS "groupRole", kind, traced,
-  trace_parent AS "traceParent"`;
+  trace_parent AS "traceParent", waiting_for AS "waitingFor"`;
 /** The rows of the request `$1` names: itself, or every member of its group. */
 const SAME_REQUEST = `(id = $1 OR group_id = (SELECT group_id FROM session_requests WHERE id = $1))`;
 /** Queue order; a group sorts by its id, so all its members sit at one place in line. */
 const ORDER_KEY = `coalesce(group_id, id)`;
+/**
+ * One slot of the fair line (ADR-0056): a request waits this much behind the last request of its
+ * own team and priority that is still waiting, so another team's request that arrives meanwhile
+ * is served between them.
+ */
+const FAIR_SLOT_MS = 1000;
+/**
+ * The `fair_at` of a request being stored: now, or one slot after the newest waiting request of
+ * the same organisation, priority and team (no team is one team of its own), whichever is later.
+ * `$org`, `$priority` and `$team` are SQL expressions.
+ */
+const fairAtSql = (org: string, priority: string, team: string) =>
+  `greatest(${NOW}, coalesce((
+     SELECT max(f.fair_at) + ${FAIR_SLOT_MS} * interval '1 millisecond' FROM session_requests f
+      WHERE f.organization_id = ${org} AND f.priority = ${priority}
+        AND f.state IN ('QUEUED', 'DISPATCHING')
+        AND coalesce(f.capabilities->>'xenon:team', '') = coalesce(${team}, '')), ${NOW}))`;
 
 export class SessionQueue {
   constructor(private readonly db: QueueDb) {}
@@ -109,9 +130,10 @@ export class SessionQueue {
   async enqueue(request: EnqueueRequest): Promise<SessionRequest> {
     const [row] = await this.db.$queryRawUnsafe<SessionRequest[]>(
       `INSERT INTO session_requests (id, state, capabilities, priority, lease_ttl_ms, queued_at,
-                                     deadline_at, organization_id, created_by_type,
+                                     fair_at, deadline_at, organization_id, created_by_type,
                                      created_by_id, traced, trace_parent)
        VALUES ($1, 'QUEUED', $2::jsonb, $3, $4, ${NOW},
+               ${fairAtSql('$6', '$3', `($2::jsonb)->>'xenon:team'`)},
                ${NOW} + ($5::double precision * interval '1 millisecond'), $6, $7, $8, $9, $10)
        RETURNING ${COLUMNS}`,
       request.id,
@@ -132,10 +154,11 @@ export class SessionQueue {
   async enqueueGroup(request: EnqueueGroupRequest): Promise<SessionRequest[]> {
     const rows = await this.db.$queryRawUnsafe<SessionRequest[]>(
       `INSERT INTO session_requests (id, state, capabilities, priority, lease_ttl_ms, queued_at,
-                                     deadline_at, organization_id, created_by_type,
+                                     fair_at, deadline_at, organization_id, created_by_type,
                                      created_by_id, group_id, group_index, group_role, kind,
                                      traced, trace_parent)
        SELECT m.value->>'id', 'QUEUED', m.value->'capabilities', $2, $3, ${NOW},
+              ${fairAtSql('$5', '$2', `($1::jsonb)->0->'capabilities'->>'xenon:team'`)},
               ${NOW} + ($4::double precision * interval '1 millisecond'), $5, $6, $7, $8,
               m.ord - 1, m.value->>'role', $9, $10, $11
          FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS m(value, ord)
@@ -213,8 +236,8 @@ export class SessionQueue {
           AND h.group_id IS DISTINCT FROM me.group_id
           AND (h.priority > me.priority
                OR (h.priority = me.priority
-                   AND (h.queued_at, coalesce(h.group_id, h.id))
-                       < (me.queued_at, coalesce(me.group_id, me.id))))
+                   AND (h.fair_at, h.queued_at, coalesce(h.group_id, h.id))
+                       < (me.fair_at, me.queued_at, coalesce(me.group_id, me.id))))
         GROUP BY h.held_team_id`,
       id,
     );
@@ -247,8 +270,8 @@ export class SessionQueue {
           AND h.group_id IS DISTINCT FROM me.group_id
           AND (h.priority > me.priority
                OR (h.priority = me.priority
-                   AND (h.queued_at, coalesce(h.group_id, h.id))
-                       < (me.queued_at, coalesce(me.group_id, me.id))))`,
+                   AND (h.fair_at, h.queued_at, coalesce(h.group_id, h.id))
+                       < (me.fair_at, me.queued_at, coalesce(me.group_id, me.id))))`,
       id,
     );
     return rows.map((r) => r.deviceId);
@@ -308,7 +331,7 @@ export class SessionQueue {
   async requeueAbandoned(olderThanMs: number): Promise<{ id: string; organizationId: string }[]> {
     const rows = await this.db.$queryRawUnsafe<{ id: string; organizationId: string }[]>(
       `UPDATE session_requests
-          SET state = 'QUEUED', claimed_at = NULL
+          SET state = 'QUEUED', claimed_at = NULL, waiting_for = NULL
         WHERE state = 'DISPATCHING'
           AND claimed_at < ${NOW} - ($1::double precision * interval '1 millisecond')
         RETURNING id, organization_id AS "organizationId"`,
@@ -318,8 +341,9 @@ export class SessionQueue {
   }
 
   /**
-   * Claim the next queued request: highest priority first, then oldest. `skip` lists requests
-   * already tried in this pass. Returns null when the queue has nothing else to offer.
+   * Claim the next queued request: highest priority first, then its place in the fair line
+   * (ADR-0056, arrival order within a team). `skip` lists requests already tried in this pass.
+   * Returns null when the queue has nothing else to offer.
    */
   async claimNext(skip: string[]): Promise<ClaimedRequest | null> {
     // Only a lead is picked, so two processes never lock two members of one group crosswise.
@@ -329,7 +353,7 @@ export class SessionQueue {
           WHERE state = 'QUEUED' AND deadline_at > ${NOW}
             AND (group_id IS NULL OR group_index = 0)
             AND id <> ALL($1::text[])
-          ORDER BY priority DESC, queued_at ASC, ${ORDER_KEY} ASC
+          ORDER BY priority DESC, fair_at ASC, queued_at ASC, ${ORDER_KEY} ASC
           LIMIT 1
             FOR UPDATE SKIP LOCKED)
        UPDATE session_requests s
@@ -378,12 +402,16 @@ export class SessionQueue {
     return rows.map((r) => r.id);
   }
 
-  /** The claimed request found no free device: back in line, position unchanged. */
-  async unclaim(id: string): Promise<void> {
+  /**
+   * The claimed request found no free device: back in line, position unchanged. `waitingFor`
+   * says why when the person could act on it (their team's device limit), else it is cleared.
+   */
+  async unclaim(id: string, waitingFor: WaitingFor | null = null): Promise<void> {
     await this.db.$queryRawUnsafe(
-      `UPDATE session_requests SET state = 'QUEUED', claimed_at = NULL
+      `UPDATE session_requests SET state = 'QUEUED', claimed_at = NULL, waiting_for = $2
         WHERE ${SAME_REQUEST} AND state = 'DISPATCHING'`,
       id,
+      waitingFor,
     );
   }
 
@@ -401,7 +429,7 @@ export class SessionQueue {
       `UPDATE session_requests
           SET attempts = attempts + 1,
               failure_reason = $2,
-              claimed_at = NULL,
+              claimed_at = NULL, waiting_for = NULL,
               state = CASE WHEN attempts + 1 >= $3 THEN 'FAILED' ELSE 'QUEUED' END,
               settled_at = CASE WHEN attempts + 1 >= $3 THEN ${NOW} ELSE NULL END
         WHERE ${SAME_REQUEST} AND state = 'DISPATCHING'
@@ -485,8 +513,8 @@ export class SessionQueue {
           AND (me.group_id IS NULL OR other.group_id IS DISTINCT FROM me.group_id)
           AND (other.priority > me.priority
                OR (other.priority = me.priority
-                   AND (other.queued_at, coalesce(other.group_id, other.id))
-                       < (me.queued_at, coalesce(me.group_id, me.id))))
+                   AND (other.fair_at, other.queued_at, coalesce(other.group_id, other.id))
+                       < (me.fair_at, me.queued_at, coalesce(me.group_id, me.id))))
         GROUP BY me.id`,
       id,
     );

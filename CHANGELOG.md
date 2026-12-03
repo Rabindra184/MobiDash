@@ -7,6 +7,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Fair scheduling across teams** (XEN-132, SCH-013, ADR-0056): at one priority the queue no
+  longer lets a team's burst pass another team's request. Each request waits one second behind the
+  last waiting request of its own team and priority (`session_requests.fair_at`), and the queue
+  serves by priority, then that place, then arrival; `position`, the devices and team capacity a
+  waiting group holds, and the order devices are granted in all use it. A waiting session or group
+  whose team holds all the devices it may answers `waitingFor: "team_limit"`. Migration adds
+  `fair_at` and `waiting_for`.
 - **Screen-lock PIN on Android devices** (XEN-135, CFG-015, ADR-0055): `screenLock: { pin }` (4
   to 16 digits) on `POST /xenon/api/v1/sessions/:id/device-config` sets a PIN on a device with no
   lock (capability `device.screen_lock`, Android 8+), and `null` removes it; cleanup removes it
