@@ -190,7 +190,6 @@ if XENON_INSTALL_OS=linux bash "$installer" --dry-run --hub-url ftp://x --name n
 fi
 pass "refuses a platform override outside a dry run, a token on the command line, a bad URL"
 
-echo "all dry-run checks passed"
 
 # macOS: no SDK location from the shell or --env warns that Android sessions will fail; one silences it.
 out="$(env -u ANDROID_HOME -u ANDROID_SDK_ROOT XENON_INSTALL_OS=macos HOME="$home" bash "$installer" --dry-run \
@@ -206,3 +205,4 @@ done
 out="$(env -u ANDROID_HOME -u ANDROID_SDK_ROOT XENON_INSTALL_OS=linux HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" 2>&1 </dev/null)"
 case "$out" in *"Android sessions will fail"*) fail "linux warned about the macOS wrapper" ;; esac
 pass "macos warns that Android sessions will fail without ANDROID_HOME or ANDROID_SDK_ROOT; --env or the shell silences it"
+echo "all dry-run checks passed"
