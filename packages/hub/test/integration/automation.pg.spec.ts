@@ -177,6 +177,27 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(404);
     });
 
+    it("answers an emulator-only mobile: script on a real phone itself, never reaching Appium (ADR-0055)", async () => {
+      await start();
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(200);
+      const sessionId = created.body.value.sessionId;
+      const refused = await wd()
+        .post(`/wd/hub/session/${sessionId}/execute/sync`)
+        .set('Authorization', BASIC)
+        .send({ script: 'mobile: fingerprint', args: [{ fingerprintId: 1 }] })
+        .expect(500);
+      expect(refused.body.value.error).to.equal('unsupported operation');
+      expect(refused.body.value.message).to.contain('Android emulators only');
+      expect(node.tunnelRequests.map((r) => r.path)).to.not.include(
+        `/session/${sessionId}/execute/sync`,
+      );
+      await wd().delete(`/wd/hub/session/${sessionId}`).set('Authorization', BASIC).expect(200);
+    });
+
     it('installs no app on a simulator whose Node did not opt in, at the start or by script (ADR-0039)', async () => {
       await start();
       const SIM_CAPS = [

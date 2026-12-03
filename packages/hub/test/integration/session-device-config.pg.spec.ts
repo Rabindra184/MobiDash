@@ -156,6 +156,28 @@ const ME = principal('tester');
       expect(JSON.stringify(event)).to.not.include('52.5163');
     });
 
+    it('sends a screen-lock PIN only to a device that can take one, and never audits it', async () => {
+      const { sessionId } = await session();
+      await db.device.updateMany({
+        where: { udid: 'pixel-9' },
+        data: { reportedCapabilities: JSON.stringify(['device.locale']) },
+      });
+      const error = await failure(config.configure(ME, sessionId, { screenLock: { pin: '8642' } }));
+      expect([error.status, error.code]).to.deep.equal([501, 'unsupported']);
+      expect(configured()).to.have.length(0);
+      await db.device.updateMany({
+        where: { udid: 'pixel-9' },
+        data: { reportedCapabilities: JSON.stringify(['device.screen_lock']) },
+      });
+      await config.configure(ME, sessionId, { screenLock: { pin: '8642' } });
+      await config.configure(ME, sessionId, { screenLock: null });
+      expect(configured().map((c) => c.params)).to.deep.equal([
+        { screen_lock: { pin: '8642' } },
+        { screen_lock: null },
+      ]);
+      expect(JSON.stringify(audited)).to.not.include('8642');
+    });
+
     it("answers 404 for an unknown or another organisation's session, 403 for someone else's", async () => {
       const { sessionId } = await session();
       const unknown = await failure(config.configure(ME, randomUUID(), { fontScale: 1 }));

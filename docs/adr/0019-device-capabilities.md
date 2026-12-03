@@ -43,7 +43,8 @@ at run time, and that stays a run-time error.
 
 Device settings (ADR-0024) add one capability per setting `device.configure` can change:
 `device.locale`, `device.time_zone`, `device.time`, `device.appearance`, `device.font_scale`,
-`device.display_density` and `device.location`; their rows are in ADR-0024.
+`device.display_density` and `device.location`; their rows are in ADR-0024. `device.screen_lock`
+(Android) is ADR-0055's.
 
 The same table decides the Node's own `unsupported` answers (`capabilities.rs`), so the list cannot
 drift from what the Node does.
