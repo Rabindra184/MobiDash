@@ -58,8 +58,8 @@ plist="$home/Library/LaunchAgents/$label.plist"
 config="$x/node.env"
 
 # The installer's shell has the SDK and JDK; --env gives ANDROID_SDK_ROOT and overrides JAVA_HOME.
+unset ANDROID_HOME ANDROID_SDK_ROOT JAVA_HOME # CI runners export their own
 export ANDROID_HOME="$work/sdk dir" JAVA_HOME="$work/jdk-shell"
-unset ANDROID_SDK_ROOT
 
 out="$(run --binary "$work/build/xenon-node" --capture-app "$work/build/XenonCapture.app" \
   --android-agent "$work/build/apk" \
