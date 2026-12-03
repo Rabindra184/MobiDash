@@ -488,6 +488,11 @@ impl CrashSink {
 pub trait LogTee {
     fn feed(&mut self, bytes: &[u8]);
     fn tick(&mut self, now: u64);
+    /// The time `tick` is given: the clock the tee stamps its lines with, so the idle test
+    /// compares two readings of one clock.
+    fn now(&self) -> u64 {
+        now_ms()
+    }
     /// The log ended.
     fn finish(self);
 }
@@ -541,6 +546,7 @@ pub struct CrashTee {
     scanner: crate::crash_watch::CrashScanner,
     sink: Arc<CrashSink>,
     partial: Vec<u8>,
+    clock: fn() -> u64,
     /// The current line outgrew [`MAX_PARTIAL_LINE`]: its rest is skipped.
     skipping: bool,
 }
@@ -551,6 +557,7 @@ impl CrashTee {
             scanner: crate::crash_watch::CrashScanner::new(clock),
             sink,
             partial: Vec::new(),
+            clock,
             skipping: false,
         }
     }
@@ -586,6 +593,10 @@ impl LogTee for CrashTee {
         }
     }
 
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
     fn tick(&mut self, now: u64) {
         for found in self.scanner.tick(now) {
             self.sink
@@ -613,8 +624,8 @@ impl LogTee for CrashTee {
 /// saying how much was dropped, so the file holds the last `max_bytes / 2` to `max_bytes` bytes.
 ///
 /// With a `tee`, the same bytes are then handed to the crash scanner (after they are written, so
-/// the file is never behind it), which is ticked every second so a crash is sent while the log
-/// is quiet, and finished when the log ends.
+/// the file is never behind it), which is ticked every second (on the tee's own clock) so a crash
+/// is sent while the log is quiet, and finished when the log ends.
 async fn spool<T: LogTee>(
     mut from: impl tokio::io::AsyncRead + Unpin,
     path: PathBuf,
@@ -634,7 +645,7 @@ async fn spool<T: LogTee>(
         let read = tokio::select! {
             read = from.read(&mut buf) => read,
             _ = ticks.tick(), if tee.is_some() => {
-                guarded(&mut tee, |t| t.tick(now_ms()));
+                guarded(&mut tee, |t| t.tick(t.now()));
                 continue;
             }
         };
@@ -1367,6 +1378,73 @@ mod tests {
         assert_eq!(sent[0].source, xenon_proto::CrashSource::Logcat);
         assert_eq!(sent[0].artifact, None);
         assert!(sent[0].summary.starts_with("FATAL EXCEPTION"));
+    }
+
+    /// Like [`Chunks`], but waits `gap` (tokio time) before handing out chunk `at`.
+    struct GappedChunks {
+        chunks: std::collections::VecDeque<Vec<u8>>,
+        served: usize,
+        at: usize,
+        gap: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+        waited: bool,
+    }
+
+    impl tokio::io::AsyncRead for GappedChunks {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if self.served == self.at && !self.waited {
+                let gap = self
+                    .gap
+                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(TEE_TICK * 3 / 2)));
+                std::task::ready!(std::future::Future::poll(gap.as_mut(), cx));
+                self.waited = true;
+            }
+            if let Some(chunk) = self.chunks.pop_front() {
+                buf.put_slice(&chunk);
+                self.served += 1;
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// The tick between the `FATAL EXCEPTION` line and a `Process:` line still being read must
+    /// judge idleness on the scanner's clock: on another one (the wall clock against this fixed
+    /// one) it closed the crash early with no process, which the test above hit by chance.
+    #[tokio::test(start_paused = true)]
+    async fn a_tick_while_the_process_line_is_still_arriving_does_not_close_the_crash() {
+        let (uploads, mut rx) = crash_outbox();
+        let sink = CrashSink::new("sess-1", uploads);
+        let text = logcat_crash(4242);
+        let bytes = text.as_bytes();
+        let fatal_end = text.find('\n').unwrap() + 1;
+        // The first line whole, then half of the `Process:` line, a pause of more than a tick,
+        // then the rest.
+        let cuts = [0, fatal_end, fatal_end + 40, bytes.len()];
+        let chunks = cuts
+            .windows(2)
+            .map(|w| bytes[w[0]..w[1]].to_vec())
+            .collect();
+        let reader = GappedChunks {
+            chunks,
+            served: 0,
+            at: 2,
+            gap: None,
+            waited: false,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.txt");
+        let tee = CrashTee::new(sink.clone(), || 1_000);
+        spool(reader, path.clone(), 1 << 20, Some(tee))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let sent = crashes_sent(&mut rx);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].process, "com.example.app");
+        assert_eq!(sent[0].pid, Some(4242));
     }
 
     /// Panics on its `panic_on`th feed (or at finish), counting the calls it got.
