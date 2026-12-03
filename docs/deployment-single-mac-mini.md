@@ -123,24 +123,7 @@ lost, so treat it like a root password (the file stays mode 0600; never paste it
 
 1. In the dashboard, open **Nodes** and create an enrollment token. Save it in a file only you can
    read, for example `~/enroll.token`. (A token works once, for an hour.)
-2. Build and install the Node:
-
-   ```bash
-   cargo build --release -p xenon-node
-   native/ios-capture/build-app.sh          # only if you will use iPhones
-   bash scripts/install-node.sh \
-     --binary target/release/xenon-node \
-     --capture-app native/ios-capture/build/XenonCapture.app \
-     --hub-url http://localhost:4723 \
-     --enrollment-token-file ~/enroll.token
-   rm -P ~/enroll.token
-   ```
-
-   Run it as `xenon`, not with `sudo`. Add `--dry-run` first to see what it would do. More detail in
-   `docs/node-install.md`.
-
-3. The Node starts Appium itself for `/wd/hub` sessions, so Appium and its two drivers must be
-   installed and found from the service's `PATH`, not only from your shell's:
+2. Install Appium and its two drivers first. The Node starts Appium itself for `/wd/hub` sessions:
 
    ```bash
    npm i -g appium
@@ -149,33 +132,61 @@ lost, so treat it like a root password (the file stays mode 0600; never paste it
    appium driver list --installed
    ```
 
-   The installer writes `/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin` ahead of your own
-   `PATH` into the service wrapper (`~/.xenon/bin/xenon-node-service`). Check what the service
-   will find, using that same `PATH`:
+   The service's `PATH` is fixed when the installer runs (see item 5 below), so installing Appium or
+   repairing `node` after the install means running the installer again (`--upgrade`).
+
+3. For iPhone WebDriver sessions, build WebDriverAgent. It prints the `.xctestrun` path that the
+   install command in step 4 passes as `XENON_IOS_WDA_XCTESTRUN` (without it iOS sessions are
+   refused):
+
+   ```bash
+   native/ios-wda/build.sh        # needs Xcode and a signing team
+   ```
+
+   On the 2026-12 run this built without the phone attached. A free team's profile expires after
+   seven days.
+
+4. Build and install the Node:
+
+   ```bash
+   cargo build --release -p xenon-node
+   native/ios-capture/build-app.sh          # only if you will use iPhones
+   bash scripts/install-node.sh \
+     --binary target/release/xenon-node \
+     --capture-app native/ios-capture/build/XenonCapture.app \
+     --hub-url http://localhost:4723 \
+     --enrollment-token-file ~/enroll.token \
+     --env XENON_IOS_WDA_XCTESTRUN=<the path step 3 printed>    # iPhones only
+   rm -P ~/enroll.token
+   ```
+
+   Run it as `xenon`, not with `sudo`. Add `--dry-run` first to see what it would do. More detail in
+   `docs/node-install.md`. (The 2026-12 run used the Mac's `.local` URL for `--hub-url`; `localhost`
+   is fine when the Hub is on the same Mac.)
+
+5. Check what the service will find. The installer builds the service's `PATH` as
+   `/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin` followed by the `PATH` of the shell that
+   ran the installer, captured at install time and written into `~/.xenon/bin/xenon-node-service`.
+   Homebrew's `node` therefore always comes first, and Appium's `#!/usr/bin/env node` uses it
+   whenever it exists. A later `nvm use` or a changed npm prefix does not reach the service until
+   the installer runs again (`--upgrade`). Check with that same `PATH`:
 
    ```bash
    P=$(grep '^PATH=' ~/.xenon/bin/xenon-node-service | sed "s/^PATH='//;s/'\$//")
    env -i PATH="$P" HOME="$HOME" sh -c 'command -v appium adb; node -v; appium --version'
    ```
 
-   If `node` fails there (on the 2026-12 run a Homebrew `node@24` was left behind by an updated
-   `simdjson` and aborted with "Library not loaded", although the shell's own nvm Node worked),
-   Appium cannot start under the service. Repair that Node (`brew reinstall node@24`) or remove
-   it, then run the check again.
+   On the 2026-12 run a Homebrew `node@24` left behind by an updated `simdjson` aborted here with
+   "Library not loaded", although the shell's own nvm Node worked, so Appium could not have
+   started under the service. `brew reinstall node@24` fixed it (Appium 3.1.1 then ran with the
+   service-style `PATH`).
 
-4. For iPhone WebDriver sessions, build WebDriverAgent and pass the `.xctestrun` it prints as one
-   more `--env` on the install command (without it iOS sessions are refused):
+   To pin Appium instead, pass `--env XENON_APPIUM=<absolute path to appium or a wrapper>`. The
+   path alone does not change which `node` the shebang finds; a wrapper that `exec`s a chosen
+   `node` with Appium's `index.js` does.
 
-   ```bash
-   native/ios-wda/build.sh        # prints the .xctestrun path; needs Xcode and a signing team
-   # then add:  --env XENON_IOS_WDA_XCTESTRUN=<that path>
-   ```
-
-   On the 2026-12 run this built without the phone attached. A free team's profile expires after
-   seven days.
-
-5. The first iPhone stream asks for camera permission at the Mac: allow it once.
-6. Plug in a phone (Android: allow USB debugging; iPhone: trust the Mac and enable Developer Mode).
+6. The first iPhone stream asks for camera permission at the Mac: allow it once.
+7. Plug in a phone (Android: allow USB debugging; iPhone: trust the Mac and enable Developer Mode).
    It appears under **Devices**.
 
 Because the Node and the Hub are on the same Mac, the Node talks to the Hub over `localhost`, so

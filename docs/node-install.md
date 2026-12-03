@@ -275,11 +275,14 @@ same Mac, one Android phone over USB): `launchctl bootstrap` loads the agent and
 `kill -9` of its pid is followed by a new pid within 30 s (`KeepAlive`), the Node reconnecting
 and reporting its phone again; enrollment with a single-use organisation token through the
 installed service (the token is in `node.env` only, never in the Node's log); and Android over
-USB seen by the Node started from launchd. Not yet confirmed from that run: the Nodes page
-showing the Node `ONLINE` (the run read the Hub's log, not the page).
+USB seen by the Node started from launchd. The Hub's API, read as an organisation admin, listed
+the Node online and the Android phone `CONNECTED` and `AVAILABLE`; the dashboard page itself was not
+viewed. After `brew reinstall node@24`, Appium 3.1.1 ran with the service-style `PATH`.
 
 Not yet verified (not settled by the 2026-12 run unless the reason says otherwise):
 
+- Appium starting from the service in a real session: not settled yet, it waits for the Android
+  device run of the same acceptance work;
 - that the Node comes back after a real reboot: not settled by the 2026-12 run, the Mac was not
   restarted (on Linux the container test restarts systemd, which is the closest stand-in; on macOS
   it also depends on automatic login);
