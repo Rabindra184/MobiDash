@@ -87,17 +87,25 @@ export async function xenon(
   hub: string | null,
   argv: string[],
   env: Record<string, string | undefined> = {},
+  /** `stopAfterSleeps`: abort the run's signal (as SIGINT or SIGTERM) after that many sleeps. */
+  opts: { stopAfterSleeps?: number; stopWith?: 'SIGINT' | 'SIGTERM' } = {},
 ): Promise<Result> {
   let out = '';
   let err = '';
   let clock = 1_000_000;
+  let sleeps = 0;
+  const stop = new AbortController();
   const code = await run(argv, {
     env: { ...(hub && { XENON_HUB_URL: hub }), XENON_API_KEY: KEY, ...env },
     io: { out: (t) => (out += t), err: (t) => (err += t) },
     now: () => clock,
     sleep: async (ms) => {
       clock += ms;
+      if (opts.stopAfterSleeps !== undefined && ++sleeps >= opts.stopAfterSleeps) {
+        stop.abort(opts.stopWith ?? 'SIGINT');
+      }
     },
+    signal: stop.signal,
   });
   return { code, out, err };
 }

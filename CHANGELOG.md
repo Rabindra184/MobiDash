@@ -16,6 +16,14 @@ version, set from the release tag (`.github/workflows/release.yml`).
   forgets a refusal when the link changes and "Reconnect now" clears it; Remote control resets its
   reconnect back-off only after a stream has stayed up for 10 s, and clears an old error message when
   the picture returns.
+
+- **`xenon sessions wait` and `sessions start --wait` and signals** (`packages/cli`): Ctrl-C
+  (exit 130) or SIGTERM (143) during a wait now cancels the queued request instead of leaving it in
+  the Hub's queue; a retry after a failed poll no longer runs past the deadline; a cancel that
+  finds the request already settled (404, for example timed out by the Hub) reports that outcome
+  instead of failing, as does a failed read-back after the cancel (exit 4 with a note); one granted
+  in the race is ended, since nobody is waiting for it. Ctrl-C outside a wait still stops a command
+  at once.
 - **iPhone quarantined after a recorded session** (`crates/xenon-node/src/cleanup.rs`, ADR-0013):
   on a real run the iPhone took a new USB device id as a screen recording stopped, and the
   cleanup's app listing, started at that moment, hung until its 30 s timeout. The Node then fell back to
