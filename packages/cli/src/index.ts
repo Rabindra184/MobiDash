@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { GLOBAL_FLAGS, UsageError, parseArgs, type FlagKind } from './args';
 import { ApiError, HubClient } from './client';
-import { COMMANDS, EXIT, exitFor, type Command } from './commands';
+import { COMMANDS, EXIT, Interrupted, exitFor, type Command } from './commands';
 import { resolveConfig } from './config';
 import { clean, type Io } from './output';
 
@@ -16,6 +16,8 @@ export interface Runtime {
   io: Io;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** Aborted (reason `SIGINT` or `SIGTERM`) when the process is asked to stop. */
+  signal?: AbortSignal;
   platform?: string;
 }
 
@@ -116,9 +118,11 @@ export async function run(argv: string[], runtime: Runtime): Promise<number> {
       io,
       json: args.booleans.json === true,
       now: runtime.now ?? Date.now,
-      sleep: runtime.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+      sleep: runtime.sleep ?? ((ms) => sleepUnless(runtime.signal, ms)),
+      signal: runtime.signal,
     });
   } catch (err) {
+    if (err instanceof Interrupted) return err.exitCode;
     if (err instanceof UsageError) {
       io.err(`xenon: ${err.message}\nRun 'xenon --help' for usage.\n`);
       return EXIT.usage;
@@ -131,6 +135,20 @@ export async function run(argv: string[], runtime: Runtime): Promise<number> {
     io.err(`xenon: ${(err as Error)?.message ?? 'unexpected failure'}\n`);
     return EXIT.failed;
   }
+}
+
+/** A pause that ends early when `signal` aborts, so a stop is not held up by a poll's sleep. */
+function sleepUnless(signal: AbortSignal | undefined, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done);
+  });
 }
 
 /** Shorter than this, a key is a word that turns up by chance (a dev Hub's `test`, `k`). */
