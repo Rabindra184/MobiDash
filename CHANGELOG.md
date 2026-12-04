@@ -7,6 +7,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **`xenon sessions wait` and `sessions start --wait` and signals** (`packages/cli`): Ctrl-C
+  (exit 130) or SIGTERM (143) during a wait now cancels the queued request instead of leaving it in
+  the Hub's queue; a retry after a failed poll no longer runs past the deadline; and a cancel that
+  finds the request granted in the race (404 or 409) reports the granted session instead of
+  failing, as does a failed read-back after the cancel (exit 4 with a note).
 - **iPhone quarantined after a recorded session** (`crates/xenon-node/src/cleanup.rs`, ADR-0013):
   on a real run the iPhone took a new USB device id as a screen recording stopped, and the
   cleanup's app listing, started at that moment, hung until its 30 s timeout. The Node then fell back to
