@@ -7,6 +7,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Appium session going live after its device was cleaned** (`crates/xenon-node/src/automation.rs`,
+  ADR-0013): a cleanup, a disconnect or an `automation.stop` stopped only sessions already running,
+  so an `automation.start` still launching Appium finished afterwards and opened its tunnel under
+  an ended lease, during or after the cleanup. A start now registers itself while it launches; a
+  stop of its device or tunnel tells it to give up, and it stops its own Appium. Before going live
+  it checks again, under the same lock as the stops, that it was not stopped and that its lease is
+  still current (else `lease_not_current`). A second start with a `tunnel_id` in use is refused
+  `invalid_params` instead of replacing the first session's entry, which killed the first
+  Appium's tree without the rest of its teardown and left its tunnel task running.
+
 - **Dashboard state fixes** (`packages/hub/web`): the live inspector lets go of a session in one
   place (tree, pick, checks, recording and vision results are cleared whichever way it ended), refuses
   a second start or attach while one exists or is starting, and drops a read that lands after the
