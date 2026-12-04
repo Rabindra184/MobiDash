@@ -49,6 +49,12 @@ export interface Context {
   signal?: AbortSignal;
 }
 
+/**
+ * How many waits that act on a signal are running. With none, `cli.ts` exits at once on Ctrl-C,
+ * as any command did before; with one, it leaves the wait to cancel its request first.
+ */
+export const signalAware = { waits: 0 };
+
 function interruption(ctx: Context): Interrupted | null {
   if (!ctx.signal?.aborted) return null;
   return new Interrupted(ctx.signal.reason === 'SIGTERM' ? 'SIGTERM' : 'SIGINT');
@@ -295,6 +301,15 @@ function outcomeExit(o: any, waited: boolean): number {
  * again; anything the Hub actually said (404, 401) ends the wait at once.
  */
 async function follow(ctx: Context, sessionId: string, deadline: number): Promise<any> {
+  signalAware.waits += 1;
+  try {
+    return await following(ctx, sessionId, deadline);
+  } finally {
+    signalAware.waits -= 1;
+  }
+}
+
+async function following(ctx: Context, sessionId: string, deadline: number): Promise<any> {
   let failures = 0;
   for (;;) {
     const stopped = interruption(ctx);
@@ -334,15 +349,19 @@ function stoppable<T>(ctx: Context, call: Promise<T>): Promise<T> {
       reject(interruption(ctx));
     };
     if (signal.aborted) return onAbort();
+    signalAware.waits += 1;
     signal.addEventListener('abort', onAbort, { once: true });
-    call.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    call.then(resolve, reject).finally(() => {
+      signalAware.waits -= 1;
+      signal.removeEventListener('abort', onAbort);
+    });
   });
 }
 
 /**
- * Ends a request that is still queued so no device is granted to nobody. If the Hub no longer
- * knows it as ending-able (404 or 409), it was granted or settled in the race: its state now is
- * returned, to be reported as the outcome. Null: cancelled.
+ * Ends a request that is still queued so no device is granted to nobody. One granted in the race
+ * is ended too (nobody is waiting for it). One that settled meanwhile (timed out, failed) answers
+ * 404: its state now is returned, to be reported as the outcome. Null: ended.
  */
 async function cancelQueued(ctx: Context, sessionId: string): Promise<any | null> {
   try {
@@ -460,7 +479,7 @@ const sessionsStart: Command = {
         // lease ran out.
         const raced = await cancelQueued(ctx, outcome.sessionId);
         if (raced) {
-          // Granted between the last poll and the cancel: that is the outcome, not a timeout.
+          // Settled between the last poll and the cancel: that is the outcome.
           emit(ctx, raced, () => outcomeText(raced));
           return outcomeExit(raced, true);
         }

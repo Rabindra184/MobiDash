@@ -6,13 +6,21 @@
  *   xenon devices list --available
  *   xenon sessions start --platform android --wait 5m --json
  */
+import { signalAware } from './commands';
 import { run } from './index';
 
-// A wait stopped by Ctrl-C or SIGTERM cancels its queued request before it exits. `once`: a
-// second signal falls back to the default and ends the process at once.
+const exitFor = (name: 'SIGINT' | 'SIGTERM') => (name === 'SIGTERM' ? 143 : 130);
+/** Once stdout has drained: piped `--json` output is written asynchronously on macOS. */
+const exitAfterOutput = (code: number) => process.stdout.write('', () => process.exit(code));
+
+// A wait stopped by Ctrl-C or SIGTERM cancels its queued request before it exits; any other
+// command stops at once. `once`: a second signal falls back to the default and ends it now.
 const stop = new AbortController();
 for (const name of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(name, () => stop.abort(name));
+  process.once(name, () => {
+    stop.abort(name);
+    if (signalAware.waits === 0) process.exit(exitFor(name));
+  });
 }
 
 run(process.argv.slice(2), {
@@ -26,7 +34,7 @@ run(process.argv.slice(2), {
   (code) => {
     process.exitCode = code;
     // A call the Hub was still holding open would keep the process alive after Ctrl-C.
-    if (stop.signal.aborted) process.exit(code);
+    if (stop.signal.aborted) exitAfterOutput(code);
   },
   () => {
     process.exitCode = 1;

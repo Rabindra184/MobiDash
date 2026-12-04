@@ -36,6 +36,8 @@ const QUEUED = {
   position: 2,
   deadlineAt: '2026-11-27T10:05:00.000Z',
 };
+/** What the Hub answers once its own deadline sweep gave up on a queued request. */
+const TIMED_OUT = { status: 'TIMED_OUT', sessionId: 's1', reason: 'timed_out: no device in time' };
 
 describe('xenon commands against a fake Hub', () => {
   let hub: FakeServer;
@@ -301,30 +303,30 @@ describe('xenon commands against a fake Hub', () => {
       expect(hub.calls('DELETE', `${V1}/sessions/s1`)).to.have.length(1);
     });
 
-    it('reports a grant that won the race against a Ctrl-C instead of failing', async () => {
-      // Polled as queued; by the time the cancel is refused it is granted.
+    it('reports a request that settled in the race against a Ctrl-C instead of failing', async () => {
+      // Polled as queued; by the time the cancel arrives the Hub has timed it out (DELETE 404).
       let cancelled = false;
-      hub.on('GET', `${V1}/sessions/s1`, () => ({ body: cancelled ? ALLOCATED : QUEUED }));
+      hub.on('GET', `${V1}/sessions/s1`, () => ({ body: cancelled ? TIMED_OUT : QUEUED }));
       hub.on('DELETE', `${V1}/sessions/s1`, () => {
         cancelled = true;
-        return { status: 409, body: { error: 'already_granted' } };
+        return { status: 404, body: { error: 'not found' } };
       });
       const r = await xenon(hub.url, ['sessions', 'wait', 's1'], {}, { stopAfterSleeps: 1 });
       expect(r.code).to.equal(130);
-      expect(r.out).to.contain('ALLOCATED');
+      expect(r.out).to.contain('TIMED_OUT');
     });
 
-    it('reports the session when the final cancel finds it granted in the race (no error)', async () => {
+    it('reports the outcome when the final cancel finds the request settled (no error)', async () => {
       hub.on('POST', `${V1}/sessions`, { status: 202, body: QUEUED });
       let cancelled = false;
-      hub.on('GET', `${V1}/sessions/s1`, () => ({ body: cancelled ? ALLOCATED : QUEUED }));
+      hub.on('GET', `${V1}/sessions/s1`, () => ({ body: cancelled ? TIMED_OUT : QUEUED }));
       hub.on('DELETE', `${V1}/sessions/s1`, () => {
         cancelled = true;
         return { status: 404, body: { error: 'not found' } };
       });
       const r = await xenon(hub.url, ['sessions', 'start', '--wait', '10s']);
-      expect(r.code).to.equal(0);
-      expect(r.out).to.contain('ALLOCATED');
+      expect(r.code).to.equal(4);
+      expect(r.out).to.contain('TIMED_OUT');
     });
 
     it('exits 4 with a note when the cancelled request cannot be read back', async () => {
