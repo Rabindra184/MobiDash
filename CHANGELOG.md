@@ -16,6 +16,22 @@ version, set from the release tag (`.github/workflows/release.yml`).
   ("No device found", lockdown or the installation proxy not answering), and the flag forms
   (`-l`, `-U`, `-l -o xml`) are used only when `ideviceinstaller` answers the subcommand with usage
   text (a version before 1.1.2); a failure of both forms names both.
+- **Recorded iPhone sessions failing around the screen capture** (ADR-0006, ADR-0018): starting an
+  iPhone's screen capture makes macOS re-enumerate the phone on usbmuxd once, and stopping it twice
+  more up to about 10 s later; every connection to the phone in those gaps was cut, so a recorded
+  session's WebDriverAgent ("Could not find the expected device", ECONNRESET), `app.install`
+  ("Mux error"), CPU sampling and crash reports failed, in the recorded session and the one after
+  it. The capture was launched at the grant but not waited for, so WebDriverAgent started just
+  before the first re-enumeration. The Node now holds a per-device gate for a real iPhone from the
+  capture's launch until usbmuxd lists the phone under its new id, steady, with lockdown answering,
+  and again after the capture ends until both later re-enumerations are over (15 s at most); session
+  starts, app commands, `device.configure`, cleanup, the grant's app baseline and the crash report
+  read wait for it, and a crash report read cut by a re-enumeration (not any other error) is read
+  once more. No hold is taken when a viewer's capture of the phone is already running, and a take
+  abandoned by a timeout is guarded as after a stop. A recorded iPhone session starts up to about
+  8 s later. Not covered: a capture started or stopped mid-session (`recording.start` /
+  `recording.stop`, now logged as a warning on a real iPhone with a session running) or a viewer
+  stream opened or closed under a session can still cut its open connections.
 - **Android sessions on a macOS Node service** (`scripts/install-node.sh`): the launchd service had
   neither `ANDROID_HOME` nor `JAVA_HOME`, so every Android `/wd/hub` session failed with "Neither
   ANDROID_HOME nor ANDROID_SDK_ROOT environment variable was exported". The installer now captures

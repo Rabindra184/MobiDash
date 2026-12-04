@@ -24,6 +24,7 @@ pub mod ios;
 pub mod ios_device;
 pub mod ios_instruments;
 pub mod ios_location;
+pub mod ios_usb;
 pub mod leases;
 pub mod live_logs;
 pub mod metrics;

@@ -345,6 +345,9 @@ iOS:
   id at the capture's start and again at its stop, and refused the old ones, and a
   cleanup's `ideviceinstaller` that started 30 ms after a recording stopped lost its connection
   and hung until the 30 s step timeout; by hand moments later the listing took 0.3 s.
+- An install across those re-enumerations fails too ("Mux error", ADR-0006). Cleanup after a
+  recorded session therefore waits until the phone has settled after the capture's end, up to 15 s
+  (`ios_usb.rs`), and so does the grant's baseline after the capture the grant launched.
 
 Found during the run:
 

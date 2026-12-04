@@ -625,6 +625,9 @@ impl Agent {
                             | CommandType::AppUninstall
                             | CommandType::AppLaunch
                             | CommandType::AppTerminate => {
+                                // installation_proxy is refused while a capture re-enumerates
+                                // the iPhone (`ios_usb.rs`).
+                                crate::ios_usb::wait_settled(&command.device_udid).await;
                                 // On a simulator, only once its grant has listed the apps: an install
                                 // before that would be counted as the farm's and survive cleanup.
                                 if settled(&settling, &command.device_udid).await {
@@ -646,6 +649,7 @@ impl Agent {
                                     automation.runs_or_starts_on(&udid)
                                         || streams.ios_runner(&udid).is_some()
                                 };
+                                crate::ios_usb::wait_settled(&command.device_udid).await;
                                 configure.run(&command, platform, &busy).await
                             }
                             // No device lock: a screenshot changes nothing on the device.
@@ -706,6 +710,9 @@ impl Agent {
                                 // listed and removed (see apps.rs).
                                 // The recording ends first: it must not show the device being wiped.
                                 recorder.stop(&command.device_udid, None, "cleanup").await;
+                                // The end of an iPhone's capture re-enumerates it twice, seconds
+                                // later; cleanup and the next lease wait that out (`ios_usb.rs`).
+                                crate::ios_usb::wait_settled(&command.device_udid).await;
                                 // Not while a simulator's grant is still listing its apps.
                                 wait_settled(&settling, &command.device_udid).await;
                                 let _device = locks.lock(&command.device_udid).await;
@@ -778,6 +785,9 @@ impl Agent {
                                         live_logs
                                             .clear_for_grant(platform, &udid, token, clearing)
                                             .await;
+                                        // The grant's capture re-enumerates an iPhone moments
+                                        // from now; listing its apps across that fails.
+                                        crate::ios_usb::wait_settled(&udid).await;
                                         cleaner.remember_baseline(platform, &udid).await;
                                         cleaner.remember_settings(platform, &udid).await;
                                         drop(device);
@@ -789,6 +799,12 @@ impl Agent {
                             // Mid-lease recording (docs/adr/0048), fenced like input: a start that
                             // runs after its lease ended must not record the cleanup or the next one.
                             CommandType::RecordingStart => {
+                                warn_mid_session_capture(
+                                    platform,
+                                    &command.device_udid,
+                                    automation.runs_on(&command.device_udid),
+                                    "start",
+                                );
                                 let token = command.fencing_token();
                                 let current = || {
                                     book.lock()
@@ -823,6 +839,12 @@ impl Agent {
                                         "the lease has ended",
                                     )
                                 } else if let Some(lease_id) = lease_id {
+                                    warn_mid_session_capture(
+                                        platform,
+                                        &command.device_udid,
+                                        automation.runs_on(&command.device_udid),
+                                        "stop",
+                                    );
                                     let stopped = recorder
                                         .stop(
                                             &command.device_udid,
@@ -899,6 +921,19 @@ async fn settled_within(settling: &DeviceLocks, udid: &str, limit: Duration) -> 
     !crate::simulator::is_simulator(udid) || timeout(limit, settling.lock(udid)).await.is_ok()
 }
 
+/// A real iPhone's capture starting or stopping re-enumerates it on usbmuxd (`ios_usb.rs`), which
+/// cuts the running session's WebDriverAgent and Appium connections; nothing can hold those.
+fn warn_mid_session_capture(platform: Option<Platform>, udid: &str, session: bool, what: &str) {
+    if session && platform == Some(Platform::Ios) && !crate::simulator::is_simulator(udid) {
+        warn!(
+            device = udid,
+            what,
+            "recording changed under a running iPhone session; the phone's re-enumeration may cut \
+             its WebDriverAgent connection"
+        );
+    }
+}
+
 /// `automation.start`: counted as starting from the moment it arrives, so a `device.configure`
 /// that would restart the device's apps is refused meanwhile, and on a simulator run only once
 /// its grant has recorded the settings, so a session's own `appium:language` is never recorded
@@ -911,6 +946,9 @@ async fn start_after_grant<T>(
 ) -> T {
     let _starting = starting.mark(udid);
     wait_settled(settling, udid).await;
+    // A recorded iPhone session's capture is launched at the grant; WebDriverAgent started
+    // before the phone came back from that capture's re-enumeration loses its connection.
+    crate::ios_usb::wait_settled(udid).await;
     start.await
 }
 
@@ -1044,6 +1082,32 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_session_start_waits_while_a_capture_re_enumerates_the_iphone() {
+        let udid = "00008150-HUB-USB-GATE";
+        let starting = crate::automation::Starting::default();
+        let settling: Arc<DeviceLocks> = Arc::default();
+        let capture = crate::ios_usb::GATE.hold(udid);
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = tokio::spawn({
+            let (starting, settling, ran) = (starting.clone(), settling.clone(), ran.clone());
+            async move {
+                let start = async { ran.store(true, std::sync::atomic::Ordering::SeqCst) };
+                start_after_grant(&starting, &settling, udid, start).await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // WebDriverAgent started now would lose its connection when the phone drops.
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(starting.on(udid));
+        drop(capture);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]

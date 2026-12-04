@@ -135,6 +135,54 @@ pub struct Capture {
     pub height: u32,
     /// `open -W`; the helper itself exits when its connection closes.
     _launcher: Child,
+    _open: OpenCapture,
+}
+
+/// Captures running per iPhone, viewers' and recordings' alike. Only the first to open and the
+/// last to close re-enumerate the phone (`ios_usb.rs`), so the recorder asks this.
+static OPEN_CAPTURES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, usize>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// How many captures of the iPhone are running now (from their first frame until dropped).
+pub fn captures_open(udid: &str) -> usize {
+    OPEN_CAPTURES
+        .lock()
+        .unwrap()
+        .get(udid)
+        .copied()
+        .unwrap_or(0)
+}
+
+struct OpenCapture(String);
+
+/// Counts as a running capture of the iPhone until dropped, for tests.
+#[cfg(test)]
+pub(crate) fn capture_open_for_test(udid: &str) -> impl Drop {
+    OpenCapture::new(udid)
+}
+
+impl OpenCapture {
+    fn new(udid: &str) -> Self {
+        *OPEN_CAPTURES
+            .lock()
+            .unwrap()
+            .entry(udid.to_string())
+            .or_default() += 1;
+        OpenCapture(udid.to_string())
+    }
+}
+
+impl Drop for OpenCapture {
+    fn drop(&mut self) {
+        let mut open = OPEN_CAPTURES.lock().unwrap();
+        if let Some(n) = open.get_mut(&self.0) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                open.remove(&self.0);
+            }
+        }
+    }
 }
 
 fn helper_binary(app: &Path) -> PathBuf {
@@ -209,6 +257,7 @@ pub async fn start_capture(
         width,
         height,
         _launcher: launcher,
+        _open: OpenCapture::new(udid),
     })
 }
 
