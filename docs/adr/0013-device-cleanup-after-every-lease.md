@@ -110,11 +110,14 @@ ADR-0006):
 
 1. List user apps with `ideviceinstaller`; uninstall every app not in the baseline, then list
    again to verify. A missing `ideviceinstaller` is `cleanup_tool_missing`, which quarantines: a Node
-   that cannot clean an iPhone must not hand it out again. A listing that does not finish in
-   30 s is tried once more after 5 s (amended 2026-12-04): on one run the phone took a new USB
-   device id when a screen capture started and stopped, and an `ideviceinstaller` connected just
-   then never returned. The flag forms (`-l`, `-U`) are used only when `ideviceinstaller` answers the
-   subcommand with usage text (a version before 1.1.2), never after a timeout or another failure.
+   that cannot clean an iPhone must not hand it out again. The first listing, if it does not
+   finish in 30 s or fails because the phone is not there ("No device found", lockdown or the
+   installation proxy not answering), is tried once more after 5 s (amended 2026-12-04): on one
+   run the phone took a new USB device id when a screen capture started and stopped, and an
+   `ideviceinstaller` connected just then never returned. That listing takes at most 65 s; the
+   one that verifies gets a single try, so the round stays inside the Hub's 180 s. The flag forms (`-l`, `-U`) are used
+   only when `ideviceinstaller` answers the subcommand with usage text (usage, an unrecognized or
+   invalid option: a version before 1.1.2), never after a timeout or another failure.
 2. Data of baseline apps (amended 2026-11-25; see "iOS app data" below): cleared for
    development-signed apps, by stopping the app through the input runner and emptying its data
    container. Every other app keeps its data, and the step says how many. An app the phone keeps

@@ -730,8 +730,7 @@ impl Apps {
     }
 }
 
-/// An `ideviceinstaller` that does not know the subcommand form (one before 1.1.2) prints usage.
-pub(crate) fn looks_like_usage(out: &str) -> bool {
+fn looks_like_usage(out: &str) -> bool {
     out.contains("Usage") || out.contains("unrecognized") || out.contains("ERROR: Unknown")
 }
 
