@@ -376,6 +376,11 @@ impl Holder {
         }
     }
 
+    /// Whether a capture is held for the phone now, for any lease.
+    pub fn holds_any(&self, udid: &str) -> bool {
+        self.held.lock().unwrap().get(udid).is_some_and(|h| !h.gone)
+    }
+
     /// Whether a capture is held for this lease of the phone now.
     pub fn holds(&self, udid: &str, lease_id: &str) -> bool {
         self.held

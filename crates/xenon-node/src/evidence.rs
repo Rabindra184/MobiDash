@@ -744,10 +744,13 @@ impl LogCapture {
             tokio::spawn(upload_patiently(uploads.clone(), spec).in_current_span());
         }
         if let Some((from, dir, udid, session_id, sink)) = crashes {
+            // Counted before `finish` returns, so a cleanup that follows the session finds it.
+            let reading = CRASH_READS.hold(&udid);
             tokio::spawn(
                 async move {
                     upload_crash_reports(uploads, from, ended, &dir, &udid, &session_id, sink)
                         .await;
+                    drop(reading);
                 }
                 .in_current_span(),
             );
@@ -830,6 +833,16 @@ async fn upload_patiently(uploads: Arc<Uploads>, spec: UploadSpec) -> bool {
     let _ = tokio::fs::remove_file(&spec.path).await;
     stored
 }
+
+/// Crash-report reads under way per iPhone, from the session's end until the read is over.
+/// Cleanup lets them finish before it closes the lease's held capture (`ios_hold.rs`): that
+/// re-enumerates the phone and cuts a read, and so would the next lease's capture.
+pub static CRASH_READS: std::sync::LazyLock<Arc<crate::ios_usb::UsbGate>> =
+    std::sync::LazyLock::new(Arc::default);
+
+/// How long cleanup waits for a crash-report read: its settle (4 s) and an ordinary read of a
+/// few seconds, with room; one still going then is left to its own retry.
+pub const CRASH_READ_WAIT: Duration = Duration::from_secs(30);
 
 /// Read the iPhone's crash reports of `from..=to` and upload each; never fails the session.
 async fn upload_crash_reports(

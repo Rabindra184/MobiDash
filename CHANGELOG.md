@@ -7,6 +7,14 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **iPhone crash reports lost and session starts failing after the held capture**
+  (`crates/xenon-node/src/evidence.rs`, `hub.rs`): a session's crash-report read runs a few seconds
+  after it ends and took long enough to overlap the next lease, whose held capture re-enumerates
+  the phone at its open and close. The read was cut ("crash report service: bad device"), and its
+  retry overlapped the next session's WebDriverAgent start, which then failed ("xcodebuild exited
+  before WebDriverAgent was ready", three times in two acceptance runs). Cleanup now waits for the
+  ended session's crash-report read (30 s at most) before it closes the held capture.
+
 - **A viewer or recording cut a running iPhone session** (`crates/xenon-node/src/ios_hold.rs`,
   ADR-0006): opening an iPhone's first screen capture, or closing its last, re-enumerates the phone
   on usbmuxd, so someone opening its live screen, or a recording started or stopped mid-session,
