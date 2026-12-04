@@ -88,7 +88,9 @@ device with `cleanup_id` set.
 
 Each step has its own timeout (30 s; 60 s per uninstall) and the whole command stops at its
 deadline with `cleanup_timeout`. Before anything else the Node stops any Appium session it runs for
-the device. Live viewer streams are left alone: viewing needs no lease.
+the device, and tells a session still starting there to give up: it stops its own Appium and
+never goes live (the cleanup does not wait for it, since that start may itself be waiting for the
+device lock the cleanup holds). Live viewer streams are left alone: viewing needs no lease.
 
 **Baseline.** The third-party apps on a device when the Node first grants it, refreshed after each
 successful cleanup, persisted beside the Node state (`<state>.cleanup.json`). Apps outside the

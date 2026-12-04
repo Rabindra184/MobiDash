@@ -7,6 +7,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Appium session going live after its device was cleaned** (`crates/xenon-node/src/automation.rs`,
+  ADR-0013): a cleanup, a disconnect or an `automation.stop` stopped only sessions already running,
+  so an `automation.start` still launching Appium finished afterwards and opened its tunnel under
+  an ended lease, during or after the cleanup. A start now registers itself while it launches; a
+  stop of its device or tunnel tells it to give up, and it stops its own Appium. Before going live
+  it checks again, under the same lock as the stops, that it was not stopped and that its lease is
+  still current (else `lease_not_current`). A second start with a `tunnel_id` in use is refused
+  `invalid_params` instead of replacing the first session's entry, which killed the first
+  Appium's tree without the rest of its teardown and left its tunnel task running.
 - **iPhone quarantined after a recorded session** (`crates/xenon-node/src/cleanup.rs`, ADR-0013):
   on a real run the iPhone took a new USB device id as a screen recording stopped, and the
   cleanup's app listing, started at that moment, hung until its 30 s timeout. The Node then fell back to
