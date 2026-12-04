@@ -757,22 +757,24 @@ export class LeasedSessionService {
         })
         .catch((err) => log.warn(`Session ${sessionId}: lease.end not delivered (${err.message})`));
     }
-    // Settle the request before releasing its lease. The other way round, a poll (`get`) landing
-    // in between saw an allocated request with no lease, closed it as `lease expired` and filed
-    // the session failed, so the client's own result was lost. A crash after this line leaves
-    // the lease to run out on its own.
+    // Settle the request and its sessions before releasing the lease. The other way round, a
+    // poll (`get`) landing in between saw an allocated request with no lease, closed it as
+    // `lease expired` and filed the session failed, so the client's own result was lost. The
+    // history row is closed here too: once the request is ENDED nothing else would close it
+    // (the lapsed pass takes ALLOCATED requests only), so a release that throws must not skip
+    // it. A crash or a failed release after this leaves the lease to run out on its own.
     const finished = await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
+    for (const id of await this.sessionsOf(request)) {
+      await this.history?.ended(id, result, reason);
+    }
     // Releasing one lease of a group releases all of them.
     const released = await this.leases.release(
       held[0].lease.id,
       held[0].lease.fencingToken,
       reason,
     );
-    for (const id of await this.sessionsOf(request)) {
-      await this.history?.ended(id, result, reason);
-    }
-    // Not finished here: something else (another Hub's pass) closed it first, with its reason.
-    if (finished) {
+    // Neither moved here: something else (another Hub's pass, another end) closed it first.
+    if (finished || released) {
       await audit('success', {
         state: 'ENDED',
         udid: held.map((h) => h.device.udid).join(','),
@@ -783,7 +785,7 @@ export class LeasedSessionService {
     this.cleanup?.kick();
     // A device just came free (or will once cleaned): someone may be waiting for it.
     await this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`));
-    return released;
+    return finished || released;
   }
 
   /**

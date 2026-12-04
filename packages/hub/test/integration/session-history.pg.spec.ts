@@ -142,6 +142,33 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect((await sessions.get(created.sessionId, ORG))!.status).to.equal('ENDED');
   });
 
+  it('closes the session with its result even when releasing the lease fails', async () => {
+    // Once the request is ENDED no lapsed-session pass would close the row, so end() must.
+    class FailingLeases extends LeaseService {
+      async release(): Promise<boolean> {
+        throw new Error('database went away');
+      }
+    }
+    sessions = new LeasedSessionService({
+      leases: new FailingLeases(db),
+      queue: new SessionQueue(db),
+      history: new SessionHistory(db),
+      maxGrantAttempts: 1,
+      gateway: { sendCommand: () => grant() },
+    });
+    const created = await sessions.create(ME, { platformName: 'Android' });
+
+    let thrown: unknown;
+    await sessions.end(created.sessionId, ORG, 'checkout broke', 'failed').catch((err) => {
+      thrown = err;
+    });
+
+    expect(thrown).to.be.instanceOf(Error);
+    const row = await db.session.findUnique({ where: { id: created.sessionId } });
+    expect(row).to.include({ status: 'failed', failureReason: 'checkout broke' });
+    expect((await sessions.get(created.sessionId, ORG))!.status).to.equal('ENDED');
+  });
+
   it('marks a session failed when its lease runs out', async () => {
     const created = await sessions.create(ME, { platformName: 'Android' }, { ttlMs: 150 });
     await sleep(350);
