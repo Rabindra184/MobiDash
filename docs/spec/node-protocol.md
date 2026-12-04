@@ -156,8 +156,12 @@ stop any recording.
    `unknown_device` (grant / stream / automation / cleanup on a device that is not attached and ready),
    `lease_not_current` (automation and app commands), `node_storage_error`.
 3. **Persist the newest token** per device before acknowledging a lease command, so a restart cannot
-   accept a superseded lease.
+   accept a superseded lease. A command whose token cannot be stored is refused
+   `node_storage_error` and leaves the device's current lease as it was (the newest token is kept
+   and stored again with the next lease command).
 4. **Run a `command_id` once.** A repeated id gets the stored ack and result again (last 1000 kept).
+   A copy that arrives while the first is still running (a retry after a reconnect) is acknowledged
+   and answered with the first run's result when it ends, on the connection it came in on.
 5. **Inventory is a snapshot.** Send it after `hub.welcome` and whenever it changes; a device missing
    from a snapshot is disconnected.
 6. **Heartbeat** every `heartbeat_interval_ms`; the Hub drops a Node silent for `dead_after_ms`.

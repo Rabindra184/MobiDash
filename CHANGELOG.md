@@ -7,6 +7,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Node lease book after a failed save, and commands re-sent while running**
+  (`crates/xenon-node/src/leases.rs`, `hub.rs`): a `lease.grant` whose fencing token could not
+  be written to the state file was refused `node_storage_error` but stayed the device's current
+  lease in memory, so Appium and app commands of a lease the Hub thought refused were let through;
+  the Hub's retry of that grant changed no token, skipped the save and was acknowledged without
+  the token on disk. The device's current lease is now put back when the save fails, and the next
+  fenced command saves again. A command re-sent with the same `command_id` while its first run was
+  still going (a `device.cleanup` retried after a reconnect) ran a second time, since results were
+  remembered only at the end; it is now acknowledged and answered with the first run's result.
+
 - **Hub image kept fixed Debian advisories** (`docker/hub.Dockerfile`, `.github/workflows/`): the
   image's `apt-get upgrade` layer came from the CI build cache, so a Debian security fix published
   after the cache was written never reached the scanned or published image (libtiff, CVE-2026-12912
