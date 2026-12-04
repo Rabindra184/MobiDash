@@ -7,6 +7,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **iPhone quarantined after a recorded session** (`crates/xenon-node/src/cleanup.rs`, ADR-0013):
+  on a real run the iPhone took a new USB device id as a screen recording stopped, and the
+  cleanup's app listing, started at that moment, hung until its 30 s timeout. The Node then fell back to
+  `ideviceinstaller -l`, which a current `ideviceinstaller` refuses, and reported only that usage
+  error. The cleanup's first listing (not the one verifying uninstalls) is now tried once more
+  after 5 s when it times out or finds no device
+  ("No device found", lockdown or the installation proxy not answering), and the flag forms
+  (`-l`, `-U`, `-l -o xml`) are used only when `ideviceinstaller` answers the subcommand with usage
+  text (a version before 1.1.2); a failure of both forms names both.
 - **Recorded iPhone sessions failing around the screen capture** (ADR-0006, ADR-0018): starting an
   iPhone's screen capture makes macOS re-enumerate the phone on usbmuxd once, and stopping it twice
   more up to about 10 s later; every connection to the phone in those gaps was cut, so a recorded

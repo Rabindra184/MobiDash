@@ -110,7 +110,14 @@ ADR-0006):
 
 1. List user apps with `ideviceinstaller`; uninstall every app not in the baseline, then list
    again to verify. A missing `ideviceinstaller` is `cleanup_tool_missing`, which quarantines: a Node
-   that cannot clean an iPhone must not hand it out again.
+   that cannot clean an iPhone must not hand it out again. The first listing, if it does not
+   finish in 30 s or fails because the phone is not there ("No device found", lockdown or the
+   installation proxy not answering), is tried once more after 5 s (amended 2026-12-04): on one
+   run the phone took a new USB device id when a screen capture started and stopped, and an
+   `ideviceinstaller` connected just then never returned. That listing takes at most 65 s; the
+   one that verifies gets a single try, so the round stays inside the Hub's 180 s. The flag forms (`-l`, `-U`) are used
+   only when `ideviceinstaller` answers the subcommand with usage text (usage, an unrecognized or
+   invalid option: a version before 1.1.2), never after a timeout or another failure.
 2. Data of baseline apps (amended 2026-11-25; see "iOS app data" below): cleared for
    development-signed apps, by stopping the app through the input runner and emptying its data
    container. Every other app keeps its data, and the step says how many. An app the phone keeps
@@ -333,9 +340,12 @@ iOS:
 - `ideviceinstaller` does **not** block while the capture helper streams the screen (0.3 s to list
   apps), and a cleanup round during a 60 fps viewer stream succeeds without interrupting it. The
   concern that viewing an iPhone would time cleanup out and quarantine it did not materialise on
-  this device and iOS version.
-- What does hurt is the capture starting and stopping (found 2026-12-04, ADR-0006): each re-enumerates
-  the iPhone on usbmuxd, and a listing or install across that fails ("Mux error"). Cleanup after a
+  this device and iOS version. Starting or stopping the capture is another matter (found
+  2026-12-04, iPhone18,2, iOS 27.2.1, one recorded session): usbmuxd gave the phone a new device
+  id at the capture's start and again at its stop, and refused the old ones, and a
+  cleanup's `ideviceinstaller` that started 30 ms after a recording stopped lost its connection
+  and hung until the 30 s step timeout; by hand moments later the listing took 0.3 s.
+- An install across those re-enumerations fails too ("Mux error", ADR-0006). Cleanup after a
   recorded session therefore waits until the phone has settled after the capture's end, up to 15 s
   (`ios_usb.rs`), and so does the grant's baseline after the capture the grant launched.
 
