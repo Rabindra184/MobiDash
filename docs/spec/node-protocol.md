@@ -106,7 +106,11 @@ The Hub keeps the newest values and derives a Node's `degraded` state from `host
 | `recording.stop`    | `lease_id`; answers `state` (`stopped`, `not_recording`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | token must equal the device's **current** lease        |
 
 `automation.start` answers `{ tunnel_id, appium_port, network?, capture? }`
-(`AutomationStartResult`). `network` is there only when the start carried `network_profile`:
+(`AutomationStartResult`). A start goes live only if its lease is still current once Appium and
+its tunnel are up (else the Node stops Appium and answers `lease_not_current`) and no
+`automation.stop` for its tunnel, `device.cleanup` or disconnect stopped the device meanwhile
+(else `automation_failed`). A `tunnel_id` that already has a session or start on the Node is
+refused `invalid_params`, and the first session is left running. `network` is there only when the start carried `network_profile`:
 `device.network`'s answer for that profile, applied after the Node noted the session's
 `app_package` and before Appium started, so the app's first traffic is already shaped (ADR-0049,
 amended 2026-12-01). A profile the Node refuses fails the start with `network_profile_failed`

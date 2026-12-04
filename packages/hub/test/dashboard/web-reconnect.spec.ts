@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { reconnectDelayMs } from '../../web/src/reconnect';
+import { reconnectDelayMs, STREAM_STABLE_MS } from '../../web/src/reconnect';
 
 describe('Screen reconnection back-off (reconnect.ts)', () => {
   it('waits 1, 2, 4, 8 and 16 seconds, then every 30', () => {
@@ -10,5 +10,10 @@ describe('Screen reconnection back-off (reconnect.ts)', () => {
 
   it('treats a negative count as none', () => {
     expect(reconnectDelayMs(-3)).to.equal(1_000);
+  });
+
+  it('resets only after a stream has stayed up longer than the slowest early retry', () => {
+    // A device that shows one picture and drops would otherwise retry every second for good.
+    expect(STREAM_STABLE_MS).to.be.greaterThan(reconnectDelayMs(0));
   });
 });

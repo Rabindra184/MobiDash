@@ -132,64 +132,111 @@ export function useInspector(udid: string, platform: Platform) {
   const [language, setLanguageState] = useState<CodeLanguage>(storedLanguage);
   const [visionFind, setVisionFind] = useState<VisionFind | null>(null);
   const [words, setWords] = useState<InventoryWord[] | null>(null);
+  /**
+   * The session now, set the moment it changes (not at the next render): a read that lands later
+   * compares against it and drops its answer when the session ended or was replaced meanwhile.
+   */
   const sessionRef = useRef<InspectorSession | null>(null);
-  sessionRef.current = session;
+  /** True from a start or attach until it settles: a second one would orphan the first's session. */
+  const startingRef = useRef(false);
+  /** Bumped by a stop and by leaving the page: a start still out compares it to know it was dropped. */
+  const letGo = useRef(0);
   /** Bumped by each find and each re-read: only the latest find's answer is shown. */
   const findSeq = useRef(0);
   const treeRef = useRef<InspectorNode | null>(null);
   treeRef.current = tree;
+  // The recorder (docs/adr/0042): each action that succeeds while it runs becomes a step.
+  const [recording, setRecording] = useState(false);
+  const [steps, setSteps] = useState<RecordedStep[]>([]);
 
-  const refresh = useCallback(async (s: InspectorSession | null = sessionRef.current) => {
-    if (!s) return;
-    setLoading(true);
-    try {
-      // Attached, one read at a time: the Hub runs one per test, so the test waits for one only.
-      const [xml, size] = s.attached
-        ? [await politely(() => pageSource(s)), await politely(() => windowSize(s))]
-        : await Promise.all([pageSource(s), windowSize(s)]);
-      const root = parseSource(xml, new DOMParser());
-      if (!root) throw new Error('The page source could not be read');
-      // A key is a path of child positions: after the screen changed, the same path may be
-      // another element. The pick survives only if it is still the same element.
-      setSelectedKey((key) => {
-        const before = key && treeRef.current ? findByKey(treeRef.current, key) : null;
-        const after = key ? findByKey(root, key) : null;
-        return before && after && identityOf(before) === identityOf(after) ? key : null;
-      });
-      setTree(root);
-      // Matches and words were read from the screen before: they may no longer be where shown.
-      // A find still running was asked of that screen too, so its answer is dropped.
-      findSeq.current += 1;
-      setVisionFind(null);
-      setWords(null);
-      setWindow(size.width > 0 && size.height > 0 ? size : null);
-      setError(null);
-    } catch (err: any) {
-      // Attached: an ended test, or one this viewer may not read, leaves nothing to show.
-      if (s.attached && (testEnded(err) || err?.status === 403)) {
-        setError(
-          testEnded(err) ? TEST_ENDED : (err?.message ?? 'Not allowed to inspect this test'),
-        );
-        setSession(null);
-        return;
-      }
-      setError(err?.message ?? 'The page source could not be read');
-    } finally {
-      setLoading(false);
-    }
+  /**
+   * Every path that lets go of the session ends here, so none leaves a tree, a pick, checks, a
+   * recording or vision results from a session that is gone. The steps stay to copy.
+   */
+  const teardown = useCallback(() => {
+    sessionRef.current = null;
+    setSession(null);
+    setTree(null);
+    setWindow(null);
+    setLoading(false);
+    setSelectedKey(null);
+    setHovered(null);
+    setChecks({});
+    setNote(null);
+    findSeq.current += 1;
+    setVisionFind(null);
+    setWords(null);
+    setRecording(false);
   }, []);
 
+  const refresh = useCallback(
+    async (s: InspectorSession | null = sessionRef.current) => {
+      if (!s) return;
+      setLoading(true);
+      // The viewer may have stopped or replaced the session while this read was out.
+      const current = () => sessionRef.current === s;
+      try {
+        // Attached, one read at a time: the Hub runs one per test, so the test waits for one only.
+        const [xml, size] = s.attached
+          ? [await politely(() => pageSource(s)), await politely(() => windowSize(s))]
+          : await Promise.all([pageSource(s), windowSize(s)]);
+        const root = parseSource(xml, new DOMParser());
+        if (!root) throw new Error('The page source could not be read');
+        if (!current()) return;
+        // A key is a path of child positions: after the screen changed, the same path may be
+        // another element. The pick survives only if it is still the same element.
+        setSelectedKey((key) => {
+          const before = key && treeRef.current ? findByKey(treeRef.current, key) : null;
+          const after = key ? findByKey(root, key) : null;
+          return before && after && identityOf(before) === identityOf(after) ? key : null;
+        });
+        setTree(root);
+        // Matches and words were read from the screen before: they may no longer be where shown.
+        // A find still running was asked of that screen too, so its answer is dropped.
+        findSeq.current += 1;
+        setVisionFind(null);
+        setWords(null);
+        setWindow(size.width > 0 && size.height > 0 ? size : null);
+        setError(null);
+      } catch (err: any) {
+        if (!current()) return;
+        // Attached: an ended test, or one this viewer may not read, leaves nothing to show.
+        if (s.attached && (testEnded(err) || err?.status === 403)) {
+          setError(
+            testEnded(err) ? TEST_ENDED : (err?.message ?? 'Not allowed to inspect this test'),
+          );
+          teardown();
+          return;
+        }
+        setError(err?.message ?? 'The page source could not be read');
+      } finally {
+        if (current()) setLoading(false);
+      }
+    },
+    [teardown],
+  );
+
   const start = useCallback(async () => {
+    if (sessionRef.current || startingRef.current) return;
+    startingRef.current = true;
     setStarting(true);
     setError(null);
     setNote(null);
+    const ticket = letGo.current;
     try {
       const s = await startInspection(udid, platform);
+      // Stopped, or the page left, while Appium was starting: end what started, don't show it.
+      if (letGo.current !== ticket) {
+        void endInspection(s);
+        return;
+      }
+      sessionRef.current = s;
       setSession(s);
       await refresh(s);
     } catch (err: any) {
       setError(err?.message ?? 'The inspector session could not start');
     } finally {
+      startingRef.current = false;
       setStarting(false);
     }
   }, [udid, platform, refresh]);
@@ -200,36 +247,39 @@ export function useInspector(udid: string, platform: Platform) {
    */
   const attach = useCallback(
     async (sessionId: string) => {
+      if (startingRef.current) return;
+      // Opened from a running test, that test is what the viewer asked for: let go of any
+      // session open here first rather than ignore the request.
+      const open = sessionRef.current;
+      if (open) {
+        if (open.attached && open.sessionId === sessionId) return;
+        teardown();
+        void endInspection(open);
+      }
+      startingRef.current = true;
       setStarting(true);
       setError(null);
       setNote(null);
       setMode('select');
       try {
         const s = attachInspection(sessionId, platform);
+        sessionRef.current = s;
         setSession(s);
         await refresh(s);
       } finally {
+        startingRef.current = false;
         setStarting(false);
       }
     },
-    [platform, refresh],
+    [platform, refresh, teardown],
   );
 
   const stop = useCallback(async () => {
     const s = sessionRef.current;
-    setSession(null);
-    setTree(null);
-    setSelectedKey(null);
-    setHovered(null);
-    setChecks({});
-    setNote(null);
-    findSeq.current += 1;
-    setVisionFind(null);
-    setWords(null);
-    // The steps stay to copy; a new session starts with the recorder off.
-    setRecording(false);
+    letGo.current += 1;
+    teardown();
     if (s) await endInspection(s);
-  }, []);
+  }, [teardown]);
 
   // Alive while open; ended when the viewer leaves the page or the device.
   useEffect(() => {
@@ -238,8 +288,9 @@ export function useInspector(udid: string, platform: Platform) {
       keepAlive(session).catch((err: any) => {
         // Attached, only the test's end detaches; anything else is a read to try again later.
         if (session.attached && !testEnded(err)) return;
+        if (sessionRef.current !== session) return;
         setError(session.attached ? TEST_ENDED : (err?.message ?? 'The inspector session ended'));
-        setSession(null);
+        teardown();
       });
     }, KEEP_ALIVE_MS);
     const onHide = () => void endInspection(session);
@@ -249,7 +300,13 @@ export function useInspector(udid: string, platform: Platform) {
       globalThis.removeEventListener('pagehide', onHide);
     };
   }, [session]);
-  useEffect(() => () => void (sessionRef.current && endInspection(sessionRef.current)), []);
+  useEffect(
+    () => () => {
+      letGo.current += 1;
+      if (sessionRef.current) void endInspection(sessionRef.current);
+    },
+    [],
+  );
 
   const selected = useMemo(
     () => (tree && selectedKey ? findByKey(tree, selectedKey) : null),
@@ -283,8 +340,10 @@ export function useInspector(udid: string, platform: Platform) {
           };
         } catch (err: any) {
           if (s.attached && testEnded(err)) {
-            setError(TEST_ENDED);
-            setSession(null);
+            if (sessionRef.current === s) {
+              setError(TEST_ENDED);
+              teardown();
+            }
             return;
           }
           check = { state: 'error', message: err?.message ?? 'not checked' };
@@ -314,9 +373,6 @@ export function useInspector(udid: string, platform: Platform) {
     return c?.state === 'done' && c.result.count === 1;
   });
 
-  // The recorder (docs/adr/0042): each action that succeeds while it runs becomes a step.
-  const [recording, setRecording] = useState(false);
-  const [steps, setSteps] = useState<RecordedStep[]>([]);
   const recordingRef = useRef(false);
   recordingRef.current = recording;
 

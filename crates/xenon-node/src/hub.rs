@@ -148,7 +148,8 @@ impl Agent {
             logs: DeviceLogs::from_env(&config.adb, &config.state_path)
                 .with_clears(log_clears.clone()),
         })
-        .with_network(network.clone());
+        .with_network(network.clone())
+        .with_book(book.clone());
         if let (Some(ca), Some(client)) = (capture_ca.clone(), capture_client) {
             automation = automation.with_capture(ca, client);
         }

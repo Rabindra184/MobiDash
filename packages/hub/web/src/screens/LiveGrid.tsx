@@ -215,7 +215,7 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
       else tally.idle += 1;
     } else tally.off += 1;
   }
-  const marking = recorder.state === 'recording' || recorder.url !== null;
+  const marking = recorder.state !== 'idle' || recorder.url !== null;
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-y-auto lg:overflow-hidden px-4 py-6 sm:px-8 gap-5">
@@ -927,7 +927,7 @@ function MarkList({ recorder }: { recorder: Recorder }) {
     if (marks.length > count.current) last.current?.focus();
     count.current = marks.length;
   }, [marks.length]);
-  if (state !== 'recording' && !url) return null;
+  if (state === 'idle' && !url) return null;
   return (
     <aside
       aria-label="Marks"
@@ -939,7 +939,8 @@ function MarkList({ recorder }: { recorder: Recorder }) {
           {marks.length}
         </span>
         <span className="ml-auto text-xs tabnum text-text-muted">
-          {state === 'recording' ? 'Recording' : 'Recorded'} {clock(elapsedMs)}
+          {state === 'recording' ? 'Recording' : state === 'stopping' ? 'Finishing' : 'Recorded'}{' '}
+          {clock(elapsedMs)}
         </span>
       </div>
       <ol className="m-0 flex-1 min-h-0 overflow-y-auto list-none px-4 py-3">
@@ -1052,6 +1053,17 @@ function RecordControls({ recorder, canRecord }: { recorder: Recorder; canRecord
       </div>
     );
   }
+  if (state === 'stopping') {
+    // Between Stop and the recorder's last data: marks and a second Stop would be lost.
+    return (
+      <div
+        role="status"
+        className="inline-flex h-9 items-center gap-2 rounded-control border border-line bg-raised px-3.5 text-[13px] font-medium text-text-secondary"
+      >
+        Finishing the video
+      </div>
+    );
+  }
   return (
     <div className="flex flex-wrap items-center gap-2">
       {error && <span className="text-xs leading-4 text-state-error">{error}</span>}
@@ -1112,7 +1124,9 @@ const pickMime = (): string | null => {
  * discarded.
  */
 function useGridRecorder(gridRef: RefObject<HTMLDivElement | null>, strokes: RefObject<Stroke[]>) {
-  const [state, setState] = useState<'idle' | 'recording'>('idle');
+  const [state, setState] = useState<'idle' | 'recording' | 'stopping'>('idle');
+  /** Set at once, where `state` lags a render: a second start in the same tick is refused. */
+  const phase = useRef<'idle' | 'recording' | 'stopping'>('idle');
   // Marks live in a ref for the drawing loop and in state for the list.
   const marksRef = useRef<Mark[]>([]);
   const [marks, setMarks] = useState<Mark[]>([]);
@@ -1151,7 +1165,7 @@ function useGridRecorder(gridRef: RefObject<HTMLDivElement | null>, strokes: Ref
 
   const start = () => {
     const grid = gridRef.current;
-    if (!grid || !mime) return;
+    if (!grid || !mime || phase.current !== 'idle') return;
     setError(null);
     setUrl(null);
     setMarksUrl(null);
@@ -1247,27 +1261,35 @@ function useGridRecorder(gridRef: RefObject<HTMLDivElement | null>, strokes: Ref
     try {
       rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 2_500_000 });
     } catch {
+      stream.getTracks().forEach((tr) => tr.stop());
       return setError('This browser could not start the recording.');
     }
     const chunks: Blob[] = [];
     began.current = Date.now();
     rec.ondataavailable = (e) => e.data.size > 0 && chunks.push(e.data);
-    const timer = setInterval(() => {
-      draw();
-      const ms = Date.now() - began.current;
-      setElapsed(ms);
-      if (ms >= MAX_RECORDING_MS) stop();
-    }, 1000 / RECORD_FPS);
+    // Started only once the recorder has started: a throw from `rec.start` leaves nothing running.
+    const tick: { timer?: ReturnType<typeof setInterval> } = {};
     let stopped = false;
     const stop = () => {
       if (stopped) return;
       stopped = true;
-      clearInterval(timer);
-      if (rec.state !== 'inactive') rec.stop();
-      stream.getTracks().forEach((tr) => tr.stop());
+      clearInterval(tick.timer);
       run.current = null;
+      // The recorder first, then the tracks: ended tracks could stop it on their own path first.
+      if (rec.state !== 'inactive') {
+        // The video is made when the recorder reports it has stopped; until then marks are refused.
+        phase.current = 'stopping';
+        setState('stopping');
+        rec.stop();
+      } else {
+        phase.current = 'idle';
+        setState('idle');
+      }
+      stream.getTracks().forEach((tr) => tr.stop());
     };
+    rec.onerror = () => stop();
     rec.onstop = () => {
+      phase.current = 'idle';
       // Stopped by leaving the page: nobody is left to download it, so no URL is made to leak.
       if (!mounted.current) return;
       const type = mime.split(';')[0];
@@ -1278,8 +1300,20 @@ function useGridRecorder(gridRef: RefObject<HTMLDivElement | null>, strokes: Ref
       if (blob.size === 0) setError('Nothing was recorded.');
       setState('idle');
     };
-    rec.start(1000);
+    try {
+      rec.start(1000);
+    } catch {
+      stream.getTracks().forEach((tr) => tr.stop());
+      return setError('This browser could not start the recording.');
+    }
+    tick.timer = setInterval(() => {
+      draw();
+      const ms = Date.now() - began.current;
+      setElapsed(ms);
+      if (ms >= MAX_RECORDING_MS) stop();
+    }, 1000 / RECORD_FPS);
     run.current = { stop };
+    phase.current = 'recording';
     setElapsed(0);
     setState('recording');
   };

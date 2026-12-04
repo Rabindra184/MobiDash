@@ -150,7 +150,52 @@ struct Sessions {
     /// Only the first stop for a tunnel ends the session's shaping: a duplicate or very late
     /// one must not end the next session's.
     unclaimed: VecDeque<String>,
+    /// Starts not yet live, by tunnel id: a stop of their device (a cleanup, a disconnect) or of
+    /// their tunnel cannot find them in `live`, so it marks them cancelled here instead, and the
+    /// start gives up rather than going live after the stop.
+    pending: HashMap<String, Pending>,
 }
+
+/// A start that is launching: its device, the cancel signal a stop sends it, and which start it
+/// is (a later start may reuse a refused one's tunnel id).
+struct Pending {
+    device: String,
+    cancel: watch::Sender<bool>,
+    id: u64,
+}
+
+/// Why a start that launched did not go live; its own error code (lease_not_current) or the
+/// generic one.
+#[derive(Debug)]
+enum NotAdmitted {
+    /// A stop for its device or tunnel arrived while it launched.
+    Stopped,
+    /// Its lease ended (lease.end, a cleanup, a newer grant) while it waited or launched.
+    LeaseEnded,
+}
+
+impl std::fmt::Display for NotAdmitted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NotAdmitted::Stopped => "the device's sessions were stopped while this one started",
+            NotAdmitted::LeaseEnded => "the lease ended while the session started",
+        })
+    }
+}
+
+impl std::error::Error for NotAdmitted {}
+
+/// What a start that was not admitted still owns and must stop.
+struct Unserved {
+    error: anyhow::Error,
+    appium: ProcessTree,
+    wda: Option<Wda>,
+    logs: Option<(LogCapture, Arc<Uploads>)>,
+    debug_log: Option<(AppiumLog, Arc<Uploads>)>,
+    net: Option<NetSession>,
+}
+
+static START_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Enough for every session a Node runs at once, several times over.
 const UNCLAIMED_KEPT: usize = 256;
@@ -167,12 +212,39 @@ impl Sessions {
         }
     }
 
+    /// Admit a launched start into `live`: only while it is still pending, not cancelled, and
+    /// its lease is current. Called with the lock held up to the insert, so no stop or lease end
+    /// can fall between the check and the insert.
+    fn admit(
+        &mut self,
+        tunnel: &str,
+        id: u64,
+        lease_current: impl FnOnce() -> bool,
+    ) -> Result<(), NotAdmitted> {
+        match self.pending.get(tunnel) {
+            Some(p) if p.id == id && !*p.cancel.borrow() => {}
+            _ => return Err(NotAdmitted::Stopped),
+        }
+        if !lease_current() {
+            return Err(NotAdmitted::LeaseEnded);
+        }
+        self.pending.remove(tunnel);
+        Ok(())
+    }
+
     /// Start stopping every live session `pick` (tunnel id, device) selects, and return how many
     /// trees it selects, live or already stopping, with a future that waits for all of them.
+    /// Starts it selects that are still launching are told to give up; they are not waited for
+    /// (a start may wait on the device lock its stopper holds) and stop their own Appium.
     fn stop_where(
         &mut self,
         pick: impl Fn(&str, &str) -> bool,
     ) -> (usize, impl std::future::Future<Output = ()>) {
+        for (tunnel, pending) in &self.pending {
+            if pick(tunnel, &pending.device) {
+                pending.cancel.send_replace(true);
+            }
+        }
         self.stopping
             .retain(|(_, _, done)| done.has_changed().is_ok());
         let tunnels: Vec<String> = self
@@ -312,6 +384,41 @@ pub struct Automation {
     evidence: Option<EvidenceConfig>,
     /// This Node's capture CA and upstream TLS (ADR-0034); None refuses capturing sessions.
     capture: Option<(Arc<crate::capture::CaptureCa>, Arc<rustls::ClientConfig>)>,
+    /// The Node's lease book; None (tests) checks no lease.
+    book: Option<Arc<Mutex<crate::leases::LeaseBook>>>,
+}
+
+/// A start's place in `Sessions::pending`, given up when the start returns.
+struct StartTicket {
+    automation: Arc<Automation>,
+    tunnel: String,
+    id: u64,
+    /// The start's lease token, checked again when it is admitted.
+    token: u64,
+    cancelled: watch::Receiver<bool>,
+}
+
+impl StartTicket {
+    /// Resolves once a stop has cancelled this start; never otherwise.
+    async fn cancelled(&self) {
+        let mut cancelled = self.cancelled.clone();
+        if cancelled.wait_for(|c| *c).await.is_err() {
+            std::future::pending::<()>().await
+        }
+    }
+}
+
+impl Drop for StartTicket {
+    fn drop(&mut self) {
+        let mut sessions = self.automation.running.lock().unwrap();
+        if sessions
+            .pending
+            .get(&self.tunnel)
+            .is_some_and(|p| p.id == self.id)
+        {
+            sessions.pending.remove(&self.tunnel);
+        }
+    }
 }
 
 /// Appium sessions asked for and not yet answered, per device.
@@ -412,6 +519,7 @@ impl Automation {
             starting: Starting::default(),
             evidence: None,
             capture: None,
+            book: None,
         }
     }
 
@@ -457,6 +565,44 @@ impl Automation {
     pub fn with_network(mut self, network: Arc<Network>) -> Self {
         self.network = Some(network);
         self
+    }
+
+    /// The Node's lease book: a start becomes live only under the lease it was sent for.
+    pub fn with_book(mut self, book: Arc<Mutex<crate::leases::LeaseBook>>) -> Self {
+        self.book = Some(book);
+        self
+    }
+
+    /// Whether `token` is still the device's current lease (always, without a book).
+    fn lease_current(&self, udid: &str, token: u64) -> bool {
+        self.book
+            .as_ref()
+            .is_none_or(|book| book.lock().unwrap().allows_input(udid, token))
+    }
+
+    /// Hold `tunnel` for a start on `udid`; None when a session or start already has it.
+    fn reserve(self: &Arc<Self>, tunnel: &str, udid: &str, token: u64) -> Option<StartTicket> {
+        let mut sessions = self.running.lock().unwrap();
+        if sessions.live.contains_key(tunnel) || sessions.pending.contains_key(tunnel) {
+            return None;
+        }
+        let id = START_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (cancel, cancelled) = watch::channel(false);
+        sessions.pending.insert(
+            tunnel.to_string(),
+            Pending {
+                device: udid.to_string(),
+                cancel,
+                id,
+            },
+        );
+        Some(StartTicket {
+            automation: self.clone(),
+            tunnel: tunnel.to_string(),
+            id,
+            token,
+            cancelled,
+        })
     }
 
     pub fn set_identity(&self, node_id: &str, credential: &str) {
@@ -563,6 +709,21 @@ impl Automation {
             Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
         };
         let evidence = EvidenceRequest::from_params(&command.params);
+        // Checked again here: the lease may have ended while this start waited for the device
+        // to settle (hub.rs `start_after_grant`).
+        if !self.lease_current(&command.device_udid, command.fencing_token()) {
+            return CommandResult::error(id, "lease_not_current", "the lease has ended");
+        }
+        // Before anything is noted for the device: a duplicate must not touch the first
+        // session's app or shaping, and two Appium trees must never share one `live` entry.
+        let Some(ticket) = self.reserve(&tunnel_id, &command.device_udid, command.fencing_token())
+        else {
+            return CommandResult::error(
+                id,
+                "invalid_params",
+                format!("tunnel {tunnel_id} already has a session on this Node"),
+            );
+        };
         // Joined to the Hub's span for the session's create when it sent one (docs/adr/0040).
         let span = crate::telemetry::automation_start(
             crate::telemetry::context_of_value(command.params.get("trace")),
@@ -637,7 +798,7 @@ impl Automation {
             .clone()
             .run(
                 &command.device_udid,
-                &tunnel_id,
+                &ticket,
                 ios,
                 net,
                 evidence,
@@ -662,9 +823,13 @@ impl Automation {
                 if let (Some(profiles), Some(_)) = (&profiles, &network) {
                     profiles.take_back(&command.device_udid).await;
                 }
+                let code = match e.downcast_ref::<NotAdmitted>() {
+                    Some(NotAdmitted::LeaseEnded) => "lease_not_current",
+                    _ => "automation_failed",
+                };
                 // Not the reason itself: it can carry paths and Appium's own words.
-                crate::telemetry::set_error(&span, "automation_failed");
-                CommandResult::error(id, "automation_failed", format!("{e:#}"))
+                crate::telemetry::set_error(&span, code);
+                CommandResult::error(id, code, format!("{e:#}"))
             }
         }
     }
@@ -702,7 +867,7 @@ impl Automation {
     async fn run(
         self: Arc<Self>,
         udid: &str,
-        tunnel_id: &str,
+        ticket: &StartTicket,
         ios: bool,
         net: Option<NetworkRequest>,
         evidence: Option<EvidenceRequest>,
@@ -734,9 +899,7 @@ impl Automation {
         };
         let started = self
             .clone()
-            .launch(
-                udid, tunnel_id, ios, net, collect, &mut logs, capture, metrics,
-            )
+            .launch(udid, ticket, ios, net, collect, &mut logs, capture, metrics)
             .await;
         // Still here only when the start failed: upload what the log caught.
         if let Some((logs, uploads)) = logs.take() {
@@ -763,7 +926,7 @@ impl Automation {
     async fn launch(
         self: Arc<Self>,
         udid: &str,
-        tunnel_id: &str,
+        ticket: &StartTicket,
         ios: bool,
         net: Option<NetworkRequest>,
         collect: Option<(EvidenceConfig, EvidenceRequest)>,
@@ -771,6 +934,7 @@ impl Automation {
         capture: Option<(crate::capture::CaptureConfig, String)>,
         metrics: Option<(crate::metrics::MetricsRequest, String)>,
     ) -> Result<Started> {
+        let tunnel_id = ticket.tunnel.as_str();
         let (node_id, credential) = self
             .identity
             .lock()
@@ -896,10 +1060,22 @@ impl Automation {
                 None => Ok(None),
             }
         };
-        let (appium_ready, wda) = tokio::join!(
-            wait_for_appium(udid, port, &log).instrument(crate::telemetry::appium_start()),
-            start_wda
-        );
+        // A stop of the device meanwhile ends the wait (a WebDriverAgent half started is
+        // dropped, which ends its trees): Appium must not keep starting under a cleanup.
+        let joined = tokio::select! {
+            joined = async {
+                tokio::join!(
+                    wait_for_appium(udid, port, &log).instrument(crate::telemetry::appium_start()),
+                    start_wda
+                )
+            } => Some(joined),
+            () = ticket.cancelled() => None,
+        };
+        let Some((appium_ready, wda)) = joined else {
+            appium.stop().await;
+            keep_appium_log(debug_log.take()).await;
+            return Err(NotAdmitted::Stopped.into());
+        };
         let wda = match (appium_ready, wda) {
             (Ok(()), Ok(wda)) => wda,
             (Err(e), Ok(wda)) => {
@@ -917,6 +1093,16 @@ impl Automation {
                 return Err(e);
             }
         };
+        // Stopped while Appium started: point nothing on the phone at a proxy a cleanup has
+        // just put back.
+        if *ticket.cancelled.borrow() {
+            appium.stop().await;
+            keep_appium_log(debug_log.take()).await;
+            if let Some(wda) = wda {
+                wda.stop().await;
+            }
+            return Err(NotAdmitted::Stopped.into());
+        }
         let server = capture.as_ref().map(|(c, _, _)| {
             let c = c.clone();
             Box::new(move |listener, dialer| c.serve(listener, dialer)) as net_tunnel::ProxyServer
@@ -970,17 +1156,10 @@ impl Automation {
         match self.open_tunnel(&node_id, &credential, tunnel_id).await {
             Ok(socket) => {
                 // A simulator has no usbmuxd instruments to sample (docs/adr/0039).
-                let metrics = if simulator {
-                    None
-                } else {
-                    self.sampler(udid, ios, metrics)
-                };
-                if let Some((wda_port, mjpeg_port)) = sim_ports {
-                    crate::simulator::set_session_ports(udid, wda_port, mjpeg_port);
-                }
-                self.serve(
+                let metrics = if simulator { None } else { metrics };
+                let served = self.clone().serve(
                     udid,
-                    tunnel_id,
+                    ticket,
                     port,
                     socket,
                     appium,
@@ -990,9 +1169,35 @@ impl Automation {
                     shots,
                     net,
                     capture,
-                    metrics,
+                    (ios, metrics),
+                    sim_ports,
                 );
-                Ok(Started { port, ca })
+                match served {
+                    Ok(()) => Ok(Started { port, ca }),
+                    Err(unserved) => {
+                        let Unserved {
+                            error,
+                            appium,
+                            wda,
+                            logs: kept,
+                            debug_log,
+                            net,
+                        } = *unserved;
+                        warn!(device = udid, error = %error, "stopping a start that may not go live");
+                        // The tunnel socket is already dropped: the Hub sees it close.
+                        appium.stop().await;
+                        keep_appium_log(debug_log).await;
+                        if let Some(wda) = wda {
+                            wda.stop().await;
+                        }
+                        if let Some(net) = net {
+                            net.stop().await;
+                        }
+                        // Uploaded by `run` as a failed start's log.
+                        *logs = kept;
+                        Err(error)
+                    }
+                }
             }
             Err(e) => {
                 appium.stop().await;
@@ -1089,7 +1294,7 @@ impl Automation {
     fn serve(
         self: Arc<Self>,
         udid: &str,
-        tunnel_id: &str,
+        ticket: &StartTicket,
         port: u16,
         socket: HubSocket,
         appium: ProcessTree,
@@ -1099,8 +1304,30 @@ impl Automation {
         shots: Option<Arc<FailureShots>>,
         net: Option<NetSession>,
         capture: Option<CaptureRun>,
-        metrics: Option<crate::metrics::Sampler>,
-    ) {
+        (ios, metrics): (bool, Option<(crate::metrics::MetricsRequest, String)>),
+        sim_ports: Option<(u16, u16)>,
+    ) -> Result<(), Box<Unserved>> {
+        let tunnel_id = ticket.tunnel.as_str();
+        // Held from the admission through the insert below, so a tunnel that ends at once still
+        // finds (and stops) its own entry, and no stop or lease end falls in between.
+        let mut running = self.running.lock().unwrap();
+        if let Err(refused) = running.admit(tunnel_id, ticket.id, || {
+            self.lease_current(udid, ticket.token)
+        }) {
+            drop(running);
+            return Err(Box::new(Unserved {
+                error: refused.into(),
+                appium,
+                wda,
+                logs,
+                debug_log,
+                net,
+            }));
+        }
+        let metrics = self.sampler(udid, ios, metrics);
+        if let Some((wda_port, mjpeg_port)) = sim_ports {
+            crate::simulator::set_session_ports(udid, wda_port, mjpeg_port);
+        }
         let (mut sink, mut inbound) = socket.split();
         // An iPhone session's WebDriverAgent: what is in front when the test quits is the app
         // to stop at the end (after the quit, WebDriverAgent no longer reports it).
@@ -1117,9 +1344,6 @@ impl Automation {
         // session's end, are traced under it.
         let trace = crate::telemetry::context(&tracing::Span::current());
         let session_trace = trace.clone();
-        // Held while the task is spawned and registered, so a tunnel that ends at once still
-        // finds (and stops) its own entry.
-        let mut running = self.running.lock().unwrap();
         let task = tokio::spawn(async move {
             let (replies_tx, mut replies) = mpsc::channel::<TunnelResponse>(64);
             let outcome: Result<()> = async {
@@ -1188,6 +1412,7 @@ impl Automation {
                 metrics,
             },
         );
+        Ok(())
     }
 }
 
@@ -1527,9 +1752,10 @@ mod tests {
             crate::tls::HubTls::plain(),
         ));
         automation.set_identity("node", "secret");
+        let ticket = automation.reserve("t1", "iphone", 0).unwrap();
         let error = automation
             .clone()
-            .run("iphone", "t1", true, None, None, None, None)
+            .run("iphone", &ticket, true, None, None, None, None)
             .await
             .unwrap_err();
         assert!(
@@ -1537,9 +1763,10 @@ mod tests {
             "{error:#}"
         );
         // Android sessions are unaffected: they get as far as starting Appium.
+        let ticket = automation.reserve("t2", "pixel", 0).unwrap();
         let error = automation
             .clone()
-            .run("pixel", "t2", false, None, None, None, None)
+            .run("pixel", &ticket, false, None, None, None, None)
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("XENON_APPIUM"), "{error:#}");
@@ -1697,5 +1924,260 @@ mod tests {
         assert_eq!(e.code, "network_profile_failed");
         assert!(e.message.starts_with("lease_not_current"), "{}", e.message);
         crate::vpn_shaping::forget_device(udid);
+    }
+
+    /// A stand-in Appium that answers `/status` only through the test (it records the port it
+    /// was told, and its pid), and a Hub whose tunnel endpoint the test accepts by hand, so a
+    /// start can be held between its Appium being ready and its tunnel opening.
+    #[cfg(unix)]
+    struct FakeLab {
+        dir: tempfile::TempDir,
+        hub: tokio::net::TcpListener,
+        hub_url: String,
+    }
+
+    #[cfg(unix)]
+    impl FakeLab {
+        async fn new() -> Self {
+            Self::answering(true).await
+        }
+
+        /// `answer`: whether its Appiums ever answer `/status`.
+        async fn answering(answer: bool) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("appium");
+            // Called as `appium --address 127.0.0.1 --port N --base-path / ...`.
+            std::fs::write(
+                &script,
+                "#!/bin/sh\nd=$(dirname \"$0\")\necho $$ >> \"$d/pids\"\necho \"$4\" >> \"$d/ports\"\nexec sleep 300\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Answers 200 on every port an Appium of this lab was told to listen on.
+            let ports = dir.path().join("ports");
+            tokio::spawn(async move {
+                if !answer {
+                    return;
+                }
+                let mut bound = std::collections::HashSet::new();
+                loop {
+                    let text = std::fs::read_to_string(&ports).unwrap_or_default();
+                    for port in text.lines().filter_map(|l| l.trim().parse::<u16>().ok()) {
+                        if bound.contains(&port) {
+                            continue;
+                        }
+                        // Another socket may still hold the port for a moment: try again.
+                        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+                        socket.set_reuseaddr(true).unwrap();
+                        let Ok(listener) = socket
+                            .bind(([127, 0, 0, 1], port).into())
+                            .and_then(|()| socket.listen(16))
+                        else {
+                            continue;
+                        };
+                        bound.insert(port);
+                        tokio::spawn(async move {
+                            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                            while let Ok((mut stream, _)) = listener.accept().await {
+                                let mut buf = [0u8; 1024];
+                                let _ = stream.read(&mut buf).await;
+                                let _ = stream
+                                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                                    .await;
+                            }
+                        });
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            });
+            let hub = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let hub_url = format!("ws://{}/ws/nodes", hub.local_addr().unwrap());
+            FakeLab { dir, hub, hub_url }
+        }
+
+        fn automation(&self) -> Automation {
+            let automation = Automation::new(
+                self.dir.path().join("appium").display().to_string(),
+                Vec::new(),
+                None,
+                &self.hub_url,
+                crate::tls::HubTls::plain(),
+            );
+            automation.set_identity("node", "secret");
+            automation
+        }
+
+        fn pids(&self) -> Vec<u32> {
+            std::fs::read_to_string(self.dir.path().join("pids"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| l.trim().parse().ok())
+                .collect()
+        }
+
+        /// The next tunnel connection, its WebSocket handshake not yet answered: the start
+        /// waiting on it has its Appium ready.
+        async fn tunnel_arrives(&self) -> tokio::net::TcpStream {
+            tokio::time::timeout(Duration::from_secs(20), self.hub.accept())
+                .await
+                .expect("no tunnel opened")
+                .unwrap()
+                .0
+        }
+
+        fn start(token: u64, tunnel: &str) -> Command {
+            Command {
+                command_id: format!("start-{tunnel}-{token}"),
+                command_type: xenon_proto::CommandType::AutomationStart,
+                device_udid: "dev".into(),
+                fencing_token: token.to_string(),
+                deadline: "2099-01-01T00:00:00Z".into(),
+                params: object(json!({ "tunnel_id": tunnel, "platform": "android" })),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    async fn gone_within(pid: u32, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while crate::process_tree::test_support::alive(pid) {
+            if Instant::now() > deadline {
+                return false;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        true
+    }
+
+    /// A cleanup (or a disconnect) stops the device's sessions while a start is still launching:
+    /// that start must give up and stop its Appium, never become a live session afterwards.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_in_flight_when_its_device_is_stopped_never_becomes_live() {
+        let lab = FakeLab::new().await;
+        let automation = Arc::new(lab.automation());
+        let start = tokio::spawn({
+            let automation = automation.clone();
+            async move { automation.start(&FakeLab::start(5, "t1")).await }
+        });
+        let tunnel = lab.tunnel_arrives().await;
+        assert_eq!(lab.pids().len(), 1);
+        automation.stop_device("dev").await;
+        // The Hub answers the tunnel only now.
+        let _socket = tokio_tungstenite::accept_async(tunnel).await;
+        let result = tokio::time::timeout(Duration::from_secs(20), start)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            result.error.is_some(),
+            "a stopped start answered {result:?}"
+        );
+        assert!(!automation.runs_on("dev"), "the stopped start became live");
+        assert!(
+            gone_within(lab.pids()[0], Duration::from_secs(10)).await,
+            "the stopped start's Appium kept running"
+        );
+    }
+
+    /// A cleanup arriving while Appium is still coming up ends the wait at once: the start stops
+    /// its Appium instead of waiting out Appium's 90 s start limit beside the cleanup.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_device_stop_ends_a_start_still_waiting_for_appium() {
+        let lab = FakeLab::answering(false).await;
+        let automation = Arc::new(lab.automation());
+        let start = tokio::spawn({
+            let automation = automation.clone();
+            async move { automation.start(&FakeLab::start(5, "t1")).await }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while lab.pids().is_empty() {
+            assert!(Instant::now() < deadline, "Appium never started");
+            sleep(Duration::from_millis(20)).await;
+        }
+        automation.stop_device("dev").await;
+        let result = tokio::time::timeout(Duration::from_secs(15), start)
+            .await
+            .expect("the start kept waiting for Appium after the stop")
+            .unwrap();
+        assert_eq!(result.error.unwrap().code, "automation_failed");
+        assert!(!automation.runs_on("dev"));
+        assert!(gone_within(lab.pids()[0], Duration::from_secs(10)).await);
+        // The tunnel id is free again once the start has given up.
+        assert!(automation.running.lock().unwrap().pending.is_empty());
+    }
+
+    /// The lease ends (lease.end or a cleanup's fencing) while the start launches: Appium is
+    /// stopped and the start refused, so no session runs under an ended lease.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_whose_lease_ended_while_it_launched_is_refused_and_stopped() {
+        let lab = FakeLab::new().await;
+        let book = Arc::new(Mutex::new(crate::leases::LeaseBook::default()));
+        let mut grant = FakeLab::start(5, "t1");
+        grant.command_type = xenon_proto::CommandType::LeaseGrant;
+        book.lock().unwrap().apply(&grant);
+        let automation = Arc::new(lab.automation().with_book(book.clone()));
+        let start = tokio::spawn({
+            let automation = automation.clone();
+            async move { automation.start(&FakeLab::start(5, "t1")).await }
+        });
+        let tunnel = lab.tunnel_arrives().await;
+        let mut end = FakeLab::start(5, "t1");
+        end.command_type = xenon_proto::CommandType::LeaseEnd;
+        book.lock().unwrap().apply(&end);
+        let _socket = tokio_tungstenite::accept_async(tunnel).await;
+        let result = tokio::time::timeout(Duration::from_secs(20), start)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            result.error.as_ref().map(|e| e.code.as_str()),
+            Some("lease_not_current"),
+            "{result:?}"
+        );
+        assert!(!automation.runs_on("dev"));
+        assert!(gone_within(lab.pids()[0], Duration::from_secs(10)).await);
+        // Refused before anything starts when the lease has already ended.
+        let late = automation.clone().start(&FakeLab::start(5, "t2")).await;
+        assert_eq!(late.error.unwrap().code, "lease_not_current");
+        assert_eq!(
+            lab.pids().len(),
+            1,
+            "no Appium for a start of an ended lease"
+        );
+    }
+
+    /// A second start with a tunnel id already in use is refused and leaves the first session,
+    /// its Appium and its entry alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_second_start_with_a_tunnel_id_in_use_is_refused() {
+        let lab = FakeLab::new().await;
+        let automation = Arc::new(lab.automation());
+        let first = tokio::spawn({
+            let automation = automation.clone();
+            async move { automation.start(&FakeLab::start(5, "t1")).await }
+        });
+        let tunnel = lab.tunnel_arrives().await;
+        let _socket = tokio_tungstenite::accept_async(tunnel).await.unwrap();
+        let first = first.await.unwrap();
+        assert!(first.error.is_none(), "{first:?}");
+        let appium = lab.pids()[0];
+
+        let again = tokio::time::timeout(
+            Duration::from_secs(5),
+            automation.clone().start(&FakeLab::start(5, "t1")),
+        )
+        .await
+        .expect("the duplicate start launched a second Appium and waited on its tunnel");
+        assert_eq!(again.error.unwrap().code, "invalid_params");
+        assert_eq!(lab.pids().len(), 1, "no second Appium for a duplicate");
+        assert!(automation.runs_on("dev"));
+        assert!(crate::process_tree::test_support::alive(appium));
+        automation.close_all().await;
+        assert!(gone_within(appium, Duration::from_secs(10)).await);
     }
 }
