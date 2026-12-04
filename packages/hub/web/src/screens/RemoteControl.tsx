@@ -55,7 +55,7 @@ import {
   type ScreenDecoder,
   type ScreenMessage,
 } from '../screenStream';
-import { reconnectDelayMs } from '../reconnect';
+import { reconnectDelayMs, STREAM_STABLE_MS } from '../reconnect';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import { DeviceAppsDialog } from './DeviceAppsDialog';
@@ -525,6 +525,8 @@ function DeviceViewer({
       if (msg.type === 'status') setState(msg.state === 'streaming' ? 'streaming' : 'starting');
       else if (msg.type === 'meta') {
         setState('streaming');
+        // An error from the attempt before is over once a picture is back.
+        setMessage(null);
         setSize({ w: msg.width!, h: msg.height! });
       } else if (msg.type === 'error') setMessage(msg.message ?? null);
       else if (msg.type === 'ended') {
@@ -574,9 +576,14 @@ function DeviceViewer({
     };
   }, [device.udid, inputSession, supported, attempt]);
 
-  // A picture resets the back-off.
+  // A stream that stays up resets the back-off; one picture does not, or a device that shows a
+  // frame and drops again would be retried every second for good.
   useEffect(() => {
-    if (state === 'streaming') failures.current = 0;
+    if (state !== 'streaming') return;
+    const timer = setTimeout(() => {
+      failures.current = 0;
+    }, STREAM_STABLE_MS);
+    return () => clearTimeout(timer);
   }, [state]);
 
   // A stream that ended or failed is opened again after a back-off. The countdown stands still

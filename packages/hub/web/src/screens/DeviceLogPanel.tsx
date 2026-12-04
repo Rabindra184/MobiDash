@@ -110,6 +110,12 @@ export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; pla
     setLines([]);
     setDropped(0);
     setNote(null);
+    // Paused lines and the pause itself belong to the old session: resuming must not flush them
+    // into the new one's list.
+    held.current = [];
+    setWaiting(0);
+    pausedRef.current = false;
+    setPaused(false);
   }, [sessionId, stop]);
 
   const append = (records: DeviceLogRecord[]) => {
@@ -169,7 +175,8 @@ export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; pla
   };
 
   const togglePause = () => {
-    const next = !paused;
+    // The ref is the truth (`append` reads it between renders); `paused` only mirrors it to draw.
+    const next = !pausedRef.current;
     pausedRef.current = next;
     setPaused(next);
     if (!next && held.current.length) {

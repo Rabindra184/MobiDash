@@ -29,6 +29,14 @@ export function WatchScreen({ token }: { token: string }) {
   const supported = decoderSupported();
   const expired = !!claims && Date.now() >= claims.exp;
 
+  // Another link is another verdict: what the last one was refused for says nothing about it.
+  useEffect(() => {
+    failures.current = 0;
+    refusedUpgrades.current = 0;
+    setRefused(false);
+    setAuto(true);
+  }, [token]);
+
   useEffect(() => {
     if (!claims || !supported || expired) return;
     const ws = new WebSocket(screenSocketUrl(claims.udid, { token }));
@@ -204,6 +212,7 @@ export function WatchScreen({ token }: { token: string }) {
                     onClick={() => {
                       failures.current = 0;
                       refusedUpgrades.current = 0;
+                      setRefused(false);
                       setAuto(true);
                       setAttempt((n) => n + 1);
                     }}
