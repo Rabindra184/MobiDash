@@ -837,28 +837,37 @@ async fn upload_crash_reports(
     // The end of a recorded session's capture re-enumerates the iPhone about now, and the crash
     // report service of the old usbmuxd id answers "bad device" (`ios_usb.rs`).
     crate::ios_usb::wait_settled(udid).await;
-    let mut folder = crash_reports::UsbFolder::new(udid);
-    let reports = match timeout(
-        crash_reports::COLLECT_TIMEOUT,
-        crash_reports::collect(&mut folder, from, to),
-    )
-    .await
-    {
-        Ok(Ok(reports)) => reports,
-        Ok(Err(e)) => {
-            warn!(device = udid, session = session_id, error = %e, "crash reports not read");
-            return;
-        }
-        Err(_) => {
-            warn!(
-                device = udid,
-                session = session_id,
-                "crash reports timed out"
-            );
-            return;
+    let mut retried = false;
+    let reports = loop {
+        let mut folder = crash_reports::UsbFolder::new(udid);
+        match timeout(
+            crash_reports::COLLECT_TIMEOUT,
+            crash_reports::collect(&mut folder, from, to),
+        )
+        .await
+        {
+            Ok(Ok(reports)) => break reports,
+            // A read already under way when the next lease's capture re-enumerated the phone is
+            // cut ("bad device"); once that has settled, a fresh connection to the new id works.
+            Ok(Err(e)) if !retried => {
+                info!(device = udid, session = session_id, error = %e, "crash reports cut; reading again");
+                retried = true;
+                crate::ios_usb::wait_settled(udid).await;
+            }
+            Ok(Err(e)) => {
+                warn!(device = udid, session = session_id, error = %e, "crash reports not read");
+                return;
+            }
+            Err(_) => {
+                warn!(
+                    device = udid,
+                    session = session_id,
+                    "crash reports timed out"
+                );
+                return;
+            }
         }
     };
-    drop(folder);
     if reports.is_empty() {
         return;
     }

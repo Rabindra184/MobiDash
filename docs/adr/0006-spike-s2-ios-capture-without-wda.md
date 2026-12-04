@@ -132,7 +132,10 @@ two more, the first 0.3 to 4.5 s and the second 5 to 9.5 s after the Node droppe
 change cuts every connection to the old id and refuses new ones ("no such device"): WebDriverAgent's
 xcodebuild, sysmontap, `installation_proxy` (`app.install`: "Mux error") and the crash report
 service ("bad device") all failed in that gap, and the next session's XCUITest could not find the
-device. A long capture is undisturbed between its start and its end.
+device. A long capture is undisturbed between its start and its end. The two changes after a stop
+happen without the Node doing anything: in one run no lease followed, and between them only the
+Node's crash report read (refused) and macOS's own `AMPDeviceDiscoveryAgent` and `remotepairingd`
+touched the phone.
 
 The Node therefore waits it out (`crates/xenon-node/src/ios_usb.rs`). For a real iPhone the recorder
 holds a per-device gate from the moment it launches a capture until usbmuxd lists the phone under a
@@ -140,10 +143,18 @@ new id that then stays put for 1.5 s and lockdown answers (10 s at most after th
 again from just before the capture's source is dropped until two id changes and the same quiet spell
 (15 s at most). `automation.start`, the `app.*` commands, `device.configure`, `device.cleanup`, the
 grant's app baseline and the crash report read wait for the gate (40 s at most, then go ahead with a
-warning). Nothing else holds it, so an Android device, a simulator or an unrecorded iPhone never
-waits.
+warning). A crash report read that was already under way when the phone dropped is read once more
+after the gate frees. Nothing else holds it, so an Android device, a simulator or an unrecorded
+iPhone never waits.
 
-What the gate cannot do: a capture started or stopped mid-session (`recording.start` /
-`recording.stop`, ADR-0048, or a stream opened while a session runs) still cuts the connections that
-are already open, such as the session's WebDriverAgent, and there is no seam that could hold those.
+What the gate cannot do (inferred from the above, not observed):
+
+- A capture started or stopped mid-session (`recording.start` / `recording.stop`, ADR-0048)
+  presumably cuts the connections already open, such as the session's WebDriverAgent; there is no
+  seam that could hold those.
+- Viewer streams launch the same helper and are not gated, so opening or closing one presumably
+  re-enumerates the phone too.
+- With a viewer's capture already up, the recorder's own start and stop probably change nothing on
+  usbmuxd; the gate then runs to its 10 s and 15 s limits and logs that the phone did not settle.
+
 A capture that stays enabled across leases would avoid the re-enumerations altogether; not tried.

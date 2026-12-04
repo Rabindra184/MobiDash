@@ -245,9 +245,10 @@ mod tests {
         }
     }
 
-    /// A phone whose id follows `script` over (scaled) seconds since the probe was made.
+    /// A phone whose id follows `script` over "seconds", counted in polls of a quarter each, so
+    /// what it answers never depends on how promptly a loaded machine runs the polls.
     struct Scripted {
-        at: Instant,
+        polls: std::sync::atomic::AtomicUsize,
         script: fn(f64) -> Option<u32>,
         answers: fn(f64) -> bool,
     }
@@ -255,19 +256,23 @@ mod tests {
     impl Scripted {
         fn new(script: fn(f64) -> Option<u32>) -> Self {
             Scripted {
-                at: Instant::now(),
+                polls: Default::default(),
                 script,
                 answers: |_| true,
             }
         }
         fn now(&self) -> f64 {
-            self.at.elapsed().as_secs_f64() * 1000.0 / SECOND_MS
+            self.polls.load(std::sync::atomic::Ordering::SeqCst) as f64 * 0.25
         }
     }
 
     impl UsbProbe for Scripted {
         fn device_id<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<u32>> {
-            Box::pin(async move { (self.script)(self.now()) })
+            Box::pin(async move {
+                let id = (self.script)(self.now());
+                self.polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                id
+            })
         }
         fn answers<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
             Box::pin(async move { (self.answers)(self.now()) })
