@@ -216,6 +216,27 @@ export class DeviceRegistry {
    * The Node went away: none of its devices can be reached. Only their connection state changes;
    * leases are left to expire on their own clock.
    */
+  /**
+   * The Node's connection to this Hub closed: mark it OFFLINE and its devices unreachable, in one
+   * transaction, but only while its row still holds the heartbeat this Hub last wrote
+   * (`beatWritten`). A different one means another Hub has heard from it since (it reconnected
+   * there): null, and nothing changes. A row removed meanwhile counts its devices as usual.
+   */
+  async markNodeClosed(nodeId: string, beatWritten: Date | null): Promise<number | null> {
+    return this.db.$transaction(async (tx: any) => {
+      const [row]: { heard: Date | null }[] = await tx.$queryRawUnsafe(
+        `SELECT last_heartbeat_at AS heard FROM nodes WHERE id = $1 FOR UPDATE`,
+        nodeId,
+      );
+      if (row && (row.heard?.getTime() ?? null) !== (beatWritten?.getTime() ?? null)) return null;
+      if (row) await tx.node.update({ where: { id: nodeId }, data: { status: 'OFFLINE' } });
+      return disconnectNodeDevicesTx(tx, nodeId, {
+        cause: 'node.disconnected',
+        actor: { type: 'node', id: nodeId },
+      });
+    });
+  }
+
   async markNodeDisconnected(nodeId: string): Promise<number> {
     return this.db.$transaction((tx: any) =>
       disconnectNodeDevicesTx(tx, nodeId, {
@@ -244,7 +265,7 @@ export class DeviceRegistry {
       const stale: { id: string; name: string }[] = await tx.$queryRawUnsafe(
         `SELECT id, name FROM nodes
           WHERE (status = 'ONLINE'
-                 -- A Hub that died between onClose's two writes left the row OFFLINE.
+                 -- A Hub before onClose wrote in one transaction could die between its two writes.
                  OR EXISTS (SELECT 1 FROM "Device" d
                              WHERE d.node_id = nodes.id AND d.connection_state <> $3))
             AND (last_heartbeat_at IS NULL OR last_heartbeat_at < $1)

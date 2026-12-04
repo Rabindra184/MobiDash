@@ -7,6 +7,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **A Node marked offline by the Hub it had just left** (`NodeGateway`, `DeviceRegistry`): with
+  several Hubs, a Node that reconnected to another Hub before the first noticed its old socket
+  close was then marked OFFLINE and its devices DISCONNECTED by that late close; it was dropped at
+  its next heartbeat and reconnected, every time. A close now marks the Node down only while its
+  row still holds the heartbeat this Hub last wrote, and the Node and its devices change in one
+  transaction. A Node that really left is still caught by the silent-Node sweep.
+
 - **`xenon sessions wait` and `sessions start --wait` and signals** (`packages/cli`): Ctrl-C
   (exit 130) or SIGTERM (143) during a wait now cancels the queued request instead of leaving it in
   the Hub's queue; a retry after a failed poll no longer runs past the deadline; a cancel that
