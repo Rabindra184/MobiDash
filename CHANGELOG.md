@@ -7,6 +7,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Dashboard state fixes** (`packages/hub/web`): the live inspector lets go of a session in one
+  place (tree, pick, checks, recording and vision results are cleared whichever way it ended), refuses
+  a second start or attach while one exists or is starting, and drops a read that lands after the
+  session ended or changed; the Live devices recorder shows a "Finishing" state between Stop and the
+  finished video, refuses a second start, and starts its timer only once the recorder has started;
+  the device log panel forgets its pause and held lines when the session changes; a share-link page
+  forgets a refusal when the link changes and "Reconnect now" clears it; Remote control resets its
+  reconnect back-off only after a stream has stayed up for 10 s, and clears an old error message when
+  the picture returns.
 - **iPhone quarantined after a recorded session** (`crates/xenon-node/src/cleanup.rs`, ADR-0013):
   on a real run the iPhone took a new USB device id as a screen recording stopped, and the
   cleanup's app listing, started at that moment, hung until its 30 s timeout. The Node then fell back to
