@@ -46,3 +46,5 @@ libc.workspace = true
 
 [dev-dependencies]
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
+# Paused time, so a test can put a gap of more than a tick between reads without waiting.
+tokio = { workspace = true, features = ["test-util"] }

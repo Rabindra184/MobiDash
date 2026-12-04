@@ -85,6 +85,24 @@ pub struct Report {
     pub bytes: Vec<u8>,
 }
 
+/// Whether a read failed because the phone was re-enumerated under it (`ios_usb.rs`): usbmuxd
+/// refusing the old id ("bad device", "device not found") or the connection to it cut. Only
+/// these are worth reading again once the phone has settled.
+pub fn cut_by_re_enumeration(e: &anyhow::Error) -> bool {
+    let text = format!("{e:#}").to_lowercase();
+    [
+        "bad device",
+        "device not found",
+        "does not list the device",
+        "device socket io failed",
+        "connection reset",
+        "broken pipe",
+        "unexpectedeof",
+    ]
+    .iter()
+    .any(|cut| text.contains(cut))
+}
+
 /// The reports of the span `from..=to`, at most [`MAX_REPORTS`], oldest first.
 pub async fn collect(
     folder: &mut dyn CrashFolder,
@@ -828,5 +846,16 @@ mod real_device {
                 .collect::<Vec<_>>()
         );
         assert!(!entries.is_empty());
+    }
+
+    #[test]
+    fn only_a_cut_connection_or_a_vanished_device_counts_as_a_re_enumeration() {
+        let cut = |m: &str| cut_by_re_enumeration(&anyhow::anyhow!("{m}"));
+        assert!(cut("crash report service: bad device"));
+        assert!(cut("device socket io failed"));
+        assert!(cut("usbmuxd does not list the device: device not found"));
+        assert!(cut("Connection reset by peer (os error 54)"));
+        assert!(!cut("crash report service: invalid pairing record"));
+        assert!(!cut("afc: object not found"));
     }
 }

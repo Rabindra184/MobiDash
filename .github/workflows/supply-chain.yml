@@ -83,6 +83,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
+      # The day keys the image's apt upgrade layer, so the cache cannot hide a Debian fix for
+      # longer than a day (docker/hub.Dockerfile, APT_REFRESH).
+      - name: Day for the apt layer
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Build the Hub image
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
@@ -91,6 +97,7 @@ jobs:
           push: false
           load: true
           tags: xenon-hub:scan
+          build-args: APT_REFRESH=${{ steps.day.outputs.day }}
           cache-from: type=gha,scope=hub-scan
           cache-to: type=gha,mode=max,scope=hub-scan
 

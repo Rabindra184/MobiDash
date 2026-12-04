@@ -36,6 +36,8 @@ cat >"$work/build/xenon-node" <<'NODE'
 #!/bin/sh
 echo "fake xenon-node started"
 env | sed -n 's/^\(XENON_[A-Z_]*\)=.*/\1/p' | sort
+# Not secrets: Appium needs these, so the values are checked.
+env | grep -E '^(ANDROID_HOME|ANDROID_SDK_ROOT|JAVA_HOME)=' | sort
 NODE
 chmod 755 "$work/build/xenon-node"
 # Stand-in agent APKs in Gradle's output layout (the installer only copies them).
@@ -55,9 +57,14 @@ x="$home/.xenon"
 plist="$home/Library/LaunchAgents/$label.plist"
 config="$x/node.env"
 
+# The installer's shell has the SDK and JDK; --env gives ANDROID_SDK_ROOT and overrides JAVA_HOME.
+unset ANDROID_HOME ANDROID_SDK_ROOT JAVA_HOME # CI runners export their own
+export ANDROID_HOME="$work/sdk dir" JAVA_HOME="$work/jdk-shell"
+
 out="$(run --binary "$work/build/xenon-node" --capture-app "$work/build/XenonCapture.app" \
   --android-agent "$work/build/apk" \
-  --hub-url http://127.0.0.1:9 --enrollment-token-file "$work/token" --env RUST_LOG=info)" ||
+  --hub-url http://127.0.0.1:9 --enrollment-token-file "$work/token" --env RUST_LOG=info \
+  --env ANDROID_SDK_ROOT="$work/sdk-root" --env JAVA_HOME="$work/jdk-env")" ||
   {
     printf '%s\n' "$out"
     fail "install"
@@ -102,6 +109,9 @@ for key in XENON_HUB_URL XENON_NODE_NAME XENON_NODE_STATE XENON_ENROLLMENT_TOKEN
   grep -qx "$key" "$log" || fail "Node started without $key"
 done
 if grep -qF "$token" "$log"; then fail "token in the log"; fi
+grep -qx "ANDROID_HOME=$work/sdk dir" "$log" || fail "ANDROID_HOME from the installer's shell not exported to the Node"
+grep -qx "ANDROID_SDK_ROOT=$work/sdk-root" "$log" || fail "--env ANDROID_SDK_ROOT not exported to the Node"
+grep -qx "JAVA_HOME=$work/jdk-env" "$log" || fail "--env JAVA_HOME does not win over the shell's"
 pass "wrapper starts the Node with the config exported, token not logged"
 
 cp "$config" "$work/config.1"

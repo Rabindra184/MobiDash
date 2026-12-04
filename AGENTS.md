@@ -289,7 +289,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `GET /xenon/api/v1/nodes` (the dashboard's Devices, Nodes and Overview read both).
 - **iOS on the Node** (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (it makes
   macOS drop the capture device, ADR-0006); video from `native/ios-capture`; input from the input
-  runner (ADR-0007). Simulators (ADR-0039) only when `XENON_IOS_SIMULATORS` names them: every
+  runner (ADR-0007). Starting or stopping a capture re-enumerates a real iPhone on usbmuxd (new
+  device id, open connections cut): the recorder holds `ios_usb::GATE` across it, and anything new
+  that talks to the phone after a recording starts or ends waits on `ios_usb::wait_settled` first. Simulators (ADR-0039) only when `XENON_IOS_SIMULATORS` names them: every
   simulator path asks `simulator::is_simulator(udid)` and goes through `xcrun simctl`; sessions
   let XCUITest build WebDriverAgent on Node-chosen ports; the live picture is the session's
   WebDriverAgent MJPEG sent as `codec: jpeg` frames, so there is none without a session. A

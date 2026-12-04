@@ -5,6 +5,97 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Fixed
+
+- **Node lease book after a failed save, and commands re-sent while running**
+  (`crates/xenon-node/src/leases.rs`, `hub.rs`): a `lease.grant` whose fencing token could not
+  be written to the state file was refused `node_storage_error` but stayed the device's current
+  lease in memory, so Appium and app commands of a lease the Hub thought refused were let through;
+  the Hub's retry of that grant changed no token, skipped the save and was acknowledged without
+  the token on disk. The device's current lease is now put back when the save fails, and the next
+  fenced command saves again. A command re-sent with the same `command_id` while its first run was
+  still going (a `device.cleanup` retried after a reconnect) ran a second time, since results were
+  remembered only at the end; it is now acknowledged and answered with the first run's result.
+
+- **Hub image kept fixed Debian advisories** (`docker/hub.Dockerfile`, `.github/workflows/`): the
+  image's `apt-get upgrade` layer came from the CI build cache, so a Debian security fix published
+  after the cache was written never reached the scanned or published image (libtiff, CVE-2026-12912
+  and CVE-2026-52490). CI now passes the day as `APT_REFRESH`, which rebuilds that layer at least
+  daily.
+
+- **Appium session going live after its device was cleaned** (`crates/xenon-node/src/automation.rs`,
+  ADR-0013): a cleanup, a disconnect or an `automation.stop` stopped only sessions already running,
+  so an `automation.start` still launching Appium finished afterwards and opened its tunnel under
+  an ended lease, during or after the cleanup. A start now registers itself while it launches; a
+  stop of its device or tunnel tells it to give up, and it stops its own Appium. Before going live
+  it checks again, under the same lock as the stops, that it was not stopped and that its lease is
+  still current (else `lease_not_current`). A second start with a `tunnel_id` in use is refused
+  `invalid_params` instead of replacing the first session's entry, which killed the first
+  Appium's tree without the rest of its teardown and left its tunnel task running.
+
+- **Dashboard state fixes** (`packages/hub/web`): the live inspector lets go of a session in one
+  place (tree, pick, checks, recording and vision results are cleared whichever way it ended), refuses
+  a second start or attach while one exists or is starting, and drops a read that lands after the
+  session ended or changed; the Live devices recorder shows a "Finishing" state between Stop and the
+  finished video, refuses a second start, and starts its timer only once the recorder has started;
+  the device log panel forgets its pause and held lines when the session changes; a share-link page
+  forgets a refusal when the link changes and "Reconnect now" clears it; Remote control resets its
+  reconnect back-off only after a stream has stayed up for 10 s, and clears an old error message when
+  the picture returns.
+
+- **A session ended as passed could be filed as failed** (`LeasedSessionService.end`): ending a
+  session released its lease and only then marked its request ended, in a separate step. A poll of
+  the session (`GET /xenon/api/v1/sessions/:id`) landing in between saw an allocated request with no lease, closed it as `lease expired` and filed the
+  session failed; the client's own result then changed nothing. The request is now marked ended
+  before the lease is released. A Hub that stops between the two leaves the lease to run out.
+
+- **A Node marked offline by the Hub it had just left** (`NodeGateway`, `DeviceRegistry`): with
+  several Hubs, a Node that reconnected to another Hub before the first noticed its old socket
+  close was then marked OFFLINE and its devices DISCONNECTED by that late close; it was dropped at
+  its next heartbeat and reconnected, every time. A close now marks the Node down only while its
+  row still holds the heartbeat this Hub last wrote, and the Node and its devices change in one
+  transaction. A Node that really left is still caught by the silent-Node sweep.
+
+- **`xenon sessions wait` and `sessions start --wait` and signals** (`packages/cli`): Ctrl-C
+  (exit 130) or SIGTERM (143) during a wait now cancels the queued request instead of leaving it in
+  the Hub's queue; a retry after a failed poll no longer runs past the deadline; a cancel that
+  finds the request already settled (404, for example timed out by the Hub) reports that outcome
+  instead of failing, as does a failed read-back after the cancel (exit 4 with a note); one granted
+  in the race is ended, since nobody is waiting for it. Ctrl-C outside a wait still stops a command
+  at once.
+- **iPhone quarantined after a recorded session** (`crates/xenon-node/src/cleanup.rs`, ADR-0013):
+  on a real run the iPhone took a new USB device id as a screen recording stopped, and the
+  cleanup's app listing, started at that moment, hung until its 30 s timeout. The Node then fell back to
+  `ideviceinstaller -l`, which a current `ideviceinstaller` refuses, and reported only that usage
+  error. The cleanup's first listing (not the one verifying uninstalls) is now tried once more
+  after 5 s when it times out or finds no device
+  ("No device found", lockdown or the installation proxy not answering), and the flag forms
+  (`-l`, `-U`, `-l -o xml`) are used only when `ideviceinstaller` answers the subcommand with usage
+  text (a version before 1.1.2); a failure of both forms names both.
+- **Recorded iPhone sessions failing around the screen capture** (ADR-0006, ADR-0018): starting an
+  iPhone's screen capture makes macOS re-enumerate the phone on usbmuxd once, and stopping it twice
+  more up to about 10 s later; every connection to the phone in those gaps was cut, so a recorded
+  session's WebDriverAgent ("Could not find the expected device", ECONNRESET), `app.install`
+  ("Mux error"), CPU sampling and crash reports failed, in the recorded session and the one after
+  it. The capture was launched at the grant but not waited for, so WebDriverAgent started just
+  before the first re-enumeration. The Node now holds a per-device gate for a real iPhone from the
+  capture's launch until usbmuxd lists the phone under its new id, steady, with lockdown answering,
+  and again after the capture ends until both later re-enumerations are over (15 s at most); session
+  starts, app commands, `device.configure`, cleanup, the grant's app baseline and the crash report
+  read wait for it, and a crash report read cut by a re-enumeration (not any other error) is read
+  once more. No hold is taken when a viewer's capture of the phone is already running, and a take
+  abandoned by a timeout is guarded as after a stop. A recorded iPhone session starts up to about
+  8 s later. Not covered: a capture started or stopped mid-session (`recording.start` /
+  `recording.stop`, now logged as a warning on a real iPhone with a session running) or a viewer
+  stream opened or closed under a session can still cut its open connections.
+- **Android sessions on a macOS Node service** (`scripts/install-node.sh`): the launchd service had
+  neither `ANDROID_HOME` nor `JAVA_HOME`, so every Android `/wd/hub` session failed with "Neither
+  ANDROID_HOME nor ANDROID_SDK_ROOT environment variable was exported". The installer now captures
+  `ANDROID_HOME`, `ANDROID_SDK_ROOT` and `JAVA_HOME` from the installing shell into the service
+  wrapper, like `PATH`, and `--env` accepts those three keys (winning over the capture); every
+  other non-`XENON_*` key is still refused. `--dry-run` shows the values. Re-run the installer
+  from a shell that has them to fix an existing install.
+
 ### Added
 
 - **App crashes and ANRs of an Appium session** (XEN-137, DBG-007, DBG-008, ADR-0058): the Node

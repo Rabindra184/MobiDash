@@ -98,9 +98,9 @@ token shown as `<redacted>`, the unit or plist, the wrapper). It downloads nothi
 nothing, never prompts, and needs neither root nor sudo. `--dry-run --uninstall` lists what would
 be removed.
 
-Other settings go in with `--env KEY=VALUE`, which takes `XENON_*` or `RUST_LOG` and can be
-repeated, for example `--env XENON_HEALTH_INTERVAL_S=120`. Do not use it
-for secrets. The settings are the variables listed in `crates/xenon-node/src/main.rs` and the
+Other settings go in with `--env KEY=VALUE`, which takes `XENON_*`, `RUST_LOG`, `ANDROID_HOME`,
+`ANDROID_SDK_ROOT` or `JAVA_HOME` (any other key is refused) and can be repeated, for example
+`--env XENON_HEALTH_INTERVAL_S=120`. Do not use it for secrets. The settings are the variables listed in `crates/xenon-node/src/main.rs` and the
 Node README.
 
 ### The Node's identity
@@ -172,6 +172,17 @@ starts `xenon-node-service`, which loads `node.env`.
 - The service starts with the installer's `PATH`, plus the Homebrew prefixes. This lets it find
   `adb`, `idevice_id` and `appium`. If you install those somewhere else later, run the installer
   again.
+- Appium's Android driver needs `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) and usually `JAVA_HOME`,
+  which launchd does not pass on. On macOS the installer captures whichever of `ANDROID_HOME`,
+  `ANDROID_SDK_ROOT` and `JAVA_HOME` are set in the shell you install from, like `PATH`, and the
+  service wrapper exports them; `--dry-run` shows them. `--env ANDROID_HOME=...` (likewise the
+  other two) sets one explicitly and wins over the captured value. Without them every Android
+  session fails with "Neither ANDROID_HOME nor ANDROID_SDK_ROOT environment variable was exported".
+  The installer warns when neither is set, and a re-run from a shell without them (an upgrade over
+  SSH, say) drops the captured values: set them there too, or pass `--env`. A captured value with
+  a quote, backslash or line break is skipped with a warning.
+- The Linux service captures nothing: it runs as its own user under systemd. For Android sessions
+  pass `--env ANDROID_HOME=/path/to/sdk` (and `--env JAVA_HOME=...`).
 
 ### The Android agent
 

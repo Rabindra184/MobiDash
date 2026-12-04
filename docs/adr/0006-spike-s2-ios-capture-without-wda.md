@@ -121,3 +121,47 @@ Findings from building it:
   (done in ADR-0022: an Apple Development certificate is enough).
 - Starting a stream takes several seconds on iOS; the Hub's stream start timeout is 45 s.
 - Device ↔ capture-device mapping is by device name, so iPhones on one Mac need unique names.
+
+## Capture re-enumerates the iPhone on usbmuxd (2026-12-04)
+
+Found by a real-iPhone acceptance run (iPhone18,2, iOS 27.2.1): opening the capture device switches
+the phone's USB configuration, so macOS drops it and lists it again under a new usbmuxd device id.
+usbmuxd's own log over five recorded sessions shows one id change about a second before the
+capture's first frame (`USBDeviceOpen ... kIOReturnExclusiveAccess`), and after the helper exits
+two more, the first 0.3 to 4.5 s and the second 5 to 9.5 s after the Node dropped the capture. Each
+change cuts every connection to the old id and refuses new ones ("no such device"): WebDriverAgent's
+xcodebuild, sysmontap, `installation_proxy` (`app.install`: "Mux error") and the crash report
+service ("bad device") all failed in that gap, and the next session's XCUITest could not find the
+device. A long capture is undisturbed between its start and its end. The two changes after a stop
+happen without the Node doing anything: in one run no lease followed, and between them only the
+Node's crash report read (refused) and macOS's own `AMPDeviceDiscoveryAgent` and `remotepairingd`
+touched the phone.
+
+The Node therefore waits it out (`crates/xenon-node/src/ios_usb.rs`). For a real iPhone the recorder
+holds a per-device gate from the moment it launches a capture until usbmuxd lists the phone under a
+new id that then stays put for 1.5 s and lockdown answers (10 s at most after the first frame), and
+again from just before the capture's source is dropped until two id changes and the same quiet spell
+(15 s at most). `automation.start`, the `app.*` commands, `device.configure`, `device.cleanup`, the
+grant's app baseline and the crash report read wait for the gate (40 s at most, then go ahead with a
+warning). A crash report read that was already under way when the phone dropped is read once more
+after the gate frees. Nothing else holds it, so an Android device, a simulator or an unrecorded
+iPhone never waits.
+
+Only the first capture of a phone to open and the last to close re-enumerate it, so the recorder
+takes no hold when another capture (a viewer's) is already running at its start, or still running
+at its end (`ios::captures_open`; a viewer capture still opening is not counted yet). A take
+abandoned by a timeout drops its hold with its task while the helper may still be opening or
+exiting, so the recorder then holds the gate again as after a stop (15 s at most). If the id from
+before a transition cannot be read, the phone counts as settled once it is listed, steady and
+answering.
+
+Known limits (inferred from the above, not observed):
+
+- A capture started or stopped mid-session (`recording.start` / `recording.stop`, ADR-0048) can
+  cut the connections already open, such as the session's WebDriverAgent; there is no seam that
+  could hold those. The Node logs a warning when either happens on a real iPhone with a session
+  running.
+- Viewer streams launch the same helper and neither hold nor wait for the gate, so a viewer opened
+  or closed under a running session can cut it in the same way.
+
+A capture that stays enabled across leases would avoid the re-enumerations altogether; not tried.

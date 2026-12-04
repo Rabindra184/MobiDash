@@ -154,6 +154,25 @@ error. The runs above predate the change.
 Galaxy S9+ a 14 s recorded `/wd/hub` session then gave one 622×1280 H.264 file of 139 frames,
 13.7 s, which ffmpeg decodes and the dashboard plays.
 
+## A real iPhone's capture re-enumerates it (2026-12-04)
+
+A lease granted with `recording` launches the iPhone's capture at the grant without waiting for it
+(the grant is answered at once), and the capture's first frame comes 3.6 to 6.5 s later. The Hub's
+`automation.start` arrives in between, so WebDriverAgent was started just before the capture's
+re-enumeration (ADR-0006) cut its connection: in the failing run the grant was at 26.3 s, Appium was
+ready at 28.8 s, WebDriverAgent at 30.9 s, the phone dropped at 31.9 s and the first frame came at
+32.9 s. The end of the capture re-enumerates it twice more, up to 9.5 s later, into the next lease's
+session start.
+
+The recorder now holds the iPhone's re-enumeration gate (`ios_usb.rs`) from the grant until the
+phone has settled after the capture came up, so the session's WebDriverAgent starts only after it,
+and from the end of the capture until the phone has settled again, which cleanup and the next lease
+wait for. The hold is taken in the capture's own task, not in `stop`, because a capture that ends
+at a limit or on its own re-enumerates the phone too; it is taken before `stop` returns, and the wait
+itself runs on a task of its own, so `stop` and the answer to a mid-lease `recording.start` are not
+delayed by it. A recorded iPhone session therefore starts up to about 8 s later, and its cleanup
+begins up to 15 s after the lease ends.
+
 ## Not verified
 
 - Rotation during a recording (several parts) on a real device; covered by a unit test only.
@@ -166,3 +185,6 @@ Galaxy S9+ a 14 s recorded `/wd/hub` session then gave one 622×1280 H.264 file 
   function; only the Pixel run was repeated afterwards.
 - Playback in Safari and Firefox.
 - A recording that starts while a viewer stream is open on the Samsung (Android 10).
+- The re-enumeration gate on a real iPhone: built from the Node and usbmuxd logs of the failing
+  acceptance runs and tested against a fake usbmuxd; it takes effect on the device only once the
+  Node is reinstalled from a build that has it.

@@ -175,6 +175,14 @@ ffmpeg burns a red rectangle and a bookmark label into a clip it makes, through 
 - The Hub image's Debian bookworm ffmpeg 5.1 (libx264, the `-1` spelling) burns a mark and a
   label (2026-12-01, below); it has not burned a part recorded by a phone.
 
+### Limit on a real iPhone (2026-12-04)
+
+Starting or stopping an iPhone's capture re-enumerates the phone on usbmuxd (ADR-0006), which can
+cut the running session's WebDriverAgent and Appium connections; the Node cannot hold connections
+that are already open. A mid-lease `recording.start` or `recording.stop` on a real iPhone with a
+session running is therefore logged as a warning by the Node. Recording a whole iPhone session
+(`xenon:record` at the grant) is not affected: the session starts after the capture has settled.
+
 ## Verification on real devices (2026-12-01)
 
 The devices were a Galaxy S9 (SM-G965F, Android 10) and an iPhone (iPhone18,2, iOS 27.2.1), both

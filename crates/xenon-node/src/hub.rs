@@ -148,7 +148,8 @@ impl Agent {
             logs: DeviceLogs::from_env(&config.adb, &config.state_path)
                 .with_clears(log_clears.clone()),
         })
-        .with_network(network.clone());
+        .with_network(network.clone())
+        .with_book(book.clone());
         if let (Some(ca), Some(client)) = (capture_ca.clone(), capture_client) {
             automation = automation.with_capture(ca, client);
         }
@@ -523,24 +524,42 @@ impl Agent {
                 warn!(command = ?command.command_type, device = command.device_udid, reason, "refused command");
                 send(sink, seq, ack(false, Some(reason))).await?;
             }
+            Verdict::InProgress => {
+                // A copy re-sent while the first still runs (a retry after a reconnect, whose
+                // first result went to the old connection): accepted, and answered with the
+                // first run's result on this connection, never run twice.
+                send(sink, seq, ack(true, None)).await?;
+                tokio::spawn(answer_when_finished(
+                    self.book.clone(),
+                    command.command_id.clone(),
+                    results.clone(),
+                ));
+            }
             Verdict::Run => {
-                let token_changed = self.book.lock().unwrap().apply(&command);
-                if token_changed {
-                    // Persist before acknowledging: after a crash the Node must still refuse
-                    // commands from the lease this one superseded.
-                    self.state.newest_tokens = self
-                        .book
-                        .lock()
-                        .unwrap()
-                        .newest_tokens()
-                        .map(|(k, v)| (k.clone(), *v))
-                        .collect();
-                    if let Err(e) = self.state.save() {
-                        error!(error = %e, "could not persist fencing state; refusing command");
-                        send(sink, seq, ack(false, Some("node_storage_error"))).await?;
-                        return Ok(());
+                // Persisted before acknowledging, under the book's lock: a grant whose token
+                // could not be stored is refused and never becomes the current lease.
+                let state = &mut self.state;
+                let persisted = {
+                    let mut book = self.book.lock().unwrap();
+                    let persisted = book.apply_persisted(&command, |tokens| {
+                        state.newest_tokens = tokens.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                        state.save()
+                    });
+                    if persisted.is_ok() {
+                        book.begin(&command.command_id);
                     }
+                    persisted
+                };
+                if let Err(e) = persisted {
+                    error!(error = %e, "could not persist fencing state; refusing command");
+                    send(sink, seq, ack(false, Some("node_storage_error"))).await?;
+                    return Ok(());
                 }
+                // Ends the run's mark however the handler ends (an early return, a panic).
+                let running = RunningMark {
+                    book: self.book.clone(),
+                    command_id: command.command_id.clone(),
+                };
                 send(sink, seq, ack(true, None)).await?;
                 let adb_path = self.config.adb.clone();
                 let book = self.book.clone();
@@ -576,6 +595,7 @@ impl Agent {
                 };
                 tokio::spawn(
                     async move {
+                        let _running = running;
                         // What the device cannot do is refused here, from the same table the Hub was
                         // given (docs/adr/0019), before any handler touches the device.
                         let name = command.command_type.wire_name();
@@ -625,6 +645,9 @@ impl Agent {
                             | CommandType::AppUninstall
                             | CommandType::AppLaunch
                             | CommandType::AppTerminate => {
+                                // installation_proxy is refused while a capture re-enumerates
+                                // the iPhone (`ios_usb.rs`).
+                                crate::ios_usb::wait_settled(&command.device_udid).await;
                                 // On a simulator, only once its grant has listed the apps: an install
                                 // before that would be counted as the farm's and survive cleanup.
                                 if settled(&settling, &command.device_udid).await {
@@ -646,6 +669,7 @@ impl Agent {
                                     automation.runs_or_starts_on(&udid)
                                         || streams.ios_runner(&udid).is_some()
                                 };
+                                crate::ios_usb::wait_settled(&command.device_udid).await;
                                 configure.run(&command, platform, &busy).await
                             }
                             // No device lock: a screenshot changes nothing on the device.
@@ -706,6 +730,9 @@ impl Agent {
                                 // listed and removed (see apps.rs).
                                 // The recording ends first: it must not show the device being wiped.
                                 recorder.stop(&command.device_udid, None, "cleanup").await;
+                                // The end of an iPhone's capture re-enumerates it twice, seconds
+                                // later; cleanup and the next lease wait that out (`ios_usb.rs`).
+                                crate::ios_usb::wait_settled(&command.device_udid).await;
                                 // Not while a simulator's grant is still listing its apps.
                                 wait_settled(&settling, &command.device_udid).await;
                                 let _device = locks.lock(&command.device_udid).await;
@@ -778,6 +805,9 @@ impl Agent {
                                         live_logs
                                             .clear_for_grant(platform, &udid, token, clearing)
                                             .await;
+                                        // The grant's capture re-enumerates an iPhone moments
+                                        // from now; listing its apps across that fails.
+                                        crate::ios_usb::wait_settled(&udid).await;
                                         cleaner.remember_baseline(platform, &udid).await;
                                         cleaner.remember_settings(platform, &udid).await;
                                         drop(device);
@@ -789,6 +819,12 @@ impl Agent {
                             // Mid-lease recording (docs/adr/0048), fenced like input: a start that
                             // runs after its lease ended must not record the cleanup or the next one.
                             CommandType::RecordingStart => {
+                                warn_mid_session_capture(
+                                    platform,
+                                    &command.device_udid,
+                                    automation.runs_on(&command.device_udid),
+                                    "start",
+                                );
                                 let token = command.fencing_token();
                                 let current = || {
                                     book.lock()
@@ -823,6 +859,12 @@ impl Agent {
                                         "the lease has ended",
                                     )
                                 } else if let Some(lease_id) = lease_id {
+                                    warn_mid_session_capture(
+                                        platform,
+                                        &command.device_udid,
+                                        automation.runs_on(&command.device_udid),
+                                        "stop",
+                                    );
                                     let stopped = recorder
                                         .stop(
                                             &command.device_udid,
@@ -869,6 +911,53 @@ impl Agent {
     }
 }
 
+/// Marks a command as running in the lease book until dropped.
+struct RunningMark {
+    book: Arc<Mutex<LeaseBook>>,
+    command_id: String,
+}
+
+impl Drop for RunningMark {
+    fn drop(&mut self) {
+        // Not unwrap: a drop while unwinding must not panic again.
+        if let Ok(mut book) = self.book.lock() {
+            book.finish(&self.command_id);
+        }
+    }
+}
+
+/// How often a re-sent command looks for its first run's result.
+const IN_PROGRESS_POLL: Duration = Duration::from_millis(250);
+
+/// Send the first run's result of a re-sent command once it ends.
+async fn answer_when_finished(
+    book: Arc<Mutex<LeaseBook>>,
+    command_id: String,
+    results: mpsc::Sender<CommandResult>,
+) {
+    loop {
+        let (result, running) = {
+            let book = book.lock().unwrap();
+            (book.result_of(&command_id), book.is_running(&command_id))
+        };
+        if let Some(result) = result {
+            let _ = results.send(result).await;
+            return;
+        }
+        if !running {
+            let _ = results
+                .send(CommandResult::error(
+                    &command_id,
+                    "internal_error",
+                    "the first run of this command ended without a result",
+                ))
+                .await;
+            return;
+        }
+        sleep(IN_PROGRESS_POLL).await;
+    }
+}
+
 /// Carry out an accepted command. A grant checks the device is actually usable; a failure here
 /// is the device's fault and counts toward quarantine on the Hub.
 /// How long a session start or cleanup waits for a simulator's grant work: its first baseline
@@ -899,6 +988,19 @@ async fn settled_within(settling: &DeviceLocks, udid: &str, limit: Duration) -> 
     !crate::simulator::is_simulator(udid) || timeout(limit, settling.lock(udid)).await.is_ok()
 }
 
+/// A real iPhone's capture starting or stopping re-enumerates it on usbmuxd (`ios_usb.rs`), which
+/// cuts the running session's WebDriverAgent and Appium connections; nothing can hold those.
+fn warn_mid_session_capture(platform: Option<Platform>, udid: &str, session: bool, what: &str) {
+    if session && platform == Some(Platform::Ios) && !crate::simulator::is_simulator(udid) {
+        warn!(
+            device = udid,
+            what,
+            "recording changed under a running iPhone session; the phone's re-enumeration may cut \
+             its WebDriverAgent connection"
+        );
+    }
+}
+
 /// `automation.start`: counted as starting from the moment it arrives, so a `device.configure`
 /// that would restart the device's apps is refused meanwhile, and on a simulator run only once
 /// its grant has recorded the settings, so a session's own `appium:language` is never recorded
@@ -911,6 +1013,9 @@ async fn start_after_grant<T>(
 ) -> T {
     let _starting = starting.mark(udid);
     wait_settled(settling, udid).await;
+    // A recorded iPhone session's capture is launched at the grant; WebDriverAgent started
+    // before the phone came back from that capture's re-enumeration loses its connection.
+    crate::ios_usb::wait_settled(udid).await;
     start.await
 }
 
@@ -1046,6 +1151,32 @@ mod tests {
         .unwrap();
     }
 
+    #[tokio::test]
+    async fn a_session_start_waits_while_a_capture_re_enumerates_the_iphone() {
+        let udid = "00008150-HUB-USB-GATE";
+        let starting = crate::automation::Starting::default();
+        let settling: Arc<DeviceLocks> = Arc::default();
+        let capture = crate::ios_usb::GATE.hold(udid);
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = tokio::spawn({
+            let (starting, settling, ran) = (starting.clone(), settling.clone(), ran.clone());
+            async move {
+                let start = async { ran.store(true, std::sync::atomic::Ordering::SeqCst) };
+                start_after_grant(&starting, &settling, udid, start).await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // WebDriverAgent started now would lose its connection when the phone drops.
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(starting.on(udid));
+        drop(capture);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
     #[test]
     fn the_settle_wait_covers_the_grant_work_and_fits_in_the_hubs_allowance() {
         use crate::cleanup::{SIMULATOR_BASELINE_TIMEOUT, SIMULATOR_SETTINGS_TIMEOUT};
@@ -1073,6 +1204,40 @@ mod tests {
         assert!(waiting.await.unwrap());
         let _held = settling.lock("PHONE-2").await;
         assert!(settled_within(&settling, "PHONE-2", Duration::from_millis(1)).await);
+    }
+
+    #[tokio::test]
+    async fn a_command_re_sent_while_it_runs_gets_the_first_runs_result() {
+        let book = Arc::new(Mutex::new(LeaseBook::default()));
+        book.lock().unwrap().begin("cleanup:1");
+        let (tx, mut rx) = mpsc::channel(4);
+        tokio::spawn(answer_when_finished(book.clone(), "cleanup:1".into(), tx));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            rx.try_recv().is_err(),
+            "answered before the first run ended"
+        );
+        let result = CommandResult::ok("cleanup:1", Map::new());
+        book.lock().unwrap().remember(result.clone());
+        let answered = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap();
+        assert_eq!(answered, Some(result));
+
+        // A first run that ended without a result (it panicked) is answered as an error.
+        book.lock().unwrap().begin("c2");
+        let mark = RunningMark {
+            book: book.clone(),
+            command_id: "c2".into(),
+        };
+        let (tx, mut rx) = mpsc::channel(4);
+        tokio::spawn(answer_when_finished(book.clone(), "c2".into(), tx));
+        drop(mark);
+        let answered = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(answered.error.unwrap().code, "internal_error");
     }
 
     #[test]
