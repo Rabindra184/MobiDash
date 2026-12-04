@@ -7,6 +7,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Node lease book after a failed save, and commands re-sent while running**
+  (`crates/xenon-node/src/leases.rs`, `hub.rs`): a `lease.grant` whose fencing token could not
+  be written to the state file was refused `node_storage_error` but stayed the device's current
+  lease in memory, so Appium and app commands of a lease the Hub thought refused were let through;
+  the Hub's retry of that grant changed no token, skipped the save and was acknowledged without
+  the token on disk. The device's current lease is now put back when the save fails, and the next
+  fenced command saves again. A command re-sent with the same `command_id` while its first run was
+  still going (a `device.cleanup` retried after a reconnect) ran a second time, since results were
+  remembered only at the end; it is now acknowledged and answered with the first run's result.
 - **iPhone quarantined after a recorded session** (`crates/xenon-node/src/cleanup.rs`, ADR-0013):
   on a real run the iPhone took a new USB device id as a screen recording stopped, and the
   cleanup's app listing, started at that moment, hung until its 30 s timeout. The Node then fell back to
