@@ -7,6 +7,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Hub image kept fixed Debian advisories** (`docker/hub.Dockerfile`, `.github/workflows/`): the
+  image's `apt-get upgrade` layer came from the CI build cache, so a Debian security fix published
+  after the cache was written never reached the scanned or published image (libtiff, CVE-2026-12912
+  and CVE-2026-52490). CI now passes the day as `APT_REFRESH`, which rebuilds that layer at least
+  daily.
+
 - **Appium session going live after its device was cleaned** (`crates/xenon-node/src/automation.rs`,
   ADR-0013): a cleanup, a disconnect or an `automation.stop` stopped only sessions already running,
   so an `automation.start` still launching Appium finished afterwards and opened its tunnel under
