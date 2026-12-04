@@ -37,6 +37,9 @@ use xenon_proto::{Command, CommandResult, Platform};
 
 /// One adb or libimobiledevice call.
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Before listing an iPhone's apps again after a listing that hung (`list_ios_apps`); with
+/// both tries the listing takes at most 65 s.
+const IOS_LIST_RETRY_PAUSE: Duration = Duration::from_secs(5);
 /// Uninstalling a large app takes a while, on iOS especially.
 const UNINSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Recording a baseline at a grant is best effort; it never holds anything up for long.
@@ -627,16 +630,21 @@ fn skipped(step: &'static str, detail: impl Into<String>) -> Step {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Failure {
     code: &'static str,
     message: String,
+    /// A tool that did not finish in its time: its output, if any, says nothing.
+    timed_out: bool,
+    /// What a tool that ran and failed printed; empty otherwise.
+    output: String,
 }
 
 fn failed(message: impl Into<String>) -> Failure {
     Failure {
         code: "cleanup_failed",
         message: message.into(),
+        ..Failure::default()
     }
 }
 
@@ -660,11 +668,15 @@ async fn tool(program: &str, args: &[&str], limit: Duration) -> Result<String, F
             .output(),
     )
     .await
-    .map_err(|_| failed(format!("{program} {} timed out", args.join(" "))))?
+    .map_err(|_| Failure {
+        timed_out: true,
+        ..failed(format!("{program} {} timed out", args.join(" ")))
+    })?
     .map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Failure {
             code: "cleanup_tool_missing",
             message: format!("{program} is not installed"),
+            ..Failure::default()
         },
         _ => failed(format!("running {program}: {e}")),
     })?;
@@ -673,12 +685,62 @@ async fn tool(program: &str, args: &[&str], limit: Duration) -> Result<String, F
     if output.status.success() {
         Ok(text)
     } else {
-        Err(failed(format!(
-            "{program} {} failed: {}",
-            args.join(" "),
-            text.trim()
-        )))
+        Err(Failure {
+            output: text.trim().to_string(),
+            ..failed(format!(
+                "{program} {} failed: {}",
+                args.join(" "),
+                text.trim()
+            ))
+        })
     }
+}
+
+/// Whether `ideviceinstaller` refused a subcommand (`list`, `uninstall`) the way one before
+/// 1.1.2 does, which knows only the flags: its own output is usage text. Never a timeout or any
+/// other failure: falling back on those hid their cause behind the flag form's usage text.
+fn knows_only_flags(f: &Failure) -> bool {
+    f.code == "cleanup_failed" && !f.timed_out && crate::apps::looks_like_usage(&f.output)
+}
+
+/// The subcommand form's answer or, from an `ideviceinstaller` before 1.1.2, the flag form's
+/// (run only then). A failure of both names both.
+async fn or_flag_form(
+    first: Result<String, Failure>,
+    flag_form: impl std::future::Future<Output = Result<String, Failure>>,
+) -> Result<String, Failure> {
+    match first {
+        Err(f) if knows_only_flags(&f) => flag_form.await.map_err(|second| Failure {
+            message: format!("{}; then {}", f.message, second.message),
+            ..second
+        }),
+        other => other,
+    }
+}
+
+/// An iPhone's user apps as `ideviceinstaller` prints them. A listing that does not finish is
+/// tried once more after `pause`: starting or stopping a screen capture makes the phone
+/// re-enumerate on USB (a new usbmuxd device id, more than once, within about 6 s), and an
+/// `ideviceinstaller` whose connection dropped then never returns. One such hang right after a
+/// recorded session must not quarantine the phone.
+async fn list_ios_apps(
+    program: &str,
+    udid: &str,
+    limit: Duration,
+    pause: Duration,
+) -> Result<String, Failure> {
+    let args = ["-u", udid, "list", "--user"];
+    let first = match tool(program, &args, limit).await {
+        Err(hung) if hung.timed_out => {
+            tokio::time::sleep(pause).await;
+            tool(program, &args, limit).await.map_err(|again| Failure {
+                message: format!("{}; tried again: {}", hung.message, again.message),
+                ..again
+            })
+        }
+        other => other,
+    };
+    or_flag_form(first, tool(program, &["-u", udid, "-l"], limit)).await
 }
 
 /// The settings each device had at its current grant, until its cleanup puts them back, kept in
@@ -1341,20 +1403,13 @@ impl Cleaner {
                 Ok(parse_pm_packages(&out))
             }
             Platform::Ios => {
-                let out = match tool(
+                let out = list_ios_apps(
                     &self.ideviceinstaller,
-                    &["-u", udid, "list", "--user"],
+                    udid,
                     STEP_TIMEOUT,
+                    IOS_LIST_RETRY_PAUSE,
                 )
-                .await
-                {
-                    Ok(out) => out,
-                    // ideviceinstaller before 1.1.2 knows only the flag form.
-                    Err(f) if f.code == "cleanup_failed" => {
-                        tool(&self.ideviceinstaller, &["-u", udid, "-l"], STEP_TIMEOUT).await?
-                    }
-                    Err(f) => return Err(f),
-                };
+                .await?;
                 Ok(parse_ios_apps(&out))
             }
         }
@@ -1373,29 +1428,26 @@ impl Cleaner {
         ] {
             args.extend(["-a", attribute]);
         }
-        let out = match tool(&self.ideviceinstaller, &args, STEP_TIMEOUT).await {
-            Ok(out) => out,
-            // ideviceinstaller before 1.1.2 knows only the flag form.
-            Err(_) => tool(
+        let out = or_flag_form(
+            tool(&self.ideviceinstaller, &args, STEP_TIMEOUT).await,
+            tool(
                 &self.ideviceinstaller,
                 &["-u", udid, "-l", "-o", "xml"],
                 STEP_TIMEOUT,
-            )
-            .await
-            .map_err(|f| f.message)?,
-        };
+            ),
+        )
+        .await
+        .map_err(|f| f.message)?;
         parse_ios_app_info(&out)
     }
 
     async fn ios_uninstall(&self, udid: &str, app: &str, limit: Duration) -> Result<(), Failure> {
         let args = ["-u", udid, "uninstall", app];
-        if let Err(f) = tool(&self.ideviceinstaller, &args, limit).await {
-            if f.code != "cleanup_failed" {
-                return Err(f);
-            }
-            // ideviceinstaller before 1.1.2 knows only the flag form.
-            tool(&self.ideviceinstaller, &["-u", udid, "-U", app], limit).await?;
-        }
+        or_flag_form(
+            tool(&self.ideviceinstaller, &args, limit).await,
+            tool(&self.ideviceinstaller, &["-u", udid, "-U", app], limit),
+        )
+        .await?;
         Ok(())
     }
 
@@ -1829,12 +1881,13 @@ impl Cleaner {
                 .await
                 .map_err(|f| Failure {
                     code: "device_unreachable",
-                    message: f.message,
+                    ..f
                 })?;
             if state.trim() != "device" {
                 return Err(Failure {
                     code: "device_unreachable",
                     message: format!("adb reports the device as {}", state.trim()),
+                    ..Failure::default()
                 });
             }
             report.steps.push(self.clear_screen_lock(udid).await?);
@@ -2824,6 +2877,182 @@ eval "$*"
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(cleaner.baselines.lock().unwrap().get("SER").is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An `ideviceinstaller` for listing an iPhone's apps, steered by files in `dir`: `hang`
+    /// makes the next `list --user` hang (once), `hang-always` every one; `old` makes it one
+    /// before 1.1.2 (usage text for the subcommand, the old format for `-l`); `busy` fails every
+    /// call; otherwise it is a current one, which answers `-l` with usage text.
+    #[cfg(unix)]
+    fn listing_ideviceinstaller(dir: &Path) -> String {
+        let script = format!(
+            r#"#!/bin/sh
+echo "$@" >> "{dir}/calls.log"
+[ -f "{dir}/busy" ] && {{ echo 'ERROR: Could not connect to lockdownd: -8'; exit 1; }}
+case "$*" in
+  *"list --user"*)
+    [ -f "{dir}/hang-always" ] && exec sleep 30
+    [ -f "{dir}/hang" ] && {{ rm "{dir}/hang"; exec sleep 30; }}
+    [ -f "{dir}/old" ] && {{ echo "ideviceinstaller: unrecognized option '--user'"; echo 'Usage: ideviceinstaller OPTIONS'; exit 2; }}
+    echo 'CFBundleIdentifier, CFBundleShortVersionString, CFBundleDisplayName'
+    echo 'com.example.shop, "3.0", "Shop"' ;;
+  *" -l"*)
+    [ -f "{dir}/old" ] && {{ echo 'Total: 1 apps'; echo 'com.example.shop - Shop 3.0'; exit 0; }}
+    echo 'ideviceinstaller: invalid option -- l'; echo 'Usage: ideviceinstaller OPTIONS'; exit 1 ;;
+esac
+"#,
+            dir = dir.display(),
+        );
+        let path = dir.join("ideviceinstaller");
+        crate::test_support::write_script(&path, &script);
+        path.display().to_string()
+    }
+
+    #[cfg(unix)]
+    fn listing_calls(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(dir.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    const LIST_LIMIT: Duration = Duration::from_millis(500);
+    #[cfg(unix)]
+    const LIST_PAUSE: Duration = Duration::from_millis(10);
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listing_that_hangs_is_tried_once_more_and_never_in_the_flag_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = listing_ideviceinstaller(dir.path());
+        std::fs::write(dir.path().join("hang"), "").unwrap();
+        let out = list_ios_apps(&tool, "SER", LIST_LIMIT, LIST_PAUSE)
+            .await
+            .unwrap();
+        assert_eq!(
+            parse_ios_apps(&out),
+            BTreeSet::from(["com.example.shop".to_string()])
+        );
+        assert_eq!(
+            listing_calls(dir.path()),
+            ["-u SER list --user", "-u SER list --user"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listing_that_hangs_twice_fails_as_a_timeout_naming_both_tries() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = listing_ideviceinstaller(dir.path());
+        std::fs::write(dir.path().join("hang-always"), "").unwrap();
+        let error = list_ios_apps(&tool, "SER", LIST_LIMIT, LIST_PAUSE)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "cleanup_failed");
+        assert!(error.timed_out);
+        assert!(
+            error
+                .message
+                .contains("list --user timed out; tried again: ")
+                && error.message.ends_with("list --user timed out"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("invalid option"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            listing_calls(dir.path()),
+            ["-u SER list --user", "-u SER list --user"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_old_ideviceinstaller_is_listed_with_the_flag_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = listing_ideviceinstaller(dir.path());
+        std::fs::write(dir.path().join("old"), "").unwrap();
+        let out = list_ios_apps(&tool, "SER", LIST_LIMIT, LIST_PAUSE)
+            .await
+            .unwrap();
+        assert_eq!(
+            parse_ios_apps(&out),
+            BTreeSet::from(["com.example.shop".to_string()])
+        );
+        assert_eq!(
+            listing_calls(dir.path()),
+            ["-u SER list --user", "-u SER -l"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failure_that_is_not_usage_text_is_reported_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = listing_ideviceinstaller(dir.path());
+        std::fs::write(dir.path().join("busy"), "").unwrap();
+        let error = list_ios_apps(&tool, "SER", LIST_LIMIT, LIST_PAUSE)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "cleanup_failed");
+        assert!(
+            error
+                .message
+                .contains("list --user failed: ERROR: Could not connect"),
+            "{}",
+            error.message
+        );
+        assert_eq!(listing_calls(dir.path()), ["-u SER list --user"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn when_both_forms_fail_the_failure_names_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = listing_ideviceinstaller(dir.path());
+        std::fs::write(dir.path().join("old"), "").unwrap();
+        let first = tool(&program, &["-u", "SER", "list", "--user"], LIST_LIMIT).await;
+        // The flag form then fails too.
+        std::fs::write(dir.path().join("busy"), "").unwrap();
+        let error = or_flag_form(first, tool(&program, &["-u", "SER", "-l"], LIST_LIMIT))
+            .await
+            .unwrap_err();
+        assert!(
+            error.message.contains("unrecognized option '--user'")
+                && error.message.contains("; then ")
+                && error
+                    .message
+                    .contains("-l failed: ERROR: Could not connect"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn only_usage_text_from_the_tool_itself_asks_for_the_flag_form() {
+        let usage = || Failure {
+            output: "ideviceinstaller: invalid option -- l\nUsage: ideviceinstaller OPTIONS".into(),
+            ..failed("ideviceinstaller -u SER list --user failed: ...")
+        };
+        assert!(knows_only_flags(&usage()));
+        assert!(!knows_only_flags(&Failure {
+            timed_out: true,
+            ..usage()
+        }));
+        assert!(!knows_only_flags(&Failure {
+            code: "cleanup_tool_missing",
+            ..usage()
+        }));
+        // An app id or path in the message is not the tool's answer.
+        assert!(!knows_only_flags(&Failure {
+            output: "ERROR: Could not connect to lockdownd: -8".into(),
+            ..failed("ideviceinstaller -u SER uninstall com.acme.Usage failed: ERROR")
+        }));
     }
 
     #[tokio::test]
