@@ -164,7 +164,9 @@ impl LeaseBook {
     /// acknowledged unpersisted); its device's current lease is then put back as it was, while
     /// the newest token is kept (moving it back could accept a superseded lease) and saved again
     /// next time. A `lease.end` or `device.cleanup` that moved nothing goes through as it did
-    /// before any save was retried: refusing it would keep an ended lease current.
+    /// before any save was retried: refusing it would keep an ended lease current. One that
+    /// moved the token is refused like any other (the Hub then quarantines the device), since
+    /// its token could not be stored.
     pub fn apply_persisted(
         &mut self,
         command: &Command,
