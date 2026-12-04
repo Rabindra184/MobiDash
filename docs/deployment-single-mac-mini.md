@@ -65,10 +65,11 @@ XENON_S3_PUBLIC_ENDPOINT=http://<the Mac mini's address>:9000
 NODE_ENV=production
 XENON_SECRETS_KEY=$(openssl rand -hex 32)
 XENON_STREAM_TOKEN_SECRET=$(openssl rand -hex 32)
-XENON_WEBHOOK_ALLOW_PRIVATE=1
 XENON_PUBLIC_URL=http://<the Mac mini's address>:4723
 EOF
-docker compose -f docker/docker-compose.yml --env-file docker/.env up -d --build
+docker compose -f docker/docker-compose.yml --env-file docker/.env build \
+  --build-arg APT_REFRESH="$(date -u +%F)"
+docker compose -f docker/docker-compose.yml --env-file docker/.env up -d
 docker compose -f docker/docker-compose.yml logs -f xenon     # wait until it is listening
 ```
 
@@ -82,13 +83,15 @@ Notes:
 - `XENON_SECRETS_KEY` seals the AI keys, SSO secrets and two-step sign-in factors the Hub stores;
   `XENON_STREAM_TOKEN_SECRET` signs share links and WebDriver tokens (unset, they end at every
   restart). Losing the first makes those stored secrets unreadable, so keep it with the file.
-  `XENON_WEBHOOK_ALLOW_PRIVATE=1` lets webhooks reach addresses on your own network; drop it if
-  every webhook target is public. A receiver on this same Mac must be addressed as
-  `http://host.docker.internal:<port>/`: the Hub runs in a container, which cannot resolve the
+  Add `XENON_WEBHOOK_ALLOW_PRIVATE=1` only if a webhook target is on your own network: it lets any
+  webhook an admin creates reach loopback and private addresses. A receiver on this same Mac must
+  be addressed as `http://host.docker.internal:<port>/`: the Hub runs in a container, which cannot resolve the
   Mac's `.local` name (on the 2026-12 run a webhook to it never arrived; `host.docker.internal`
   delivered at once). `NODE_ENV=production` turns the open development mode off.
   `XENON_PUBLIC_URL` is the address people type, and the base of invitation, reset and share links.
   The compose file passes all five to the Hub.
+- `APT_REFRESH` makes the build take Debian's security fixes as of today instead of reusing an
+  older cached layer. Pass it again whenever you rebuild the Hub to upgrade it.
 - Check the Hub with `curl http://<the Mac mini's address>:4723/xenon/health` (answers
   `{"status":"ok",...}`) and MinIO with `curl http://<the Mac mini's address>:9000/minio/health/live`.
 - Keep `docker/.env` and the `MINIO_KMS_SECRET_KEY` somewhere safe. Without that key the stored
