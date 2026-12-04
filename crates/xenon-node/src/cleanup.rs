@@ -719,10 +719,10 @@ async fn or_flag_form(
 }
 
 /// An iPhone's user apps as `ideviceinstaller` prints them. A listing that does not finish is
-/// tried once more after `pause`: starting or stopping a screen capture makes the phone
-/// re-enumerate on USB (a new usbmuxd device id, more than once, within about 6 s), and an
-/// `ideviceinstaller` whose connection dropped then never returns. One such hang right after a
-/// recorded session must not quarantine the phone.
+/// tried once more after `pause`: on one real run (iPhone18,2, iOS 27.2.1) the phone took a new
+/// usbmuxd device id when a screen capture started and again when it stopped, and an
+/// `ideviceinstaller` that started just then lost its connection and never returned. One such
+/// hang right after a recorded session must not quarantine the phone.
 async fn list_ios_apps(
     program: &str,
     udid: &str,
@@ -732,6 +732,7 @@ async fn list_ios_apps(
     let args = ["-u", udid, "list", "--user"];
     let first = match tool(program, &args, limit).await {
         Err(hung) if hung.timed_out => {
+            warn!(device = udid, "listing apps timed out; trying once more");
             tokio::time::sleep(pause).await;
             tool(program, &args, limit).await.map_err(|again| Failure {
                 message: format!("{}; tried again: {}", hung.message, again.message),
@@ -2917,8 +2918,12 @@ esac
             .collect()
     }
 
+    /// For the cases that hang; the others get `ANSWER_LIMIT`, so a slow shell on a busy
+    /// machine is never taken for a hang.
     #[cfg(unix)]
     const LIST_LIMIT: Duration = Duration::from_millis(500);
+    #[cfg(unix)]
+    const ANSWER_LIMIT: Duration = Duration::from_secs(10);
     #[cfg(unix)]
     const LIST_PAUSE: Duration = Duration::from_millis(10);
 
@@ -2977,7 +2982,7 @@ esac
         let dir = tempfile::tempdir().unwrap();
         let tool = listing_ideviceinstaller(dir.path());
         std::fs::write(dir.path().join("old"), "").unwrap();
-        let out = list_ios_apps(&tool, "SER", LIST_LIMIT, LIST_PAUSE)
+        let out = list_ios_apps(&tool, "SER", ANSWER_LIMIT, LIST_PAUSE)
             .await
             .unwrap();
         assert_eq!(
@@ -2996,7 +3001,7 @@ esac
         let dir = tempfile::tempdir().unwrap();
         let tool = listing_ideviceinstaller(dir.path());
         std::fs::write(dir.path().join("busy"), "").unwrap();
-        let error = list_ios_apps(&tool, "SER", LIST_LIMIT, LIST_PAUSE)
+        let error = list_ios_apps(&tool, "SER", ANSWER_LIMIT, LIST_PAUSE)
             .await
             .unwrap_err();
         assert_eq!(error.code, "cleanup_failed");
@@ -3016,10 +3021,10 @@ esac
         let dir = tempfile::tempdir().unwrap();
         let program = listing_ideviceinstaller(dir.path());
         std::fs::write(dir.path().join("old"), "").unwrap();
-        let first = tool(&program, &["-u", "SER", "list", "--user"], LIST_LIMIT).await;
+        let first = tool(&program, &["-u", "SER", "list", "--user"], ANSWER_LIMIT).await;
         // The flag form then fails too.
         std::fs::write(dir.path().join("busy"), "").unwrap();
-        let error = or_flag_form(first, tool(&program, &["-u", "SER", "-l"], LIST_LIMIT))
+        let error = or_flag_form(first, tool(&program, &["-u", "SER", "-l"], ANSWER_LIMIT))
             .await
             .unwrap_err();
         assert!(

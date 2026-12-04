@@ -111,9 +111,9 @@ ADR-0006):
 1. List user apps with `ideviceinstaller`; uninstall every app not in the baseline, then list
    again to verify. A missing `ideviceinstaller` is `cleanup_tool_missing`, which quarantines: a Node
    that cannot clean an iPhone must not hand it out again. A listing that does not finish in
-   30 s is tried once more after 5 s (amended 2026-12-04): starting or stopping a screen
-   capture re-enumerates the phone on USB, and an `ideviceinstaller` connected just then never
-   returns. The flag forms (`-l`, `-U`) are used only when `ideviceinstaller` answers the
+   30 s is tried once more after 5 s (amended 2026-12-04): on one run the phone took a new USB
+   device id when a screen capture started and stopped, and an `ideviceinstaller` connected just
+   then never returned. The flag forms (`-l`, `-U`) are used only when `ideviceinstaller` answers the
    subcommand with usage text (a version before 1.1.2), never after a timeout or another failure.
 2. Data of baseline apps (amended 2026-11-25; see "iOS app data" below): cleared for
    development-signed apps, by stopping the app through the input runner and emptying its data
@@ -338,8 +338,8 @@ iOS:
   apps), and a cleanup round during a 60 fps viewer stream succeeds without interrupting it. The
   concern that viewing an iPhone would time cleanup out and quarantine it did not materialise on
   this device and iOS version. Starting or stopping the capture is another matter (found
-  2026-12-04, iPhone18,2, iOS 27.2.1): each re-enumerates the phone on USB (usbmuxd gave it a new
-  device id at the capture's start and again at its stop, and refused the old one), and a
+  2026-12-04, iPhone18,2, iOS 27.2.1, one recorded session): usbmuxd gave the phone a new device
+  id at the capture's start and again at its stop, and refused the old ones, and a
   cleanup's `ideviceinstaller` that started 30 ms after a recording stopped lost its connection
   and hung until the 30 s step timeout; by hand moments later the listing took 0.3 s.
 
