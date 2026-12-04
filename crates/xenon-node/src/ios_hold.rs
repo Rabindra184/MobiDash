@@ -71,6 +71,22 @@ pub async fn wait_up(udid: &str, limit: Duration) -> bool {
     up
 }
 
+/// Counts as an up held capture of the phone until dropped, for other modules' tests.
+#[cfg(test)]
+pub(crate) fn held_up_for_test(udid: &str) -> impl Drop {
+    struct Up(String);
+    impl Drop for Up {
+        fn drop(&mut self) {
+            STATES.lock().unwrap().remove(&self.0);
+        }
+    }
+    STATES
+        .lock()
+        .unwrap()
+        .insert(udid.to_string(), watch::channel(State::Up).0);
+    Up(udid.to_string())
+}
+
 /// What keeps a held capture running (dropping it closes the capture) and its frames.
 pub type Opened = (Box<dyn Send + Sync>, Box<dyn AsyncRead + Unpin + Send>);
 
@@ -88,6 +104,8 @@ struct Held {
     /// Resolves once the capture is dropped.
     closed: oneshot::Receiver<()>,
     task: tokio::task::AbortHandle,
+    /// It failed to open or ended by itself; not opened again for this lease.
+    gone: bool,
 }
 
 pub struct Holder {
@@ -193,11 +211,27 @@ impl Holder {
             .get(udid)
             .map(|h| h.lease_id == lease_id);
         match same {
+            // Also when it failed or ended: opening it now would re-enumerate the phone under the
+            // lease's session (a grant the Hub sends again after a reconnect).
             Some(true) => return,
             Some(false) => {
-                self.close_inner(udid, None, "a newer lease").await;
-                // Its re-enumerations would run into ours.
-                ios_usb::wait_settled(udid).await;
+                let mut held = self.held.lock().unwrap();
+                let entry = held.get_mut(udid).expect("seen above, under the turn");
+                if entry.gone {
+                    held.remove(udid);
+                } else {
+                    // An earlier lease that got no cleanup: the newer one takes its capture over.
+                    // Closing it and opening ours would re-enumerate the phone twice, and the
+                    // Hub gives a grant only seconds.
+                    info!(
+                        device = udid,
+                        from = entry.lease_id,
+                        to = lease_id,
+                        "the held screen capture passes to a newer lease"
+                    );
+                    entry.lease_id = lease_id.to_string();
+                    return;
+                }
             }
             None => {}
         }
@@ -217,11 +251,16 @@ impl Holder {
         let task = tokio::spawn(async move {
             // Registered first, so the task can never finish before its entry exists.
             let _ = registered_rx.await;
-            this.run(&device, id, hold, state_tx, stop_rx).await;
+            let stopped = this.run(&device, id, hold, state_tx, stop_rx).await;
             let _ = closed_tx.send(());
             let mut held = this.held.lock().unwrap();
-            if held.get(&udid_owned).is_some_and(|h| h.id == id) {
-                held.remove(&udid_owned);
+            if let Some(h) = held.get_mut(&udid_owned).filter(|h| h.id == id) {
+                if stopped {
+                    held.remove(&udid_owned);
+                } else {
+                    // Kept, so a repeated grant of the same lease does not open it again.
+                    h.gone = true;
+                }
             }
         });
         self.held.lock().unwrap().insert(
@@ -232,6 +271,7 @@ impl Holder {
                 stop: stop_tx,
                 closed: closed_rx,
                 task: task.abort_handle(),
+                gone: false,
             },
         );
         let _ = registered_tx.send(());
@@ -244,7 +284,7 @@ impl Holder {
         hold: Option<ios_usb::Hold>,
         state: watch::Sender<State>,
         mut stop: watch::Receiver<bool>,
-    ) {
+    ) -> bool {
         let udid = device.udid.as_str();
         let probe = self.usb.clone();
         // Read before the helper opens the capture device, which changes it.
@@ -260,7 +300,7 @@ impl Holder {
                 warn!(device = udid, error = %format!("{e:#}"), "could not hold the iPhone's screen capture for its lease; a viewer or recording may cut its session");
                 release(probe, udid, before, ios_usb::AFTER_FAILED_START, hold);
                 forget(udid, &state);
-                return;
+                return false;
             }
         };
         release(probe, udid, before, ios_usb::AFTER_START, hold);
@@ -280,6 +320,7 @@ impl Holder {
                 changed = stop.changed() => if changed.is_err() || *stop.borrow() { break None },
             }
         };
+        let stopped = ended.is_none();
         if let Some(reason) = ended {
             warn!(device = udid, reason, "the held screen capture ended during the lease; not opened again, since opening it would re-enumerate the phone");
         }
@@ -289,6 +330,7 @@ impl Holder {
         // then holds the gate for the re-enumerations, if it was the phone's last.
         drop(video);
         drop(keep);
+        stopped
     }
 
     /// Close the phone's held capture (only `lease_id`'s, when given). Returns once it is dropped
@@ -308,6 +350,9 @@ impl Holder {
             }
         };
         let Some(held) = held else { return };
+        if held.gone {
+            return;
+        }
         info!(
             device = udid,
             lease = held.lease_id,
@@ -337,7 +382,7 @@ impl Holder {
             .lock()
             .unwrap()
             .get(udid)
-            .is_some_and(|h| h.lease_id == lease_id)
+            .is_some_and(|h| h.lease_id == lease_id && !h.gone)
     }
 }
 
@@ -449,7 +494,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_newer_lease_closes_the_older_ones_capture_and_holds_its_own() {
+    async fn a_newer_lease_takes_over_the_older_ones_capture_without_reopening_it() {
         const PHONE: &str = "00008150-HOLD-NEWER";
         let (fakes, open) = fakes();
         let holder = Arc::new(Holder::for_test(iphone(PHONE), None, open));
@@ -457,8 +502,12 @@ mod tests {
         assert!(up_within(PHONE).await);
         holder.open(PHONE, "lease-2").await;
         assert!(up_within(PHONE).await);
-        assert_eq!(fakes.opened.load(Ordering::SeqCst), 2);
+        assert_eq!(fakes.opened.load(Ordering::SeqCst), 1);
         assert!(holder.holds(PHONE, "lease-2"));
+        assert!(!holder.holds(PHONE, "lease-1"));
+        // The older lease's late cleanup no longer closes it.
+        holder.close(PHONE, Some("lease-1"), "test").await;
+        assert!(present(PHONE));
         holder.close(PHONE, None, "test").await;
         assert!(!present(PHONE));
     }
@@ -499,6 +548,13 @@ mod tests {
         holder.open(PHONE, "lease-1").await;
         assert!(!up_within(PHONE).await);
         assert!(!present(PHONE));
+        fakes.fail.store(false, Ordering::SeqCst);
+        holder.open(PHONE, "lease-1").await;
+        assert_eq!(
+            fakes.opened.load(Ordering::SeqCst),
+            0,
+            "not tried again for the same lease"
+        );
         holder.close(PHONE, None, "test").await;
     }
 
@@ -511,12 +567,22 @@ mod tests {
         assert!(up_within(PHONE).await);
         fakes.ends.lock().unwrap().clear();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while present(PHONE) && tokio::time::Instant::now() < deadline {
+        while (present(PHONE) || holder.holds(PHONE, "lease-1"))
+            && tokio::time::Instant::now() < deadline
+        {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(!present(PHONE));
-        assert_eq!(fakes.opened.load(Ordering::SeqCst), 1);
         assert!(!holder.holds(PHONE, "lease-1"));
+        // The same lease's grant again (after a reconnect) must not reopen it under the session.
+        holder.open(PHONE, "lease-1").await;
+        assert_eq!(fakes.opened.load(Ordering::SeqCst), 1);
+        assert!(!present(PHONE));
+        // The next lease holds its own.
+        holder.open(PHONE, "lease-2").await;
+        assert!(up_within(PHONE).await);
+        assert_eq!(fakes.opened.load(Ordering::SeqCst), 2);
+        holder.close(PHONE, None, "test").await;
     }
 
     #[tokio::test]

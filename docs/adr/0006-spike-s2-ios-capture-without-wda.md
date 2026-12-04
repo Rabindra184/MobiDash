@@ -167,8 +167,9 @@ the same open and close mid-session changed nothing and no command failed.
 The Node therefore holds a capture for every lease of a real iPhone
 (`crates/xenon-node/src/ios_hold.rs`): opened at `lease.grant`, before the grant is answered and
 so before the session's WebDriverAgent starts, under the gate like a recording's start; closed
-by `device.cleanup` once Appium and WebDriverAgent have stopped (or by a newer grant), and the
-cleanup waits out the two re-enumerations before touching the phone. It is a 320-pixel picture
+by `device.cleanup` once Appium and WebDriverAgent have stopped, and the cleanup waits out the two
+re-enumerations before touching the phone. A newer grant that finds an earlier lease's capture
+(no cleanup came between) takes it over rather than reopening it: the Hub gives a grant 10 s. It is a 320-pixel picture
 whose frames are read and dropped. Viewer streams and recordings of the lease wait for it to be up
 and then open theirs beside it, changing nothing. One that cannot open (no helper, camera
 permission refused) is logged and the lease goes on as before; one that ends during the lease is
@@ -187,4 +188,10 @@ twice at cleanup, which waited for both (7.5 s) before cleaning.
 Cost: every real-iPhone lease pays what only recorded ones paid before: a settle of about 1.5 to
 5 s at the grant, about 10 s more at cleanup, and the helper encoding for the whole lease.
 
-Still open: a held capture that dies mid-lease leaves the lease as it was before this change.
+A recording joining the held capture still holds the gate until its own capture runs, so a
+recording at the grant begins before the session as before.
+
+Still open: a held capture that dies mid-lease leaves the lease as it was before this change (it
+is not reopened, even for a grant of the same lease sent again); a Node restarted mid-lease holds
+none for that lease; a viewer that stays through a cleanup and closes during it still
+re-enumerates the phone under the cleanup's work.

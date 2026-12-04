@@ -239,7 +239,6 @@ impl UsbGate {
     }
 }
 
-/// Wait for [`GATE`] on the device before touching it; logs and goes ahead if it is still held.
 /// Keep `hold` until the phone has come back from the re-enumeration `expect` describes, on a
 /// task of its own, logging how it went.
 pub fn settle_then_release(
@@ -285,6 +284,7 @@ pub fn guard_after_last_capture(udid: &str) {
     });
 }
 
+/// Wait for [`GATE`] on the device before touching it; logs and goes ahead if it is still held.
 pub async fn wait_settled(udid: &str) {
     if !GATE.wait(udid, WAIT_LIMIT).await {
         tracing::warn!(

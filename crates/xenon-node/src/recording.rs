@@ -460,9 +460,12 @@ impl Recorder {
         // A viewer's capture already running means the phone is in its capture configuration
         // and ours changes nothing on usbmuxd. (One still opening is not counted yet.) Nor does
         // it beside the lease's held capture (`ios_hold.rs`), which the take waits for instead.
+        // Beside it the hold only keeps the session start waiting until this take runs, so a
+        // recording at the grant still begins before the session.
+        let joining = self.usb_of(&device).is_some() && crate::ios_hold::present(&udid);
         let hold = self
             .usb_of(&device)
-            .filter(|_| ios::captures_open(&udid) == 0 && !crate::ios_hold::present(&udid))
+            .filter(|_| joining || ios::captures_open(&udid) == 0)
             .map(|_| ios_usb::GATE.hold(&udid));
         let lease_id = take.lease_id.clone();
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -485,7 +488,9 @@ impl Recorder {
                     .await
             } else {
                 let files = this
-                    .capture(&device, &take, limits, stop_rx, stopped_tx, up_tx, hold)
+                    .capture(
+                        &device, &take, limits, stop_rx, stopped_tx, up_tx, hold, joining,
+                    )
                     .await;
                 this.finish(&device.udid, &take, files).await
             };
@@ -620,31 +625,47 @@ impl Recorder {
         stopped: oneshot::Sender<()>,
         up: oneshot::Sender<Result<(), String>>,
         hold: Option<ios_usb::Hold>,
+        joining: bool,
     ) -> Vec<Part> {
         let usb = self.usb_of(device);
+        // Beside the lease's held capture (`ios_hold.rs`): opening while it is itself still
+        // opening could meet the phone mid-switch, so wait for it. If it never came up (it could
+        // not open), this take is the phone's first capture after all and settles as one.
+        let joining = joining
+            && (crate::ios_hold::wait_up(&device.udid, crate::ios_hold::UP_WAIT).await
+                || ios::captures_open(&device.udid) > 0);
         // Read before the helper opens the capture device, which changes it.
         let before = match (&usb, &hold) {
-            (Some(usb), Some(_)) => usb.device_id(&device.udid).await,
+            (Some(usb), Some(_)) if !joining => usb.device_id(&device.udid).await,
             _ => None,
         };
-        // Opening beside a held capture that is itself still opening could meet the phone
-        // mid-switch; it is up within seconds of the grant.
-        if hold.is_none() && crate::ios_hold::present(&device.udid) {
-            crate::ios_hold::wait_up(&device.udid, crate::ios_hold::UP_WAIT).await;
-        }
         let started = match self.source(device, limits.max_size).await {
             Ok(started) => started,
             Err(e) => {
                 warn!(device = device.udid, error = %format!("{e:#}"), "recording could not start");
-                self.settle_then_release(&device.udid, before, ios_usb::AFTER_FAILED_START, hold);
+                if joining {
+                    drop(hold);
+                } else {
+                    self.settle_then_release(
+                        &device.udid,
+                        before,
+                        ios_usb::AFTER_FAILED_START,
+                        hold,
+                    );
+                }
                 let _ = up.send(Err(format!("{e:#}")));
                 let _ = stopped.send(());
                 return Vec::new();
             }
         };
         // The answer to an on-demand start does not wait for this: the gate holds up what would
-        // touch the phone instead.
-        self.settle_then_release(&device.udid, before, ios_usb::AFTER_START, hold);
+        // touch the phone instead. Beside the held capture nothing changed on usbmuxd: the hold
+        // only kept the session start waiting until now.
+        if joining {
+            drop(hold);
+        } else {
+            self.settle_then_release(&device.udid, before, ios_usb::AFTER_START, hold);
+        }
         let _ = up.send(Ok(()));
         let (source, mut video, size) = started;
         info!(
@@ -1486,6 +1507,43 @@ mod tests {
         let started = recorder.start_on_demand(&command, || true).await;
         assert_eq!(started, Ok(Started::Started));
         assert!(ios_usb::GATE.wait(PHONE, Duration::from_millis(1)).await);
+    }
+
+    #[tokio::test]
+    async fn beside_the_held_capture_a_recording_holds_the_session_start_only_until_it_runs() {
+        // No re-enumeration to wait out (the phone's id never changes here), but a recording at
+        // the grant must still begin before the session.
+        const PHONE: &str = "00008150-RECORDING-BESIDE-HELD";
+        let dir = tempfile::tempdir().unwrap();
+        let mut recorder = on_demand_recorder(dir.path());
+        let usb = Arc::new(FakeUsb::default());
+        *usb.id.lock().unwrap() = Some(400);
+        {
+            let recorder = Arc::get_mut(&mut recorder).unwrap();
+            recorder.usb = Some(usb.clone());
+            let mut devices = recorder.inventory.borrow().clone();
+            devices[0].udid = PHONE.into();
+            recorder.inventory = watch::channel(devices).1;
+        }
+        *recorder.fake_source_delay.lock().unwrap() = Some(Duration::from_millis(500));
+        let _held = crate::ios_hold::held_up_for_test(PHONE);
+        let _device = give_source(&recorder);
+        let mut command = start_command("cmd-held", json!({}));
+        command.device_udid = PHONE.into();
+        let starting = {
+            let recorder = recorder.clone();
+            tokio::spawn(async move { recorder.start_on_demand(&command, || true).await })
+        };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            !ios_usb::GATE.wait(PHONE, Duration::from_millis(50)).await,
+            "a session start went ahead before the recording ran"
+        );
+        assert_eq!(starting.await.unwrap(), Ok(Started::Started));
+        assert!(
+            ios_usb::GATE.wait(PHONE, Duration::from_millis(100)).await,
+            "still held once the recording ran, with nothing on usbmuxd to wait for"
+        );
     }
 
     #[tokio::test]
