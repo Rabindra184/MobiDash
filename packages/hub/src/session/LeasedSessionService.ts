@@ -757,13 +757,17 @@ export class LeasedSessionService {
         })
         .catch((err) => log.warn(`Session ${sessionId}: lease.end not delivered (${err.message})`));
     }
+    // Settle the request before releasing its lease. The other way round, a poll (`get`) landing
+    // in between saw an allocated request with no lease, closed it as `lease expired` and filed
+    // the session failed, so the client's own result was lost. A crash after this line leaves
+    // the lease to run out on its own.
+    const finished = await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
     // Releasing one lease of a group releases all of them.
     const released = await this.leases.release(
       held[0].lease.id,
       held[0].lease.fencingToken,
       reason,
     );
-    const finished = await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
     for (const id of await this.sessionsOf(request)) {
       await this.history?.ended(id, result, reason);
     }

@@ -7,6 +7,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **A session ended as passed could be filed as failed** (`LeasedSessionService.end`): ending a
+  session released its lease and only then marked its request ended, in a separate step. A poll of
+  the session (`GET /xenon/api/v1/sessions/:id`) landing in between saw an allocated request with no lease, closed it as `lease expired` and filed the
+  session failed; the client's own result then changed nothing. The request is now marked ended
+  before the lease is released. A Hub that stops between the two leaves the lease to run out.
+
 - **iPhone quarantined after a recorded session** (`crates/xenon-node/src/cleanup.rs`, ADR-0013):
   on a real run the iPhone took a new USB device id as a screen recording stopped, and the
   cleanup's app listing, started at that moment, hung until its 30 s timeout. The Node then fell back to
