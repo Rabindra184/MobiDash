@@ -5,11 +5,12 @@
 //! the phone in that gap fails: WebDriverAgent's xcodebuild, sysmontap, `installation_proxy`, the
 //! crash report service.
 //!
-//! The recorder holds this module's gate for a real iPhone from the moment it launches a capture
-//! until the phone has come back and stayed put, and again from the end of the capture until
-//! both later re-enumerations are over. Session starts, app commands, configure, cleanup and the
-//! crash report read wait for it first. Only a recorder ever holds it, and only for a real iPhone,
-//! so a wait for any other device returns at once.
+//! Only the phone's first capture to open and last to close do this. Whoever opens the first (a
+//! recording, a viewer stream, the lease's held capture, `ios_hold.rs`) holds this module's gate
+//! from the moment it launches the capture until the phone has come back and stayed put, and
+//! whoever closes the last holds it until both later re-enumerations are over. Session starts, app
+//! commands, configure, cleanup and the crash report read wait for it first. It is only ever held
+//! for a real iPhone, so a wait for any other device returns at once.
 //!
 //! Measured on an iPhone18,2 (iOS 27.2.1, macOS, 2026-12-04, five recorded sessions): one id
 //! change about a second before the capture's first frame; after it ends, two more, the first
@@ -236,6 +237,51 @@ impl UsbGate {
     fn tracked(&self, udid: &str) -> bool {
         self.holds.lock().unwrap().contains_key(udid)
     }
+}
+
+/// Keep `hold` until the phone has come back from the re-enumeration `expect` describes, on a
+/// task of its own, logging how it went.
+pub fn settle_then_release(
+    probe: Arc<dyn UsbProbe>,
+    udid: &str,
+    before: Option<u32>,
+    expect: Expect,
+    hold: Hold,
+) {
+    let udid = udid.to_string();
+    tokio::spawn(async move {
+        match settle(&*probe, &udid, before, expect).await {
+            Settled::Settled { changes, waited } => tracing::info!(
+                device = udid,
+                changes,
+                ms = waited.as_millis() as u64,
+                "iPhone settled after its screen capture changed"
+            ),
+            Settled::TimedOut { changes } => tracing::warn!(
+                device = udid,
+                changes,
+                expected = expect.changes,
+                "iPhone did not settle after its screen capture changed; going ahead"
+            ),
+        }
+        drop(hold);
+    });
+}
+
+/// The phone's last capture has just been dropped: hold the gate through the two
+/// re-enumerations that follow. Called from a drop, so it takes the hold at once and reads the
+/// id on a task; the first change comes 0.3 s or more after the helper's connection closes.
+pub fn guard_after_last_capture(udid: &str) {
+    let hold = GATE.hold(udid);
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let udid = udid.to_string();
+    tokio::spawn(async move {
+        let probe: Arc<dyn UsbProbe> = Arc::new(Usbmuxd);
+        let before = probe.device_id(&udid).await;
+        settle_then_release(probe, &udid, before, AFTER_STOP, hold);
+    });
 }
 
 /// Wait for [`GATE`] on the device before touching it; logs and goes ahead if it is still held.

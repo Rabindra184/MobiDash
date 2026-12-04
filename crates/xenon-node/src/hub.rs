@@ -59,6 +59,8 @@ pub struct Agent {
     /// Builds from the Hub's app library, for cleanup's reinstall of iOS apps.
     builds: Arc<HubBuilds>,
     recorder: Arc<Recorder>,
+    /// A real iPhone's screen capture held for each lease (`ios_hold.rs`).
+    holder: Arc<crate::ios_hold::Holder>,
     screenshots: Arc<Screenshots>,
     apps: Arc<Apps>,
     configure: Arc<DeviceConfig>,
@@ -170,6 +172,11 @@ impl Agent {
             .with_builds(builds.clone()),
         );
         let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
+        let holder = Arc::new(crate::ios_hold::Holder::new(
+            config.ios_capture_app.clone(),
+            config.ios_hold_capture,
+            inventory.clone(),
+        ));
         let screenshots = Arc::new(Screenshots::new(config.adb.clone(), uploads.clone()));
         let features = Features::from_config(&config);
         let health = health::spawn(
@@ -233,6 +240,7 @@ impl Agent {
             uploads,
             builds,
             recorder,
+            holder,
             screenshots,
             apps,
             configure,
@@ -572,6 +580,7 @@ impl Agent {
                 let locks = self.locks.clone();
                 let settling = self.settling.clone();
                 let recorder = self.recorder.clone();
+                let holder = self.holder.clone();
                 let screenshots = self.screenshots.clone();
                 let features = self.features;
                 let live_logs = self.live_logs.clone();
@@ -737,6 +746,11 @@ impl Agent {
                                 wait_settled(&settling, &command.device_udid).await;
                                 let _device = locks.lock(&command.device_udid).await;
                                 let stopped = automation.stop_device(&command.device_udid).await;
+                                // Only now that Appium and WebDriverAgent are gone: closing an
+                                // iPhone's held capture re-enumerates it (`ios_hold.rs`), and the
+                                // cleanup's own device work waits that out.
+                                holder.close(&command.device_udid, None, "cleanup").await;
+                                crate::ios_usb::wait_settled(&command.device_udid).await;
                                 let runners = streams.cleanup_runners(&command.device_udid);
                                 // The agent's shaping VPN (ADR-0049) and an emulator's
                                 // throttling first (docs/adr/0032); the radios come back with
@@ -787,6 +801,14 @@ impl Agent {
                                     .await;
                                 let result = execute(&adb_path, platform, &command).await;
                                 if result.status == CommandStatus::Ok {
+                                    // Before the recording, which joins it, and before the grant
+                                    // is answered, so the session start waits for the phone to
+                                    // come back from it (`ios_hold.rs`).
+                                    if let Some(lease_id) =
+                                        command.params.get("lease_id").and_then(|v| v.as_str())
+                                    {
+                                        holder.open(&command.device_udid, lease_id).await;
+                                    }
                                     recorder.start(&command).await;
                                     // Off the reply path: listing apps can be slow (an iPhone with a
                                     // live capture), and the Hub is waiting for this grant.
@@ -991,7 +1013,12 @@ async fn settled_within(settling: &DeviceLocks, udid: &str, limit: Duration) -> 
 /// A real iPhone's capture starting or stopping re-enumerates it on usbmuxd (`ios_usb.rs`), which
 /// cuts the running session's WebDriverAgent and Appium connections; nothing can hold those.
 fn warn_mid_session_capture(platform: Option<Platform>, udid: &str, session: bool, what: &str) {
-    if session && platform == Some(Platform::Ios) && !crate::simulator::is_simulator(udid) {
+    // Beside the lease's held capture (`ios_hold.rs`) the recording changes nothing on usbmuxd.
+    if session
+        && platform == Some(Platform::Ios)
+        && !crate::simulator::is_simulator(udid)
+        && !crate::ios_hold::present(udid)
+    {
         warn!(
             device = udid,
             what,

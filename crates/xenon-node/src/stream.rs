@@ -230,8 +230,30 @@ impl Streams {
                         "iOS streaming is not configured on this Node (set XENON_IOS_CAPTURE_APP)"
                     );
                 };
-                let mut capture =
-                    ios::start_capture(&app, udid, device.name.as_deref(), max_size).await?;
+                // Beside the lease's held capture (`ios_hold.rs`) ours changes nothing on
+                // usbmuxd, once that one is up. Otherwise, as the phone's first capture, it
+                // re-enumerates the phone: what touches the phone waits that out, and the last
+                // capture to close does the same.
+                let joining = crate::ios_hold::present(udid)
+                    && crate::ios_hold::wait_up(udid, crate::ios_hold::UP_WAIT).await;
+                let first = !joining && ios::captures_open(udid) == 0;
+                let probe: Arc<dyn crate::ios_usb::UsbProbe> = Arc::new(crate::ios_usb::Usbmuxd);
+                let hold = first.then(|| crate::ios_usb::GATE.hold(udid));
+                let before = match hold {
+                    Some(_) => probe.device_id(udid).await,
+                    None => None,
+                };
+                let opened = ios::start_capture(&app, udid, device.name.as_deref(), max_size).await;
+                let expect = if opened.is_ok() {
+                    crate::ios_usb::AFTER_START
+                } else {
+                    crate::ios_usb::AFTER_FAILED_START
+                };
+                if let Some(hold) = hold {
+                    crate::ios_usb::settle_then_release(probe, udid, before, expect, hold);
+                }
+                let mut capture = opened?;
+                capture.guard_last_close();
                 let video = capture.video.take().expect("a new capture has its video");
                 let (w, h) = (capture.width, capture.height);
                 let (events_tx, events_rx) = mpsc::channel(256);
@@ -682,6 +704,7 @@ mod tests {
             adb: "adb".into(),
             net_proxy_device_port: crate::net_tunnel::DEFAULT_DEVICE_PROXY_PORT,
             ios_capture_app: None,
+            ios_hold_capture: true,
             ios_input_xctestrun: None,
             ios_input_port_base: 8200,
             ios_wda_xctestrun: None,

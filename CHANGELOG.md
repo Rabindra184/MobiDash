@@ -7,6 +7,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **A viewer or recording cut a running iPhone session** (`crates/xenon-node/src/ios_hold.rs`,
+  ADR-0006): opening an iPhone's first screen capture, or closing its last, re-enumerates the phone
+  on usbmuxd, so someone opening its live screen, or a recording started or stopped mid-session,
+  failed the session's command in flight ("socket hang up"). The Node now holds a small capture
+  for every real-iPhone lease, from the grant, before WebDriverAgent starts, until cleanup, after
+  Appium stops; viewers and recordings open theirs beside it, which changes nothing. Every iPhone
+  lease now waits a few seconds at its grant and about 10 s more at cleanup, and the capture
+  helper runs throughout. `XENON_IOS_HOLD_CAPTURE=0` turns it off. Viewer streams also hold the
+  re-enumeration gate when theirs is the phone's first or last capture.
+
 - **Node lease book after a failed save, and commands re-sent while running**
   (`crates/xenon-node/src/leases.rs`, `hub.rs`): a `lease.grant` whose fencing token could not
   be written to the state file was refused `node_storage_error` but stayed the device's current
