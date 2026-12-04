@@ -7,6 +7,19 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Recorded iPhone sessions failing around the screen capture** (ADR-0006, ADR-0018): starting an
+  iPhone's screen capture makes macOS re-enumerate the phone on usbmuxd once, and stopping it twice
+  more up to about 10 s later; every connection to the phone in those gaps was cut, so a recorded
+  session's WebDriverAgent ("Could not find the expected device", ECONNRESET), `app.install`
+  ("Mux error"), CPU sampling and crash reports failed, in the recorded session and the one after
+  it. The capture was launched at the grant but not waited for, so WebDriverAgent started just
+  before the first re-enumeration. The Node now holds a per-device gate for a real iPhone from the
+  capture's launch until usbmuxd lists the phone under its new id, steady, with lockdown answering,
+  and again after the capture ends until both later re-enumerations are over (15 s at most); session
+  starts, app commands, `device.configure`, cleanup, the grant's app baseline and the crash report
+  read wait for it. A recorded iPhone session starts up to about 8 s later. A capture started or
+  stopped mid-session (`recording.start` / `recording.stop`) still cuts the session's open
+  connections.
 - **Android sessions on a macOS Node service** (`scripts/install-node.sh`): the launchd service had
   neither `ANDROID_HOME` nor `JAVA_HOME`, so every Android `/wd/hub` session failed with "Neither
   ANDROID_HOME nor ANDROID_SDK_ROOT environment variable was exported". The installer now captures

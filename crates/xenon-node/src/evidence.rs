@@ -834,6 +834,9 @@ async fn upload_crash_reports(
     // A crash in the session's last moments is written (and flushed by the phone) a few seconds
     // late; this runs on a task of its own, so waiting costs the session nothing.
     tokio::time::sleep(crash_reports::SETTLE).await;
+    // The end of a recorded session's capture re-enumerates the iPhone about now, and the crash
+    // report service of the old usbmuxd id answers "bad device" (`ios_usb.rs`).
+    crate::ios_usb::wait_settled(udid).await;
     let mut folder = crash_reports::UsbFolder::new(udid);
     let reports = match timeout(
         crash_reports::COLLECT_TIMEOUT,

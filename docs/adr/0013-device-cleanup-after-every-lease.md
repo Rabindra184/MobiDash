@@ -334,6 +334,10 @@ iOS:
   apps), and a cleanup round during a 60 fps viewer stream succeeds without interrupting it. The
   concern that viewing an iPhone would time cleanup out and quarantine it did not materialise on
   this device and iOS version.
+- What does hurt is the capture starting and stopping (found 2026-12-04, ADR-0006): each re-enumerates
+  the iPhone on usbmuxd, and a listing or install across that fails ("Mux error"). Cleanup after a
+  recorded session therefore waits until the phone has settled after the capture's end, up to 15 s
+  (`ios_usb.rs`), and so does the grant's baseline after the capture the grant launched.
 
 Found during the run:
 

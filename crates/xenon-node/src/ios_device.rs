@@ -95,7 +95,7 @@ pub async fn provider(udid: &str) -> Result<UsbmuxdProvider> {
     Ok(device.to_provider(UsbmuxdAddr::default(), "xenon-node"))
 }
 
-async fn lockdown(udid: &str) -> Result<LockdownClient> {
+pub(crate) async fn lockdown(udid: &str) -> Result<LockdownClient> {
     let provider = provider(udid).await?;
     let mut client = LockdownClient::connect(&provider)
         .await
