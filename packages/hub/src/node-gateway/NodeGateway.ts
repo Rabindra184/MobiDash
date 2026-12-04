@@ -178,6 +178,11 @@ interface Connection {
   /** SHA-256 of the client certificate presented on this connection; null without mutual TLS. */
   certificateSha256: string | null;
   ip: string | null;
+  /**
+   * The `last_heartbeat_at` this Hub last wrote for the Node (hello, then each heartbeat). Any
+   * other value in the row means another Hub has heard from it since: the Node moved there.
+   */
+  beatWritten: Date | null;
 }
 
 interface PendingCommand {
@@ -432,6 +437,7 @@ export class NodeGateway extends EventEmitter {
       metricBatches: 0,
       crashesQueued: 0,
       crashQueue: Promise.resolve(),
+      beatWritten: null,
     };
     this.sockets.add(connection);
     connection.helloTimer = setTimeout(
@@ -504,10 +510,12 @@ export class NodeGateway extends EventEmitter {
       case 'node.hello':
         break; // already registered on this connection
       case 'node.heartbeat': {
+        const beatAt = new Date();
         const beat = await this.db.node.updateMany({
           where: { id: connection.nodeId, status: 'ONLINE' },
-          data: { lastHeartbeatAt: new Date() },
+          data: { lastHeartbeatAt: beatAt },
         });
+        if (beat.count > 0) connection.beatWritten = beatAt;
         if (beat.count === 0) {
           // Another Hub swept this Node as silent (sweepSilentNodes) while it was connected here,
           // so its devices are DISCONNECTED. Drop it: it reconnects, says hello and reports its
@@ -810,6 +818,7 @@ export class NodeGateway extends EventEmitter {
       node.id,
     );
     const previous = this.connections.get(node.id);
+    connection.beatWritten = facts.lastHeartbeatAt;
     connection.nodeId = node.id;
     connection.name = node.name;
     if (hello.supported_commands) connection.supported = new Set(supportedCommands);
@@ -847,11 +856,18 @@ export class NodeGateway extends EventEmitter {
       if (pending.nodeId !== nodeId) continue;
       pending.reject(new CommandError('node_disconnected', `Node went away during ${commandId}`));
     }
-    // updateMany: a Node row removed meanwhile must not turn a disconnect into an error.
-    await this.db.node.updateMany({ where: { id: nodeId }, data: { status: 'OFFLINE' } });
-    const devices = await this.registry.markNodeDisconnected(nodeId);
-    log.warn(`Node ${connection.name} (${nodeId}) disconnected; ${devices} device(s) unreachable`);
-    this.emit('node:down', { nodeId, name: connection.name, devices });
+    // Only while no other Hub has heard from the Node since this one last did: a close noticed
+    // late, after the Node already said hello to another Hub, must not mark it (and its devices)
+    // down there. Not marked here, the silent-Node sweep still catches one that really left.
+    const devices = await this.registry.markNodeClosed(nodeId, connection.beatWritten);
+    if (devices === null) {
+      log.info(`Node ${connection.name} (${nodeId}) left this Hub; another Hub has it now`);
+    } else {
+      log.warn(
+        `Node ${connection.name} (${nodeId}) disconnected; ${devices} device(s) unreachable`,
+      );
+    }
+    this.emit('node:down', { nodeId, name: connection.name, devices: devices ?? 0 });
   }
 
   private dropSilentNodes(): void {

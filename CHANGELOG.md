@@ -7,6 +7,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **A Node marked offline by the Hub it had just left** (`NodeGateway`, `DeviceRegistry`): with
+  several Hubs, a Node that reconnected to another Hub before the first noticed its old socket
+  close was then marked OFFLINE and its devices DISCONNECTED by that late close; it was dropped at
+  its next heartbeat and reconnected, every time. A close now marks the Node down only while its
+  row still holds the heartbeat this Hub last wrote, and the Node and its devices change in one
+  transaction. A Node that really left is still caught by the silent-Node sweep.
+
 - **iPhone quarantined after a recorded session** (`crates/xenon-node/src/cleanup.rs`, ADR-0013):
   on a real run the iPhone took a new USB device id as a screen recording stopped, and the
   cleanup's app listing, started at that moment, hung until its 30 s timeout. The Node then fell back to

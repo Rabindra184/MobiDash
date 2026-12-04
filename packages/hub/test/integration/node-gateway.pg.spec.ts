@@ -520,6 +520,39 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       ).to.equal(null);
     });
 
+    it('ignores a late close from a Hub the Node has already left for another', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      // Hub B, sharing the database: the Node reconnects there before Hub A sees its old socket go.
+      const serverB = http.createServer();
+      await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', resolve));
+      const gatewayB = new NodeGateway({ db, enrollmentToken: ENROLLMENT_TOKEN });
+      gatewayB.attach(serverB);
+      const moved = new FakeNode(
+        `ws://127.0.0.1:${(serverB.address() as AddressInfo).port}/ws/nodes`,
+      );
+      try {
+        await moved.connect({ name: 'mac-1', nodeId: node.nodeId!, credential: node.credential! });
+        const stored = once(gatewayB, 'inventory');
+        moved.inventory([{ udid: 'a' }]);
+        await stored;
+
+        const down = once(gateway, 'node:down');
+        await node.crash();
+        const [event] = await down;
+
+        expect(event.devices).to.equal(0);
+        expect((await db.node.findUnique({ where: { id: node.nodeId } })).status).to.equal(
+          'ONLINE',
+        );
+        expect(await connectionOf('a')).to.equal(ConnectionState.CONNECTED);
+        expect(gatewayB.isConnected(node.nodeId!)).to.equal(true);
+      } finally {
+        await moved.crash();
+        await gatewayB.close();
+        await new Promise((resolve) => serverB.close(resolve));
+      }
+    });
+
     it('drops a Node that stops sending heartbeats', async () => {
       const node = await enrolled('mac-1', ['a']);
       const [event] = await once(gateway, 'node:down');
