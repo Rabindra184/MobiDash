@@ -155,13 +155,36 @@ exiting, so the recorder then holds the gate again as after a stop (15 s at most
 before a transition cannot be read, the phone counts as settled once it is listed, steady and
 answering.
 
-Known limits (inferred from the above, not observed):
+### A capture held for the lease (2026-12-04)
 
-- A capture started or stopped mid-session (`recording.start` / `recording.stop`, ADR-0048) can
-  cut the connections already open, such as the session's WebDriverAgent; there is no seam that
-  could hold those. The Node logs a warning when either happens on a real iPhone with a session
-  running.
-- Viewer streams launch the same helper and neither hold nor wait for the gate, so a viewer opened
-  or closed under a running session can cut it in the same way.
+Measured on the same iPhone, outside any session: a second capture opened 15 s after a first and
+closed 15 s later changed nothing on usbmuxd; only the first to open (one change) and the last to
+close (two) did. Under a running Appium session (`/wd/hub`, the window size asked every second), a
+lone capture opened mid-session failed the command in flight with "socket hang up" as the phone
+re-enumerated; the session itself recovered. With a capture already open from before the session,
+the same open and close mid-session changed nothing and no command failed.
 
-A capture that stays enabled across leases would avoid the re-enumerations altogether; not tried.
+The Node therefore holds a capture for every lease of a real iPhone
+(`crates/xenon-node/src/ios_hold.rs`): opened at `lease.grant`, before the grant is answered and
+so before the session's WebDriverAgent starts, under the gate like a recording's start; closed
+by `device.cleanup` once Appium and WebDriverAgent have stopped (or by a newer grant), and the
+cleanup waits out the two re-enumerations before touching the phone. It is a 320-pixel picture
+whose frames are read and dropped. Viewer streams and recordings of the lease wait for it to be up
+and then open theirs beside it, changing nothing. One that cannot open (no helper, camera
+permission refused) is logged and the lease goes on as before; one that ends during the lease is
+not reopened, since opening it would be the re-enumeration it avoids. `XENON_IOS_HOLD_CAPTURE=0`
+turns it off.
+
+Viewer streams outside a lease now take the gate too when theirs is the phone's first capture or
+its last to close (`ios::Capture::guard_last_close`), so a viewer that stops watching an idle
+phone does not cut the cleanup or grant that follows.
+
+Verified on the iPhone with the Node built from this change: one Appium session; a capture opened
+and closed mid-session, then a recording started and stopped mid-session (`xenon: startRecording` /
+`stopRecording`); 80 commands, none failed; usbmuxd changed the phone's id once, at the grant, and
+twice at cleanup, which waited for both (7.5 s) before cleaning.
+
+Cost: every real-iPhone lease pays what only recorded ones paid before: a settle of about 1.5 to
+5 s at the grant, about 10 s more at cleanup, and the helper encoding for the whole lease.
+
+Still open: a held capture that dies mid-lease leaves the lease as it was before this change.

@@ -22,6 +22,9 @@ pub struct Config {
     pub net_proxy_device_port: u16,
     /// XenonCapture.app (native/ios-capture); without it iOS devices are listed but not streamed.
     pub ios_capture_app: Option<PathBuf>,
+    /// `XENON_IOS_HOLD_CAPTURE` (on unless `0`): hold a real iPhone's screen capture for the whole
+    /// of each lease, so a viewer or recording mid-session never re-enumerates it (`ios_hold.rs`).
+    pub ios_hold_capture: bool,
     /// xctestrun of the Xenon input runner; without it iOS streams are view-only.
     pub ios_input_xctestrun: Option<PathBuf>,
     /// First local port for input runners; each iOS device uses two from here.
@@ -97,6 +100,7 @@ impl Config {
                 Err(_) => crate::net_tunnel::DEFAULT_DEVICE_PROXY_PORT,
             },
             ios_capture_app: path_var("XENON_IOS_CAPTURE_APP"),
+            ios_hold_capture: std::env::var("XENON_IOS_HOLD_CAPTURE").as_deref() != Ok("0"),
             ios_input_xctestrun: path_var("XENON_IOS_INPUT_XCTESTRUN"),
             ios_input_port_base: std::env::var("XENON_IOS_INPUT_PORT_BASE")
                 .ok()

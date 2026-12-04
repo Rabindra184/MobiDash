@@ -458,10 +458,11 @@ impl Recorder {
         // Taken before this returns, so a session start the Hub sends once the grant is answered
         // already finds it and waits for the capture to come up and the phone to settle.
         // A viewer's capture already running means the phone is in its capture configuration
-        // and ours changes nothing on usbmuxd. (One still opening is not counted yet.)
+        // and ours changes nothing on usbmuxd. (One still opening is not counted yet.) Nor does
+        // it beside the lease's held capture (`ios_hold.rs`), which the take waits for instead.
         let hold = self
             .usb_of(&device)
-            .filter(|_| ios::captures_open(&udid) == 0)
+            .filter(|_| ios::captures_open(&udid) == 0 && !crate::ios_hold::present(&udid))
             .map(|_| ios_usb::GATE.hold(&udid));
         let lease_id = take.lease_id.clone();
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -603,24 +604,7 @@ impl Recorder {
         let (Some(hold), Some(probe)) = (hold, self.usb.clone()) else {
             return;
         };
-        let udid = udid.to_string();
-        tokio::spawn(async move {
-            match ios_usb::settle(&*probe, &udid, before, expect).await {
-                ios_usb::Settled::Settled { changes, waited } => info!(
-                    device = udid,
-                    changes,
-                    ms = waited.as_millis() as u64,
-                    "iPhone settled after its screen capture changed"
-                ),
-                ios_usb::Settled::TimedOut { changes } => warn!(
-                    device = udid,
-                    changes,
-                    expected = expect.changes,
-                    "iPhone did not settle after its screen capture changed; going ahead"
-                ),
-            }
-            drop(hold);
-        });
+        ios_usb::settle_then_release(probe, udid, before, expect, hold);
     }
 
     /// Capture until told to stop, a limit is reached or the source ends. Returns the writers of
@@ -643,6 +627,11 @@ impl Recorder {
             (Some(usb), Some(_)) => usb.device_id(&device.udid).await,
             _ => None,
         };
+        // Opening beside a held capture that is itself still opening could meet the phone
+        // mid-switch; it is up within seconds of the grant.
+        if hold.is_none() && crate::ios_hold::present(&device.udid) {
+            crate::ios_hold::wait_up(&device.udid, crate::ios_hold::UP_WAIT).await;
+        }
         let started = match self.source(device, limits.max_size).await {
             Ok(started) => started,
             Err(e) => {

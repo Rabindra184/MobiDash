@@ -179,9 +179,11 @@ ffmpeg burns a red rectangle and a bookmark label into a clip it makes, through 
 
 Starting or stopping an iPhone's capture re-enumerates the phone on usbmuxd (ADR-0006), which can
 cut the running session's WebDriverAgent and Appium connections; the Node cannot hold connections
-that are already open. A mid-lease `recording.start` or `recording.stop` on a real iPhone with a
-session running is therefore logged as a warning by the Node. Recording a whole iPhone session
-(`xenon:record` at the grant) is not affected: the session starts after the capture has settled.
+that are already open. Since 2026-12-04 the Node holds a capture for the whole of every real-iPhone
+lease (ADR-0006, "A capture held for the lease"), so a mid-lease `recording.start` or
+`recording.stop` opens or closes a second capture, which changes nothing; verified on the iPhone
+with a session running. The Node still logs a warning when one happens with no held capture (the
+helper could not open it, or `XENON_IOS_HOLD_CAPTURE=0`).
 
 ## Verification on real devices (2026-12-01)
 

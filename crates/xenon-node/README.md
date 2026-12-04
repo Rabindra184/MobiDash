@@ -183,6 +183,11 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
   the Mac must allow. The build signs the helper with your Apple Development certificate when the
   keychain has one, so the permission survives rebuilds; signed ad hoc, macOS asks again after
   each (ADR-0022). iPhones on one Mac need unique names.
+- Held capture: for every lease of a real iPhone the Node holds a small screen capture open from the
+  grant until cleanup (`src/ios_hold.rs`), because only a phone's first capture to open and last to
+  close re-enumerate it on usbmuxd (ADR-0006); a viewer or a recording during the lease then never
+  cuts the session. It costs a settle of a few seconds at the grant and about 10 s at cleanup, and
+  an encoder running through the lease. `XENON_IOS_HOLD_CAPTURE=0` turns it off.
 - Input: set `XENON_IOS_INPUT_XCTESTRUN` to the xctestrun of the Xenon input runner (ADR-0007),
   built with `native/ios-input-runner/build.sh`.
   Without it iOS streams are view-only. Ports from `XENON_IOS_INPUT_PORT_BASE` (default 8200), two

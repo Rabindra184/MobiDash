@@ -154,7 +154,11 @@ pub fn captures_open(udid: &str) -> usize {
         .unwrap_or(0)
 }
 
-struct OpenCapture(String);
+struct OpenCapture {
+    udid: String,
+    /// Hold the `ios_usb` gate when this is the phone's last capture to close.
+    guard: bool,
+}
 
 /// Counts as a running capture of the iPhone until dropped, for tests.
 #[cfg(test)]
@@ -169,19 +173,43 @@ impl OpenCapture {
             .unwrap()
             .entry(udid.to_string())
             .or_default() += 1;
-        OpenCapture(udid.to_string())
+        OpenCapture {
+            udid: udid.to_string(),
+            guard: false,
+        }
+    }
+
+    /// Count this capture out; true when it was the phone's last.
+    fn close(&self) -> bool {
+        let mut open = OPEN_CAPTURES.lock().unwrap();
+        let Some(n) = open.get_mut(&self.udid) else {
+            return false;
+        };
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            open.remove(&self.udid);
+            return true;
+        }
+        false
     }
 }
 
 impl Drop for OpenCapture {
     fn drop(&mut self) {
-        let mut open = OPEN_CAPTURES.lock().unwrap();
-        if let Some(n) = open.get_mut(&self.0) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                open.remove(&self.0);
-            }
+        // Decided under the count's lock, so two captures closing together cannot both think
+        // another is still open.
+        if self.close() && self.guard {
+            crate::ios_usb::guard_after_last_capture(&self.udid);
         }
+    }
+}
+
+impl Capture {
+    /// When this capture is dropped as the phone's last, hold the `ios_usb` gate through the
+    /// re-enumerations that follow. Viewer streams and the lease's held capture ask for it; a
+    /// recording waits them out itself.
+    pub fn guard_last_close(&mut self) {
+        self._open.guard = true;
     }
 }
 
@@ -926,6 +954,19 @@ async fn wda_session(port: u16) -> Result<(String, (f64, f64))> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_last_capture_of_a_phone_to_close_counts_as_last() {
+        const PHONE: &str = "00008150-LAST-CAPTURE";
+        let first = OpenCapture::new(PHONE);
+        let second = OpenCapture::new(PHONE);
+        assert_eq!(captures_open(PHONE), 2);
+        assert!(!first.close(), "another capture still runs");
+        assert!(second.close(), "the phone's last capture");
+        assert_eq!(captures_open(PHONE), 0);
+        std::mem::forget(first);
+        std::mem::forget(second);
+    }
 
     #[test]
     fn stops_the_app_in_front_but_never_the_home_screen_or_a_helper() {
