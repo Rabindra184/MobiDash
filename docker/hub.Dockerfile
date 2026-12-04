@@ -32,8 +32,10 @@ FROM node:22-slim AS runtime
 
 # ffmpeg (overlay, concat, png, libx264) and a font burn recording marks into a copy (ADR-0048);
 # without them that route answers 501. The upgrade takes Debian security fixes published since
-# the base image was built.
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+# the base image was built. CI passes the day as APT_REFRESH so a cached copy of this layer is
+# rebuilt at least daily; otherwise a cache keeps a fixed advisory in the image indefinitely.
+ARG APT_REFRESH=
+RUN echo "apt refresh: ${APT_REFRESH:-none}" && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     openssl \
     curl \
     ffmpeg \

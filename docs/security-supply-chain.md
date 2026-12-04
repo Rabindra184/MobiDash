@@ -140,10 +140,11 @@ gh attestation verify oci://ghcr.io/<owner>/<repo>/hub:<tag> --repo <owner>/<rep
   perl, pcre2, zlib, pam, apt...), because that tag stopped receiving updates when Node 20
   reached end of life. There were also about 50 in the npm CLI's own bundled packages and in the
   global `pnpm@9` left in the image. The image now builds on `node:22-slim` and runs
-  `apt-get upgrade`, which leaves no fixable Debian finding. pnpm is removed in the layer that
-  used it. The npm CLI's bundled packages (brace-expansion, ip-address, pacote, picomatch,
-  sigstore) are triaged, scoped to npm's own directory: the Hub runs npm only as
-  `npx prisma migrate deploy`, which fetches nothing.
+  `apt-get upgrade`, which leaves no fixable Debian finding. CI keys that layer by day
+  (`APT_REFRESH`), so its build cache never holds back a Debian fix for longer than a day.
+  pnpm is removed in the layer that used it. The npm CLI's bundled packages (brace-expansion,
+  ip-address, pacote, picomatch, sigstore) are triaged, scoped to npm's own directory: the Hub
+  runs npm only as `npx prisma migrate deploy`, which fetches nothing.
 - **Left for later**: pnpm 9 itself has HIGH advisories fixed only in pnpm 10 and 11
   (`packageManager` in `package.json`, used by CI and the image build). It is a build tool, not
   in any lockfile or shipped image, so no gate sees it. Moving to pnpm 10 changes how install

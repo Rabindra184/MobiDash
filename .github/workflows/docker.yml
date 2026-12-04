@@ -44,6 +44,11 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
+      # Keys the Hub image's apt upgrade layer by day (docker/hub.Dockerfile, APT_REFRESH).
+      - name: Day for the apt layer
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Build (no push)
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
@@ -52,6 +57,7 @@ jobs:
           push: false
           load: true
           tags: ${{ matrix.tag }}
+          build-args: APT_REFRESH=${{ steps.day.outputs.day }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -111,6 +117,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
+      # Keys the Hub image's apt upgrade layer by day (docker/hub.Dockerfile, APT_REFRESH), so a
+      # release never ships a cached layer from before a Debian fix.
+      - name: Day for the apt layer
+        id: day
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
         id: build
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
@@ -118,6 +130,7 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           push: true
+          build-args: APT_REFRESH=${{ steps.day.outputs.day }}
           tags: |
             ${{ matrix.image }}:${{ steps.meta.outputs.tag }}
             ${{ matrix.image }}:latest
