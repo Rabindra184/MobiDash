@@ -4,8 +4,10 @@ The simple setup: **one Mac mini runs the Hub and the Node, and the phones plug 
 Mac minis (Nodes) later without changing the Hub. For hardening, SSO and an enterprise network, read
 `docs/deployment-enterprise-mac-mini.md` after this.
 
-> **Status.** Written from the repository's code and compose files; the steps have not been run end
-> to end on a fresh Mac mini. If a step differs from what you see, fix this page.
+> **Status.** Steps 1 to 4 were run on a MacBook (Colima, Docker Compose): the Hub came up healthy
+> and an admin signed in. Later steps, and Colima starting by itself at login, have not been checked
+> on a fresh Mac mini. If a step differs from what
+> you see, fix this page.
 
 ## What you end up with
 
@@ -60,8 +62,14 @@ XENON_API_KEY=$(openssl rand -hex 32)
 MINIO_ROOT_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/')
 MINIO_KMS_SECRET_KEY=xenon-key:$(head -c32 /dev/urandom | base64)
 XENON_S3_PUBLIC_ENDPOINT=http://<the Mac mini's address>:9000
+NODE_ENV=production
+XENON_SECRETS_KEY=$(openssl rand -hex 32)
+XENON_STREAM_TOKEN_SECRET=$(openssl rand -hex 32)
+XENON_PUBLIC_URL=http://<the Mac mini's address>:4723
 EOF
-docker compose -f docker/docker-compose.yml --env-file docker/.env up -d --build
+docker compose -f docker/docker-compose.yml --env-file docker/.env build \
+  --build-arg APT_REFRESH="$(date -u +%F)"
+docker compose -f docker/docker-compose.yml --env-file docker/.env up -d
 docker compose -f docker/docker-compose.yml logs -f xenon     # wait until it is listening
 ```
 
@@ -72,6 +80,20 @@ Notes:
 - `XENON_S3_PUBLIC_ENDPOINT` is where phones' recordings, logs and app builds are uploaded and
   downloaded from. Use the Mac mini's name or address, reachable from the Node (the same Mac) and from
   people's browsers.
+- `XENON_SECRETS_KEY` seals the AI keys, SSO secrets and two-step sign-in factors the Hub stores;
+  `XENON_STREAM_TOKEN_SECRET` signs share links and WebDriver tokens (unset, they end at every
+  restart). Losing the first makes those stored secrets unreadable, so keep it with the file.
+  Add `XENON_WEBHOOK_ALLOW_PRIVATE=1` only if a webhook target is on your own network: it lets any
+  webhook an admin creates reach loopback and private addresses. A receiver on this same Mac must
+  be addressed as `http://host.docker.internal:<port>/`: the Hub runs in a container, which cannot resolve the
+  Mac's `.local` name (on the 2026-12 run a webhook to it never arrived; `host.docker.internal`
+  delivered at once). `NODE_ENV=production` turns the open development mode off.
+  `XENON_PUBLIC_URL` is the address people type, and the base of invitation, reset and share links.
+  The compose file passes all five to the Hub.
+- `APT_REFRESH` makes the build take Debian's security fixes as of today instead of reusing an
+  older cached layer. Pass it again whenever you rebuild the Hub to upgrade it.
+- Check the Hub with `curl http://<the Mac mini's address>:4723/xenon/health` (answers
+  `{"status":"ok",...}`) and MinIO with `curl http://<the Mac mini's address>:9000/minio/health/live`.
 - Keep `docker/.env` and the `MINIO_KMS_SECRET_KEY` somewhere safe. Without that key the stored
   artifacts cannot be read.
 
@@ -81,8 +103,23 @@ Notes:
 docker compose -f docker/docker-compose.yml exec xenon \
   node packages/hub/dist/index.js admin create-user \
   --email you@example.com --org org_default --role org_admin --platform-admin
-# it asks for a password: use a long passphrase
+# it asks for a password: at least 12 characters (a shorter one is refused); use a long passphrase
 ```
+
+To create the admin from a script (no terminal on the container's input), read the password into
+your shell without echo and pass the variable through. `-e XENON_ADMIN_PASSWORD` forwards nothing
+unless the variable is set in the calling shell:
+
+```bash
+read -rs XENON_ADMIN_PASSWORD && export XENON_ADMIN_PASSWORD
+docker compose -f docker/docker-compose.yml exec -T -e XENON_ADMIN_PASSWORD xenon \
+  node packages/hub/dist/index.js admin create-user \
+  --email you@example.com --org org_default --role org_admin --platform-admin < /dev/null
+unset XENON_ADMIN_PASSWORD
+```
+
+The 12-character minimum applies. Never type the password on the command line itself (for example
+`XENON_ADMIN_PASSWORD=... docker compose ...`): it would land in your shell history.
 
 Open `http://<the Mac mini's address>:4723/xenon/` and sign in. Keep `XENON_API_KEY` in
 `docker/.env`: the compose file requires it, and it is your way back in if every admin password is
@@ -92,7 +129,47 @@ lost, so treat it like a root password (the file stays mode 0600; never paste it
 
 1. In the dashboard, open **Nodes** and create an enrollment token. Save it in a file only you can
    read, for example `~/enroll.token`. (A token works once, for an hour.)
-2. Build and install the Node:
+2. Install Appium and its two drivers first. The Node starts Appium itself for `/wd/hub` sessions:
+
+   ```bash
+   npm i -g appium
+   appium driver install uiautomator2    # Android
+   appium driver install xcuitest        # iPhone
+   appium driver list --installed
+   ```
+
+   The service's `PATH` is fixed when the installer runs (see item 5 below), so installing Appium or
+   repairing `node` after the install means running the installer again (`--upgrade`).
+
+   For Android, run the installer from a shell where `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) and
+   `JAVA_HOME` are set: it copies them into the service, and warns when the SDK variable is missing.
+   Without them every Android Appium session fails with "Neither ANDROID_HOME nor ANDROID_SDK_ROOT
+   environment variable was exported" (the first 2026-12 run did). Typical values on a Mac:
+
+   ```bash
+   export ANDROID_HOME="$HOME/Library/Android/sdk"
+   export JAVA_HOME="$(/usr/libexec/java_home)"
+   ```
+
+3. For iPhone WebDriver sessions, build WebDriverAgent. It prints the `.xctestrun` path that the
+   install command in step 4 passes as `XENON_IOS_WDA_XCTESTRUN` (without it iOS sessions are
+   refused):
+
+   ```bash
+   native/ios-wda/build.sh        # needs Xcode and a signing team
+   ```
+
+   On the 2026-12 run this built without the phone attached. A free team's profile expires after
+   seven days.
+
+   A free team also limits each iPhone to **three** apps it signed, and WebDriverAgent and the input
+   runner take two of them. Your own test app needs the third: remove any other free-team app (an
+   old Xcode sample, say) from the phone first, or its install fails with "maximum number of
+   installed apps using a free developer profile". A build re-signed for the lab needs a bundle id
+   of its own (the publisher's is registered to their team), and not one starting `dev.xenon.`,
+   which the app library refuses as Xenon's own.
+
+4. Build and install the Node:
 
    ```bash
    cargo build --release -p xenon-node
@@ -101,15 +178,38 @@ lost, so treat it like a root password (the file stays mode 0600; never paste it
      --binary target/release/xenon-node \
      --capture-app native/ios-capture/build/XenonCapture.app \
      --hub-url http://localhost:4723 \
-     --enrollment-token-file ~/enroll.token
+     --enrollment-token-file ~/enroll.token \
+     --env XENON_IOS_WDA_XCTESTRUN=<the path step 3 printed>    # iPhones only
    rm -P ~/enroll.token
    ```
 
    Run it as `xenon`, not with `sudo`. Add `--dry-run` first to see what it would do. More detail in
-   `docs/node-install.md`.
+   `docs/node-install.md`. (The 2026-12 run used the Mac's `.local` URL for `--hub-url`; `localhost`
+   is fine when the Hub is on the same Mac.)
 
-3. The first iPhone stream asks for camera permission at the Mac: allow it once.
-4. Plug in a phone (Android: allow USB debugging; iPhone: trust the Mac and enable Developer Mode).
+5. Check what the service will find. The installer builds the service's `PATH` as
+   `/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin` followed by the `PATH` of the shell that
+   ran the installer, captured at install time and written into `~/.xenon/bin/xenon-node-service`.
+   Homebrew's `node` therefore always comes first, and Appium's `#!/usr/bin/env node` uses it
+   whenever it exists. A later `nvm use` or a changed npm prefix does not reach the service until
+   the installer runs again (`--upgrade`). Check with that same `PATH`:
+
+   ```bash
+   P=$(grep '^PATH=' ~/.xenon/bin/xenon-node-service | sed "s/^PATH='//;s/'\$//")
+   env -i PATH="$P" HOME="$HOME" sh -c 'command -v appium adb; node -v; appium --version'
+   ```
+
+   On the 2026-12 run a Homebrew `node@24` left behind by an updated `simdjson` aborted here with
+   "Library not loaded", although the shell's own nvm Node worked, so Appium could not have
+   started under the service. `brew reinstall node@24` fixed it (Appium 3.1.1 then ran with the
+   service-style `PATH`).
+
+   To pin Appium instead, pass `--env XENON_APPIUM=<absolute path to appium or a wrapper>`. The
+   path alone does not change which `node` the shebang finds; a wrapper that `exec`s a chosen
+   `node` with Appium's `index.js` does.
+
+6. The first iPhone stream asks for camera permission at the Mac: allow it once.
+7. Plug in a phone (Android: allow USB debugging; iPhone: trust the Mac and enable Developer Mode).
    It appears under **Devices**.
 
 Because the Node and the Hub are on the same Mac, the Node talks to the Hub over `localhost`, so
@@ -119,8 +219,8 @@ nothing leaves the machine.
 
 - **Nodes** shows your Mac `ONLINE`, and **Devices** lists the phone.
 - Start a test session on the phone, watch its screen, end it: the device returns to `AVAILABLE`.
-- Restart the Mac with nobody at it: the Hub comes back (Colima starts at login) and so does the
-  Node. If the phone stays offline, check that automatic login is on.
+- Restart the Mac with nobody at it: the Hub comes back (if Colima was installed with Homebrew and
+  `brew services start colima` was run in step 1, it starts at login) and so does the Node. If the phone stays offline, check that automatic login is on.
 
 ## 7. Back up
 
@@ -134,7 +234,29 @@ scripts/backup/xenon-backup.sh --dir ~/backups/xenon \
 ```
 
 Copy `~/backups/xenon` to another machine or a cloud store, and keep `docker/.env` in your password
-manager: without its `MINIO_KMS_SECRET_KEY` the stored artifacts cannot be read.
+manager (the notes in step 3 say why): without its `MINIO_KMS_SECRET_KEY` the stored artifacts
+cannot be read.
+
+## On one person's Mac
+
+Everything above also works on a laptop or desktop you use yourself, with these differences:
+
+- **Your own account.** There is no `xenon` user: run every command as yourself. The Node then runs
+  in your login session, so you must be logged in for it to run.
+- **Quit other Appium servers on port 4723.** The Hub listens there. If something else holds it
+  (`lsof -nP -iTCP:4723 -sTCP:LISTEN`), quit that app first; do not change the Hub's port.
+- **Personal phones: keep their apps.** Ending a lease otherwise clears the data of every third-party
+  app. Install the Node with that setting, which the installer takes as a repeatable `--env`
+  (step 5): add `--env 'XENON_CLEANUP_KEEP=*'` to the `scripts/install-node.sh` command (see
+  `docs/node-install.md`). Quote the value so your shell does not expand the `*`.
+- **Skip the reboot check.** Automatic login, `pmset` and the "restart the Mac with nobody at it" test
+  in step 6 are for an unattended Mac mini and do not apply. Whether the Hub comes back after a restart
+  depends on Colima starting at login: that works with `brew services start colima` only if Colima
+  came from Homebrew, and it has not been checked on this setup. If Colima does not start, run
+  `colima start` and then `docker compose -f docker/docker-compose.yml up -d`.
+- **Use the Mac's `.local` name** (System Settings, General, Sharing) as `<the Mac mini's address>`
+  everywhere, including `XENON_S3_PUBLIC_ENDPOINT` and `XENON_PUBLIC_URL`, so the address stays
+  valid when the IP changes.
 
 ## Later: add more Mac minis
 

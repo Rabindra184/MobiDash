@@ -30,6 +30,12 @@ services:
       XENON_NODE_TOKEN:       ${NODE_TOKEN:?NODE_TOKEN is required}
       XENON_API_KEY:          ${API_KEY:?API_KEY is required}
       XENON_ALLOWED_ORIGINS:  ${XENON_ALLOWED_ORIGINS:-}
+      NODE_ENV:               ${NODE_ENV:-production}
+      # The same settings as docker-compose.yml; see that file for what each does.
+      XENON_SECRETS_KEY:      ${XENON_SECRETS_KEY:-}
+      XENON_STREAM_TOKEN_SECRET: ${XENON_STREAM_TOKEN_SECRET:-}
+      XENON_WEBHOOK_ALLOW_PRIVATE: ${XENON_WEBHOOK_ALLOW_PRIVATE:-}
+      XENON_PUBLIC_URL:       ${XENON_PUBLIC_URL:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
       OTEL_SERVICE_NAME:      xenon-hub
     depends_on:
