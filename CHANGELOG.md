@@ -7,6 +7,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **A session ended as passed could be filed as failed** (`LeasedSessionService.end`): ending a
+  session released its lease and only then marked its request ended, in a separate step. A poll of
+  the session (`GET /xenon/api/v1/sessions/:id`) landing in between saw an allocated request with no lease, closed it as `lease expired` and filed the
+  session failed; the client's own result then changed nothing. The request is now marked ended
+  before the lease is released. A Hub that stops between the two leaves the lease to run out.
+
 - **A Node marked offline by the Hub it had just left** (`NodeGateway`, `DeviceRegistry`): with
   several Hubs, a Node that reconnected to another Hub before the first noticed its old socket
   close was then marked OFFLINE and its devices DISCONNECTED by that late close; it was dropped at

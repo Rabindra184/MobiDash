@@ -460,8 +460,8 @@ export class SessionQueue {
              WHERE l.owner_type = 'session' AND l.owner_id = r.id
                AND l.organization_id = r.organization_id
                AND ${liveOwnershipLeaseSql('l')})
-          -- A lease released moments ago is a session being ended (end() releases, then
-          -- finishes the request): leave it to that end, with its own result and reason.
+          -- A lease released moments ago may be a session being ended by a Hub still running
+          -- the older end() (release, then finish): leave it to that end, with its own result.
           AND NOT EXISTS (
             SELECT 1 FROM device_leases x
              WHERE x.owner_type = 'session' AND x.owner_id = r.id
