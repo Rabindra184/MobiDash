@@ -520,6 +520,23 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       ).to.equal(null);
     });
 
+    it('still marks a Node OFFLINE when it drops after heartbeating', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      const before = (await db.node.findUnique({ where: { id: node.nodeId } })).lastHeartbeatAt;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      node.heartbeat();
+      for (let i = 0; i < 50; i++) {
+        const now = (await db.node.findUnique({ where: { id: node.nodeId } })).lastHeartbeatAt;
+        if (now.getTime() !== before.getTime()) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const down = once(gateway, 'node:down');
+      await node.crash();
+      await down;
+      expect((await db.node.findUnique({ where: { id: node.nodeId } })).status).to.equal('OFFLINE');
+      expect(await connectionOf('a')).to.equal(ConnectionState.DISCONNECTED);
+    });
+
     it('ignores a late close from a Hub the Node has already left for another', async () => {
       const node = await enrolled('mac-1', ['a']);
       // Hub B, sharing the database: the Node reconnects there before Hub A sees its old socket go.

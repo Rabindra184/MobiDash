@@ -265,7 +265,7 @@ export class DeviceRegistry {
       const stale: { id: string; name: string }[] = await tx.$queryRawUnsafe(
         `SELECT id, name FROM nodes
           WHERE (status = 'ONLINE'
-                 -- A Hub that died between onClose's two writes left the row OFFLINE.
+                 -- A Hub before onClose wrote in one transaction could die between its two writes.
                  OR EXISTS (SELECT 1 FROM "Device" d
                              WHERE d.node_id = nodes.id AND d.connection_state <> $3))
             AND (last_heartbeat_at IS NULL OR last_heartbeat_at < $1)
