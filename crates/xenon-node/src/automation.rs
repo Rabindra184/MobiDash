@@ -1093,6 +1093,16 @@ impl Automation {
                 return Err(e);
             }
         };
+        // Stopped while Appium started: point nothing on the phone at a proxy a cleanup has
+        // just put back.
+        if *ticket.cancelled.borrow() {
+            appium.stop().await;
+            keep_appium_log(debug_log.take()).await;
+            if let Some(wda) = wda {
+                wda.stop().await;
+            }
+            return Err(NotAdmitted::Stopped.into());
+        }
         let server = capture.as_ref().map(|(c, _, _)| {
             let c = c.clone();
             Box::new(move |listener, dialer| c.serve(listener, dialer)) as net_tunnel::ProxyServer
