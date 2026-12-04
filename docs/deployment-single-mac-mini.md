@@ -83,7 +83,10 @@ Notes:
   `XENON_STREAM_TOKEN_SECRET` signs share links and WebDriver tokens (unset, they end at every
   restart). Losing the first makes those stored secrets unreadable, so keep it with the file.
   `XENON_WEBHOOK_ALLOW_PRIVATE=1` lets webhooks reach addresses on your own network; drop it if
-  every webhook target is public. `NODE_ENV=production` turns the open development mode off.
+  every webhook target is public. A receiver on this same Mac must be addressed as
+  `http://host.docker.internal:<port>/`: the Hub runs in a container, which cannot resolve the
+  Mac's `.local` name (on the 2026-12 run a webhook to it never arrived; `host.docker.internal`
+  delivered at once). `NODE_ENV=production` turns the open development mode off.
   `XENON_PUBLIC_URL` is the address people type, and the base of invitation, reset and share links.
   The compose file passes all five to the Hub.
 - Check the Hub with `curl http://<the Mac mini's address>:4723/xenon/health` (answers
@@ -135,6 +138,16 @@ lost, so treat it like a root password (the file stays mode 0600; never paste it
    The service's `PATH` is fixed when the installer runs (see item 5 below), so installing Appium or
    repairing `node` after the install means running the installer again (`--upgrade`).
 
+   For Android, run the installer from a shell where `ANDROID_HOME` (or `ANDROID_SDK_ROOT`) and
+   `JAVA_HOME` are set: it copies them into the service, and warns when the SDK variable is missing.
+   Without them every Android Appium session fails with "Neither ANDROID_HOME nor ANDROID_SDK_ROOT
+   environment variable was exported" (the first 2026-12 run did). Typical values on a Mac:
+
+   ```bash
+   export ANDROID_HOME="$HOME/Library/Android/sdk"
+   export JAVA_HOME="$(/usr/libexec/java_home)"
+   ```
+
 3. For iPhone WebDriver sessions, build WebDriverAgent. It prints the `.xctestrun` path that the
    install command in step 4 passes as `XENON_IOS_WDA_XCTESTRUN` (without it iOS sessions are
    refused):
@@ -145,6 +158,13 @@ lost, so treat it like a root password (the file stays mode 0600; never paste it
 
    On the 2026-12 run this built without the phone attached. A free team's profile expires after
    seven days.
+
+   A free team also limits each iPhone to **three** apps it signed, and WebDriverAgent and the input
+   runner take two of them. Your own test app needs the third: remove any other free-team app (an
+   old Xcode sample, say) from the phone first, or its install fails with "maximum number of
+   installed apps using a free developer profile". A build re-signed for the lab needs a bundle id
+   of its own (the publisher's is registered to their team), and not one starting `dev.xenon.`,
+   which the app library refuses as Xenon's own.
 
 4. Build and install the Node:
 
