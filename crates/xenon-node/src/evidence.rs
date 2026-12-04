@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command as Process};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
-use tracing::{info, warn, Instrument};
+use tracing::{debug, info, warn, Instrument};
 use xenon_proto::ArtifactKind;
 
 /// A failure screenshot is taken before the failing reply goes back, so the client cannot quit
@@ -860,8 +860,8 @@ async fn upload_crash_reports(
             Ok(Ok(reports)) => break reports,
             // A read already under way when the next lease's capture re-enumerated the phone is
             // cut ("bad device"); once that has settled, a fresh connection to the new id works.
-            Ok(Err(e)) if !retried => {
-                info!(device = udid, session = session_id, error = %e, "crash reports cut; reading again");
+            Ok(Err(e)) if !retried && crash_reports::cut_by_re_enumeration(&e) => {
+                debug!(device = udid, session = session_id, error = %e, "crash reports cut; reading again");
                 retried = true;
                 crate::ios_usb::wait_settled(udid).await;
             }

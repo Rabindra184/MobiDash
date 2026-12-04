@@ -26,10 +26,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
   capture's launch until usbmuxd lists the phone under its new id, steady, with lockdown answering,
   and again after the capture ends until both later re-enumerations are over (15 s at most); session
   starts, app commands, `device.configure`, cleanup, the grant's app baseline and the crash report
-  read wait for it, and a crash report read cut by the next lease's capture is read once more. A
-  recorded iPhone session starts up to about 8 s later. Not covered: a capture started or stopped
-  mid-session (`recording.start` / `recording.stop`) or a viewer stream presumably still cuts a
-  running session's open connections.
+  read wait for it, and a crash report read cut by a re-enumeration (not any other error) is read
+  once more. No hold is taken when a viewer's capture of the phone is already running, and a take
+  abandoned by a timeout is guarded as after a stop. A recorded iPhone session starts up to about
+  8 s later. Not covered: a capture started or stopped mid-session (`recording.start` /
+  `recording.stop`, now logged as a warning on a real iPhone with a session running) or a viewer
+  stream opened or closed under a session can still cut its open connections.
 - **Android sessions on a macOS Node service** (`scripts/install-node.sh`): the launchd service had
   neither `ANDROID_HOME` nor `JAVA_HOME`, so every Android `/wd/hub` session failed with "Neither
   ANDROID_HOME nor ANDROID_SDK_ROOT environment variable was exported". The installer now captures

@@ -114,7 +114,7 @@ pub enum Settled {
 
 /// Wait until the phone has changed usbmuxd id `expect.changes` times since `before` (the id
 /// before the transition, if it could be read), then kept its id for `expect.quiet` and answers
-/// lockdown; or until `expect.limit`.
+/// lockdown; or until `expect.limit`. Without `before`, no change is required.
 pub async fn settle(
     probe: &dyn UsbProbe,
     udid: &str,
@@ -132,6 +132,9 @@ async fn settle_every(
     poll: Duration,
 ) -> Settled {
     let started = Instant::now();
+    // Without the id from before, a change that came before the first poll cannot be seen: the
+    // first id seen is taken as the new one, and only listed, steady and answering is asked.
+    let needed = if before.is_some() { expect.changes } else { 0 };
     let mut last = before;
     let mut changes = 0;
     let mut stable_since: Option<Instant> = None;
@@ -144,7 +147,7 @@ async fn settle_every(
                 }
                 last = Some(id);
                 let since = *stable_since.get_or_insert_with(Instant::now);
-                if changes >= expect.changes && since.elapsed() >= expect.quiet {
+                if changes >= needed && since.elapsed() >= expect.quiet {
                     if probe.answers(udid).await {
                         return Settled::Settled {
                             changes,
@@ -182,9 +185,22 @@ pub struct Hold {
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        if let Some(count) = self.gate.holds.lock().unwrap().get(&self.udid) {
+        let mut holds = self.gate.holds.lock().unwrap();
+        if let Some(count) = holds.get(&self.udid) {
             count.send_modify(|n| *n = n.saturating_sub(1));
         }
+        prune(&mut holds, &self.udid);
+    }
+}
+
+/// Forget a device nothing holds or waits on; under the map's lock, so no hold or wait can be
+/// starting on the entry meanwhile.
+fn prune(holds: &mut HashMap<String, watch::Sender<usize>>, udid: &str) {
+    if holds
+        .get(udid)
+        .is_some_and(|count| *count.borrow() == 0 && count.receiver_count() == 0)
+    {
+        holds.remove(udid);
     }
 }
 
@@ -211,7 +227,14 @@ impl UsbGate {
         let free = timeout(limit, count.wait_for(|n| *n == 0))
             .await
             .is_ok_and(|seen| seen.is_ok());
+        drop(count);
+        prune(&mut self.holds.lock().unwrap(), udid);
         free
+    }
+
+    #[cfg(test)]
+    fn tracked(&self, udid: &str) -> bool {
+        self.holds.lock().unwrap().contains_key(udid)
     }
 }
 
@@ -358,7 +381,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unknown_starting_id_counts_changes_from_the_first_seen() {
+    async fn without_the_id_from_before_a_steady_answering_phone_is_settled() {
+        // The change may have come before the first poll; waiting for one would run to the limit.
+        let probe = Scripted::new(|_| Some(297));
+        let outcome = run(&probe, None, AFTER_START).await;
+        let Settled::Settled { changes: 0, waited } = outcome else {
+            panic!("unexpected: {outcome:?}");
+        };
+        assert!(waited >= secs(1.5) && waited < secs(10.0), "{waited:?}");
+        // A change seen while it is still unsteady restarts the quiet spell.
         let probe = Scripted::new(|t| if t < 1.0 { Some(5) } else { Some(6) });
         let outcome = run(&probe, None, AFTER_START).await;
         assert!(
@@ -397,8 +428,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap());
-        // Free again afterwards.
+        // Free again afterwards, and forgotten once nothing holds or waits on it.
         assert!(gate.wait("iphone", Duration::from_millis(1)).await);
+        assert!(!gate.tracked("iphone"));
     }
 
     #[tokio::test]

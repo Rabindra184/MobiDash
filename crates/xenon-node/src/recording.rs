@@ -432,6 +432,7 @@ impl Recorder {
                         "the capture did not start in time; abandoning it"
                     );
                     stuck.task.abort();
+                    self.guard_after_abort(&udid);
                 }
                 Err((
                     "capture_failed",
@@ -456,7 +457,12 @@ impl Recorder {
         let udid = device.udid.clone();
         // Taken before this returns, so a session start the Hub sends once the grant is answered
         // already finds it and waits for the capture to come up and the phone to settle.
-        let hold = self.usb_of(&device).map(|_| ios_usb::GATE.hold(&udid));
+        // A viewer's capture already running means the phone is in its capture configuration
+        // and ours changes nothing on usbmuxd. (One still opening is not counted yet.)
+        let hold = self
+            .usb_of(&device)
+            .filter(|_| ios::captures_open(&udid) == 0)
+            .map(|_| ios_usb::GATE.hold(&udid));
         let lease_id = take.lease_id.clone();
         let (stop_tx, stop_rx) = watch::channel(false);
         let (stopped_tx, stopped_rx) = oneshot::channel();
@@ -538,8 +544,34 @@ impl Recorder {
                 "recording did not stop in time; abandoning it"
             );
             active.task.abort();
+            self.guard_after_abort(udid);
         }
         true
+    }
+
+    /// An aborted take drops its hold with its task while the helper may still be opening or
+    /// exiting, and either re-enumerates the phone: guard what follows as after a stop.
+    fn guard_after_abort(&self, udid: &str) {
+        let Some(device) = self.device(udid) else {
+            return;
+        };
+        let Some(probe) = self.usb_of(&device) else {
+            return;
+        };
+        let hold = ios_usb::GATE.hold(udid);
+        let udid = udid.to_string();
+        tokio::spawn(async move {
+            let before = probe.device_id(&udid).await;
+            if let ios_usb::Settled::TimedOut { changes } =
+                ios_usb::settle(&*probe, &udid, before, ios_usb::AFTER_STOP).await
+            {
+                warn!(
+                    device = udid,
+                    changes, "iPhone did not settle after an abandoned capture; going ahead"
+                );
+            }
+            drop(hold);
+        });
     }
 
     /// Stop every recording and wait, within reason, for the files to be finished, so they are in
@@ -643,6 +675,8 @@ impl Recorder {
         // Held from before the source goes, and before `stop` returns, so the cleanup or the next
         // lease that follows waits out the two re-enumerations the end of the capture causes. Here
         // and not in `stop`: a capture that ends at a limit or on its own causes them too.
+        // Only the last capture of the phone to close re-enumerates it; ours is still counted.
+        let usb = usb.filter(|_| ios::captures_open(&device.udid) <= 1);
         let hold = usb.as_ref().map(|_| ios_usb::GATE.hold(&device.udid));
         let before = match &usb {
             Some(usb) => usb.device_id(&device.udid).await,
@@ -1438,6 +1472,31 @@ mod tests {
         *usb.id.lock().unwrap() = Some(299);
         assert!(gate.wait(PHONE, Duration::from_secs(4)).await);
         assert_eq!(queued(&dir.path().join("spool"), 1).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_recording_beside_a_running_viewer_capture_holds_nothing_at_its_start() {
+        // The viewer's capture already switched the phone; ours changes nothing on usbmuxd, and a
+        // hold would only run to its limit.
+        const PHONE: &str = "00008150-RECORDING-BESIDE-VIEWER";
+        let dir = tempfile::tempdir().unwrap();
+        let mut recorder = on_demand_recorder(dir.path());
+        let usb = Arc::new(FakeUsb::default());
+        *usb.id.lock().unwrap() = Some(300);
+        {
+            let recorder = Arc::get_mut(&mut recorder).unwrap();
+            recorder.usb = Some(usb.clone());
+            let mut devices = recorder.inventory.borrow().clone();
+            devices[0].udid = PHONE.into();
+            recorder.inventory = watch::channel(devices).1;
+        }
+        let _viewer = crate::ios::capture_open_for_test(PHONE);
+        let _device = give_source(&recorder);
+        let mut command = start_command("cmd-viewer", json!({}));
+        command.device_udid = PHONE.into();
+        let started = recorder.start_on_demand(&command, || true).await;
+        assert_eq!(started, Ok(Started::Started));
+        assert!(ios_usb::GATE.wait(PHONE, Duration::from_millis(1)).await);
     }
 
     #[tokio::test]

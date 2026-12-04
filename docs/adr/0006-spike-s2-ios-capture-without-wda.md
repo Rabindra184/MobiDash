@@ -147,14 +147,21 @@ warning). A crash report read that was already under way when the phone dropped 
 after the gate frees. Nothing else holds it, so an Android device, a simulator or an unrecorded
 iPhone never waits.
 
-What the gate cannot do (inferred from the above, not observed):
+Only the first capture of a phone to open and the last to close re-enumerate it, so the recorder
+takes no hold when another capture (a viewer's) is already running at its start, or still running
+at its end (`ios::captures_open`; a viewer capture still opening is not counted yet). A take
+abandoned by a timeout drops its hold with its task while the helper may still be opening or
+exiting, so the recorder then holds the gate again as after a stop (15 s at most). If the id from
+before a transition cannot be read, the phone counts as settled once it is listed, steady and
+answering.
 
-- A capture started or stopped mid-session (`recording.start` / `recording.stop`, ADR-0048)
-  presumably cuts the connections already open, such as the session's WebDriverAgent; there is no
-  seam that could hold those.
-- Viewer streams launch the same helper and are not gated, so opening or closing one presumably
-  re-enumerates the phone too.
-- With a viewer's capture already up, the recorder's own start and stop probably change nothing on
-  usbmuxd; the gate then runs to its 10 s and 15 s limits and logs that the phone did not settle.
+Known limits (inferred from the above, not observed):
+
+- A capture started or stopped mid-session (`recording.start` / `recording.stop`, ADR-0048) can
+  cut the connections already open, such as the session's WebDriverAgent; there is no seam that
+  could hold those. The Node logs a warning when either happens on a real iPhone with a session
+  running.
+- Viewer streams launch the same helper and neither hold nor wait for the gate, so a viewer opened
+  or closed under a running session can cut it in the same way.
 
 A capture that stays enabled across leases would avoid the re-enumerations altogether; not tried.

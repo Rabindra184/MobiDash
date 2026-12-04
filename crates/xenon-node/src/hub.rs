@@ -799,6 +799,12 @@ impl Agent {
                             // Mid-lease recording (docs/adr/0048), fenced like input: a start that
                             // runs after its lease ended must not record the cleanup or the next one.
                             CommandType::RecordingStart => {
+                                warn_mid_session_capture(
+                                    platform,
+                                    &command.device_udid,
+                                    automation.runs_on(&command.device_udid),
+                                    "start",
+                                );
                                 let token = command.fencing_token();
                                 let current = || {
                                     book.lock()
@@ -833,6 +839,12 @@ impl Agent {
                                         "the lease has ended",
                                     )
                                 } else if let Some(lease_id) = lease_id {
+                                    warn_mid_session_capture(
+                                        platform,
+                                        &command.device_udid,
+                                        automation.runs_on(&command.device_udid),
+                                        "stop",
+                                    );
                                     let stopped = recorder
                                         .stop(
                                             &command.device_udid,
@@ -907,6 +919,19 @@ async fn settled(settling: &DeviceLocks, udid: &str) -> bool {
 
 async fn settled_within(settling: &DeviceLocks, udid: &str, limit: Duration) -> bool {
     !crate::simulator::is_simulator(udid) || timeout(limit, settling.lock(udid)).await.is_ok()
+}
+
+/// A real iPhone's capture starting or stopping re-enumerates it on usbmuxd (`ios_usb.rs`), which
+/// cuts the running session's WebDriverAgent and Appium connections; nothing can hold those.
+fn warn_mid_session_capture(platform: Option<Platform>, udid: &str, session: bool, what: &str) {
+    if session && platform == Some(Platform::Ios) && !crate::simulator::is_simulator(udid) {
+        warn!(
+            device = udid,
+            what,
+            "recording changed under a running iPhone session; the phone's re-enumeration may cut \
+             its WebDriverAgent connection"
+        );
+    }
 }
 
 /// `automation.start`: counted as starting from the moment it arrives, so a `device.configure`
