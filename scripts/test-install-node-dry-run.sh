@@ -9,6 +9,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 installer="$root/scripts/install-node.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/xenon-install-dry.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
+# CI runners export these themselves; every case below sets the ones it means to be present.
+unset ANDROID_HOME ANDROID_SDK_ROOT JAVA_HOME
 
 pass() { printf 'ok   %s\n' "$*"; }
 fail() {
@@ -125,6 +127,49 @@ for os in linux macos; do
   pass "$os: dry-run uninstall lists what it would delete, the agent APKs too"
 done
 
+# ANDROID_HOME, ANDROID_SDK_ROOT and JAVA_HOME reach the macOS service: snapshot from the installer's
+# shell into the wrapper, --env into node.env (loaded after the wrapper, so it wins).
+out="$(XENON_INSTALL_OS=macos HOME="$home" ANDROID_HOME="/sdk dir" JAVA_HOME=/jdk-shell bash "$installer" \
+  --dry-run --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" 2>&1 </dev/null)" ||
+  fail "dry run with SDK variables in the environment"
+wrapper="$(section "$out" "$home/.xenon/bin/xenon-node-service")"
+printf '%s\n' "$wrapper" | grep -qx "ANDROID_HOME='/sdk dir'" || fail "wrapper lacks the ANDROID_HOME snapshot"
+printf '%s\n' "$wrapper" | grep -qx "export ANDROID_HOME" || fail "wrapper does not export ANDROID_HOME"
+printf '%s\n' "$wrapper" | grep -qx "JAVA_HOME='/jdk-shell'" || fail "wrapper lacks the JAVA_HOME snapshot"
+printf '%s\n' "$wrapper" | grep -q '^ANDROID_SDK_ROOT=' && fail "wrapper sets an ANDROID_SDK_ROOT nobody had"
+printf '%s\n' "$wrapper" >"$work/wrapper.sh"
+sh -n "$work/wrapper.sh" || fail "wrapper with SDK variables is not valid sh"
+pass "macos: ANDROID_HOME and JAVA_HOME in the installer's shell are exported by the wrapper"
+
+out="$(XENON_INSTALL_OS=macos HOME="$home" JAVA_HOME=/jdk-shell bash "$installer" --dry-run \
+  --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" \
+  --env ANDROID_HOME=/opt/sdk --env ANDROID_SDK_ROOT=/opt/sdk --env JAVA_HOME=/opt/jdk 2>&1 </dev/null)" ||
+  fail "dry run with --env SDK variables"
+config="$(section "$out" "$home/.xenon/node.env")"
+for want in "ANDROID_HOME='/opt/sdk'" "ANDROID_SDK_ROOT='/opt/sdk'" "JAVA_HOME='/opt/jdk'"; do
+  printf '%s\n' "$config" | grep -qxF "$want" || fail "config lacks $want"
+done
+case "$out" in *"$token"*) fail "SDK dry run printed the token" ;; esac
+pass "--env ANDROID_HOME, ANDROID_SDK_ROOT and JAVA_HOME land in node.env (loaded after the wrapper, so they win)"
+
+for bad in 'PATH=/evil' 'LD_PRELOAD=/x' 'ANDROID_HOME_X=/x'; do
+  if XENON_INSTALL_OS=macos HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 \
+    --enrollment-token-file "$work/token" --env "$bad" >/dev/null 2>&1 </dev/null; then
+    fail "--env $bad accepted"
+  fi
+done
+if XENON_INSTALL_OS=macos HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 \
+  --enrollment-token-file "$work/token" --env "JAVA_HOME=/it's" >/dev/null 2>&1 </dev/null; then
+  fail "--env JAVA_HOME with a quote accepted"
+fi
+out="$(XENON_INSTALL_OS=macos HOME="$home" ANDROID_HOME="/bad'dir" JAVA_HOME=/jdk bash "$installer" --dry-run \
+  --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" 2>&1 </dev/null)" ||
+  fail "a quote in the shell's ANDROID_HOME killed the dry run"
+case "$out" in *"ANDROID_HOME in this shell has a quote"*) ;; *) fail "no warning for the unsafe ANDROID_HOME" ;; esac
+section "$out" "$home/.xenon/bin/xenon-node-service" | grep -q '^ANDROID_HOME=' && fail "unsafe ANDROID_HOME reached the wrapper"
+section "$out" "$home/.xenon/bin/xenon-node-service" | grep -qx "JAVA_HOME='/jdk'" || fail "JAVA_HOME dropped with it"
+pass "--env still refuses other non-XENON keys and unsafe values; the token stays out of --env"
+
 # No token, no terminal, no credential: the dry run reports what a real run would refuse.
 out="$(XENON_INSTALL_OS=linux HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name n 2>&1 </dev/null)" ||
   fail "dry run without a token"
@@ -147,4 +192,18 @@ if XENON_INSTALL_OS=linux bash "$installer" --dry-run --hub-url ftp://x --name n
 fi
 pass "refuses a platform override outside a dry run, a token on the command line, a bad URL"
 
+
+# macOS: no SDK location from the shell or --env warns that Android sessions will fail; one silences it.
+out="$(env -u ANDROID_HOME -u ANDROID_SDK_ROOT XENON_INSTALL_OS=macos HOME="$home" bash "$installer" --dry-run \
+  --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" 2>&1 </dev/null)" || fail "dry run without SDK variables"
+case "$out" in *"Android sessions will fail"*) ;; *) fail "no warning when ANDROID_HOME is missing" ;; esac
+out="$(XENON_INSTALL_OS=macos HOME="$home" ANDROID_HOME=/sdk bash "$installer" --dry-run --hub-url http://hub:4723 \
+  --name lab-01 --enrollment-token-file "$work/token" 2>&1 </dev/null)"
+case "$out" in *"Android sessions will fail"*) fail "warned although ANDROID_HOME is in the shell" ;; esac
+out="$(XENON_INSTALL_OS=macos HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 \
+  --name lab-01 --enrollment-token-file "$work/token" --env ANDROID_SDK_ROOT=/sdk 2>&1 </dev/null)"
+case "$out" in *"Android sessions will fail"*) fail "warned although --env ANDROID_SDK_ROOT is given" ;; esac
+out="$(env -u ANDROID_HOME -u ANDROID_SDK_ROOT XENON_INSTALL_OS=linux HOME="$home" bash "$installer" --dry-run --hub-url http://hub:4723 --name lab-01 --enrollment-token-file "$work/token" 2>&1 </dev/null)"
+case "$out" in *"Android sessions will fail"*) fail "linux warned about the macOS wrapper" ;; esac
+pass "macos warns that Android sessions will fail without ANDROID_HOME or ANDROID_SDK_ROOT; --env or the shell silences it"
 echo "all dry-run checks passed"
