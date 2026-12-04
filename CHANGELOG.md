@@ -16,6 +16,37 @@ version, set from the release tag (`.github/workflows/release.yml`).
   still current (else `lease_not_current`). A second start with a `tunnel_id` in use is refused
   `invalid_params` instead of replacing the first session's entry, which killed the first
   Appium's tree without the rest of its teardown and left its tunnel task running.
+
+- **Dashboard state fixes** (`packages/hub/web`): the live inspector lets go of a session in one
+  place (tree, pick, checks, recording and vision results are cleared whichever way it ended), refuses
+  a second start or attach while one exists or is starting, and drops a read that lands after the
+  session ended or changed; the Live devices recorder shows a "Finishing" state between Stop and the
+  finished video, refuses a second start, and starts its timer only once the recorder has started;
+  the device log panel forgets its pause and held lines when the session changes; a share-link page
+  forgets a refusal when the link changes and "Reconnect now" clears it; Remote control resets its
+  reconnect back-off only after a stream has stayed up for 10 s, and clears an old error message when
+  the picture returns.
+
+- **A session ended as passed could be filed as failed** (`LeasedSessionService.end`): ending a
+  session released its lease and only then marked its request ended, in a separate step. A poll of
+  the session (`GET /xenon/api/v1/sessions/:id`) landing in between saw an allocated request with no lease, closed it as `lease expired` and filed the
+  session failed; the client's own result then changed nothing. The request is now marked ended
+  before the lease is released. A Hub that stops between the two leaves the lease to run out.
+
+- **A Node marked offline by the Hub it had just left** (`NodeGateway`, `DeviceRegistry`): with
+  several Hubs, a Node that reconnected to another Hub before the first noticed its old socket
+  close was then marked OFFLINE and its devices DISCONNECTED by that late close; it was dropped at
+  its next heartbeat and reconnected, every time. A close now marks the Node down only while its
+  row still holds the heartbeat this Hub last wrote, and the Node and its devices change in one
+  transaction. A Node that really left is still caught by the silent-Node sweep.
+
+- **`xenon sessions wait` and `sessions start --wait` and signals** (`packages/cli`): Ctrl-C
+  (exit 130) or SIGTERM (143) during a wait now cancels the queued request instead of leaving it in
+  the Hub's queue; a retry after a failed poll no longer runs past the deadline; a cancel that
+  finds the request already settled (404, for example timed out by the Hub) reports that outcome
+  instead of failing, as does a failed read-back after the cancel (exit 4 with a note); one granted
+  in the race is ended, since nobody is waiting for it. Ctrl-C outside a wait still stops a command
+  at once.
 - **iPhone quarantined after a recorded session** (`crates/xenon-node/src/cleanup.rs`, ADR-0013):
   on a real run the iPhone took a new USB device id as a screen recording stopped, and the
   cleanup's app listing, started at that moment, hung until its 30 s timeout. The Node then fell back to

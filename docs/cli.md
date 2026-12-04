@@ -96,6 +96,7 @@ must call `xenon sessions renew`.
 | 2    | Bad arguments or configuration; nothing was sent                                         |
 | 3    | The key was refused (401) or lacks the permission (403)                                  |
 | 4    | No device in the time allowed (`--wait`, `sessions wait`, or the Hub's queue timeout)    |
+| 130  | Stopped by Ctrl-C; 143 by SIGTERM. A wait cancels its queued request first               |
 
 Results go to standard output, everything else (errors, warnings) to standard error, so
 `--json` output can be piped as it is.

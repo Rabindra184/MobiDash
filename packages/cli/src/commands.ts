@@ -22,7 +22,21 @@ export const EXIT = {
   auth: 3,
   /** No device in the time allowed. */
   timeout: 4,
+  /** Stopped by Ctrl-C (SIGINT) or SIGTERM: the shell's 128 + signal number. */
+  sigint: 130,
+  sigterm: 143,
 } as const;
+
+/** Thrown when a wait is stopped by a signal; `run` turns it into the matching exit code. */
+export class Interrupted extends Error {
+  constructor(readonly signal: 'SIGINT' | 'SIGTERM') {
+    super(`interrupted by ${signal}`);
+    this.name = 'Interrupted';
+  }
+  get exitCode(): number {
+    return this.signal === 'SIGTERM' ? EXIT.sigterm : EXIT.sigint;
+  }
+}
 
 export interface Context {
   client: HubClient;
@@ -31,6 +45,19 @@ export interface Context {
   json: boolean;
   now(): number;
   sleep(ms: number): Promise<void>;
+  /** Aborted, with the signal's name as its reason, when the process is asked to stop. */
+  signal?: AbortSignal;
+}
+
+/**
+ * How many waits that act on a signal are running. With none, `cli.ts` exits at once on Ctrl-C,
+ * as any command did before; with one, it leaves the wait to cancel its request first.
+ */
+export const signalAware = { waits: 0 };
+
+function interruption(ctx: Context): Interrupted | null {
+  if (!ctx.signal?.aborted) return null;
+  return new Interrupted(ctx.signal.reason === 'SIGTERM' ? 'SIGTERM' : 'SIGINT');
 }
 
 export interface Command {
@@ -274,8 +301,19 @@ function outcomeExit(o: any, waited: boolean): number {
  * again; anything the Hub actually said (404, 401) ends the wait at once.
  */
 async function follow(ctx: Context, sessionId: string, deadline: number): Promise<any> {
+  signalAware.waits += 1;
+  try {
+    return await following(ctx, sessionId, deadline);
+  } finally {
+    signalAware.waits -= 1;
+  }
+}
+
+async function following(ctx: Context, sessionId: string, deadline: number): Promise<any> {
   let failures = 0;
   for (;;) {
+    const stopped = interruption(ctx);
+    if (stopped) throw stopped;
     let body: any;
     try {
       ({ body } = await ctx.client.call('getSession', { path: { sessionId } }));
@@ -283,14 +321,76 @@ async function follow(ctx: Context, sessionId: string, deadline: number): Promis
     } catch (err) {
       const transient = err instanceof ApiError && (err.status === 0 || err.status >= 500);
       if (!transient || ++failures >= MAX_POLL_FAILURES) throw err;
-      await ctx.sleep(POLL_MS);
+      // A retry must not run past the deadline the caller asked for.
+      const left = deadline - ctx.now();
+      if (left <= 0) throw err;
+      await ctx.sleep(Math.min(POLL_MS, left));
       continue;
     }
     if (body?.status !== 'QUEUED') return body;
     const left = deadline - ctx.now();
     if (left <= 0) return body;
     await ctx.sleep(Math.min(POLL_MS, left));
+    const afterSleep = interruption(ctx);
+    if (afterSleep) throw afterSleep;
   }
+}
+
+/**
+ * Lets a signal end a call the Hub holds open (the first `createSession` with --wait lasts up to
+ * two minutes). The request's id is not known yet, so nothing can be cancelled by it.
+ */
+function stoppable<T>(ctx: Context, call: Promise<T>): Promise<T> {
+  const signal = ctx.signal;
+  if (!signal) return call;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      ctx.io.err('xenon: stopped before the Hub answered; the request may still be queued\n');
+      reject(interruption(ctx));
+    };
+    if (signal.aborted) return onAbort();
+    signalAware.waits += 1;
+    signal.addEventListener('abort', onAbort, { once: true });
+    call.then(resolve, reject).finally(() => {
+      signalAware.waits -= 1;
+      signal.removeEventListener('abort', onAbort);
+    });
+  });
+}
+
+/**
+ * Ends a request that is still queued so no device is granted to nobody. One granted in the race
+ * is ended too (nobody is waiting for it). One that settled meanwhile (timed out, failed) answers
+ * 404: its state now is returned, to be reported as the outcome. Null: ended.
+ */
+async function cancelQueued(ctx: Context, sessionId: string): Promise<any | null> {
+  try {
+    await ctx.client.call('endSession', { path: { sessionId } });
+    return null;
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 409)) {
+      return (await ctx.client.call('getSession', { path: { sessionId } })).body;
+    }
+    throw err;
+  }
+}
+
+/** Ctrl-C or SIGTERM during a wait: cancel the request, say so, and report a grant that won the race. */
+async function abandon(ctx: Context, sessionId: string, stopped: Interrupted): Promise<number> {
+  try {
+    const raced = await cancelQueued(ctx, sessionId);
+    if (raced) {
+      emit(ctx, raced, () => outcomeText(raced));
+      ctx.io.err(`xenon: ${stopped.signal}: the request was already ${raced.status}\n`);
+    } else {
+      ctx.io.err(`xenon: ${stopped.signal}: the queued request was cancelled\n`);
+    }
+  } catch (err) {
+    ctx.io.err(
+      `xenon: ${stopped.signal}: could not cancel the queued request ${sessionId}: ${clean((err as Error).message)}\n`,
+    );
+  }
+  return stopped.exitCode;
 }
 
 async function readCapabilities(ctx: Context): Promise<Record<string, unknown>> {
@@ -356,16 +456,20 @@ const sessionsStart: Command = {
     const serverWait = waitMs === undefined ? undefined : Math.min(waitMs, MAX_SERVER_WAIT_MS);
     if (serverWait !== undefined) body.waitMs = serverWait;
     // 408 (gave up in the queue) and 503 (the grant failed) carry an outcome like any other.
-    let { body: outcome } = await ctx.client.call('createSession', {
-      body,
-      accept: [408, 503],
-      timeoutMs: (serverWait ?? 0) + 60_000,
-    });
+    let { body: outcome } = await stoppable(
+      ctx,
+      ctx.client.call('createSession', {
+        body,
+        accept: [408, 503],
+        timeoutMs: (serverWait ?? 0) + 60_000,
+      }),
+    );
     if (waitMs !== undefined && outcome?.status === 'QUEUED') {
       const queuedId: string = outcome.sessionId;
       try {
         outcome = await follow(ctx, queuedId, started + waitMs);
       } catch (err) {
+        if (err instanceof Interrupted) return abandon(ctx, queuedId, err);
         // Giving up on the wait must not leave a request queued for nobody.
         await ctx.client.call('endSession', { path: { sessionId: queuedId } }).catch(() => {});
         throw err;
@@ -373,12 +477,25 @@ const sessionsStart: Command = {
       if (outcome?.status === 'QUEUED') {
         // Nobody is waiting for it any more: a device granted later would sit unused until its
         // lease ran out.
-        await ctx.client.call('endSession', { path: { sessionId: outcome.sessionId } });
+        const raced = await cancelQueued(ctx, outcome.sessionId);
+        if (raced) {
+          // Settled between the last poll and the cancel: that is the outcome.
+          emit(ctx, raced, () => outcomeText(raced));
+          return outcomeExit(raced, true);
+        }
         ctx.io.err(`xenon: no device within ${s.wait}; the queued request was cancelled\n`);
         // What it is now, not the QUEUED it was a moment ago.
-        const { body: settled } = await ctx.client.call('getSession', {
-          path: { sessionId: outcome.sessionId },
-        });
+        let settled: any;
+        try {
+          ({ body: settled } = await ctx.client.call('getSession', {
+            path: { sessionId: outcome.sessionId },
+          }));
+        } catch (err) {
+          ctx.io.err(
+            `xenon: could not read the cancelled request: ${clean((err as Error).message)}\n`,
+          );
+          return EXIT.timeout;
+        }
         emit(ctx, settled, () => outcomeText(settled));
         return EXIT.timeout;
       }
@@ -396,7 +513,14 @@ const sessionsWait: Command = {
   async run(ctx) {
     const sessionId = positional(ctx, 0, 'the session id');
     const timeout = parseDuration(ctx.args.strings.timeout ?? '10m', '--timeout');
-    const outcome = await follow(ctx, sessionId, ctx.now() + timeout);
+    let outcome: any;
+    try {
+      outcome = await follow(ctx, sessionId, ctx.now() + timeout);
+    } catch (err) {
+      // Stopping the wait gives up the request, as `sessions start --wait` does.
+      if (err instanceof Interrupted) return abandon(ctx, sessionId, err);
+      throw err;
+    }
     emit(ctx, outcome, () => outcomeText(outcome));
     return outcomeExit(outcome, true);
   },
