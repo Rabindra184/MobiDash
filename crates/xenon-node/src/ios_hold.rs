@@ -376,9 +376,24 @@ impl Holder {
         }
     }
 
-    /// Whether a capture is held for the phone now, for any lease.
-    pub fn holds_any(&self, udid: &str) -> bool {
-        self.held.lock().unwrap().get(udid).is_some_and(|h| !h.gone)
+    /// Cleanup's close: first let the ended session's crash-report reads (`reads`) finish, up to
+    /// `limit`, on a phone that stays put; the close re-enumerates it and cuts a read, and so
+    /// would the next lease's open, also when no capture is held now (it failed or ended). Then
+    /// close as [`Holder::close`] does.
+    pub async fn close_after_reads(
+        &self,
+        udid: &str,
+        reads: &ios_usb::UsbGate,
+        limit: Duration,
+        reason: &str,
+    ) {
+        if !reads.wait(udid, limit).await {
+            warn!(
+                device = udid,
+                "the session's crash reports are still being read; closing the held capture anyway"
+            );
+        }
+        self.close(udid, None, reason).await;
     }
 
     /// Whether a capture is held for this lease of the phone now.
@@ -514,6 +529,48 @@ mod tests {
         holder.close(PHONE, Some("lease-1"), "test").await;
         assert!(present(PHONE));
         holder.close(PHONE, None, "test").await;
+        assert!(!present(PHONE));
+    }
+
+    #[tokio::test]
+    async fn cleanup_closes_only_once_the_sessions_crash_reports_are_read() {
+        const PHONE: &str = "00008150-HOLD-CRASH-READ";
+        let (_fakes, open) = fakes();
+        let holder = Arc::new(Holder::for_test(iphone(PHONE), None, open));
+        holder.open(PHONE, "lease-1").await;
+        assert!(up_within(PHONE).await);
+        let reads: Arc<ios_usb::UsbGate> = Arc::default();
+        let reading = reads.hold(PHONE);
+        let closing = {
+            let (holder, reads) = (holder.clone(), reads.clone());
+            tokio::spawn(async move {
+                holder
+                    .close_after_reads(PHONE, &reads, Duration::from_secs(5), "cleanup")
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(present(PHONE), "closed under a crash read");
+        drop(reading);
+        timeout(Duration::from_secs(2), closing)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!present(PHONE));
+    }
+
+    #[tokio::test]
+    async fn cleanup_closes_anyway_once_a_crash_read_overruns_its_wait() {
+        const PHONE: &str = "00008150-HOLD-CRASH-OVERRUN";
+        let (_fakes, open) = fakes();
+        let holder = Arc::new(Holder::for_test(iphone(PHONE), None, open));
+        holder.open(PHONE, "lease-1").await;
+        assert!(up_within(PHONE).await);
+        let reads: Arc<ios_usb::UsbGate> = Arc::default();
+        let _reading = reads.hold(PHONE);
+        holder
+            .close_after_reads(PHONE, &reads, Duration::from_millis(100), "cleanup")
+            .await;
         assert!(!present(PHONE));
     }
 

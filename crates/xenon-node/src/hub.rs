@@ -751,20 +751,14 @@ impl Agent {
                                 // cleanup's own device work waits that out. The ended session's
                                 // crash reports are read first, on a phone that stays put: the
                                 // close would cut the read, and so would the next lease's open.
-                                if holder.holds_any(&command.device_udid)
-                                    && !crate::evidence::CRASH_READS
-                                        .wait(
-                                            &command.device_udid,
-                                            crate::evidence::CRASH_READ_WAIT,
-                                        )
-                                        .await
-                                {
-                                    warn!(
-                                        device = command.device_udid,
-                                        "the session's crash reports are still being read; closing the held capture anyway"
-                                    );
-                                }
-                                holder.close(&command.device_udid, None, "cleanup").await;
+                                holder
+                                    .close_after_reads(
+                                        &command.device_udid,
+                                        &crate::evidence::CRASH_READS,
+                                        crate::evidence::CRASH_READ_WAIT,
+                                        "cleanup",
+                                    )
+                                    .await;
                                 crate::ios_usb::wait_settled(&command.device_udid).await;
                                 let runners = streams.cleanup_runners(&command.device_udid);
                                 // The agent's shaping VPN (ADR-0049) and an emulator's
