@@ -1275,7 +1275,7 @@ function useGridRecorder(gridRef: RefObject<HTMLDivElement | null>, strokes: Ref
       stopped = true;
       clearInterval(tick.timer);
       run.current = null;
-      stream.getTracks().forEach((tr) => tr.stop());
+      // The recorder first, then the tracks: ended tracks could stop it on their own path first.
       if (rec.state !== 'inactive') {
         // The video is made when the recorder reports it has stopped; until then marks are refused.
         phase.current = 'stopping';
@@ -1285,6 +1285,7 @@ function useGridRecorder(gridRef: RefObject<HTMLDivElement | null>, strokes: Ref
         phase.current = 'idle';
         setState('idle');
       }
+      stream.getTracks().forEach((tr) => tr.stop());
     };
     rec.onerror = () => stop();
     rec.onstop = () => {

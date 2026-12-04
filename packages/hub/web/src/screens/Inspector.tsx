@@ -139,6 +139,8 @@ export function useInspector(udid: string, platform: Platform) {
   const sessionRef = useRef<InspectorSession | null>(null);
   /** True from a start or attach until it settles: a second one would orphan the first's session. */
   const startingRef = useRef(false);
+  /** Bumped by a stop and by leaving the page: a start still out compares it to know it was dropped. */
+  const letGo = useRef(0);
   /** Bumped by each find and each re-read: only the latest find's answer is shown. */
   const findSeq = useRef(0);
   const treeRef = useRef<InspectorNode | null>(null);
@@ -220,8 +222,14 @@ export function useInspector(udid: string, platform: Platform) {
     setStarting(true);
     setError(null);
     setNote(null);
+    const ticket = letGo.current;
     try {
       const s = await startInspection(udid, platform);
+      // Stopped, or the page left, while Appium was starting: end what started, don't show it.
+      if (letGo.current !== ticket) {
+        void endInspection(s);
+        return;
+      }
       sessionRef.current = s;
       setSession(s);
       await refresh(s);
@@ -239,7 +247,15 @@ export function useInspector(udid: string, platform: Platform) {
    */
   const attach = useCallback(
     async (sessionId: string) => {
-      if (sessionRef.current || startingRef.current) return;
+      if (startingRef.current) return;
+      // Opened from a running test, that test is what the viewer asked for: let go of any
+      // session open here first rather than ignore the request.
+      const open = sessionRef.current;
+      if (open) {
+        if (open.attached && open.sessionId === sessionId) return;
+        teardown();
+        void endInspection(open);
+      }
       startingRef.current = true;
       setStarting(true);
       setError(null);
@@ -255,11 +271,12 @@ export function useInspector(udid: string, platform: Platform) {
         setStarting(false);
       }
     },
-    [platform, refresh],
+    [platform, refresh, teardown],
   );
 
   const stop = useCallback(async () => {
     const s = sessionRef.current;
+    letGo.current += 1;
     teardown();
     if (s) await endInspection(s);
   }, [teardown]);
@@ -283,7 +300,13 @@ export function useInspector(udid: string, platform: Platform) {
       globalThis.removeEventListener('pagehide', onHide);
     };
   }, [session]);
-  useEffect(() => () => void (sessionRef.current && endInspection(sessionRef.current)), []);
+  useEffect(
+    () => () => {
+      letGo.current += 1;
+      if (sessionRef.current) void endInspection(sessionRef.current);
+    },
+    [],
+  );
 
   const selected = useMemo(
     () => (tree && selectedKey ? findByKey(tree, selectedKey) : null),
