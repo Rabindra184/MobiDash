@@ -283,7 +283,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   cleaning device's organisation and exact version.
 - **Remote control**: the Node streams H.264 over the media channel; `StreamRelay`
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
-  only for the session holding the lease. Browser elements that cannot send headers use signed,
+  only for the session holding the lease. The relay ends a Node's streams when the Node's control
+  connection goes or is replaced (the Node has closed them itself, and a cut network may never say
+  so on the media channel). Browser elements that cannot send headers use signed,
   view-only stream tokens (`POST /xenon/api/v1/stream-tokens`, ADR-0015), also behind share links
   (`/xenon/#/watch/<token>`). Live screens need a secure page (HTTPS or `localhost`), since only
   those get WebCodecs; a plain-HTTP page says so (`web/src/liveVideo.ts`). A decoder that fails is

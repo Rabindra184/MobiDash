@@ -19,6 +19,7 @@ export type StartFailure = 'node_refused' | 'open_timeout';
 /** Why an open stream ended. */
 export type EndCause =
   | 'device_stream_stopped'
+  | 'node_lost'
   | 'no_viewers'
   | 'hub_shutdown'
   | 'start_failed'
@@ -142,7 +143,8 @@ export class StreamHealth {
     const s = this.open.get(streamId);
     if (!s) return;
     this.open.delete(streamId);
-    if (cause === 'device_stream_stopped' && s.startupMs !== null && viewers > 0) {
+    const stopped = cause === 'device_stream_stopped' || cause === 'node_lost';
+    if (stopped && s.startupMs !== null && viewers > 0) {
       this.push({ kind: 'dropped', deviceId: s.deviceId, at: this.now(), viewers });
     }
   }
