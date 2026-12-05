@@ -75,6 +75,7 @@ export type AuditAction =
   | 'app.terminate'
   | 'session.screenshot'
   | 'session.configure_device'
+  | 'session.network_change'
   | 'session.device_log_view'
   | 'session.clipboard_read'
   | 'session.inspector_attach'
@@ -188,6 +189,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'app.terminate',
   'session.screenshot',
   'session.configure_device',
+  'session.network_change',
   'session.device_log_view',
   'session.clipboard_read',
   'session.inspector_attach',

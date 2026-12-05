@@ -8,6 +8,7 @@ import { SdkLeaseError } from '../lease/SdkLeaseService';
 import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
 import { ScreenshotError, type ScreenshotService } from '../session/ScreenshotService';
 import { DeviceConfigError, type DeviceConfigService } from '../session/DeviceConfigService';
+import { NetworkControlError, type NetworkControlService } from '../session/NetworkControlService';
 import type { CommandTimeline } from '../automation/CommandTimeline';
 import { extractCredential } from '../auth/credentials';
 import {
@@ -78,6 +79,8 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
  *   POST   /:sessionId/screenshots  capture the session's device; a screenshot artifact
+ *   POST   /:sessionId/network { profile, packetLoss? } | { airplane }: a held device's network
+ *                            (devices:control; not an Appium session's, docs/adr/0032)
  *   POST   /:sessionId/device-config { locale?, timeZone?, appearance?, fontScale?,
  *                            displayDensity?, time?, location? }: set them on the session's
  *                            device until the lease ends (ADR-0024)
@@ -116,6 +119,8 @@ export function makeV1SessionRouter(
     clipboard?: ClipboardService;
     /** The live network view (DBG-009, ADR-0034). */
     network?: NetworkLiveService;
+    /** A held device's network profile or airplane mode (docs/adr/0032). */
+    networkControl?: NetworkControlService;
     runs?: RunHistory;
     metrics?: SessionMetricsService;
     /** App crashes and ANRs the Node saw (docs/adr/0058). */
@@ -643,6 +648,25 @@ export function makeV1SessionRouter(
     } catch (err: any) {
       if (err instanceof DeviceConfigError) {
         return res.status(err.status).json({ error: err.code, message: err.message, ...err.extra });
+      }
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  // A held device's network (docs/adr/0032, amended): bound like device-config; cleanup puts the
+  // radios back.
+  router.post('/:sessionId/network', canControl, async (req, res) => {
+    const control = live?.networkControl;
+    if (!control) {
+      return res
+        .status(503)
+        .json({ error: 'network_control_unavailable', message: 'not configured' });
+    }
+    try {
+      res.json(await control.change(req.principal!, req.params.sessionId, req.body));
+    } catch (err: any) {
+      if (err instanceof NetworkControlError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
       }
       res.status(500).json({ error: 'internal error' });
     }

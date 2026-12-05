@@ -218,3 +218,18 @@ Airplane mode is Xenon's own; the plugin has none.
   `packetLoss`. TCP is never dropped. The figures of the five profiles do not change.
 - An emulator's console has no loss (`packetLossNotApplied` `console`); nor has iOS. Answers say
   `packetLoss: {percent, protocol: "udp"}` only from what the Node read back.
+
+## Amendment, 2026-12-05: a held device's network from the dashboard
+
+- `POST /xenon/api/v1/sessions/:id/network` (`session/NetworkControlService.ts`,
+  `devices:control`, bound to the session's creator) sends `device.network` for a lease-only
+  session, the dashboard's take control: `{ profile, packetLoss? }` or `{ airplane }`, with the
+  same platform rules as the test commands (Android only for `Offline` and airplane mode, device
+  capabilities `network.offline` and `network.airplane`). The Node records the radios at the
+  grant and cleanup puts them back, as for a test.
+- There is no app under test, so the shaping profiles slow only an emulator (its console); a real
+  phone answers `notApplied` (`no_app_package`) and the dashboard says so. Nothing is delayed:
+  there are no forwarded commands. The Hub keeps no state; the answer is what the Node read back.
+- An Appium session this Hub holds is refused (`409 appium_session`): its profile, airplane mode
+  and command delay live with it and change only through `xenon: setNetworkProfile` /
+  `setAirplaneMode`. The check is in-process, like the Appium sessions themselves.
