@@ -5,8 +5,13 @@ import { SESSION_OWNED_BY_ANOTHER, mayActOnSession } from '../auth/sessionOwners
 import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { PoolAccessError, SelectorError, TeamRequiredError } from '../device/selection';
 import { SdkLeaseError } from '../lease/SdkLeaseService';
-import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
+import {
+  ManualNotAllowedError,
+  type LeasedSessionService,
+  type SessionOutcome,
+} from '../session/LeasedSessionService';
 import { ScreenshotError, type ScreenshotService } from '../session/ScreenshotService';
+import { NotSessionCreatorError, type ManualSessions } from '../session/manualSessions';
 import { DeviceConfigError, type DeviceConfigService } from '../session/DeviceConfigService';
 import { NetworkControlError, type NetworkControlService } from '../session/NetworkControlService';
 import type { CommandTimeline } from '../automation/CommandTimeline';
@@ -48,6 +53,9 @@ import {
   sessionsCsv,
   type RunHistory,
 } from '../session/RunHistory';
+import { createLogger } from '@xenon/core';
+
+const log = createLogger('V1SessionRouter');
 
 const MAX_WAIT_MS = 120_000;
 /** A live-log viewer this far behind is ended rather than buffered without bound. */
@@ -74,10 +82,14 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /summary          totals for the filters: pass rate, failed, running now, median length
  *   GET    /export           the filtered sessions as CSV or JSON (?format=csv|json), at most 5000
  *                            Filters: ?status=passed|failed|running|other&build=&tag=&q=&since=&until=
+ *                            &origin=test|manual|all (default test; unkept manual sessions never)
+ *   GET    /recent-manual    the caller's own unkept manual sessions, each with when it is purged,
+ *                            and the grace period in hours (`graceHours`)
  *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }; a W3C
  *                            `traceparent` header puts its spans in the caller's trace (ADR-0040)
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
+ *   POST   /:sessionId/keep  keep a manual session (take control) as history: its creator only
  *   POST   /:sessionId/screenshots  capture the session's device; a screenshot artifact
  *   POST   /:sessionId/network { profile, packetLoss? } | { airplane }: a held device's network
  *                            (devices:control; not an Appium session's, docs/adr/0032)
@@ -139,6 +151,8 @@ export function makeV1SessionRouter(
     visibility?: TeamVisibility;
     /** The live inspector attached to a running test, read only (ADR-0042). */
     inspector?: SessionInspector;
+    /** Manual sessions (take control) become history only when their tester keeps them. */
+    manual?: Pick<ManualSessions, 'keep' | 'keptOf' | 'purgeAt' | 'graceMs'>;
   },
 ): Router {
   const router = Router();
@@ -316,6 +330,25 @@ export function makeV1SessionRouter(
     }
   });
 
+  // Only the caller's own: an unkept manual session is listed nowhere else, to no one else. A
+  // fixed path, so team visibility's `sessionId` check does not apply; nothing hidden is shown.
+  router.get('/recent-manual', async (req, res) => {
+    const runs = live?.runs;
+    const manual = live?.manual;
+    if (!runs || !manual) return res.status(503).json({ error: 'not configured' });
+    try {
+      const p = req.principal!;
+      const rows = await runs.recentManual(p.orgId, p.actor, manual.graceMs);
+      res.set('Cache-Control', 'no-store').json({
+        sessions: rows.map((s) => ({ ...s, purgeAt: manual.purgeAt(s.endedAt) })),
+        // The configured grace, so the dashboard can say how long an unkept session stays.
+        graceHours: manual.graceMs / 3_600_000,
+      });
+    } catch {
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
   router.post('/', canCreate, async (req, res) => {
     try {
       const body = req.body ?? {};
@@ -327,9 +360,14 @@ export function makeV1SessionRouter(
         waitMs: waitMs === undefined ? undefined : Math.min(waitMs, MAX_WAIT_MS),
         // Unreadable trace context is no context, never a refusal (ADR-0040).
         trace: { traceparent: req.headers.traceparent, tracestate: req.headers.tracestate },
+        // The dashboard's take control; only `true` asks, so a stray value is a test session.
+        manual: body.manual === true,
       });
       res.status(HTTP_STATUS[outcome.status]).json(outcome);
     } catch (err: any) {
+      if (err instanceof ManualNotAllowedError) {
+        return res.status(400).json({ error: err.code, message: err.message });
+      }
       if (err instanceof ReservationOwnerError || err instanceof PoolAccessError) {
         return res.status(403).json({ error: err.message });
       }
@@ -505,7 +543,7 @@ export function makeV1SessionRouter(
       const p = req.principal!;
       res
         .status(201)
-        .json(await marks.addMark(p.orgId, p.actor, req.params.sessionId, req.body ?? {}));
+        .json(await marks.addMark(p.orgId, p.actor, req.params.sessionId, req.body ?? {}, p));
     } catch (err: any) {
       markFailure(res, err);
     }
@@ -534,7 +572,14 @@ export function makeV1SessionRouter(
       res
         .status(201)
         .json(
-          await marks.addBookmark(p.orgId, p.actor, req.params.sessionId, req.body ?? {}, 'user'),
+          await marks.addBookmark(
+            p.orgId,
+            p.actor,
+            req.params.sessionId,
+            req.body ?? {},
+            'user',
+            p,
+          ),
         );
     } catch (err: any) {
       markFailure(res, err);
@@ -616,6 +661,31 @@ export function makeV1SessionRouter(
       res.json({ sessionId: req.params.sessionId, expiresAt });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Only the tester keeps their manual session: an admin may watch, control and end it, never
+  // turn it into history (session.keep is audited by ManualSessions).
+  router.post('/:sessionId/keep', canCreate, async (req, res) => {
+    const manual = live?.manual;
+    if (!manual) {
+      return res.status(503).json({ error: 'keep_unavailable', message: 'not configured' });
+    }
+    try {
+      const p = req.principal!;
+      const result = await manual.keep(p, req.params.sessionId, 'keep');
+      if (result === null) return res.status(404).json({ error: 'unknown session' });
+      if (result === 'not_manual') return res.status(409).json({ error: 'not_manual' });
+      // Kept now or before: the stored reason and time, never the ones asked for now.
+      const kept = await manual.keptOf(req.params.sessionId, p.orgId);
+      if (!kept) return res.status(404).json({ error: 'unknown session' });
+      res.json({ kept: true, keptReason: kept.keptReason, keptAt: kept.keptAt.toISOString() });
+    } catch (err) {
+      if (err instanceof NotSessionCreatorError) {
+        return res.status(403).json({ error: err.code, message: err.message });
+      }
+      log.error(`Keeping session ${req.params.sessionId} failed: ${(err as Error)?.message}`);
+      res.status(500).json({ error: 'internal error' });
     }
   });
 

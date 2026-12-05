@@ -139,6 +139,13 @@ and `until` (on the start time). `400` for a value that is not one. Statuses are
 way everywhere: `passed` is `success`, `passed` or `ended`; `failed` is `failed`, `error` or
 `timeout` (rows written by the retired legacy path carry these); `other` is anything else, such as `unmarked`.
 
+`origin` (ADR-0059): `test` (the default) lists test runs, `manual` kept manual sessions (the
+dashboard's take control), `all` both; anything else, or a repeated `origin`, is `400`. An unkept
+manual session is never listed or counted here, for anyone, its creator included (see
+`GET /recent-manual`). A manual session has no verdict: it is always `other` in the buckets, the
+`status` filter and the totals, whatever its stored `status` (usually `failed`, `lease expired`).
+Each session carries `origin`. `GET /sessions/performance-trends` takes the same `origin`.
+
 ```json
 {
   "sessions": [
@@ -152,7 +159,8 @@ way everywhere: `passed` is `success`, `passed` or `ended`; `failed` is `failed`
       "failureReason": null,
       "device": { "udid": "…", "name": "Pixel 9 Pro XL", "platform": "android", "version": "17" },
       "recording": true,
-      "tags": ["smoke"]
+      "tags": ["smoke"],
+      "origin": "test"
     }
   ],
   "nextBefore": null,
@@ -173,7 +181,8 @@ Totals for the filters, counted over everything they match:
 
 The filtered sessions as a file, newest first, at most 5000: CSV (default) with the columns `id,
 build, name, status, result, failure_reason, device_platform, device_version, device_name,
-device_udid, started_at, ended_at, duration_ms, tags`, or JSON `{ sessions, truncated }` with the
+device_udid, started_at, ended_at, duration_ms, tags, origin` (`result` is `other` for a manual
+session), or JSON `{ sessions, truncated }` with the
 listing's fields. `X-Xenon-Truncated: true` when there were more. Never the capabilities a session
 was started with. A CSV cell that a spreadsheet would run as a formula (starting `=`, `+`, `-`,
 `@`, tab or CR) gets a leading `'`. The file name is built from the build name's safe characters
@@ -212,6 +221,14 @@ are eligible and preferred, with or without `xenon:reservedBy`. For a user or se
 example `"xenon:reservedBy": "ci-bot"`), and is allocated that owner's reservation.
 `waitMs` (≤ 120 000) holds the request open until served.
 
+`"manual": true` (ADR-0059) makes it a manual session: hidden from history and the lab's counts,
+silent to webhooks, and purged `XENON_MANUAL_SESSION_GRACE_HOURS` (24) after it ends unless its
+creator keeps it (`POST /:sessionId/keep`). Only a `user` signed in by cookie or by their own key
+may ask, for a lease-only session on one device: anything else (a service account, the bootstrap
+key, a request naming `xenon:lease`) is `400 { error: "manual_not_allowed", message }`
+before anything is queued. With `"xenon:record": true` it starts kept (`keptReason`
+`recording`). The dashboard's take control sends it for a person.
+
 Selection (ADR-0020): `xenon:model` and `xenon:manufacturer` match the Node's report
 case-insensitively; `xenon:group` and `xenon:pool` take a group or pool name; `xenon:capabilities`
 needs every name in the device's reported list (a device whose Node reports none never matches).
@@ -246,6 +263,26 @@ context, never a refusal: the spans then start a trace of their own.
 | `408`  | `{ status: "TIMED_OUT", sessionId, reason }`                                                                                     |
 
 `fencingToken` is a string: it is 64-bit and must not pass through a JSON number.
+
+### `GET /recent-manual`
+
+The caller's own unkept manual sessions (ADR-0059), running or ended within the grace, newest
+first, at most 100: `{ sessions: [{ ...listed session, purgeAt }], graceHours }`. `purgeAt` is
+when it will be purged (`null` while it runs); `graceHours` is `XENON_MANUAL_SESSION_GRACE_HOURS`.
+Nobody else's, whatever the caller's role. Any member; `Cache-Control: no-store`.
+
+### `POST /:sessionId/keep` (ADR-0059)
+
+Keeps a manual session as history; its creator only, while it runs or after it ends, until it is
+purged. `200 { kept: true, keptReason, keptAt }` with the stored reason (`keep`, `recording`,
+`screenshot`, `mark`, `bookmark`, `backfill`) and time, the same on a repeat. `403 { error:
+"not_session_creator", message }` for anyone else, an org admin with `devices:maintain` included; `404`
+unknown, hidden or another organisation's (also once the purge has claimed it); `409 { error:
+"not_manual" }` for the creator's test session. Needs `sessions:create`; audited `session.keep`.
+
+A screenshot, a recording start, a mark or a bookmark on an unkept manual session keeps it when
+its creator asks (after the route's own checks), with that reason; from anyone else it is `409 {
+error: "manual_not_kept", message: "the tester has not kept this session" }`, storing nothing.
 
 ### `GET /:sessionId`
 
@@ -427,7 +464,7 @@ totals and export are the session routes above with `?build=`.
 
 A build: `{ name, status, total, passed, failed, running, other, startedAt, lastActivityAt }`;
 `status` is `running` while one of its sessions runs, else `failed` if any failed, else `passed`
-(`other` when none has a verdict).
+(`other` when none has a verdict). Builds hold test runs only, never a manual session (ADR-0059).
 
 ## v1 session groups — `/xenon/api/v1/session-groups` (Built, XEN-130)
 
@@ -455,7 +492,7 @@ sessions.
 1 to 10 members; `role` is unique in the group, letters, digits, `_`, `.`, `-`, up to 64
 characters. Each member's capabilities follow `POST /sessions` (selection, pools, reservations,
 `xenon:record`) and are refused the same way before anything is queued; a malformed group is
-`400 { error: "invalid_group", message }`. A queued group is one place in line; while it waits,
+`400 { error: "invalid_group", message }`; `"manual": true` is `400 manual_not_allowed`. A queued group is one place in line; while it waits,
 the free devices it would take are held back from requests behind it. A `traceparent` header
 puts every member's spans in the caller's trace, as for one session (ADR-0040).
 
@@ -516,6 +553,9 @@ creator's sessions that name it take one. Everything below needs `reservations:o
 | `400`  | `{ error: "bad_request", details }`                                                                                                                          |
 | `404`  | `{ error: "no_matching_device", message }`: no device the caller may use could ever serve it                                                                 |
 | `409`  | `{ error: "all_matching_busy", message, retryAfterMs: 2000 }`                                                                                                |
+
+`"manual": true` in the body is `400 { error: "manual_not_allowed", message }`: a lease is never a
+manual session (ADR-0059).
 
 `device` is `{ udid, host, platform, sdk, name, screen, realDevice }`; member 0 also fills the
 top-level fields. `appiumCapabilities` carry `platformName`, `appium:automationName`,
@@ -639,9 +679,11 @@ and crash summaries at 1,000 characters.
   now (also between two tests, or while others wait for a device), not that the suite has finished.
   The totals and the session list are two reads, so a session that starts or ends between them may
   count one way and be listed another. A session that never got a device (such as one that timed
-  out in the queue) is not counted. `likelyCause` needs the organisation's AI provider.
+  out in the queue) is not counted, nor is a manual session (builds hold test runs only).
+  `likelyCause` needs the organisation's AI provider.
 - `xenon_session_report`: `{ sessionId }` → the session's `id`, `build`, `status` (the same bucket
-  as the build report's), `startedAt`, `endedAt`, `failure`, `firstFailure`, `recent` (the last 30
+  as the build report's; a manual session, which never passed or failed, is `running` or `ended`,
+  its reason still under `failure`, ADR-0059), `origin` (`test` or `manual`), `startedAt`, `endedAt`, `failure`, `firstFailure`, `recent` (the last 30
   commands), `timelineTruncated` (the timeline reached its cap, so later entries are missing),
   `crashes`, `heals` (each with `strategy`, `selector`, `healedStrategy`, `healedSelector` and
   `tier`; the newest 100, `healsTruncated` when there are more) and `artifacts` (the newest 50,
@@ -779,7 +821,10 @@ All need `devices:read` and answer for the caller's organisation; changing alert
 `device_offline` (on a Node that is up), `cleanup_stuck` (over 10 minutes), `device_health`. A
 Node is offline when its row is not `ONLINE` or it has not heartbeated for 2 minutes. Alerts
 (`node_offline`, `device_offline`, `queue_stalled`) open and resolve once each, after a 3-minute
-grace from the Hub's start, and are sent as the `lab_alert` webhook event.
+grace from the Hub's start, and are sent as the `lab_alert` webhook event. Session counts
+(`last24h`, `xenon_sessions_running`, `xenon_sessions_last_24h`, utilisation's `sessions`,
+`passed`, `failed`) are test runs only; a manual session's hold still counts in the time shares
+(ADR-0059).
 
 ## v1 devices — `/xenon/api/v1/devices` (Built)
 
@@ -1213,7 +1258,8 @@ backlog: { waiting, full } }`; `url` is only `scheme://host/…`.
 `events` are `device_new`, `device_offline`, `device_quarantined`, `session_started`,
 `session_stopped`, `session_failed`, `healing_event`, `lab_alert` (ADR-0033) and
 `selector_health_digest` (both healing events ADR-0031), `booking_started`, `booking_delayed` and
-`booking_missed` (XEN-132, the reservation calendar); `format` is `json` (default) or `slack`; `template` is up to 8 KB with
+`booking_missed` (XEN-132, the reservation calendar). A manual session (ADR-0059), kept or not,
+sends no session events. `format` is `json` (default) or `slack`; `template` is up to 8 KB with
 `{{name}}` placeholders and wins over the format. `url` must be http(s); an address literal that
 is private or local is `400 invalid_url` unless the Hub sets `XENON_WEBHOOK_ALLOW_PRIVATE`.
 
@@ -1239,7 +1285,8 @@ answer, a redirect included, fails at once.
 
 Built since this list was written: `GET /xenon/api/v1/nodes` (Node inventory) and
 `GET /xenon/api/v1/events` (live device-state, session, Node, heal and booking events as NDJSON,
-ADR-0040), which replaced the dashboard's Socket.io feed; both are in `packages/cli/openapi/xenon-v1.yaml`.
+ADR-0040), which replaced the dashboard's Socket.io feed; both are in `packages/cli/openapi/xenon-v1.yaml`. Session events
+carry `origin`; an unkept manual session's reach only its creator's streams (ADR-0059).
 
 New endpoints go under `/api/v1` (or `/xenon/api/v1` while the dashboard prefix remains); a
 breaking change needs `/v2`.

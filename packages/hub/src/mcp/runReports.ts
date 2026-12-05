@@ -34,6 +34,8 @@ export interface ReportReaders {
       startTime: Date;
       endTime: Date | null;
       build: string | null;
+      /** `manual` for a kept or unkept take-control session (ADR-0059); absent is a test. */
+      origin?: string | null;
     } | null>;
   };
   timeline: Pick<CommandTimeline, 'outline'>;
@@ -100,7 +102,13 @@ export interface Command {
 export interface SessionReport {
   id: string;
   build: string | null;
+  /**
+   * The bucket, as the build report gives it. A manual session (the dashboard's take control,
+   * ADR-0059) is not a test run: `running`, else `ended`, never passed or failed.
+   */
   status: string;
+  /** `test`, or `manual` for a take-control session. */
+  origin: 'test' | 'manual';
   startedAt: string;
   endedAt: string | null;
   failure: { reason: string | null; category: string | null; likelyCause: string | null };
@@ -141,6 +149,7 @@ export function sessionFinder(db: any): ReportReaders['sessions'] {
           startTime: true,
           endTime: true,
           build: { select: { name: true } },
+          origin: true,
         },
       });
       return row ? { ...row, build: row.build?.name ?? null } : null;
@@ -260,10 +269,14 @@ export async function sessionReport(
     limit: ARTIFACTS_MAX + 1,
   });
 
+  const manual = row.origin === 'manual';
   return {
     id: sessionId,
     build: cut(row.build),
-    status: bucketOf(row.status),
+    // A lapsed lease stores `failed` on a manual session; the dashboard says "Running" while it
+    // runs and "Ended" after, whatever it stored. Its reason stays under `failure`.
+    status: manual ? (row.status === 'running' ? 'running' : 'ended') : bucketOf(row.status),
+    origin: manual ? 'manual' : 'test',
     startedAt: row.startTime.toISOString(),
     endedAt: row.endTime ? row.endTime.toISOString() : null,
     failure: {

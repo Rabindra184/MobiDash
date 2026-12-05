@@ -300,6 +300,27 @@ describe('sessionReport', () => {
     expect(r.status).to.equal('passed');
   });
 
+  it('reports a manual session as ended with origin manual, never failed or passed, keeping its reason', async () => {
+    const r = await sessionReport(
+      readers({ found: { status: 'failed', failureReason: 'lease expired', origin: 'manual' } }),
+      FULL,
+      's1',
+    );
+    expect(r).to.include({ status: 'ended', origin: 'manual' });
+    expect(r.failure.reason).to.equal('lease expired');
+
+    // Running is running, as the dashboard says; only an ended one is `ended`.
+    const running = await sessionReport(
+      readers({ found: { status: 'running', endTime: null, origin: 'manual' } }),
+      FULL,
+      's1',
+    );
+    expect(running).to.include({ status: 'running', origin: 'manual', endedAt: null });
+
+    const test = await sessionReport(readers({ found: { status: 'failed' } }), FULL, 's1');
+    expect(test).to.include({ status: 'failed', origin: 'test' });
+  });
+
   it('asks for artifacts without the kinds the caller may not read, and returns only safe keys', async () => {
     const calls: Calls = {};
     const artifacts = [

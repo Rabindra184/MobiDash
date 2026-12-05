@@ -45,6 +45,8 @@ import { IpAllowlistPolicy, stampUpgradeAddress } from './auth/ipAllowlist';
 import { SecuritySettingsService } from './auth/SecuritySettingsService';
 import { makeMfaRouter, makeSecuritySettingsRouter } from './routers/v1-mfa.router';
 import { AuditService } from './audit/AuditService';
+import { ManualSessions } from './session/manualSessions';
+import { ManualSessionSweeper } from './retention/ManualSessionSweeper';
 import { bindAuditPrincipal, openAuditContext } from './audit/context';
 import { makeAuditRouter } from './routers/audit.router';
 import { OAuthService } from './oauth/OAuthService';
@@ -170,6 +172,17 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   const audit = new AuditService(lazyDb, { retentionDays: config.auditRetentionDays });
   audit.startRetentionSweep();
   closers.push(() => audit.stopRetentionSweep());
+  // One keep rule for take-control sessions: the routes that store evidence and the Node uploads.
+  const manualGraceMs = (config.manualSessionGraceHours ?? 24) * 3_600_000;
+  const manualSessions = new ManualSessions(lazyDb, audit, manualGraceMs);
+  // Unkept ones are purged once the grace has passed, on every Hub, with or without artifact
+  // storage (their artifacts are only made due; the artifact sweep deletes them).
+  const manualSweeper = new ManualSessionSweeper({ db: lazyDb, audit, graceMs: manualGraceMs });
+  manualSweeper.start();
+  // Closers are synchronous and the process exits right after them (index.ts), so a batch in
+  // flight that commits during shutdown may go without its `session.manual_purge` record (counts
+  // only; the access records it never touches stay). Awaiting it would need async closers.
+  closers.push(() => void manualSweeper.stop());
   // One instance for verification and the key management API (it keeps the last-used throttle).
   const apiKeys = new ApiKeyService(lazyDb, {
     onRevoke: (keyId) => revocationRef.current?.forKey(keyId),
@@ -518,7 +531,13 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       audit,
     });
     app.use('/xenon/api/v1/retention', makeV1RetentionRouter(retention));
-    artifactService = new ArtifactService(lazyDb, store, config.artifacts ?? null, retention);
+    artifactService = new ArtifactService(
+      lazyDb,
+      store,
+      config.artifacts ?? null,
+      retention,
+      manualSessions,
+    );
     app.use('/xenon/api/v1/artifacts', makeV1ArtifactRouter(artifactService, visibility));
     if (store && config.artifacts) {
       const { ArtifactRetentionSweeper } = await import('./retention/ArtifactRetentionSweeper');
@@ -794,7 +813,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       // Marks, bookmarks and proof bundles of recordings (ADR-0037).
       const { RecordingMarks } = await import('./recordings/RecordingMarks');
       const { ProofBundleService } = await import('./recordings/ProofBundleService');
-      const recordingMarks = new RecordingMarks({ db, audit });
+      const recordingMarks = new RecordingMarks({ db, audit, manual: manualSessions });
       // Recording started and stopped mid-session, and marks burned into a copy (ADR-0048).
       const { RecordingControl } = await import('./recordings/RecordingControl');
       const { BurnInService } = await import('./recordings/BurnIn');
@@ -806,6 +825,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         limits: () => recordingLimits,
         capabilitiesOf: capabilitiesReader(db),
         audit,
+        manual: manualSessions,
       });
       const burnIn = new BurnInService({
         marks: recordingMarks,
@@ -1014,6 +1034,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
             artifacts: artifactService,
             capabilitiesOf: capabilitiesReader(db),
             audit,
+            manual: manualSessions,
           })
         : undefined;
       const { DeviceConfigService } = await import('./session/DeviceConfigService');
@@ -1083,6 +1104,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
           recordingControl,
           burnIn,
           visibility,
+          manual: manualSessions,
         }),
       );
       app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs, visibility));

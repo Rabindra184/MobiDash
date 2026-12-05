@@ -162,6 +162,7 @@ describe('History sessions from GET /v1/sessions (runModel.ts)', () => {
       tags: ['smoke'],
       performance: null,
       mine: false,
+      origin: 'test',
     });
   });
 

@@ -9,6 +9,12 @@
  */
 import { createLogger } from '@xenon/core';
 import type { AuditSink } from '../audit/AuditService';
+import type { Principal } from '../auth/principal';
+import {
+  MANUAL_NOT_KEPT_MESSAGE,
+  ManualNotKeptError,
+  type ManualSessions,
+} from '../session/manualSessions';
 
 const log = createLogger('RecordingMarks');
 
@@ -197,10 +203,46 @@ const bookmarkView = (r: any): BookmarkView => ({
 export class RecordingMarks {
   private readonly db: any;
   private readonly audit: AuditSink | null;
+  private readonly manual: Pick<ManualSessions, 'beforeStore'> | null;
 
-  constructor(opts: { db: any; audit?: AuditSink | null }) {
+  constructor(opts: {
+    db: any;
+    audit?: AuditSink | null;
+    /** Nothing is stored under an unkept manual session; its tester's mark keeps it. */
+    manual?: Pick<ManualSessions, 'beforeStore'> | null;
+  }) {
     this.db = opts.db;
     this.audit = opts.audit ?? null;
+    this.manual = opts.manual ?? null;
+  }
+
+  /**
+   * Runs `insert` in one transaction with the manual-session rule for `caller`, so a keep and the
+   * row it is kept for commit or roll back together. Without a caller (a test's own
+   * `xenon: bookmark`, always a test session) the rule does not apply.
+   */
+  private async storing<T>(
+    caller: Principal | undefined,
+    sessionId: string,
+    reason: 'mark' | 'bookmark',
+    insert: (db: any) => Promise<T>,
+  ): Promise<T> {
+    const manual = this.manual;
+    if (!manual || !caller) return insert(this.db);
+    try {
+      return await this.db.$transaction(async (tx: any) => {
+        // Gone since the lookup: the purge sweep deleted it. Nothing is filed under its id.
+        if (!(await manual.beforeStore(caller, sessionId, reason, tx))) {
+          throw new MarkError(404, 'not_found', 'unknown session');
+        }
+        return insert(tx);
+      });
+    } catch (err) {
+      if (err instanceof ManualNotKeptError) {
+        throw new MarkError(409, err.code, MANUAL_NOT_KEPT_MESSAGE);
+      }
+      throw err;
+    }
   }
 
   /** The session's history row, or 404 for a legacy session or another organisation's. */
@@ -242,32 +284,36 @@ export class RecordingMarks {
     actor: Actor,
     sessionId: string,
     input: MarkInput,
+    /** The caller, for the manual-session rule (`ManualSessions.beforeStore`). */
+    caller?: Principal,
   ): Promise<MarkView> {
     const session = await this.session(orgId, sessionId);
     const at = this.within(session, when(input.at));
     const mark = validMark(input);
-    const count = await this.db.recordingMark.count({
-      where: { organizationId: orgId, sessionId },
-    });
-    if (count >= MAX_MARKS_PER_SESSION) {
-      throw new MarkError(
-        409,
-        'too_many',
-        `a session holds at most ${MAX_MARKS_PER_SESSION} marks`,
-      );
-    }
-    const row = await this.db.recordingMark.create({
-      data: {
-        organizationId: orgId,
-        sessionId,
-        at,
-        shape: mark.shape,
-        geometry: mark.geometry,
-        color: mark.color,
-        text: mark.text,
-        createdByType: actor.type,
-        createdById: actor.id,
-      },
+    const row = await this.storing(caller, sessionId, 'mark', async (db) => {
+      const count = await db.recordingMark.count({
+        where: { organizationId: orgId, sessionId },
+      });
+      if (count >= MAX_MARKS_PER_SESSION) {
+        throw new MarkError(
+          409,
+          'too_many',
+          `a session holds at most ${MAX_MARKS_PER_SESSION} marks`,
+        );
+      }
+      return db.recordingMark.create({
+        data: {
+          organizationId: orgId,
+          sessionId,
+          at,
+          shape: mark.shape,
+          geometry: mark.geometry,
+          color: mark.color,
+          text: mark.text,
+          createdByType: actor.type,
+          createdById: actor.id,
+        },
+      });
     });
     return markView(row);
   }
@@ -289,33 +335,37 @@ export class RecordingMarks {
     sessionId: string,
     input: { at?: unknown; label: unknown; note?: unknown },
     source: 'test' | 'user',
+    /** The caller, for the manual-session rule (`ManualSessions.beforeStore`). */
+    caller?: Principal,
   ): Promise<BookmarkView> {
     const session = await this.session(orgId, sessionId);
     const at = input.at === undefined ? new Date() : this.within(session, when(input.at));
     const label = oneLine(input.label, MAX_LABEL, 'label');
     if (!label) throw bad('a bookmark needs a label');
     const note = oneLine(input.note, MAX_NOTE, 'note');
-    const count = await this.db.recordingBookmark.count({
-      where: { organizationId: orgId, sessionId },
-    });
-    if (count >= MAX_BOOKMARKS_PER_SESSION) {
-      throw new MarkError(
-        409,
-        'too_many',
-        `a session holds at most ${MAX_BOOKMARKS_PER_SESSION} bookmarks`,
-      );
-    }
-    const row = await this.db.recordingBookmark.create({
-      data: {
-        organizationId: orgId,
-        sessionId,
-        at,
-        label,
-        note,
-        source,
-        createdByType: actor.type,
-        createdById: actor.id,
-      },
+    const row = await this.storing(caller, sessionId, 'bookmark', async (db) => {
+      const count = await db.recordingBookmark.count({
+        where: { organizationId: orgId, sessionId },
+      });
+      if (count >= MAX_BOOKMARKS_PER_SESSION) {
+        throw new MarkError(
+          409,
+          'too_many',
+          `a session holds at most ${MAX_BOOKMARKS_PER_SESSION} bookmarks`,
+        );
+      }
+      return db.recordingBookmark.create({
+        data: {
+          organizationId: orgId,
+          sessionId,
+          at,
+          label,
+          note,
+          source,
+          createdByType: actor.type,
+          createdById: actor.id,
+        },
+      });
     });
     return bookmarkView(row);
   }

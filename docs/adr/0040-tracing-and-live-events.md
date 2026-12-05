@@ -73,7 +73,8 @@ with explicit times:
   `endTime`, with result and stop reason. Its parent is `Session.trace_parent`, written at the
   grant: the inbound context (so it is a sibling of the create, as on `/wd/hub`), else the create
   span itself, so a request without a header still has one trace from intake to end.
-  `Session.trace_id` is that trace.
+  `Session.trace_id` is that trace. A manual session (ADR-0059) writes no `xenon.session` and is
+  not counted in `xenon.sessions.ended`: it has no result. Its create span and start count stay.
 - Clocks: `queued_at` is the database's; a span never ends before it starts.
 
 **Metrics.** The counters and histograms carry no id as an attribute:
