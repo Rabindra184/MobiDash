@@ -298,7 +298,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   new that talks to the phone waits on `ios_usb::wait_settled` first. So that nothing during a
   lease is first or last, the Node holds a small capture for every real-iPhone lease, from the
   grant (before the session's WebDriverAgent) until the end of cleanup's work (`ios_hold.rs`,
-  `XENON_IOS_HOLD_CAPTURE=0` off); viewers and recordings wait for it to be up, then join it. Simulators (ADR-0039) only when `XENON_IOS_SIMULATORS` names them: every
+  `XENON_IOS_HOLD_CAPTURE=0` off); viewers and recordings wait for it to be up, then join it. A phone whose screen is off sends
+  no frames, so before a capture starts the Node reads its display state over CoreDevice and
+  presses Home twice only when it is off or inactive (`ios_wake.rs`). Simulators (ADR-0039) only when `XENON_IOS_SIMULATORS` names them: every
   simulator path asks `simulator::is_simulator(udid)` and goes through `xcrun simctl`; sessions
   let XCUITest build WebDriverAgent on Node-chosen ports; the live picture is the session's
   WebDriverAgent MJPEG sent as `codec: jpeg` frames, so there is none without a session. A
@@ -676,6 +678,7 @@ such a Node under a dedicated user, ADR-0039); `XENON_IOS_WDA_XCTESTRUN` (WebDri
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
 `XENON_ANDROID_SETTINGS_APK` (Appium Settings, for Android locale and mock location; default:
 the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on attach;
+`XENON_IOS_WAKE=0` leaves an iPhone's screen alone before a capture;
 `XENON_DEVICE_LOG_MAX_BYTES` (64 MiB) and `XENON_IDEVICESYSLOG` for Appium session device logs
 (ADR-0026); `XENON_HEALTH_INTERVAL_S` (60; 0 off)
 sets how often device and host health is sampled (ADR-0023); `XENON_NET_PROXY_DEVICE_PORT`

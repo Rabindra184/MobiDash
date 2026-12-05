@@ -21,6 +21,7 @@
 //!                            runner is in use. Without it the Node only warns (ADR-0022)
 //!   XENON_IOS_RENEW_BEFORE_HOURS  renew when less than this is left of a profile, default 48,
 //!                            at most 144
+//!   XENON_IOS_WAKE           0 never wakes an iPhone whose screen is off before a capture
 //!   XENON_AUDIO_PROBE        0 skips probing Android audio capture when a device attaches
 //!   XENON_HEALTH_INTERVAL_S  seconds between health samples (ADR-0023), default 60 (5 to 240), 0 off
 //!   XENON_NET_PROXY_DEVICE_PORT  phone port of a private-network tunnel's proxy (ADR-0025),

@@ -280,6 +280,8 @@ pub async fn start_capture(
             app.display()
         );
     }
+    // A phone whose screen is off lets the capture start and then sends nothing.
+    crate::ios_wake::wake(udid).await;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();

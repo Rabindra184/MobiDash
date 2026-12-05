@@ -188,6 +188,10 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
   capture to open and last to close re-enumerate it on usbmuxd (ADR-0006); a viewer or a recording
   during the lease, or a viewer that closes during the cleanup, then never cuts the work under it. It costs a settle of a few seconds at the grant and about 10 s at cleanup, and
   an encoder running through the lease. `XENON_IOS_HOLD_CAPTURE=0` turns it off.
+- Waking: before a capture starts, an iPhone whose screen is off (a dimmed always-on display too)
+  is woken with two Home presses through CoreDevice, so anyone who may view it wakes it, and
+  unlocks one with no passcode. Needs Developer Mode; `XENON_IOS_WAKE=0` turns it off. It does not
+  keep the screen on: set Auto-Lock to Never on lab phones.
 - Input: set `XENON_IOS_INPUT_XCTESTRUN` to the xctestrun of the Xenon input runner (ADR-0007),
   built with `native/ios-input-runner/build.sh`.
   Without it iOS streams are view-only. Host ports from `XENON_IOS_INPUT_PORT_BASE` (default

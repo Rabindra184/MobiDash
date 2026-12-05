@@ -18,7 +18,7 @@ futures-util = "0.3"
 # external tool. The ring provider, like everything else here. Location simulation (ADR-0024)
 # reaches the iOS 17+ developer services through CoreDeviceProxy with the crate's own user-space
 # TCP stack: no root, no tunnel daemon, no devicectl.
-idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "location_simulation", "sysmontap", "device_info", "crashreportcopymobile"] }
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "location_simulation", "sysmontap", "device_info", "crashreportcopymobile", "display_stream"] }
 # kill(2) on process groups, so Appium's helpers end with it (XEN-056).
 libc = "0.2"
 # Portable non-blocking sockets for the on-phone shaper (ADR-0049); already in the lock.
