@@ -57,6 +57,7 @@ import {
   type ScreenMessage,
 } from '../screenStream';
 import { reconnectDelayMs, STREAM_STABLE_MS } from '../reconnect';
+import { canvasMaxHeight, stageWidth } from '../stageFit';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import { DeviceAppsDialog } from './DeviceAppsDialog';
@@ -502,6 +503,20 @@ function DeviceViewer({
     observer.observe(stage);
     return () => observer.disconnect();
   }, []);
+  /**
+   * The picture's own pixels, read from the canvas the decoder sizes, so it changes with the first
+   * frame after the device turns and not before. A phone's shape until there is a frame.
+   */
+  const [picture, setPicture] = useState({ width: 360, height: 780 });
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() =>
+      setPicture({ width: canvas.width, height: canvas.height }),
+    );
+    observer.observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
+    return () => observer.disconnect();
+  }, []);
   /** The canvas as shown, for the inspector's outlines. */
   const [shown, setShown] = useState<{ width: number; height: number } | null>(null);
   useEffect(() => {
@@ -932,11 +947,10 @@ function DeviceViewer({
     <>
       <section
         aria-label="Device"
-        // From 1024px the stage is as wide as the phone and its keys, not the room left over.
-        style={
-          { '--stage-w': `${Math.max(440, (shown?.width ?? 360) + 130)}px` } as React.CSSProperties
-        }
-        className="flex min-h-[560px] lg:min-h-0 min-w-0 flex-1 flex-col lg:flex-none lg:w-[var(--stage-w)]"
+        // From 1024px the stage is as wide as the picture and its keys, not the room left over. A
+        // row with less room narrows the stage (down to its minimum) before it narrows the tools.
+        style={{ '--stage-w': `${stageWidth(picture, stageH)}px` } as React.CSSProperties}
+        className="flex min-h-[560px] lg:min-h-0 min-w-0 flex-1 flex-col lg:grow-0 lg:shrink-[999] lg:basis-[var(--stage-w)] lg:min-w-[min(440px,60%)]"
       >
         <div className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-4 py-2">
           <div className="min-w-0 flex-1 basis-40">
@@ -1115,7 +1129,7 @@ function DeviceViewer({
             {/* The inset frame lives on this wrapper: a border or padding on the canvas itself
               would skew the pointer-to-device mapping in point(). */}
             <div
-              className="rounded-[30px] border border-white/10 bg-rail-2"
+              className="min-w-0 rounded-[30px] border border-white/10 bg-rail-2"
               style={{
                 padding: 10,
                 outline: inputSession ? '2px solid rgba(255,255,255,0.8)' : 'none',
@@ -1148,11 +1162,9 @@ function DeviceViewer({
                     display: 'block',
                     // The frame around the canvas adds 22px; the phone fits the stage, so nothing
                     // above or below it is covered.
-                    maxHeight:
-                      stageH !== null
-                        ? Math.max(160, stageH - 22)
-                        : `calc(100vh - ${focus ? 300 : 360}px)`,
-                    minHeight: stageH !== null ? 160 : 240,
+                    // Only maximums, so the canvas keeps the picture's shape in either orientation
+                    // and point() maps it without letterbox bars.
+                    maxHeight: canvasMaxHeight(stageH, focus),
                     maxWidth: '100%',
                     borderRadius: 20,
                     background: 'var(--rail)',
@@ -1168,7 +1180,7 @@ function DeviceViewer({
               <div
                 role="group"
                 aria-label="Hardware keys"
-                className="flex flex-wrap items-center justify-center gap-1 rounded-card border border-white/10 bg-rail-2 p-1 sm:flex-col"
+                className="flex shrink-0 flex-wrap items-center justify-center gap-1 rounded-card border border-white/10 bg-rail-2 p-1 sm:flex-col"
               >
                 {keys.map(([label, code]) => {
                   const Ic = KEY_ICON[label] ?? Square;
