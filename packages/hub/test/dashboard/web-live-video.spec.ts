@@ -42,3 +42,29 @@ describe('dashboard: why live screens are unavailable', () => {
     expect(why).to.contain('WebCodecs is missing');
   });
 });
+
+describe('dashboard: live screen screens', () => {
+  it('take their unavailable message from liveVideo.ts, not a hard-coded browser hint', () => {
+    // A screen that words it itself would blame the browser again over plain HTTP.
+    const fs = require('node:fs') as typeof import('node:fs');
+    const path = require('node:path') as typeof import('node:path');
+    const dir = path.join(__dirname, '../../web/src');
+    const files: string[] = [];
+    const walk = (d: string) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (/\.tsx?$/.test(e.name) && e.name !== 'liveVideo.ts') files.push(p);
+      }
+    };
+    walk(dir);
+    const offenders = files.filter((f) =>
+      /WebCodecs is missing|use a current Chrome/.test(fs.readFileSync(f, 'utf8')),
+    );
+    expect(offenders.map((f) => path.relative(dir, f))).to.deep.equal([]);
+    for (const screen of ['Watch.tsx', 'RemoteControl.tsx', 'LiveGrid.tsx', 'Wall.tsx']) {
+      const text = fs.readFileSync(path.join(dir, 'screens', screen), 'utf8');
+      expect(text, screen).to.contain('liveVideoUnavailableHere');
+    }
+  });
+});
