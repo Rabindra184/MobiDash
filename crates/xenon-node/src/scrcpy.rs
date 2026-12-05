@@ -176,12 +176,18 @@ impl Drop for LiveForward {
 static RECORDS: OnceLock<PathBuf> = OnceLock::new();
 static RECORDS_LOCK: Mutex<()> = Mutex::new(());
 
-/// One forward written down in the records file while it is held.
-struct RecordedForward(String);
+/// One forward written down in a records file while it is held.
+struct RecordedForward {
+    path: PathBuf,
+    line: String,
+}
 
 impl RecordedForward {
     fn new(serial: &str, local: &str, remote: &str) -> Option<RecordedForward> {
-        let path = RECORDS.get()?;
+        RecordedForward::at(RECORDS.get()?, serial, local, remote)
+    }
+
+    fn at(path: &Path, serial: &str, local: &str, remote: &str) -> Option<RecordedForward> {
         let line = format!("{serial} {local} {remote}");
         let _held = RECORDS_LOCK.lock().unwrap();
         let appended = std::fs::OpenOptions::new()
@@ -193,28 +199,30 @@ impl RecordedForward {
             warn!(error = %e, "could not record a scrcpy forward");
             return None;
         }
-        Some(RecordedForward(line))
+        Some(RecordedForward {
+            path: path.to_path_buf(),
+            line,
+        })
     }
 }
 
 impl Drop for RecordedForward {
     fn drop(&mut self) {
-        let Some(path) = RECORDS.get() else { return };
         let _held = RECORDS_LOCK.lock().unwrap();
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
             return;
         };
         let mut dropped = false;
         let kept: String = text
             .lines()
             .filter(|l| {
-                let this = !dropped && *l == self.0;
+                let this = !dropped && *l == self.line;
                 dropped |= this;
                 !this
             })
             .map(|l| format!("{l}\n"))
             .collect();
-        let _ = std::fs::write(path, kept);
+        let _ = std::fs::write(&self.path, kept);
     }
 }
 
@@ -227,27 +235,42 @@ pub(crate) struct ScrcpyForward {
     _live: LiveForward,
 }
 
+fn stale_records_path(path: &Path) -> PathBuf {
+    path.with_extension("scrcpy-forwards.stale")
+}
+
+/// Set the records an earlier run left aside in the stale file (after any an earlier sweep could
+/// not finish) and empty `path` for this run. `None` when they cannot be kept: then `path` is left
+/// as it is for the next start, and this run writes nothing down.
+fn take_old_records(path: &Path) -> Option<String> {
+    let stale = stale_records_path(path);
+    let mut old = std::fs::read_to_string(&stale).unwrap_or_default();
+    old.push_str(&std::fs::read_to_string(path).unwrap_or_default());
+    if old.trim().is_empty() {
+        let _ = std::fs::remove_file(&stale);
+        let _ = std::fs::remove_file(path);
+        return Some(String::new());
+    }
+    if let Err(e) = std::fs::write(&stale, &old) {
+        warn!(error = %e, "could not keep the old scrcpy forward records");
+        return None;
+    }
+    let _ = std::fs::remove_file(path);
+    Some(old)
+}
+
 /// At the Node's start: write down this run's forwards in `path`, and remove in the background
 /// what an earlier run left written there and adb still holds exactly (device, port and remote
 /// end; a port alone may have been reused). Never blocks the start: an adb that cannot be reached
 /// keeps the old records for the next start.
 pub fn start_forward_records(adb: &str, path: &Path) {
-    let stale = path.with_extension("scrcpy-forwards.stale");
-    // Records an earlier sweep could not finish come first; this run's file starts empty.
-    let mut old = std::fs::read_to_string(&stale).unwrap_or_default();
-    old.push_str(&std::fs::read_to_string(path).unwrap_or_default());
-    let _ = std::fs::remove_file(path);
-    if RECORDS.set(path.to_path_buf()).is_err() {
+    let Some(old) = take_old_records(path) else {
+        return;
+    };
+    if RECORDS.set(path.to_path_buf()).is_err() || old.is_empty() {
         return;
     }
-    if old.trim().is_empty() {
-        let _ = std::fs::remove_file(&stale);
-        return;
-    }
-    if let Err(e) = std::fs::write(&stale, &old) {
-        warn!(error = %e, "could not keep the old scrcpy forward records");
-        return;
-    }
+    let stale = stale_records_path(path);
     let adb = adb.to_string();
     tokio::spawn(async move {
         match sweep_forwards(&adb, &old).await {
@@ -416,10 +439,19 @@ async fn launch(
         .parse()
         .context("reading the forwarded port")?;
     let local = format!("tcp:{port}");
-    let guard = ForwardGuard::new(adb_path, serial, &local)?;
+    // Written down before the guard, so a forward is never held unrecorded.
+    let record = RecordedForward::new(serial, &local, &remote);
+    let guard = match ForwardGuard::new(adb_path, serial, &local) {
+        Ok(guard) => guard,
+        Err(e) => {
+            // No guard will remove it: do it now, while the record still names it.
+            let _ = adb(adb_path, serial, &["forward", "--remove", &local]).await;
+            return Err(e);
+        }
+    };
     let forward = ScrcpyForward {
         _guard: guard,
-        _record: RecordedForward::new(serial, &local, &remote),
+        _record: record,
         _live: live,
     };
     Ok((server, port, forward))
@@ -924,5 +956,55 @@ esac
         assert!(is_live_forward(remote));
         drop(live);
         assert!(!is_live_forward(remote));
+    }
+
+    #[test]
+    fn a_held_forward_is_written_down_until_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.scrcpy-forwards");
+        let a = RecordedForward::at(&path, "SER", "tcp:7001", "localabstract:scrcpy_aa").unwrap();
+        let b = RecordedForward::at(&path, "SER", "tcp:7002", "localabstract:scrcpy_bb").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "SER tcp:7001 localabstract:scrcpy_aa\nSER tcp:7002 localabstract:scrcpy_bb\n"
+        );
+        drop(a);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "SER tcp:7002 localabstract:scrcpy_bb\n"
+        );
+        drop(b);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn old_records_are_set_aside_at_start_and_kept_when_they_cannot_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.scrcpy-forwards");
+        let stale = stale_records_path(&path);
+
+        // Nothing earlier: an empty start.
+        assert_eq!(take_old_records(&path).as_deref(), Some(""));
+
+        // An unfinished sweep's records come before the last run's, and both move aside.
+        std::fs::write(&stale, "SER tcp:1 localabstract:scrcpy_old\n").unwrap();
+        std::fs::write(&path, "SER tcp:2 localabstract:scrcpy_last\n").unwrap();
+        let old = take_old_records(&path).unwrap();
+        assert_eq!(
+            old,
+            "SER tcp:1 localabstract:scrcpy_old\nSER tcp:2 localabstract:scrcpy_last\n"
+        );
+        assert_eq!(std::fs::read_to_string(&stale).unwrap(), old);
+        assert!(!path.exists());
+
+        // The stale file cannot be written: the records stay where they are.
+        std::fs::remove_file(&stale).unwrap();
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(&path, "SER tcp:3 localabstract:scrcpy_kept\n").unwrap();
+        assert_eq!(take_old_records(&path), None);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "SER tcp:3 localabstract:scrcpy_kept\n"
+        );
     }
 }

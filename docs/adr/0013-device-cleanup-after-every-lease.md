@@ -107,6 +107,9 @@ baseline were installed during a session.
    stream, a recording or an audio capture: `localabstract:scrcpy_<scid>` in the Node's live set),
    and `adb reverse --remove-all`. A scrcpy forward the Node does not hold is stale and removed;
    one whose removal fails because its own stream's guard removed it first does not fail the round.
+   The live set is the cleaning Node's own, so a scrcpy forward another process holds on the same
+   adb server (a second Node, a person's `scrcpy --force-adb-forward`) is removed as well, as any
+   other tool's forwards and reverses already were.
 6. List packages again: an app that should be gone and is not fails the cleanup.
 
 **iOS** (libimobiledevice and the phone's own lockdown services; never `xcrun devicectl`,
