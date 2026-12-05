@@ -507,6 +507,26 @@ const TESTER: Principal = {
       ).to.equal('2026-12-31T00:00:00.000Z');
     });
 
+    it("audits every other organisation's purge when one organisation's audit record fails", async () => {
+      // The failing organisation's row ended first, so its record is attempted first.
+      await seed('f1', { endedAgo: GRACE + 3 * HOUR });
+      await seed('o1', { org: OTHER_ORG, endedAgo: GRACE + HOUR });
+      const flaky: AuditSink = {
+        record: async (event: AuditEventInput) => {
+          if (event.orgId === ORG) throw new Error('audit store down');
+          audit.events.push(event);
+        },
+      };
+      const sweep = new ManualSessionSweeper({ db, audit: flaky, graceMs: GRACE });
+
+      expect(await sweep.sweep()).to.deep.equal({ purged: 2 });
+
+      expect(audit.events.map((e) => [e.orgId, e.action])).to.deep.equal([
+        [OTHER_ORG, 'session.manual_purge'],
+      ]);
+      expect(audit.events[0].detail).to.include({ sessions: 1 });
+    });
+
     it('writes one session.manual_purge audit per organisation per run with counts only', async () => {
       await seed('a1', { endedAgo: GRACE + HOUR });
       await children('a1');

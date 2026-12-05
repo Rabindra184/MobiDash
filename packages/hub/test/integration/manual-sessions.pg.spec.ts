@@ -94,6 +94,7 @@ class RecordingSink implements AuditSink {
       endTime?: Date | null;
       kind?: string;
       groupId?: string | null;
+      webdriver?: boolean;
     } = {},
   ): Promise<void> {
     const org = opts.org ?? ORG;
@@ -110,6 +111,7 @@ class RecordingSink implements AuditSink {
         kind: opts.kind ?? 'session',
         groupId: opts.groupId ?? null,
         groupIndex: opts.groupId ? 0 : null,
+        webdriver: opts.webdriver ?? false,
       },
     });
     await db.session.create({
@@ -336,6 +338,14 @@ class RecordingSink implements AuditSink {
 
     expect(await row('wd')).to.include({ origin: 'test', kept_at: null, kept_reason: null });
   });
+
+  it('leaves a /wd/hub request named Manual control as a test even before its first command', async () => {
+    await seed('wd-new', { webdriver: true });
+
+    await db.$executeRawUnsafe(BACKFILL_SQL);
+
+    expect(await row('wd-new')).to.include({ origin: 'test', kept_at: null, kept_reason: null });
+  });
   describe('POST /sessions with manual (real Hub)', () => {
     let server: http.Server;
     let node: FakeNode;
@@ -552,7 +562,10 @@ class RecordingSink implements AuditSink {
 
       const refused = await call('post', `${V1}/sessions/${id}/keep`, admin, {});
       expect(refused.status, JSON.stringify(refused.body)).to.equal(403);
-      expect(refused.body.error).to.equal('not_session_creator');
+      expect(refused.body).to.deep.equal({
+        error: 'not_session_creator',
+        message: 'Only the person who started this session can keep it',
+      });
       const elsewhere = await call('post', `${V1}/sessions/${id}/keep`, otherOrgKey, {});
       expect(elsewhere.status).to.equal(404);
       expect((await storedRow(id)).kept_at).to.equal(null);

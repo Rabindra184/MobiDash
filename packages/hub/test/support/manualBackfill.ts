@@ -1,9 +1,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+// From this file, not the working directory, so the suite finds it wherever mocha runs from.
 const MIGRATION = path.resolve(
-  process.cwd(),
-  '../core/prisma/migrations/20261205120000_manual_sessions/migration.sql',
+  __dirname,
+  '../../../core/prisma/migrations/20261205130000_manual_sessions/migration.sql',
 );
 
 /**

@@ -401,12 +401,16 @@ export class SessionHistory {
 
 /**
  * A lease-only session's `xenon.session` span and end count (ADR-0040), from its stored context,
- * written by whichever process closed its row. Nothing for /wd/hub, which traces its own.
- * Never throws: tracing never fails an end.
+ * written by whichever process closed its row. Nothing for /wd/hub, which traces its own, and
+ * nothing for a manual session (ADR-0059): a tester's take control is not a test run, so its end
+ * is neither a passed nor a failed session in the metrics. Its create span and start count stay,
+ * since they record how the request settled, not a result. Never throws: tracing never fails an
+ * end.
  */
 function traceEnded(
   row: {
     id: string;
+    origin?: string | null;
     traced?: boolean;
     traceParent?: string | null;
     startTime: Date;
@@ -418,7 +422,7 @@ function traceEnded(
   result: SessionResult,
   reason: string | null,
 ): void {
-  if (!row.traced) return;
+  if (!row.traced || row.origin === 'manual') return;
   try {
     const platform = String(row.devicePlatform ?? 'unknown').toLowerCase();
     recordLeaseSession({

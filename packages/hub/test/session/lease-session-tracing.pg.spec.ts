@@ -303,6 +303,41 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       });
     });
 
+    it('neither counts nor spans the end of a manual session, by DELETE, lapse or recovery', async () => {
+      const PERSON = { ...ME, via: 'cookie' as const };
+      const manual = { manual: true, trace: { traceparent: TP } };
+      const ended = () => counted.filter((c) => c.name === 'xenon.sessions.ended');
+
+      const deleted = await hub().create(PERSON, { platformName: 'Android' }, manual);
+      expect(deleted.status).to.equal('ALLOCATED');
+      // The create still is a request settled: its span and start count stay.
+      expect(spans('xenon.session.create')).to.have.length(1);
+      expect(await hub().end(deleted.sessionId, ORG, 'tester stopped', 'failed')).to.equal(true);
+
+      const lapsed = await hub().create(
+        PERSON,
+        { platformName: 'Android' },
+        {
+          ...manual,
+          ttlMs: 150,
+        },
+      );
+      expect(lapsed.status).to.equal('ALLOCATED');
+      await sleep(350);
+      await hub().dispatch();
+      expect((await db.session.findUnique({ where: { id: lapsed.sessionId } })).status).to.equal(
+        'failed',
+      );
+
+      const recovered = await hub().create(PERSON, { platformName: 'Android' }, manual);
+      expect(recovered.status).to.equal('ALLOCATED');
+      await db.deviceLease.updateMany({ data: { expiresAt: new Date(Date.now() - 60_000) } });
+      expect(await history.recoverOrphans()).to.equal(1);
+
+      expect(spans('xenon.session')).to.have.length(0);
+      expect(ended()).to.have.length(0);
+    });
+
     it('reads the traceparent header on POST /sessions and /session-groups', async () => {
       await addDevice('pixel-8', 'android');
       const service = hub();

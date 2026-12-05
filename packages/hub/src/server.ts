@@ -179,6 +179,9 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   // storage (their artifacts are only made due; the artifact sweep deletes them).
   const manualSweeper = new ManualSessionSweeper({ db: lazyDb, audit, graceMs: manualGraceMs });
   manualSweeper.start();
+  // Closers are synchronous and the process exits right after them (index.ts), so a batch in
+  // flight that commits during shutdown may go without its `session.manual_purge` record (counts
+  // only; the access records it never touches stay). Awaiting it would need async closers.
   closers.push(() => void manualSweeper.stop());
   // One instance for verification and the key management API (it keeps the last-used throttle).
   const apiKeys = new ApiKeyService(lazyDb, {

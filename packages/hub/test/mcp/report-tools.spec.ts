@@ -133,6 +133,7 @@ describe('MCP report tools', () => {
       aiAnalysis: 'it crashed',
       startTime: new Date('2026-12-05T10:00:00Z'),
       endTime: null,
+      origin: 'test',
     };
     const db = {
       session: {
@@ -155,6 +156,7 @@ describe('MCP report tools', () => {
       'startTime',
       'endTime',
       'build',
+      'origin',
     );
   });
 });

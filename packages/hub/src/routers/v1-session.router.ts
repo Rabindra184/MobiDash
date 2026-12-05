@@ -53,6 +53,9 @@ import {
   sessionsCsv,
   type RunHistory,
 } from '../session/RunHistory';
+import { createLogger } from '@xenon/core';
+
+const log = createLogger('V1SessionRouter');
 
 const MAX_WAIT_MS = 120_000;
 /** A live-log viewer this far behind is ended rather than buffered without bound. */
@@ -679,8 +682,9 @@ export function makeV1SessionRouter(
       res.json({ kept: true, keptReason: kept.keptReason, keptAt: kept.keptAt.toISOString() });
     } catch (err) {
       if (err instanceof NotSessionCreatorError) {
-        return res.status(403).json({ error: err.code });
+        return res.status(403).json({ error: err.code, message: err.message });
       }
+      log.error(`Keeping session ${req.params.sessionId} failed: ${(err as Error)?.message}`);
       res.status(500).json({ error: 'internal error' });
     }
   });

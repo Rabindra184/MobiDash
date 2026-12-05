@@ -15,7 +15,10 @@ CREATE INDEX "session_unkept_manual_idx" ON "Session"("organization_id", "endTim
 
 -- Take-control sessions from before this change: named `Manual control`, a single lease-only
 -- request, and no commands (a /wd/hub run always has some). They become manual but kept, so they
--- leave the totals and are never purged. A test reruns this between the markers.
+-- leave the totals and are never purged. `webdriver = false` only rules out a /wd/hub request
+-- stored since 20261205120000_session_request_webdriver; every older row has the column's default
+-- false, so for those the NOT EXISTS session_commands test is the real discriminator. A test
+-- reruns this between the markers.
 -- backfill:start
-UPDATE "Session" s SET origin = 'manual', kept_at = coalesce(s."endTime", now() AT TIME ZONE 'utc'), kept_reason = 'backfill' FROM session_requests r WHERE r.id = s.id AND s.name = 'Manual control' AND r.kind = 'session' AND r.group_id IS NULL AND NOT EXISTS (SELECT 1 FROM session_commands c WHERE c.session_id = s.id);
+UPDATE "Session" s SET origin = 'manual', kept_at = coalesce(s."endTime", now() AT TIME ZONE 'utc'), kept_reason = 'backfill' FROM session_requests r WHERE r.id = s.id AND s.name = 'Manual control' AND r.kind = 'session' AND r.group_id IS NULL AND r.webdriver = false AND NOT EXISTS (SELECT 1 FROM session_commands c WHERE c.session_id = s.id);
 -- backfill:end

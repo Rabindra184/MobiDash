@@ -136,16 +136,25 @@ export class ManualSessionSweeper {
         if (batch.claimed < BATCH) break;
       }
     } finally {
-      // What committed is audited even when a later batch failed.
+      // What committed is audited even when a later batch failed, each organisation on its own:
+      // one that cannot be recorded neither skips the others nor fails the run. The purge has
+      // committed either way, so a lost record is logged with its counts.
       for (const [orgId, t] of tallies) {
         if (!t.sessions) continue;
-        await this.audit?.record({
-          orgId,
-          action: 'session.manual_purge',
-          actor: SYSTEM_ACTOR,
-          target: { type: 'organization', id: orgId },
-          detail: { ...t },
-        });
+        try {
+          await this.audit?.record({
+            orgId,
+            action: 'session.manual_purge',
+            actor: SYSTEM_ACTOR,
+            target: { type: 'organization', id: orgId },
+            detail: { ...t },
+          });
+        } catch (err) {
+          log.error(
+            `Manual sessions: could not audit the purge in ${orgId} ` +
+              `(${JSON.stringify(t)}): ${(err as Error)?.message}`,
+          );
+        }
       }
       if (purged) log.info(`Manual sessions: ${purged} unkept session(s) purged`);
     }
