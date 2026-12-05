@@ -4,14 +4,16 @@
 
 use crate::process_tree::ProcessTree;
 use anyhow::{bail, Context, Result};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::Command;
-use tokio::time::{sleep, timeout};
-use tracing::debug;
+use tokio::time::{sleep, timeout, Instant};
+use tracing::{debug, warn};
 
 const SERVER_JAR: &[u8] = include_bytes!("../vendor/scrcpy-server-5.0.1.jar");
 const SERVER_VERSION: &str = "5.0.1";
@@ -21,6 +23,14 @@ const PACKET_FLAG_SESSION: u64 = 1 << 63;
 const PACKET_FLAG_CONFIG: u64 = 1 << 62;
 const PACKET_FLAG_KEY_FRAME: u64 = 1 << 61;
 const PTS_MASK: u64 = PACKET_FLAG_KEY_FRAME - 1;
+
+/// Video codec id scrcpy sends for `video_codec=h264`, the only codec the Hub relays.
+const VIDEO_CODEC_H264: u32 = 0x6832_3634;
+/// How long a started server gets to accept its first connection. Under the recorder's 25 s
+/// start timeout and the Hub's 45 s stream open timeout, so the Node answers before either.
+const READY_TIMEOUT: Duration = Duration::from_secs(20);
+/// The control socket is opened once the server listens, so it connects at once or not at all.
+const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Audio codec id scrcpy sends for `audio_codec=raw` (16-bit little-endian PCM, 48 kHz stereo).
 const AUDIO_CODEC_RAW: u32 = 0x0072_6177;
@@ -196,7 +206,8 @@ async fn launch(
         .args(options)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        // scrcpy writes its warnings and errors (an encoder that failed, an exception) here.
+        .stderr(Stdio::piped());
     let mut server =
         ProcessTree::spawn(command, SERVER_STOP_GRACE).context("starting scrcpy-server")?;
     if let Some(out) = server.take_stdout() {
@@ -205,6 +216,15 @@ async fn launch(
             let mut lines = BufReader::new(out).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 debug!(serial, "scrcpy: {line}");
+            }
+        });
+    }
+    if let Some(err) = server.take_stderr() {
+        let serial = serial.to_string();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(err).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                warn!(serial, "scrcpy: {line}");
             }
         });
     }
@@ -222,20 +242,39 @@ async fn launch(
 }
 
 /// Connect to the first socket. adb accepts the TCP connection before the server listens and
-/// then drops it, so readiness is the dummy byte the server writes on its first socket.
-async fn first_socket(port: u16) -> Option<TcpStream> {
-    for _ in 0..80 {
-        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await {
+/// then drops it, so readiness is the dummy byte the server writes on its first socket. Gives up
+/// at once when the server has already exited (a crash at start, a refused option), and after
+/// `READY_TIMEOUT` however the connection attempts end.
+async fn first_socket(port: u16, server: &mut ProcessTree) -> Result<TcpStream> {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        if server.has_exited() {
+            bail!(
+                "scrcpy-server exited before it was ready ({})",
+                server
+                    .exit_status()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "no status".into())
+            );
+        }
+        if let Ok(Ok(mut stream)) = timeout(
+            Duration::from_secs(1),
+            TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await
+        {
             let mut dummy = [0u8; 1];
             if let Ok(Ok(_)) =
                 timeout(Duration::from_millis(500), stream.read_exact(&mut dummy)).await
             {
-                return Some(stream);
+                return Ok(stream);
             }
+        }
+        if Instant::now() >= deadline {
+            bail!("scrcpy-server did not become ready within {READY_TIMEOUT:?}");
         }
         sleep(Duration::from_millis(100)).await;
     }
-    None
 }
 
 /// Start scrcpy-server on the device and connect to its video and control sockets.
@@ -243,17 +282,23 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
     let options = [
         "audio=false".to_string(),
         "control=true".to_string(),
+        // Said outright: the Node reads and the Hub relays H.264 only.
+        "video_codec=h264".to_string(),
         format!("max_size={max_size}"),
         "max_fps=60".to_string(),
         "clipboard_autosync=false".to_string(),
     ];
-    let (server, port, forward) = launch(adb_path, serial, &options).await?;
+    let (mut server, port, forward) = launch(adb_path, serial, &options).await?;
     // From here an early return drops the server and the forward guard, which clean up.
-    let Some(mut video) = first_socket(port).await else {
-        bail!("scrcpy-server did not become ready");
-    };
+    let mut video = first_socket(port, &mut server).await?;
     // Sockets are assigned in connection order: video first, control second.
-    let control = TcpStream::connect(("127.0.0.1", port)).await?;
+    let control = timeout(
+        CONTROL_CONNECT_TIMEOUT,
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .context("connecting to the scrcpy control socket timed out")?
+    .context("connecting to the scrcpy control socket")?;
     video.set_nodelay(true)?;
     control.set_nodelay(true)?;
 
@@ -262,6 +307,13 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
     timeout(Duration::from_secs(10), video.read_exact(&mut codec))
         .await
         .context("no video metadata")??;
+    match u32::from_be_bytes(codec) {
+        VIDEO_CODEC_H264 => {}
+        // 0: the device disabled video; 1: the encoder could not be configured.
+        0 => bail!("the device refused to capture its screen"),
+        1 => bail!("scrcpy could not configure the H.264 encoder"),
+        other => bail!("unexpected video codec id {other:#010x}"),
+    }
     let (width, height) = match timeout(Duration::from_secs(10), read_packet(&mut video))
         .await
         .context("no video session metadata")??
@@ -316,16 +368,13 @@ pub async fn start_audio(
     if source == "playback" {
         options.push("audio_dup=true".to_string());
     }
-    let (server, port, forward) = launch(adb_path, serial, &options).await?;
-    let session = AudioSession {
-        socket: match first_socket(port).await {
-            Some(socket) => socket,
-            None => bail!("scrcpy-server did not become ready"),
-        },
+    let (mut server, port, forward) = launch(adb_path, serial, &options).await?;
+    let socket = first_socket(port, &mut server).await?;
+    let mut session = AudioSession {
+        socket,
         source: source.to_string(),
         _cleanup: Box::new((server, forward)),
     };
-    let mut session = session;
     let mut codec = [0u8; 4];
     timeout(wait, session.socket.read_exact(&mut codec))
         .await
@@ -339,7 +388,22 @@ pub async fn start_audio(
     })
 }
 
+/// One lock per device, so two servers starting at once (the audio probe on attach and a
+/// stream, say) never both find the jar missing and push it over each other.
+fn push_lock(serial: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(serial.to_string())
+        .or_default()
+        .clone()
+}
+
 async fn push(adb_path: &str, serial: &str, jar: &Path) -> Result<()> {
+    let lock = push_lock(serial);
+    let _held = lock.lock().await;
     // Streams and audio captures can run at once on a device; never rewrite the jar under a
     // running server when the device already holds this one.
     let size = adb(adb_path, serial, &["shell", "stat", "-c", "%s", DEVICE_JAR])
@@ -447,6 +511,13 @@ pub fn key_press(keycode: u32) -> Vec<u8> {
     m
 }
 
+/// Ask the server to restart its encoder (`RESET_VIDEO`, no payload). It answers with a new
+/// session packet, a new codec config and a keyframe, so a viewer that joined mid-group can
+/// start decoding. Every decoder on the stream resets, so callers rate-limit it.
+pub fn reset_video() -> Vec<u8> {
+    vec![17]
+}
+
 pub fn text(text: &str) -> Vec<u8> {
     let mut m = vec![1]; // inject text
     m.extend_from_slice(&(text.len() as u32).to_be_bytes());
@@ -474,6 +545,8 @@ mod tests {
         assert_eq!(&k[14..16], &[0, ACTION_UP]);
 
         assert_eq!(text("hi"), vec![1, 0, 0, 0, 2, b'h', b'i']);
+        // TYPE_RESET_VIDEO in scrcpy 5.0.1's ControlMessage, read with no payload.
+        assert_eq!(reset_video(), vec![17]);
     }
 
     #[test]

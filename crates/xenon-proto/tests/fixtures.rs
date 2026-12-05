@@ -127,7 +127,9 @@ fn a_node_refuses_messages_only_a_node_may_send() {
 
 #[test]
 fn media_channel_messages_match_the_schema_shape() {
-    use xenon_proto::{encode_media_frame, InputEvent, MediaInput, MediaMeta, TouchAction};
+    use xenon_proto::{
+        encode_media_frame, InputEvent, MediaInput, MediaKeyframeRequest, MediaMeta, TouchAction,
+    };
     let meta = serde_json::to_value(MediaMeta {
         codec: "h264".into(),
         width: 576,
@@ -160,6 +162,21 @@ fn media_channel_messages_match_the_schema_shape() {
         r#"{"type":"input","fencing_token":"7","event":{"kind":"shell"}}"#
     )
     .is_err());
+
+    assert_eq!(
+        serde_json::from_str::<MediaKeyframeRequest>(r#"{"type":"stream.keyframe"}"#).unwrap(),
+        MediaKeyframeRequest::Request
+    );
+    // Neither reads as the other: input is never mistaken for a keyframe request.
+    assert!(serde_json::from_str::<MediaKeyframeRequest>(
+        r#"{"type":"input","fencing_token":"7","event":{"kind":"key","keycode":3}}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<MediaInput>(r#"{"type":"stream.keyframe"}"#).is_err());
+    assert_eq!(
+        serde_json::to_value(MediaKeyframeRequest::Request).unwrap(),
+        serde_json::json!({"type": "stream.keyframe"})
+    );
 
     let frame = encode_media_frame(false, true, 0x0102, &[0, 0, 0, 1, 0x65]);
     assert_eq!(frame, vec![0x02, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 1, 0x65]);

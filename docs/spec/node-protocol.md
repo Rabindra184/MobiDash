@@ -268,11 +268,17 @@ library:
 
 Node → Hub: first a text frame `{"type":"stream.meta","codec":"h264","width":…,"height":…}`, then
 binary frames: flags byte (bit 0 config, bit 1 keyframe), 8-byte big-endian pts in µs, H.264 Annex
-B access unit. Config is sent when it changes (start, rotation, encoder restart).
+B access unit. Config is sent when it changes (start, rotation, encoder restart). `stream.meta` is
+sent again with the new size when the picture's size changes (a rotation), before that size's
+config.
 
 Hub → Node: text `{"type":"input","fencing_token":"…","event":{…}}` with `event` one of
 `{kind:"touch", action:"down"|"move"|"up", x, y}` (stream pixels), `{kind:"key", keycode}` (Android
-key codes; the iOS Node maps 3 → Home, 187 → app switcher), `{kind:"text", text}`.
+key codes; the iOS Node maps 3 → Home, 187 → app switcher), `{kind:"text", text}`. And, to a Node
+that lists `stream.keyframe` in `supported_commands`, `{"type":"stream.keyframe"}`: restart the
+encoder for a fresh config and keyframe (Android: scrcpy `RESET_VIDEO`), for a viewer that joined
+after the Hub's cache dropped an overlong group. It needs no lease; the Hub sends it at most every
+3 s per stream and the Node honours one every 2 s, ignoring it on iOS.
 
 ## Log channel
 

@@ -844,6 +844,16 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// Hub to Node over a media channel: a fresh codec config and keyframe, please. Needs no lease;
+/// the Node rate-limits it, since restarting the encoder resets every viewer's decoder. An enum,
+/// not a unit struct: serde checks an enum's tag value, and ignores a struct's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum MediaKeyframeRequest {
+    #[serde(rename = "stream.keyframe")]
+    Request,
+}
+
 /// One input event, Hub to Node over a media channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename = "input")]
