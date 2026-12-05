@@ -839,6 +839,7 @@ interface RawV1Device {
   osVersion?: string | null;
   state: string;
   connectionState?: string | null;
+  notReadyReason?: string | null;
   identityConflict?: boolean;
   nodeId?: string | null;
   nodeName?: string | null;
@@ -901,6 +902,7 @@ function adaptV1Device(raw: RawV1Device): DashboardDevice {
     status: statusOfState(raw.state, connection, raw.identityConflict === true),
     state: raw.state,
     connection,
+    not_ready_reason: raw.notReadyReason ?? null,
     identity_conflict: raw.identityConflict === true,
     node_id: raw.nodeId ?? null,
     node_host: raw.nodeName ?? null,

@@ -164,6 +164,8 @@ export function makeV1DeviceRouter(
           state: d.lifecycleState,
           stateReason: d.stateReason,
           connectionState: d.connectionState,
+          // The Node's code for why it cannot use the device; the stored one is stale otherwise.
+          notReadyReason: d.connectionState === 'NOT_READY' ? (d.notReadyReason ?? null) : null,
           // Another row of the same udid has a claim on the phone: not granted (XEN-104).
           identityConflict: duplicates.has(d.id),
           connectionChangedAt: d.connectionChangedAt?.toISOString() ?? null,

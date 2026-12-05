@@ -141,6 +141,7 @@ pub fn to_reported(sim: &Listed) -> ReportedDevice {
         device_type: Some(DeviceType::Simulator),
         // Shut down is still ready: Appium boots it for a session, the Node for a cleanup.
         ready: true,
+        not_ready_reason: None,
         audio: None,
         capabilities: None,
     }

@@ -125,6 +125,8 @@ model Device {
   stateReason          String?            @map("state_reason")
   /// Whether the owning Node last reported the device attached and usable.
   reportedReady        Boolean            @default(false) @map("reported_ready")
+  /// The Node's code for why it is not (unauthorized, offline, ...); null when ready or unsaid.
+  notReadyReason       String?            @map("not_ready_reason")
   /// What the owning Node will attempt on the device, as a JSON array of names (ADR-0019); null
   /// while the Node is too old to say. Unrelated to the legacy `capability` column.
   reportedCapabilities String?            @map("reported_capabilities")
