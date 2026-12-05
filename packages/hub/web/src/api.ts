@@ -1635,6 +1635,16 @@ export const deviceCan = (device: FarmDevice, capability: string, fallback: bool
 
 export const fetchFarmDevices = (): Promise<FarmDevice[]> => apiFetch<FarmDevice[]>('/v1/devices');
 
+/**
+ * Change settings of the device a session holds until its lease ends (ADR-0024); cleanup puts
+ * every one back. `body` comes from `buildDeviceConfig` (`deviceConfigModel.ts`).
+ */
+export const configureSessionDevice = (
+  sessionId: string,
+  body: Record<string, unknown>,
+): Promise<{ applied?: string[] } & Record<string, unknown>> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/device-config`, jsonBody('POST', body));
+
 export type ControlOutcome =
   | { ok: true; sessionId: string; expiresAt: string }
   | { ok: false; reason: string };
