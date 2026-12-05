@@ -58,7 +58,15 @@ export function networkAnswerText(answer: NetworkAnswer): string {
 }
 
 /** What to say when the Hub refused; its own sentence otherwise. */
-export function networkErrorText(code: string | undefined, detail: string | undefined): string {
+export function networkErrorText(
+  code: string | undefined,
+  detail: string | undefined,
+  outcomeUnknown = false,
+): string {
+  // A timeout can come after the Node switched the radios: never say nothing changed.
+  if (outcomeUnknown) {
+    return "The device's Node did not answer in time, so the network may have changed: check the device or apply again.";
+  }
   switch (code) {
     case 'airplane_on':
       return 'Airplane mode is on: turn it off first.';

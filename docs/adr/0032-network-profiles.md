@@ -230,6 +230,12 @@ Airplane mode is Xenon's own; the plugin has none.
 - There is no app under test, so the shaping profiles slow only an emulator (its console); a real
   phone answers `notApplied` (`no_app_package`) and the dashboard says so. Nothing is delayed:
   there are no forwarded commands. The Hub keeps no state; the answer is what the Node read back.
-- An Appium session this Hub holds is refused (`409 appium_session`): its profile, airplane mode
-  and command delay live with it and change only through `xenon: setNetworkProfile` /
-  `setAirplaneMode`. The check is in-process, like the Appium sessions themselves.
+- An Appium session is refused (`409 appium_session`): its profile, airplane mode and command
+  delay live with it and change only through `xenon: setNetworkProfile` / `setAirplaneMode`.
+  /wd/hub stores its request with `webdriver` set (`session_requests.webdriver`, from the moment
+  it is queued), so the route tells it from a lease-only session from Postgres: after a Hub
+  restart, when the lease outlives the Hub's memory of the session, it is still refused. The Hub
+  also asks its own in-process Appium sessions (from the device's grant, while Appium and
+  WebDriverAgent still start), which covers a session stored before the column existed or by a
+  Hub not yet upgraded. Only the Hub a device's Node is connected to sends it anything; any
+  other answers `503 node_offline`.
