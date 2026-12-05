@@ -31,8 +31,15 @@ it. Two kept the phone awake.
   its passcode screen at most.
 - Every capture that starts can wake, also one that joins a lease already running: if the screen
   went off during a session, a viewer (a view-only link too) or a mid-lease recording presses Home
-  on the leased phone, which may leave the app under test.
+  on the leased phone, which may leave the app under test (in the one
+  measured wake it did not: the phone came back to the app in front).
 - Waking happens only as a capture starts, not when the screen dims later. Set Auto-Lock to Never
   on lab phones.
 - A phone in a call held to the ear has its screen off and would get the presses; not tested.
 - Measured on one iPhone (iOS 27.2.1, no passcode).
+
+## Measured with the Node (2026-12-05)
+
+Locked with its display dimmed (`inactiveOn`) and Settings in front: woken about 2 s after a
+viewer opened, the stream ran 80 s (longest gap 61 ms), the screen stayed `activeOn` and showed
+Settings. No display media stream was needed for the presses.
