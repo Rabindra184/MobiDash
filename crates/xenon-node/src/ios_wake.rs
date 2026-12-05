@@ -1,21 +1,22 @@
-//! Waking a sleeping iPhone before its screen is captured
+//! Waking a sleeping iPhone before a lease's screen capture
 //! (docs/superpowers/specs/2026-12-05-ios-wake-before-capture-design.md).
 //!
 //! A capture of a phone whose screen is off starts and then sends no frame. So the Node reads the
 //! display's state through CoreDevice and, only when the screen is off, presses Home twice: once
 //! lights the lock screen, which would dim again within seconds, the second leaves it. Best effort
 //! throughout (it needs Developer Mode): a phone that cannot be asked is captured as it is.
+//!
+//! Only the capture held for a lease wakes (`ios_hold.rs`). A viewer's stream is shared by all who
+//! watch, view-only ones too (ADR-0015), so opening or recording a screen presses nothing.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use idevice::core_device::{ButtonState, CoreDeviceServiceClient, IndigoHidClient};
 use idevice::core_device_proxy::CoreDeviceProxy;
 use idevice::provider::RsdProvider;
 use idevice::rsd::RsdHandshake;
-use idevice::{IdeviceService, ReadWrite, RsdService};
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use idevice::{IdeviceError, IdeviceService, ReadWrite, RsdService};
 use std::time::Duration;
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at, Instant};
 use tracing::{info, warn};
 
 /// What waking asks of a phone. Not `Send`: it runs on a thread of its own (`attempt`).
@@ -46,58 +47,61 @@ enum Outcome {
     StillOff,
 }
 
-/// Press Home twice if the screen is off, then look again. `wanted` is asked before each press:
-/// a capture given up meanwhile must not press anything.
-async fn wake_if_off(phone: &mut impl Phone, wanted: impl Fn() -> bool) -> Result<Outcome> {
-    if !screen_is_off(&phone.backlight().await?) {
+/// Press Home twice if the screen is off, then look again. Everything up to the first press must
+/// be done by `deadline` and still be `wanted`; once pressed, both presses are made, since one
+/// alone lights a lock screen that dims again under the capture.
+async fn wake_if_off(
+    phone: &mut impl Phone,
+    deadline: Instant,
+    wanted: impl Fn() -> bool,
+) -> Result<Outcome> {
+    let off = timeout_at(deadline, async {
+        if !screen_is_off(&phone.backlight().await?) {
+            return Ok::<_, anyhow::Error>(false);
+        }
+        phone.ready_button().await?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| anyhow!("the phone did not answer in time"))??;
+    if !off {
         return Ok(Outcome::WasOn);
     }
-    phone.ready_button().await?;
+    if !wanted() || Instant::now() >= deadline {
+        return Err(anyhow!(
+            "the capture was given up, or it is too late to press"
+        ));
+    }
     for _ in 0..2 {
-        if !wanted() {
-            return Err(anyhow!("the capture was given up"));
-        }
         phone.press_home().await?;
         tokio::time::sleep(PRESS_GAP).await;
     }
-    Ok(if screen_is_off(&phone.backlight().await?) {
+    let after = timeout(LAST_READ, phone.backlight())
+        .await
+        .map_err(|_| anyhow!("pressed Home, but the screen could not be checked"))??;
+    Ok(if screen_is_off(&after) {
         Outcome::StillOff
     } else {
         Outcome::Woke
     })
 }
 
-/// How long a capture's start waits for the whole attempt, and how long one step of it may take.
-/// With the capture's 20 s wait for a first frame it stays under a mid-lease recording's 25 s
-/// (`recording::START_TIMEOUT`); the presses and their gaps take about 2.3 s of it.
-pub const LIMIT: Duration = Duration::from_secs(4);
+/// How long reaching the phone and getting ready to press may take.
+const REACH_LIMIT: Duration = Duration::from_secs(4);
+/// How long the look after the presses may take.
+const LAST_READ: Duration = Duration::from_secs(2);
+/// The most a wake adds before a capture: the above and the two presses with their gaps.
+pub const WORST: Duration = Duration::from_secs(9);
 
-/// One attempt at a time per phone: captures starting together would each find the screen off and
-/// press Home again.
-fn turn(udid: &str) -> Arc<tokio::sync::Mutex<()>> {
-    static TURNS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
-        LazyLock::new(Mutex::default);
-    TURNS
-        .lock()
-        .unwrap()
-        .entry(udid.to_string())
-        .or_default()
-        .clone()
-}
-
-/// Wake the iPhone if its screen is off, before capturing it. Never fails: the capture is tried
-/// whatever happens here. `XENON_IOS_WAKE=0` turns it off.
+/// Wake the iPhone if its screen is off, before the lease's capture of it. Never fails: the capture
+/// is tried whatever happens here. `XENON_IOS_WAKE=0` turns it off.
 pub async fn wake(udid: &str) {
     if std::env::var("XENON_IOS_WAKE").as_deref() == Ok("0") {
         return;
     }
-    let turn = turn(udid);
-    let result = timeout(LIMIT, async {
-        let _turn = turn.lock().await;
-        attempt(udid).await
-    })
-    .await
-    .unwrap_or_else(|_| Err(anyhow!("the phone did not answer in time")));
+    let result = timeout(WORST, attempt(udid))
+        .await
+        .unwrap_or_else(|_| Err(anyhow!("the phone did not answer in time")));
     match result {
         Ok(Outcome::WasOn) => {}
         Ok(Outcome::Woke) => info!(device = udid, "the iPhone's screen was off; woke it"),
@@ -110,24 +114,40 @@ pub async fn wake(udid: &str) {
     }
 }
 
-/// Tries to reach a phone, and the wait between them. For some seconds after a capture closes the
-/// phone leaves usbmuxd for a moment, twice, and connecting then fails (measured 2026-12-05).
+/// Tries to reach a phone, and the wait between them: it can be off usbmuxd for a moment.
 const REACH_TRIES: u32 = 3;
 const REACH_GAP: Duration = Duration::from_millis(700);
 
-async fn retried<T>(mut reach: impl AsyncFnMut() -> Result<T>) -> Result<T> {
+/// Marks a failure to connect, which may pass, unlike a phone that refuses what is asked
+/// (Developer Mode off, no such service).
+#[derive(Debug)]
+struct Unreached;
+
+impl std::fmt::Display for Unreached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("could not reach the phone")
+    }
+}
+
+/// Try again only after [`Unreached`], and only while the answer is still `wanted`.
+async fn retried<T>(
+    wanted: impl Fn() -> bool,
+    mut reach: impl AsyncFnMut() -> Result<T>,
+) -> Result<T> {
     for _ in 1..REACH_TRIES {
-        if let Ok(reached) = reach().await {
-            return Ok(reached);
+        match reach().await {
+            Err(e) if e.downcast_ref::<Unreached>().is_some() && wanted() => {
+                tokio::time::sleep(REACH_GAP).await;
+            }
+            other => return other,
         }
-        tokio::time::sleep(REACH_GAP).await;
     }
     reach().await
 }
 
 /// On a thread with a runtime of its own: the crate's RSD futures are not `Send` for every
-/// lifetime (as in `ios_instruments.rs`). The thread outlives a caller that gives up, so each
-/// step has its own limit and nothing is pressed once nobody waits for the answer.
+/// lifetime (as in `ios_instruments.rs`). The thread outlives a caller that gives up, so it tries
+/// no more and presses nothing once nobody waits for the answer.
 async fn attempt(udid: &str) -> Result<Outcome> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -138,16 +158,15 @@ async fn attempt(udid: &str) -> Result<Outcome> {
         .name(format!("wake-{udid}"))
         .spawn(move || {
             let result = runtime.block_on(async {
-                // Only reaching it is tried again: nothing is pressed yet.
-                let mut phone = retried(async || {
-                    let mut phone = timeout(LIMIT, Connected::open(&device))
-                        .await
-                        .map_err(|_| anyhow!("the phone did not answer"))??;
-                    phone.backlight().await?;
-                    Ok(phone)
-                })
-                .await?;
-                wake_if_off(&mut phone, || !tx.is_closed()).await
+                let deadline = Instant::now() + REACH_LIMIT;
+                let wanted = || !tx.is_closed();
+                let mut phone = timeout_at(
+                    deadline,
+                    retried(wanted, async || Connected::open(&device).await),
+                )
+                .await
+                .map_err(|_| anyhow!("the phone did not answer in time"))??;
+                wake_if_off(&mut phone, deadline, wanted).await
             });
             let _ = tx.send(result);
         })?;
@@ -163,10 +182,16 @@ struct Connected {
 
 impl Connected {
     async fn open(udid: &str) -> Result<Self> {
-        let provider = crate::ios_device::provider(udid).await?;
-        let proxy = CoreDeviceProxy::connect(&provider)
-            .await
-            .map_err(|e| anyhow!("CoreDeviceProxy: {e}"))?;
+        let provider = crate::ios_device::provider(udid).await.context(Unreached)?;
+        let proxy = CoreDeviceProxy::connect(&provider).await.map_err(|e| {
+            let passing = matches!(e, IdeviceError::Socket(_) | IdeviceError::Usbmuxd(_));
+            let error = anyhow!("CoreDeviceProxy: {e}");
+            if passing {
+                error.context(Unreached)
+            } else {
+                error
+            }
+        })?;
         let port = proxy.tunnel_info().server_rsd_port;
         let mut handle = proxy
             .create_software_tunnel()
@@ -221,14 +246,14 @@ const FLUSH: Duration = Duration::from_millis(100);
 
 impl Phone for Connected {
     async fn backlight(&mut self) -> Result<String> {
-        timeout(LIMIT, self.read_backlight())
+        timeout(REACH_LIMIT, self.read_backlight())
             .await
             .map_err(|_| anyhow!("no display information in time"))?
     }
 
     async fn ready_button(&mut self) -> Result<()> {
         let client = timeout(
-            LIMIT,
+            REACH_LIMIT,
             IndigoHidClient::connect_rsd(&mut self.handle, &mut self.handshake),
         )
         .await
@@ -302,12 +327,16 @@ mod tests {
         }
     }
 
+    fn soon() -> Instant {
+        Instant::now() + REACH_LIMIT
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_phone_with_its_screen_off_gets_home_twice() {
         // `inactiveOn` is what an iPhone's dimmed always-on display answers.
         for off in ["inactiveOn", "inactiveOff", "inactive", "off"] {
             let mut phone = Fake::new(Ok(off));
-            let outcome = wake_if_off(&mut phone, || true).await.unwrap();
+            let outcome = wake_if_off(&mut phone, soon(), || true).await.unwrap();
             assert_eq!((outcome, phone.presses), (Outcome::Woke, 2), "{off}");
         }
     }
@@ -322,7 +351,7 @@ mod tests {
             Err("no Developer Mode"),
         ] {
             let mut phone = Fake::new(on);
-            let _ = wake_if_off(&mut phone, || true).await;
+            let _ = wake_if_off(&mut phone, soon(), || true).await;
             assert_eq!(phone.presses, 0, "{on:?}");
         }
     }
@@ -333,45 +362,56 @@ mod tests {
             wakes_after: usize::MAX,
             ..Fake::new(Ok("inactiveOn"))
         };
-        let outcome = wake_if_off(&mut phone, || true).await.unwrap();
+        let outcome = wake_if_off(&mut phone, soon(), || true).await.unwrap();
         assert_eq!(outcome, Outcome::StillOff);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_capture_given_up_presses_nothing() {
         let mut phone = Fake::new(Ok("inactiveOn"));
-        assert!(wake_if_off(&mut phone, || false).await.is_err());
+        assert!(wake_if_off(&mut phone, soon(), || false).await.is_err());
         assert_eq!(phone.presses, 0);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_phone_off_the_bus_for_a_moment_is_reached_on_a_later_try() {
-        let mut calls = 0;
-        let reached = retried(async || {
-            calls += 1;
-            if calls < 2 {
-                Err(anyhow!("device not found"))
-            } else {
-                Ok(calls)
-            }
-        })
-        .await;
-        assert_eq!(reached.unwrap(), 2);
-
-        let mut calls = 0;
-        let gone: Result<()> = retried(async || {
-            calls += 1;
-            Err(anyhow!("device not found"))
-        })
-        .await;
-        assert!(gone.is_err());
-        assert_eq!(calls, REACH_TRIES);
+    async fn too_late_for_the_first_press_means_no_press_at_all() {
+        let mut phone = Fake::new(Ok("inactiveOn"));
+        assert!(wake_if_off(&mut phone, Instant::now(), || true)
+            .await
+            .is_err());
+        assert_eq!(phone.presses, 0);
     }
 
-    #[test]
-    fn one_phone_has_one_turn_and_two_phones_two() {
-        assert!(Arc::ptr_eq(&turn("00008150-A"), &turn("00008150-A")));
-        assert!(!Arc::ptr_eq(&turn("00008150-A"), &turn("00008150-B")));
+    #[tokio::test(start_paused = true)]
+    async fn a_second_press_follows_the_first_whatever_the_deadline() {
+        let mut phone = Fake::new(Ok("inactiveOn"));
+        // Runs out during the gap after the first press.
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let outcome = wake_if_off(&mut phone, deadline, || true).await.unwrap();
+        assert_eq!((outcome, phone.presses), (Outcome::Woke, 2));
+    }
+
+    /// How often `retried` asked, for a phone failing with `error` every time.
+    async fn tries(wanted: bool, error: impl Fn() -> anyhow::Error) -> u32 {
+        let mut calls = 0;
+        let gone: Result<()> = retried(
+            || wanted,
+            async || {
+                calls += 1;
+                Err(error())
+            },
+        )
+        .await;
+        assert!(gone.is_err());
+        calls
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_failure_to_connect_is_tried_again_and_only_while_wanted() {
+        let off_the_bus = || anyhow!("device not found").context(Unreached);
+        assert_eq!(tries(true, off_the_bus).await, REACH_TRIES);
+        assert_eq!(tries(false, off_the_bus).await, 1);
+        assert_eq!(tries(true, || anyhow!("Developer Mode is off")).await, 1);
     }
 
     #[test]

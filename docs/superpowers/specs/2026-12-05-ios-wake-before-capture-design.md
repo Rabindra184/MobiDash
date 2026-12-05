@@ -7,14 +7,19 @@ fails after 20 s (measured 2026-12-05). A dimmed always-on display (`inactiveOn`
 
 ## What
 
-Before a capture of a real iPhone starts, the Node reads the display's `backlightState`
-(CoreDevice `getdisplayinfo`). Only when it is off (`off`, or begins with `inactive`) it presses
-Home twice through the CoreDevice HID service, then starts the capture. Any other state, and any
+When a lease on a real iPhone is granted, before the capture held for the lease opens
+(`ios_hold.rs`) and after any previous capture's re-enumeration, the Node reads the display's
+`backlightState` (CoreDevice `getdisplayinfo`). Only when it is off (`off`, or begins with
+`inactive`) it presses Home twice through the CoreDevice HID service. Any other state, and any
 failure to ask, leaves the phone alone and the capture starts as before. `XENON_IOS_WAKE=0` turns
 it off. Needs Developer Mode.
 
-Reaching the phone is tried three times: for some seconds after a capture closes it leaves
-usbmuxd for a moment, twice. The whole attempt has 4 s.
+Only the lease's grant-time capture wakes (decided 2026-12-05). Viewers' streams and recordings
+press nothing: one Node stream serves everyone watching, view-only share links included, and a
+view-only viewer never causes input (ADR-0015).
+
+Reaching the phone, tried again only when connecting fails, and getting ready to press have 4 s;
+after the first press both are made.
 
 ## Approaches
 
@@ -27,19 +32,18 @@ it. Two kept the phone awake.
 
 ## Accepted limits
 
-- Anyone who may view an iPhone wakes it, and unlocks one with no passcode. A passcode phone shows
-  its passcode screen at most.
-- Every capture that starts can wake, also one that joins a lease already running: if the screen
-  went off during a session, a viewer (a view-only link too) or a mid-lease recording presses Home
-  on the leased phone, which may leave the app under test (in the one
-  measured wake it did not: the phone came back to the app in front).
-- Waking happens only as a capture starts, not when the screen dims later. Set Auto-Lock to Never
-  on lab phones.
+- A phone with no passcode is unlocked by whoever is granted it. A passcode phone shows its
+  passcode screen at most.
+- A screen that goes off during a lease stays off, also for the lease's holder: the Node cannot
+  tell the holder's stream from a view-only one without a Hub and protocol change. Set Auto-Lock
+  to Never on lab phones.
+- No lease, no wake: watching a free, sleeping iPhone still fails with the "locked or off" error.
+- With `XENON_IOS_HOLD_CAPTURE=0` nothing wakes.
 - A phone in a call held to the ear has its screen off and would get the presses; not tested.
 - Measured on one iPhone (iOS 27.2.1, no passcode).
 
 ## Measured with the Node (2026-12-05)
 
-Locked with its display dimmed (`inactiveOn`) and Settings in front: woken about 2 s after a
-viewer opened, the stream ran 80 s (longest gap 61 ms), the screen stayed `activeOn` and showed
+Measured on an earlier version of this change, where a viewer woke the phone. Locked with its
+display dimmed (`inactiveOn`) and Settings in front: woken about 2 s after a viewer opened, the stream ran 80 s (longest gap 61 ms), the screen stayed `activeOn` and showed
 Settings. No display media stream was needed for the presses.
