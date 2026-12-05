@@ -698,16 +698,22 @@ function DeviceViewer({
     };
   }, [control, controlManual]);
   /** The tester's own storing action succeeded: the Hub kept the session for that reason. */
-  const keptBy = (reason: string) => setKept((k) => k ?? { reason });
+  // Only for the session still held: an answer that arrives after control changed is another's.
+  const keptBy = (sessionId: string, reason: string) => {
+    if (controlRef.current === sessionId) setKept((k) => k ?? { reason });
+  };
   const keepNow = async () => {
     if (!control) return;
+    const sessionId = control;
     setKeeping(true);
     setKeepError(null);
     try {
-      const answer = await keepSession(control);
-      setKept({ reason: answer.keptReason });
+      const answer = await keepSession(sessionId);
+      if (controlRef.current === sessionId) setKept({ reason: answer.keptReason });
     } catch (err) {
-      setKeepError(failureWords(err, 'The session could not be kept'));
+      if (controlRef.current === sessionId) {
+        setKeepError(failureWords(err, 'The session could not be kept'));
+      }
     } finally {
       setKeeping(false);
     }
@@ -732,7 +738,7 @@ function DeviceViewer({
     setMessage(null);
     try {
       const taken = await takeScreenshot(control);
-      keptBy('screenshot');
+      keptBy(control, 'screenshot');
       setShot({ id: taken.id, name: taken.name ?? 'screenshot.png' });
       // A preview from the same signed link a download uses; none if it cannot be made.
       artifactDownloadUrl(taken.id)

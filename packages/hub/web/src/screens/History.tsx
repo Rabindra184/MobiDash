@@ -746,13 +746,19 @@ function SessionTable({
   );
 }
 
-/** The summary of `filter`, refreshed; `null` asks for nothing (and answers null). */
-function useSummary(filter: RunFilter | null): RunSummary | null {
+/**
+ * The summary of `filter`, refreshed (and at once when `refresh` changes); `null` asks for
+ * nothing (and answers null).
+ */
+function useSummary(filter: RunFilter | null, refresh = 0): RunSummary | null {
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const key = JSON.stringify(filter);
+  const shownKey = useRef<string | null>(null);
   useEffect(() => {
     let live = true;
-    setSummary(null);
+    // A new filter clears the old figures; a refresh of the same one keeps them until it answers.
+    if (shownKey.current !== key) setSummary(null);
+    shownKey.current = key;
     if (key === 'null') return;
     const load = () =>
       fetchRunSummary(JSON.parse(key))
@@ -765,7 +771,7 @@ function useSummary(filter: RunFilter | null): RunSummary | null {
       live = false;
       clearInterval(timer);
     };
-  }, [key]);
+  }, [key, refresh]);
   return summary;
 }
 
@@ -1016,7 +1022,8 @@ export function SessionsPage({
     ...unfiltered,
   };
   // The status buttons count every status, so their numbers come from the summary without one.
-  const all = useSummary(unfiltered);
+  // A kept manual session changes the counts under Manual and All.
+  const all = useSummary(unfiltered, refresh);
   const statusCounts: Record<string, number | undefined> = all
     ? {
         '': all.current.total,
