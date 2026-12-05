@@ -746,6 +746,23 @@ pub fn key_press(keycode: u32) -> Vec<u8> {
     m
 }
 
+/// A mouse-wheel scroll at a point, `h` right and `v` up, at most 16 notches each way: scrcpy
+/// reads each as 16-bit fixed point in [-1, 1] and multiplies by 16.
+pub fn scroll(x: i32, y: i32, width: u16, height: u16, h: f64, v: f64) -> Vec<u8> {
+    // A float cast saturates, so a full turn lands on the ends of i16.
+    let fixed = |units: f64| ((units / 16.0) * 32768.0) as i16;
+    let mut m = Vec::with_capacity(21);
+    m.push(3); // inject scroll event
+    m.extend_from_slice(&x.to_be_bytes());
+    m.extend_from_slice(&y.to_be_bytes());
+    m.extend_from_slice(&width.to_be_bytes());
+    m.extend_from_slice(&height.to_be_bytes());
+    m.extend_from_slice(&fixed(h).to_be_bytes());
+    m.extend_from_slice(&fixed(v).to_be_bytes());
+    m.extend_from_slice(&0u32.to_be_bytes()); // buttons
+    m
+}
+
 /// Ask the server to restart its encoder (`RESET_VIDEO`, no payload). It answers with a new
 /// session packet, a new codec config and a keyframe, so a viewer that joined mid-group can
 /// start decoding. Every decoder on the stream resets, so callers rate-limit it.
@@ -780,6 +797,20 @@ mod tests {
         assert_eq!(&k[14..16], &[0, ACTION_UP]);
 
         assert_eq!(text("hi"), vec![1, 0, 0, 0, 2, b'h', b'i']);
+        // scrcpy 5.0.1 parseInjectScrollEvent: position, screen size, two i16 fixed-point
+        // values the server multiplies by 16, then the buttons.
+        let s = scroll(10, 20, 576, 1280, 1.0, -2.0);
+        assert_eq!(s.len(), 21);
+        assert_eq!(s[0], 3);
+        assert_eq!(&s[1..5], &10i32.to_be_bytes());
+        assert_eq!(&s[5..9], &20i32.to_be_bytes());
+        assert_eq!(&s[9..13], &[0x02, 0x40, 0x05, 0x00]);
+        assert_eq!(&s[13..15], &2048i16.to_be_bytes());
+        assert_eq!(&s[15..17], &(-4096i16).to_be_bytes());
+        assert_eq!(&s[17..], &[0, 0, 0, 0]);
+        let full = scroll(0, 0, 1, 1, 99.0, -99.0);
+        assert_eq!(&full[13..15], &i16::MAX.to_be_bytes());
+        assert_eq!(&full[15..17], &i16::MIN.to_be_bytes());
         // TYPE_RESET_VIDEO in scrcpy 5.0.1's ControlMessage, read with no payload.
         assert_eq!(reset_video(), vec![17]);
     }

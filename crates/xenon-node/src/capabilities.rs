@@ -8,6 +8,8 @@ use xenon_proto::{Platform, ReportedDevice};
 pub const STREAM: &str = "stream.open";
 /// Touches and keys on a live stream; no command of its own.
 pub const INPUT: &str = "screen.input";
+/// Wheel scrolling on a live stream (scrcpy only).
+pub const SCROLL: &str = "screen.scroll";
 pub const RECORDING: &str = "session.recording";
 pub const SCREENSHOT: &str = "device.screenshot";
 pub const APP_INSTALL: &str = "app.install";
@@ -70,6 +72,7 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
         Platform::Android => all.extend([
             STREAM,
             INPUT,
+            SCROLL,
             RECORDING,
             SCREENSHOT,
             APP_INSTALL,
@@ -197,6 +200,7 @@ pub fn is_capability(name: &str) -> bool {
     [
         STREAM,
         INPUT,
+        SCROLL,
         RECORDING,
         SCREENSHOT,
         APP_INSTALL,
@@ -456,6 +460,10 @@ mod tests {
             assert!(!supports(p, NONE, CLIPBOARD));
         }
         assert!(supports(Platform::Android, ALL, CLIPBOARD));
+        // Wheel scrolling is scrcpy's; an iPhone's input runner has no such event.
+        assert!(of(Platform::Android, NONE).contains(&SCROLL));
+        assert!(!of(Platform::Ios, ALL).contains(&SCROLL));
+        assert!(!of_simulator().contains(&SCROLL));
         assert!(!supports(Platform::Ios, ALL, CLIPBOARD));
         assert!(is_capability(CLIPBOARD) && is_capability(LOGS));
         assert!(!is_capability("device.logs.close"));

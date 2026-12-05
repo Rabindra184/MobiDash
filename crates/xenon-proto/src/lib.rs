@@ -874,9 +874,24 @@ pub enum TouchAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum InputEvent {
-    Touch { action: TouchAction, x: f64, y: f64 },
-    Key { keycode: u32 },
-    Text { text: String },
+    Touch {
+        action: TouchAction,
+        x: f64,
+        y: f64,
+    },
+    Key {
+        keycode: u32,
+    },
+    Text {
+        text: String,
+    },
+    /// A wheel scroll at a point, in notches: `dx` right and `dy` up are positive.
+    Scroll {
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+    },
 }
 
 /// Build one binary media frame: flags, big-endian presentation time, then the access unit.

@@ -945,5 +945,11 @@ export function toInputEvent(message: any): nodeProtocol.InputEvent | null {
   if (message?.t === 'text' && typeof message.s === 'string' && message.s.length > 0) {
     return { kind: 'text', text: message.s.slice(0, 300) };
   }
+  if (message?.t === 'scroll') {
+    const [x, y, dx, dy] = [message.x, message.y, message.dx, message.dy].map(Number);
+    if (![x, y, dx, dy].every(Number.isFinite) || (dx === 0 && dy === 0)) return null;
+    const bound = (v: number) => Math.max(-16, Math.min(16, v));
+    return { kind: 'scroll', x, y, dx: bound(dx), dy: bound(dy) };
+  }
   return null;
 }

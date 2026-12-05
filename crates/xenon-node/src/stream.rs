@@ -713,6 +713,7 @@ impl Streams {
 
 /// scrcpy control bytes for one input event, with touches clamped to the screen.
 fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
+    let clamp = |v: f64, max: u32| v.round().clamp(0.0, max.saturating_sub(1) as f64) as i32;
     match event {
         InputEvent::Touch { action, x, y } => {
             let action = match action {
@@ -720,8 +721,6 @@ fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
                 TouchAction::Move => ACTION_MOVE,
                 TouchAction::Up => ACTION_UP,
             };
-            let clamp =
-                |v: f64, max: u32| v.round().clamp(0.0, max.saturating_sub(1) as f64) as i32;
             scrcpy::touch(
                 action,
                 clamp(x, width),
@@ -732,6 +731,14 @@ fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
         }
         InputEvent::Key { keycode } => scrcpy::key_press(keycode),
         InputEvent::Text { text } => scrcpy::text(&text.chars().take(300).collect::<String>()),
+        InputEvent::Scroll { x, y, dx, dy } => scrcpy::scroll(
+            clamp(x, width),
+            clamp(y, height),
+            width as u16,
+            height as u16,
+            dx,
+            dy,
+        ),
     }
 }
 

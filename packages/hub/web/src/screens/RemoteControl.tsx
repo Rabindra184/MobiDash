@@ -59,6 +59,7 @@ import {
 import { reconnectDelayMs, STREAM_STABLE_MS } from '../reconnect';
 import { canvasMaxHeight, stageWidth } from '../stageFit';
 import { deviceKey } from '../inputKeys';
+import { addWheel } from '../wheelScroll';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import { DeviceAppsDialog } from './DeviceAppsDialog';
@@ -744,7 +745,7 @@ function DeviceViewer({
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   }, []);
 
-  const point = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const point = (e: { clientX: number; clientY: number }) => {
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
     return {
@@ -753,6 +754,8 @@ function DeviceViewer({
     };
   };
   const pressed = useRef(false);
+  const screenChanged = useRef<() => void>(() => {});
+  screenChanged.current = () => inspector.screenChanged();
   const lastMove = useRef(0);
   /** Last position the device was told about, so a lift never jumps without a move. */
   const lastSent = useRef<{ x: number; y: number } | null>(null);
@@ -801,6 +804,37 @@ function DeviceViewer({
     inspector.screenChanged();
     lastSent.current = null;
   };
+  // A native listener: React's wheel handler is passive, so the page would scroll as well.
+  const wheelOn = !!inputSession && !selecting && deviceCan(device, 'screen.scroll', false);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !wheelOn) return;
+    let pending = { dx: 0, dy: 0 };
+    let at = { x: 0, y: 0 };
+    let frame = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return; // the browser's own zoom
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      at = {
+        x: Math.round(((e.clientX - rect.left) * canvas.width) / rect.width),
+        y: Math.round(((e.clientY - rect.top) * canvas.height) / rect.height),
+      };
+      pending = addWheel(pending, e);
+      // A trackpad fires many times a frame; the device is told once.
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        send({ t: 'scroll', ...at, ...pending });
+        pending = { dx: 0, dy: 0 };
+        screenChanged.current();
+      });
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      canvas.removeEventListener('wheel', onWheel);
+      cancelAnimationFrame(frame);
+    };
+  }, [wheelOn, send]);
   const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!inputSession || selecting || e.metaKey || e.ctrlKey) return;
     const code = deviceKey(e, device.platform !== 'ios');

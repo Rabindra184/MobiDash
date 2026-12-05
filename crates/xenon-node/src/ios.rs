@@ -838,6 +838,8 @@ pub async fn input_task(
                     .await
             }
             InputEvent::Key { .. } => Ok(()), // no iOS equivalent (Back, Enter, ...)
+            // Not offered on iOS (no screen.scroll): the runner has no wheel.
+            InputEvent::Scroll { .. } => Ok(()),
             InputEvent::Text { text } => runner.post("/wda/type", json!({ "text": text })).await,
         };
         if let Err(e) = result {
@@ -903,6 +905,7 @@ pub async fn simulator_input_task(
                     .map(|_| ())
             }
             InputEvent::Key { .. } => Ok(()),
+            InputEvent::Scroll { .. } => Ok(()),
             InputEvent::Text { text } => {
                 let chars: Vec<String> = text.chars().map(|c| c.to_string()).collect();
                 call("/wda/keys", json!({ "value": chars })).await
