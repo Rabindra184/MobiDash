@@ -683,10 +683,8 @@ export class LeasedSessionService {
    * unknown or belongs to another organisation than `orgId`.
    */
   async creatorOf(sessionId: string, orgId: string): Promise<SessionCreator | null> {
-    const request = await this.queue.get(sessionId, orgId);
-    return request
-      ? { createdByType: request.createdByType, createdById: request.createdById }
-      : null;
+    const origin = await this.originOf(sessionId, orgId);
+    return origin ? { createdByType: origin.createdByType, createdById: origin.createdById } : null;
   }
 
   /**

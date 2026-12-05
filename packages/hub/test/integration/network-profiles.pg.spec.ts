@@ -800,9 +800,10 @@ const WITH_LOSS = [...AT_START, 'network.loss'];
     const passed = await control()
       .change(admin, lease.sessionId, { profile: 'Offline' })
       .then(
-        () => null,
+        (answer) => answer,
         (err) => err,
       );
-    expect(passed?.code).to.not.equal('appium_session');
+    expect(passed).to.not.be.instanceOf(Error);
+    expect(networkCommands().map((c) => c.params)).to.deep.equal([{ profile: 'Offline' }]);
   });
 });
