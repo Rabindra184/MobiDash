@@ -97,14 +97,19 @@ const NODE_CODE_STATUS: Record<string, number> = {
 
 export interface NetworkControlServiceOptions {
   sessions: {
-    creatorOf(sessionId: string, orgId: string): Promise<SessionCreator | null>;
+    /** The creator, and whether /wd/hub stored the request as an Appium session. */
+    originOf(
+      sessionId: string,
+      orgId: string,
+    ): Promise<(SessionCreator & { webdriver: boolean }) | null>;
   };
   leases: Pick<LeaseService, 'findActiveByOwner'>;
   gateway: Pick<NodeGateway, 'sendCommand' | 'supports' | 'isConnected'>;
   capabilitiesOf?: CapabilitiesOf;
   /**
-   * Appium sessions this Hub holds, started or still starting; their network is theirs to change
-   * (in-process: another Hub's are not seen, docs/adr/0032).
+   * Appium sessions this Hub holds, started or still starting. Asked as well as the stored
+   * `webdriver`, which a session started before that column existed, or by a Hub not yet
+   * upgraded, lacks (docs/adr/0032).
    */
   automation?: { isAppiumSession(sessionId: string): boolean };
   audit?: AuditSink;
@@ -115,19 +120,20 @@ export class NetworkControlService {
 
   async change(p: Principal, sessionId: string, body: unknown): Promise<NetworkControlAnswer> {
     const { sessions, leases, gateway, audit, capabilitiesOf, automation } = this.options;
-    const creator = await sessions.creatorOf(sessionId, p.orgId);
+    const creator = await sessions.originOf(sessionId, p.orgId);
     if (!creator) throw new NetworkControlError(404, 'unknown_session', 'unknown session');
     if (!mayActOnSession(p, creator)) {
       throw new NetworkControlError(403, 'forbidden', SESSION_OWNED_BY_ANOTHER);
     }
-    const change = parseNetworkChange(body);
-    if (automation?.isAppiumSession(sessionId)) {
+    // Before the body is read: an Appium session is refused whatever was sent.
+    if (creator.webdriver || automation?.isAppiumSession(sessionId)) {
       throw new NetworkControlError(
         409,
         'appium_session',
         'an Appium session changes its network with xenon: setNetworkProfile or setAirplaneMode',
       );
     }
+    const change = parseNetworkChange(body);
     const held = await leases.findActiveByOwner(p.orgId, { type: 'session', id: sessionId });
     if (!held) throw new NetworkControlError(409, 'lease_not_held', 'the session holds no device');
     const { lease, device } = held;

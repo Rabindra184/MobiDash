@@ -954,6 +954,7 @@ export class AutomationService {
         ttlMs: this.leaseTtlMs,
         queueTimeoutMs,
         waitMs: queueTimeoutMs,
+        webdriver: true,
       });
     } catch (err) {
       if (err instanceof ReservationOwnerError || err instanceof PoolAccessError) {
