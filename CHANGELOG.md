@@ -5,6 +5,19 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Added
+
+- **More of the keyboard, the wheel and paste in Remote control** (Android): arrows, Tab, Escape,
+  forward Delete, Home, End and paging keys are sent to the phone (Shift+Tab still leaves the
+  screen); the mouse wheel and trackpad scroll it; Ctrl or Cmd+V pastes text of up to 5,000
+  characters, emoji and other scripts included. Scrolling and pasting need a Node that lists
+  `screen.scroll` and `screen.paste`. A phone that was pasted into has its clipboard overwritten at
+  cleanup; an overwrite that fails quarantines it (ADR-0029, amended). A keyboard's own clipboard
+  history (Samsung's) is not cleared and still lists what was pasted. Cleanup's new step is
+  `clear_pasted_clipboard`.
+- **A watched Android screen stays awake**: live views start scrcpy with `keep_active`, which
+  changes no phone setting. Recordings do not.
+
 ### Fixed
 
 - **Remote control's tools were cut off on a 1024 px window**: with the device list open, the

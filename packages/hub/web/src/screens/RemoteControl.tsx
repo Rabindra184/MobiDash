@@ -58,6 +58,8 @@ import {
 } from '../screenStream';
 import { reconnectDelayMs, STREAM_STABLE_MS } from '../reconnect';
 import { canvasMaxHeight, stageWidth } from '../stageFit';
+import { deviceKey } from '../inputKeys';
+import { addWheel } from '../wheelScroll';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import { DeviceAppsDialog } from './DeviceAppsDialog';
@@ -69,6 +71,8 @@ import { useMe } from '../LoginGate';
 import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
 
 // Android key codes.
+/** The protocol's bound on one paste. */
+const PASTE_MAX_CHARS = 5000;
 const KEY_BACK = 4;
 const KEY_HOME = 3;
 const KEY_RECENTS = 187;
@@ -76,8 +80,6 @@ const KEY_VOLUME_UP = 24;
 const KEY_VOLUME_DOWN = 25;
 // Power: locks the screen, or wakes it when it is off.
 const KEY_POWER = 26;
-const KEY_DEL = 67;
-const KEY_ENTER = 66;
 
 /** Lifecycle state → design-system state color and the word shown beside it. */
 export const DEVICE_STATE: Record<string, { tone: StateTone; label: string }> = {
@@ -745,7 +747,7 @@ function DeviceViewer({
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   }, []);
 
-  const point = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const point = (e: { clientX: number; clientY: number }) => {
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
     return {
@@ -754,6 +756,8 @@ function DeviceViewer({
     };
   };
   const pressed = useRef(false);
+  const screenChanged = useRef<() => void>(() => {});
+  screenChanged.current = () => inspector.screenChanged();
   const lastMove = useRef(0);
   /** Last position the device was told about, so a lift never jumps without a move. */
   const lastSent = useRef<{ x: number; y: number } | null>(null);
@@ -802,11 +806,55 @@ function DeviceViewer({
     inspector.screenChanged();
     lastSent.current = null;
   };
+  // A native listener: React's wheel handler is passive, so the page would scroll as well.
+  const wheelOn = !!inputSession && !selecting && deviceCan(device, 'screen.scroll', false);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !wheelOn) return;
+    let pending = { dx: 0, dy: 0 };
+    let at = { x: 0, y: 0 };
+    let frame = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return; // the browser's own zoom
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      at = {
+        x: Math.round(((e.clientX - rect.left) * canvas.width) / rect.width),
+        y: Math.round(((e.clientY - rect.top) * canvas.height) / rect.height),
+      };
+      pending = addWheel(pending, e);
+      // A trackpad fires many times a frame; the device is told once.
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        send({ t: 'scroll', ...at, ...pending });
+        pending = { dx: 0, dy: 0 };
+        screenChanged.current();
+      });
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      canvas.removeEventListener('wheel', onWheel);
+      cancelAnimationFrame(frame);
+    };
+  }, [wheelOn, send]);
+  // The browser's own paste event: no clipboard permission, and Ctrl or Cmd+V is never taken.
+  const onPaste = (e: React.ClipboardEvent<HTMLCanvasElement>) => {
+    if (!inputSession || selecting || !deviceCan(device, 'screen.paste', false)) return;
+    const s = e.clipboardData.getData('text/plain');
+    if (!s) return;
+    e.preventDefault();
+    if ([...s].length > PASTE_MAX_CHARS) {
+      toast('Too long to paste: at most 5,000 characters', 'error');
+      return;
+    }
+    send({ t: 'paste', s });
+    inspector.screenChanged();
+  };
   const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!inputSession || selecting || e.metaKey || e.ctrlKey) return;
-    if (e.key.length === 1) send({ t: 'text', s: e.key });
-    else if (e.key === 'Backspace') send({ t: 'key', code: KEY_DEL });
-    else if (e.key === 'Enter') send({ t: 'key', code: KEY_ENTER });
+    const code = deviceKey(e, device.platform !== 'ios');
+    if (code !== null) send({ t: 'key', code });
+    else if (e.key.length === 1) send({ t: 'text', s: e.key });
     else return;
     e.preventDefault();
   };
@@ -825,6 +873,8 @@ function DeviceViewer({
   // Only Nodes that report these offer them (ADR-0029).
   const canClipboard = deviceCan(device, 'device.clipboard', false);
   const canLogs = deviceCan(device, 'device.logs.open', false);
+  // Said wherever Tab goes to the phone, so a keyboard user knows the way out.
+  const leave = device.platform === 'ios' ? '' : ' Shift+Tab leaves the screen.';
   const hint = inspector.starting
     ? attaching
       ? 'Attaching to the running test.'
@@ -834,13 +884,15 @@ function DeviceViewer({
       : inspecting
         ? selecting
           ? 'Inspecting. Click the screen to pick an element.'
-          : 'Inspecting. Clicks and keys go to the device.'
+          : `Inspecting. Clicks and keys go to the device.${leave}`
         : control
           ? canInput
-            ? 'You are in control. Click and drag on the screen; type to send text.'
+            ? deviceCan(device, 'screen.paste', false)
+              ? `You are in control. Click, drag or scroll on the screen; type or paste text.${leave}`
+              : `You are in control. Click and drag on the screen; type to send text.${leave}`
             : 'You hold this device. Its Node cannot send touches or keys to it.'
           : mayControl
-            ? 'View only. Watching never changes the device.'
+            ? 'View only. Nothing you do here reaches the device.'
             : 'View only. Your role can watch but not control devices.';
 
   const mode: 'view' | 'control' | 'inspect' = control
@@ -1177,6 +1229,7 @@ function DeviceViewer({
                   onPointerUp={onPointerUp}
                   onPointerCancel={onPointerUp}
                   onKeyDown={onKeyDown}
+                  onPaste={onPaste}
                   style={{
                     display: 'block',
                     // The frame around the canvas adds 22px; the phone fits the stage, so nothing

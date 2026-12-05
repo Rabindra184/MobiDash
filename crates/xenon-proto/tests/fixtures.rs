@@ -158,6 +158,24 @@ fn media_channel_messages_match_the_schema_shape() {
     )
     .unwrap();
     assert_eq!(key.event, InputEvent::Key { keycode: 3 });
+    let scroll: MediaInput = serde_json::from_str(
+        r#"{"type":"input","fencing_token":"7","event":{"kind":"scroll","x":1,"y":2,"dx":0,"dy":-1.5}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        scroll.event,
+        InputEvent::Scroll {
+            x: 1.0,
+            y: 2.0,
+            dx: 0.0,
+            dy: -1.5
+        }
+    );
+    let paste: MediaInput = serde_json::from_str(
+        r#"{"type":"input","fencing_token":"7","event":{"kind":"paste","text":"hé"}}"#,
+    )
+    .unwrap();
+    assert_eq!(paste.event, InputEvent::Paste { text: "hé".into() });
     assert!(serde_json::from_str::<MediaInput>(
         r#"{"type":"input","fencing_token":"7","event":{"kind":"shell"}}"#
     )

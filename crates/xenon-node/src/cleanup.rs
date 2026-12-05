@@ -18,6 +18,7 @@ use crate::device_config::{self, CLOCK_TOLERANCE_S, SETTINGS_APP};
 use crate::ios::InputRunner;
 use crate::ios_device::{IosDevice, Usb, LANGUAGE, LANGUAGE_SETTLE};
 use crate::ios_location::{IosLocations, LocationSim};
+use crate::pasted::Pastes;
 use crate::reinstall::{BuildSource, Fetched, Installed};
 use crate::screen_lock::{self, Removed, ScreenLocks};
 use anyhow::{Context, Result};
@@ -790,6 +791,10 @@ async fn list_ios_apps(program: &str, udid: &str, limits: ListLimits) -> Result<
     or_flag_form(first, tool(program, &["-u", udid, "-l"], limits.first)).await
 }
 
+/// Empties a device's clipboard, given adb's path and the serial.
+pub type ClipboardWipe =
+    Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<()>> + Send + Sync>;
+
 /// The settings each device had at its current grant, until its cleanup puts them back, kept in
 /// a file beside the Node state so a restart does not lose them. Shared with `device.configure`,
 /// which records a simulator's value itself before changing it when the grant could not
@@ -869,6 +874,9 @@ pub struct Cleaner {
     settings: Arc<SettingsStore>,
     /// Screen-lock PINs sessions set through `device.configure`, until removed (docs/adr/0055).
     screen_locks: Arc<ScreenLocks>,
+    /// Devices text was pasted into through Remote control, until their clipboard is cleared.
+    pastes: Arc<Pastes>,
+    wipe_clipboard: ClipboardWipe,
     /// The iPhone's own services; the attached device, except in tests.
     ios: Box<dyn IosDevice>,
     ios_settle: Duration,
@@ -897,6 +905,10 @@ impl Cleaner {
             baselines: Mutex::new(read(&path)),
             settings: Arc::new(SettingsStore::open(path.with_extension("settings.json"))),
             screen_locks: Arc::new(ScreenLocks::open(path.with_extension("screen-locks.json"))),
+            pastes: Arc::new(Pastes::open(path.with_extension("pasted.json"))),
+            wipe_clipboard: Arc::new(|adb, udid| {
+                Box::pin(async move { crate::scrcpy::clear_clipboard(&adb, &udid).await })
+            }),
             path,
             baseline_timeout: BASELINE_TIMEOUT,
             ios: Box::new(Usb),
@@ -976,6 +988,34 @@ impl Cleaner {
     /// The PINs `device.configure` set, shared with it so cleanup removes them.
     pub fn screen_locks(&self) -> Arc<ScreenLocks> {
         self.screen_locks.clone()
+    }
+
+    /// The record `stream.rs` adds a device to before pasting into it.
+    pub fn pastes(&self) -> Arc<Pastes> {
+        self.pastes.clone()
+    }
+
+    pub fn with_clipboard_wipe(mut self, wipe: ClipboardWipe) -> Self {
+        self.wipe_clipboard = wipe;
+        self
+    }
+
+    /// Clear the clipboard of a device text was pasted into (docs/adr/0029). A failure keeps the
+    /// record and fails the round: the next user must not read it.
+    async fn clear_pasted_clipboard(&self, udid: &str) -> Result<Step, Failure> {
+        const STEP: &str = "clear_pasted_clipboard";
+        if !self.pastes.contains(udid) {
+            return Ok(skipped(STEP, "nothing was pasted"));
+        }
+        timeout(
+            STEP_TIMEOUT,
+            (self.wipe_clipboard)(self.adb.clone(), udid.to_string()),
+        )
+        .await
+        .map_err(|_| failed("clearing the pasted clipboard timed out"))?
+        .map_err(|e| failed(format!("clearing the pasted clipboard: {e:#}")))?;
+        self.pastes.forget(udid);
+        Ok(done(STEP, None))
     }
 
     /// Remove a screen lock a session set (docs/adr/0055), first: a phone left locked with a PIN
@@ -2084,6 +2124,11 @@ impl Cleaner {
             }),
         }
 
+        // After the app in front is stopped, so nothing puts the text back.
+        if platform == Platform::Android {
+            report.steps.push(self.clear_pasted_clipboard(udid).await?);
+        }
+
         // Port forwards. Appium's are gone with Appium; on Android also drop any other forward to
         // the device except the scrcpy forwards this Node holds open, and every reverse forward.
         match platform {
@@ -2933,6 +2978,70 @@ eval "$*"
         assert_eq!(steps[1]["status"], "done");
         assert!(!dir.path().join("pin").exists());
         assert_eq!(cleaner.screen_locks().get("SER"), None);
+    }
+
+    /// Text pasted through Remote control is cleared before the device is handed on; one that
+    /// cannot be cleared fails the round and stays recorded (docs/adr/0029).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cleanup_round_clears_a_pasted_clipboard_or_fails() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let adb = fake_adb(dir.path());
+        let refuse = Arc::new(AtomicBool::new(true));
+        let wipes = Arc::new(AtomicUsize::new(0));
+        let wipe: ClipboardWipe = {
+            let (refuse, wipes) = (refuse.clone(), wipes.clone());
+            Arc::new(move |_adb: String, _udid: String| {
+                let (refuse, wipes) = (refuse.clone(), wipes.clone());
+                Box::pin(async move {
+                    wipes.fetch_add(1, Ordering::SeqCst);
+                    anyhow::ensure!(
+                        !refuse.load(Ordering::SeqCst),
+                        "the clipboard still holds text"
+                    );
+                    Ok(())
+                })
+            })
+        };
+        let cleaner = Cleaner::new(
+            adb.display().to_string(),
+            "x".into(),
+            Vec::new(),
+            dir.path().join("node.cleanup.json"),
+        )
+        .with_clipboard_wipe(wipe);
+        let step = |result: &CommandResult| {
+            result.result.as_ref().unwrap()["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["step"] == "clear_pasted_clipboard")
+                .unwrap()["status"]
+                .clone()
+        };
+
+        // Nothing pasted: nothing is touched.
+        let untouched = cleaner
+            .run(&command(), Some(Platform::Android), 0, Runners::none())
+            .await;
+        assert_eq!(step(&untouched), "skipped");
+        assert_eq!(wipes.load(Ordering::SeqCst), 0);
+
+        cleaner.pastes().record("SER").unwrap();
+        let failed = cleaner
+            .run(&command(), Some(Platform::Android), 0, Runners::none())
+            .await;
+        let error = failed.error.expect("the round fails");
+        assert!(error.message.contains("clipboard"), "{}", error.message);
+        assert!(cleaner.pastes().contains("SER"));
+
+        refuse.store(false, Ordering::SeqCst);
+        let cleaned = cleaner
+            .run(&command(), Some(Platform::Android), 0, Runners::none())
+            .await;
+        assert_eq!(step(&cleaned), "done");
+        assert!(!cleaner.pastes().contains("SER"));
     }
 
     #[cfg(unix)]
