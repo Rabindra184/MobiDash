@@ -24,7 +24,7 @@ export function canvasMaxHeight(stageHeight: number | null, focus: boolean): str
 }
 
 /** The picture's height limit inside a stage of this height, in pixels. */
-export function pictureMaxHeight(stageHeight: number): number {
+function pictureMaxHeight(stageHeight: number): number {
   return Math.max(160, stageHeight - FRAME_H);
 }
 
