@@ -9,7 +9,7 @@ import type { StateTone } from '../primitives';
 import { deviceCan, fetchFarmDevices, openScreen, useResource } from '../api';
 import type { FarmDevice } from '../api';
 import { decodeScreen, decoderSupported, liveVideoUnavailableHere } from '../screenStream';
-import { reconnectDelayMs } from '../reconnect';
+import { reconnectDelayMs, STREAM_STABLE_MS } from '../reconnect';
 import { connectionState, deviceState } from './RemoteControl';
 import { useMe } from '../LoginGate';
 
@@ -211,17 +211,19 @@ export function LiveScreen({ udid, name }: { udid: string; name: string }) {
   // A wall runs unattended: a stream the relay ends or a socket a restart drops is opened again,
   // with the same back-off as Remote control (1 s doubling to 30 s).
   const [attempt, setAttempt] = useState(0);
-  // Tries in a row without a picture; a picture resets it.
+  // Tries in a row; a stream that stays up resets it, one picture does not.
   const failures = useRef(0);
   useEffect(() => {
     let closed = false;
     let ws: WebSocket | null = null;
     let screen: ReturnType<typeof decodeScreen> | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let stable: ReturnType<typeof setTimeout> | undefined;
     const el = canvas.current;
     if (!el) return;
     const fail = (why: string) => {
       if (closed || retry) return;
+      clearTimeout(stable);
       setFailed(why);
       setShown(false);
       failures.current += 1;
@@ -241,7 +243,10 @@ export function LiveScreen({ udid, name }: { udid: string; name: string }) {
         ws = socket;
         screen = decodeScreen(socket, el, (msg) => {
           if (msg.type === 'meta') {
-            failures.current = 0;
+            clearTimeout(stable);
+            stable = setTimeout(() => {
+              failures.current = 0;
+            }, STREAM_STABLE_MS);
             setShown(true);
             setFailed(null);
           } else if (msg.type === 'error') fail(msg.message ?? 'Stream error');
@@ -254,6 +259,7 @@ export function LiveScreen({ udid, name }: { udid: string; name: string }) {
     return () => {
       closed = true;
       clearTimeout(retry);
+      clearTimeout(stable);
       ws?.close();
       screen?.close();
     };
