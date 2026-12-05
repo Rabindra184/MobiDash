@@ -4,6 +4,7 @@ import {
   initialRoute,
   mayWriteRoute,
   pageHash,
+  parseAppLocation,
   parseAppRoute,
   rememberLinkedPage,
   routeHash,
@@ -31,14 +32,14 @@ describe('dashboard page routes (web/src/routing)', () => {
       expect(parseAppRoute('#/settings')).to.equal('account');
     });
 
-    it('names no page for an empty hash, an unknown name or a deeper path', () => {
+    it('names no page for an empty hash, an unknown name or a path two levels deep', () => {
       for (const hash of [
         '',
         '#',
         '#/',
         '#/nope',
         '#/Devices',
-        '#/devices/123',
+        '#/devices/a/b',
         'devices',
         '#devices',
       ]) {
@@ -154,6 +155,52 @@ describe('dashboard page routes (web/src/routing)', () => {
           },
         }),
       ).to.not.throw();
+    });
+  });
+
+  describe('parseAppLocation', () => {
+    const id = '6f1c2b8e-4c1a-4a52-9d0e-3b5f7a2c9e10';
+
+    it('reads a device or a session the hash opens', () => {
+      expect(parseAppLocation(`#/devices/${id}`)).to.deep.equal({ route: 'devices', item: id });
+      expect(parseAppLocation(`#/sessions/${id}`)).to.deep.equal({ route: 'sessions', item: id });
+      expect(parseAppLocation(`#/sessions/${id}/?org=acme`)).to.deep.equal({
+        route: 'sessions',
+        item: id,
+      });
+    });
+
+    it('opens the page alone for a page with no items, or an id that cannot be one', () => {
+      expect(parseAppLocation('#/devices')).to.deep.equal({ route: 'devices', item: null });
+      expect(parseAppLocation('#/devices/')).to.deep.equal({ route: 'devices', item: null });
+      expect(parseAppLocation('#/nodes/abc')).to.deep.equal({ route: 'nodes', item: null });
+      for (const bad of ['%2F..', 'a%20b', 'x'.repeat(129), '<script>']) {
+        expect(parseAppLocation(`#/devices/${bad}`), bad).to.deep.equal({
+          route: 'devices',
+          item: null,
+        });
+      }
+    });
+
+    it('never reads an item from a hash route another reader owns', () => {
+      expect(parseAppLocation('#/watch/xst1.abc.def')).to.equal(null);
+      expect(parseAppLocation('#/invite/tok_123')).to.equal(null);
+      expect(parseAppLocation('#/reset/tok_123')).to.equal(null);
+    });
+
+    it('round-trips through pageHash, keeping the organisation', () => {
+      expect(pageHash('devices', '', id)).to.equal(`#/devices/${id}`);
+      expect(pageHash('sessions', '#/?org=acme', id)).to.equal(`#/sessions/${id}?org=acme`);
+      expect(parseAppLocation(pageHash('sessions', '#/?org=acme', id))).to.deep.equal({
+        route: 'sessions',
+        item: id,
+      });
+    });
+
+    it('writes no item for a page without items or an id that cannot be one', () => {
+      expect(pageHash('nodes', '', id)).to.equal('#/nodes');
+      expect(pageHash('devices', '', 'a/b')).to.equal('#/devices');
+      expect(pageHash('devices', '', null)).to.equal('#/devices');
     });
   });
 });

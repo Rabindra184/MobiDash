@@ -143,7 +143,10 @@ Weights are 400, 500 and 600 only. Numbers that line up (tables, stats, counters
   width.
 - Every page has an address: its hash (`#/devices`, `#/sessions`, `web/src/routing.ts`), so a
   page can be linked, bookmarked and reloaded, and back and forward move between pages. Each move
-  is a history entry, and the tab's title names the page. Opening a bare `/xenon/` shows the
+  is a history entry, and the tab's title names the page. A device's drawer and a session's
+  evidence panel have addresses too (`#/devices/<Device.id>`, `#/sessions/<id>`): opening or
+  closing one is a history entry, and an id the viewer cannot see, or that does not exist, opens
+  the page alone and drops the id. Opening a bare `/xenon/` shows the
   last page this browser showed, and a sign-in through Microsoft or another provider (which comes
   back to a bare `/xenon/`) opens on the page its link named; an `org=` a sign-in link carried in the
   hash stays in it. Hash routes that are not pages (`#/wall`, share, consent,

@@ -47,13 +47,34 @@ export function routeKey(name: string | null | undefined): RouteKey | null {
   return KEYS.has(key) ? (key as RouteKey) : null;
 }
 
+// Pages whose hash may name one item: a device's drawer (`Device.id`) and a session's evidence
+// panel (its id). Ids are uuids or WebDriver session ids; anything else names no item.
+const ITEM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>(['devices', 'sessions']);
+const ITEM = /^[A-Za-z0-9_.-]{1,128}$/;
+
+export interface AppLocation {
+  route: RouteKey;
+  /** The one device or session the hash opens, or null. */
+  item: string | null;
+}
+
 /**
- * The page a hash names (`#/devices`, `#/devices/`, `#/devices?org=acme`), or null for anything
- * that is not a page: an empty hash, the other hash routes, or a name no page has.
+ * The page and item a hash names (`#/devices`, `#/devices/<id>`, either with a trailing slash or a
+ * query), or null for anything that is not a page: an empty hash, the other hash routes, or a name
+ * no page has. A part after a page that has no items, or an id that cannot be one, opens the page
+ * alone.
  */
+export function parseAppLocation(hash: string | null | undefined): AppLocation | null {
+  const m = /^#\/([a-z]+)(?:\/([^/?#]*))?\/?(?:\?.*)?$/.exec(hash ?? '');
+  const route = m ? routeKey(m[1]) : null;
+  if (!route) return null;
+  const item = m![2] && ITEM_ROUTES.has(route) && ITEM.test(m![2]) ? m![2] : null;
+  return { route, item };
+}
+
+/** The page a hash names, or null; see parseAppLocation. */
 export function parseAppRoute(hash: string | null | undefined): RouteKey | null {
-  const m = /^#\/([a-z]+)\/?(?:\?.*)?$/.exec(hash ?? '');
-  return m ? routeKey(m[1]) : null;
+  return parseAppLocation(hash)?.route ?? null;
 }
 
 /** The hash for a page. */
@@ -78,13 +99,21 @@ export function mayWriteRoute(hash: string | null | undefined): boolean {
 }
 
 /**
- * The hash to write for a page over the current one, keeping an organisation a sign-in link
+ * The hash to write for a page (and the item it has open) over the current one, keeping an organisation a sign-in link
  * carried in it (`#/?org=acme`, read by `orgSlugFrom`), so a later sign-in in this tab still asks
  * about that organisation.
  */
-export function pageHash(route: RouteKey, current: string | null | undefined): string {
+export function pageHash(
+  route: RouteKey,
+  current: string | null | undefined,
+  item: string | null = null,
+): string {
+  const path =
+    item && ITEM_ROUTES.has(route) && ITEM.test(item)
+      ? `${routeHash(route)}/${item}`
+      : routeHash(route);
   const org = /[?&]org=([^&]+)/.exec(current ?? '');
-  return org ? `${routeHash(route)}?org=${org[1]}` : routeHash(route);
+  return org ? `${path}?org=${org[1]}` : path;
 }
 
 /**
