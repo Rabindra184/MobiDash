@@ -9,7 +9,14 @@
 //   in a POST body.
 // Only a 401 returns here (the `xenon:unauthorized` event); a 403 is shown inline by the screens.
 
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from 'react';
 import { ArrowLeft, Eye, EyeOff, KeyRound, Link2Off, Lock, MailCheck } from 'lucide-react';
 import type { FormEvent, ReactNode } from 'react';
 import {
@@ -108,11 +115,16 @@ function stripHash(): void {
 }
 
 export function LoginGate({ children }: { children: ReactNode }) {
-  // Pure: React StrictMode runs this twice and keeps the second, so the hash is stripped below,
-  // after mount, not here (stripping here left the second run nothing to read).
+  // Pure: React StrictMode runs this twice and keeps the second, so the hash is stripped just
+  // below, after mount, not here (stripping here left the second run nothing to read).
   const [phase, setPhase] = useState<Phase>(
     () => gateRouteFromHash(window.location.hash) ?? { kind: 'probing' },
   );
+  // Before the first paint, so the token is never shown; running twice is harmless.
+  useLayoutEffect(() => {
+    if (phase.kind === 'link' || phase.kind === 'sso') stripHash();
+    // Mount only: the phase the hash gave at load.
+  }, []);
 
   const toLogin = useCallback((notice: string | null = null, method?: 'password' | 'key') => {
     setPhase({ kind: 'login', method: method ?? 'password', notice });
@@ -161,7 +173,6 @@ export function LoginGate({ children }: { children: ReactNode }) {
   }, [toLogin]);
 
   useEffect(() => {
-    if (phase.kind === 'link' || phase.kind === 'sso') stripHash();
     if (phase.kind === 'probing') void probe();
     const onUnauth = () => toLogin('Your sign-in has ended. Sign in again.');
     const onAccessChanged = () => void refreshMe();
