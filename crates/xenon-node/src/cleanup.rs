@@ -77,7 +77,8 @@ const DEADLINE_MARGIN: Duration = Duration::from_secs(3);
 /// Xenon's and Appium's own helpers: never removed or cleared.
 const BUILTIN_KEEP_PREFIXES: &[&str] = &["dev.xenon.", "io.appium.", "com.facebook.WebDriverAgent"];
 
-/// The forward a live scrcpy viewer stream uses; viewing needs no lease, so cleanup leaves it.
+/// The remote end of a scrcpy forward. Cleanup keeps those the Node holds open (a viewer stream
+/// needs no lease) and removes the rest, which nothing will reach again.
 const SCRCPY_FORWARD: &str = "localabstract:scrcpy";
 
 /// Is this package or bundle id one cleanup must leave alone?
@@ -2084,21 +2085,37 @@ impl Cleaner {
         }
 
         // Port forwards. Appium's are gone with Appium; on Android also drop any other forward to
-        // the device except a live viewer stream's, and every reverse forward.
+        // the device except the scrcpy forwards this Node holds open, and every reverse forward.
         match platform {
             Platform::Android => {
                 let list = tool(&self.adb, &["forward", "--list"], STEP_TIMEOUT).await?;
                 let mut removed = 0;
                 for (local, remote) in parse_forwards(&list, udid) {
-                    if remote.starts_with(SCRCPY_FORWARD) {
+                    let scrcpy = remote.starts_with(SCRCPY_FORWARD);
+                    if scrcpy && crate::scrcpy::is_live_forward(&remote) {
                         continue;
                     }
-                    tool(
+                    let removal = tool(
                         &self.adb,
                         &["-s", udid, "forward", "--remove", &local],
                         STEP_TIMEOUT,
                     )
-                    .await?;
+                    .await;
+                    if let Err(failure) = removal {
+                        // A stream that just ended has its own guard removing the same forward;
+                        // losing that race is not a failed cleanup. Only one still there is.
+                        if !scrcpy {
+                            return Err(failure);
+                        }
+                        let again = tool(&self.adb, &["forward", "--list"], STEP_TIMEOUT).await?;
+                        if parse_forwards(&again, udid)
+                            .iter()
+                            .any(|(l, _)| *l == local)
+                        {
+                            return Err(failure);
+                        }
+                        continue;
+                    }
                     removed += 1;
                 }
                 let reverse = tool(
@@ -2418,11 +2435,15 @@ case "$*" in
     else printf 'package:com.example.notes\npackage:com.example.shop\npackage:dev.xenon.agent\n'; fi ;;
   *"uninstall com.example.shop"*) touch "{gone}"; echo Success ;;
   *"pm clear"*) echo Success ;;
-  *"forward --list"*) printf 'SER tcp:5000 tcp:8200\nSER tcp:5001 localabstract:scrcpy_1\nOTHER tcp:6000 tcp:1\n' ;;
+  *"forward --remove tcp:5003"*) touch "{raced}"; exit 1 ;;
+  *"forward --list"*)
+    printf 'SER tcp:5000 tcp:8200\nSER tcp:5001 localabstract:scrcpy_cleanlive\nSER tcp:5002 localabstract:scrcpy_cleanstale\nOTHER tcp:6000 tcp:1\n'
+    if [ ! -f "{raced}" ]; then printf 'SER tcp:5003 localabstract:scrcpy_cleanraced\n'; fi ;;
 esac
 "#,
             log = log.display(),
             gone = gone.display(),
+            raced = dir.join("raced").display(),
             lock = crate::screen_lock::fake::lock_settings_function(dir, "cmd"),
         );
         let path = dir.join("adb");
@@ -2808,6 +2829,9 @@ eval "$*"
         let dir = std::env::temp_dir().join(format!("xenon-cleanup-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let adb = fake_adb(&dir);
+        let _ = std::fs::remove_file(dir.join("raced"));
+        // A viewer stream of this Node is open on the device through scrcpy_cleanlive.
+        let _live = crate::scrcpy::LiveForward::register("localabstract:scrcpy_cleanlive");
         let baselines = dir.join("node.cleanup.json");
         std::fs::write(
             &baselines,
@@ -2841,6 +2865,14 @@ eval "$*"
         assert!(
             !calls.contains("tcp:5001"),
             "a live stream's forward is kept"
+        );
+        assert!(
+            calls.contains("-s SER forward --remove tcp:5002"),
+            "a scrcpy forward this Node does not hold is removed"
+        );
+        assert!(
+            calls.contains("-s SER forward --remove tcp:5003"),
+            "one whose removal failed because its own guard got there first does not fail the round"
         );
         assert!(
             !calls.contains("tcp:6000"),

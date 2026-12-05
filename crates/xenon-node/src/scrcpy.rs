@@ -4,7 +4,7 @@
 
 use crate::process_tree::ProcessTree;
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,7 +13,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tokio::time::{sleep, timeout, Instant};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 const SERVER_JAR: &[u8] = include_bytes!("../vendor/scrcpy-server-5.0.1.jar");
 const SERVER_VERSION: &str = "5.0.1";
@@ -60,7 +60,7 @@ pub struct Session {
     pub height: u32,
     // Dropping this ends the server (and its helpers) and removes the forward, also when the
     // Node is killed outright. Boxed: two process handles would make every stream source large.
-    _cleanup: Box<(ProcessTree, ForwardGuard)>,
+    _cleanup: Box<(ProcessTree, ScrcpyForward)>,
 }
 
 /// How long the server's `adb shell` gets after SIGTERM. Ending the host's `adb shell` ends the
@@ -140,6 +140,185 @@ impl Drop for ForwardGuard {
     }
 }
 
+/// The remote ends (`localabstract:scrcpy_<scid>`) of the scrcpy forwards this Node holds open.
+/// Lease cleanup removes every other scrcpy forward of the device (ADR-0013).
+fn live_forwards() -> &'static Mutex<HashSet<String>> {
+    static LIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    LIVE.get_or_init(Default::default)
+}
+
+/// Whether `remote` is the remote end of a scrcpy forward this Node holds open now.
+pub fn is_live_forward(remote: &str) -> bool {
+    live_forwards().lock().unwrap().contains(remote)
+}
+
+/// Marks a remote as live from before its forward exists until it is dropped, so a cleanup
+/// never removes the forward a starting server is about to be reached through.
+pub(crate) struct LiveForward(String);
+
+impl LiveForward {
+    pub(crate) fn register(remote: &str) -> LiveForward {
+        live_forwards().lock().unwrap().insert(remote.to_string());
+        LiveForward(remote.to_string())
+    }
+}
+
+impl Drop for LiveForward {
+    fn drop(&mut self) {
+        live_forwards().lock().unwrap().remove(&self.0);
+    }
+}
+
+/// Where this Node writes down the scrcpy forwards it holds (`serial local remote` per line),
+/// set once at start. The forward guard removes a forward even when the Node is killed, but not
+/// when the guard is killed with it (a service manager ending the whole group); the next start
+/// removes what is still written here, and nothing it did not write.
+static RECORDS: OnceLock<PathBuf> = OnceLock::new();
+static RECORDS_LOCK: Mutex<()> = Mutex::new(());
+
+/// One forward written down in the records file while it is held.
+struct RecordedForward(String);
+
+impl RecordedForward {
+    fn new(serial: &str, local: &str, remote: &str) -> Option<RecordedForward> {
+        let path = RECORDS.get()?;
+        let line = format!("{serial} {local} {remote}");
+        let _held = RECORDS_LOCK.lock().unwrap();
+        let appended = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes()));
+        if let Err(e) = appended {
+            warn!(error = %e, "could not record a scrcpy forward");
+            return None;
+        }
+        Some(RecordedForward(line))
+    }
+}
+
+impl Drop for RecordedForward {
+    fn drop(&mut self) {
+        let Some(path) = RECORDS.get() else { return };
+        let _held = RECORDS_LOCK.lock().unwrap();
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let mut dropped = false;
+        let kept: String = text
+            .lines()
+            .filter(|l| {
+                let this = !dropped && *l == self.0;
+                dropped |= this;
+                !this
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let _ = std::fs::write(path, kept);
+    }
+}
+
+/// What a scrcpy session holds for its forward: the guard that removes it, its place in the live
+/// set and its line in the records. Fields drop in order: the guard starts removing the forward
+/// before the session stops counting as live.
+pub(crate) struct ScrcpyForward {
+    _guard: ForwardGuard,
+    _record: Option<RecordedForward>,
+    _live: LiveForward,
+}
+
+/// At the Node's start: write down this run's forwards in `path`, and remove in the background
+/// what an earlier run left written there and adb still holds exactly (device, port and remote
+/// end; a port alone may have been reused). Never blocks the start: an adb that cannot be reached
+/// keeps the old records for the next start.
+pub fn start_forward_records(adb: &str, path: &Path) {
+    let stale = path.with_extension("scrcpy-forwards.stale");
+    // Records an earlier sweep could not finish come first; this run's file starts empty.
+    let mut old = std::fs::read_to_string(&stale).unwrap_or_default();
+    old.push_str(&std::fs::read_to_string(path).unwrap_or_default());
+    let _ = std::fs::remove_file(path);
+    if RECORDS.set(path.to_path_buf()).is_err() {
+        return;
+    }
+    if old.trim().is_empty() {
+        let _ = std::fs::remove_file(&stale);
+        return;
+    }
+    if let Err(e) = std::fs::write(&stale, &old) {
+        warn!(error = %e, "could not keep the old scrcpy forward records");
+        return;
+    }
+    let adb = adb.to_string();
+    tokio::spawn(async move {
+        match sweep_forwards(&adb, &old).await {
+            Ok((removed, left)) => {
+                if removed > 0 {
+                    info!(removed, "removed scrcpy forwards an earlier run left");
+                }
+                if left.is_empty() {
+                    let _ = std::fs::remove_file(&stale);
+                } else {
+                    let _ = std::fs::write(&stale, left);
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, "could not sweep old scrcpy forwards; kept for the next start")
+            }
+        }
+    });
+}
+
+/// Remove the recorded forwards adb still lists exactly. Answers how many it removed and the
+/// records still listed afterwards (to try again at the next start).
+async fn sweep_forwards(adb_path: &str, records: &str) -> Result<(usize, String)> {
+    let list = |adb_path: String| async move {
+        let output = timeout(
+            Duration::from_secs(20),
+            Command::new(&adb_path)
+                .args(["forward", "--list"])
+                .stdin(Stdio::null())
+                .output(),
+        )
+        .await
+        .context("adb forward --list timed out")??;
+        if !output.status.success() {
+            bail!("adb forward --list failed");
+        }
+        Ok::<HashSet<String>, anyhow::Error>(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+                .collect(),
+        )
+    };
+    let wanted: Vec<&str> = records
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.split_whitespace().count() == 3 && l.contains(" localabstract:scrcpy_"))
+        .collect();
+    let held = list(adb_path.to_string()).await?;
+    let mut removed = 0;
+    for line in wanted.iter().filter(|l| held.contains(**l)) {
+        let mut parts = line.split_whitespace();
+        let (Some(serial), Some(local)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if adb(adb_path, serial, &["forward", "--remove", local])
+            .await
+            .is_ok()
+        {
+            removed += 1;
+        }
+    }
+    let held = list(adb_path.to_string()).await?;
+    let left: String = wanted
+        .iter()
+        .filter(|l| held.contains(**l))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    Ok((removed, left))
+}
+
 /// Write the embedded server jar to a host temp file once, and return its path.
 fn host_jar() -> Result<PathBuf> {
     let path = std::env::temp_dir().join(format!("xenon-scrcpy-server-{SERVER_VERSION}.jar"));
@@ -179,7 +358,7 @@ async fn launch(
     adb_path: &str,
     serial: &str,
     options: &[String],
-) -> Result<(ProcessTree, u16, ForwardGuard)> {
+) -> Result<(ProcessTree, u16, ScrcpyForward)> {
     let jar = host_jar()?;
     push(adb_path, serial, &jar).await?;
 
@@ -229,15 +408,20 @@ async fn launch(
         });
     }
 
-    let port: u16 = adb(
-        adb_path,
-        serial,
-        &["forward", "tcp:0", &format!("localabstract:scrcpy_{scid}")],
-    )
-    .await?
-    .parse()
-    .context("reading the forwarded port")?;
-    let forward = ForwardGuard::new(adb_path, serial, &format!("tcp:{port}"))?;
+    let remote = format!("localabstract:scrcpy_{scid}");
+    // Live before it exists, so a cleanup running now leaves it alone.
+    let live = LiveForward::register(&remote);
+    let port: u16 = adb(adb_path, serial, &["forward", "tcp:0", &remote])
+        .await?
+        .parse()
+        .context("reading the forwarded port")?;
+    let local = format!("tcp:{port}");
+    let guard = ForwardGuard::new(adb_path, serial, &local)?;
+    let forward = ScrcpyForward {
+        _guard: guard,
+        _record: RecordedForward::new(serial, &local, &remote),
+        _live: live,
+    };
     Ok((server, port, forward))
 }
 
@@ -335,7 +519,7 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
 pub struct AudioSession {
     pub socket: TcpStream,
     pub source: String,
-    _cleanup: Box<(ProcessTree, ForwardGuard)>,
+    _cleanup: Box<(ProcessTree, ScrcpyForward)>,
 }
 
 /// How an audio start ended.
@@ -683,5 +867,62 @@ mod tests {
                 "-s serial-1 forward --remove tcp:5555\n"
             );
         }
+    }
+
+    /// What an earlier run wrote down is removed only where adb still holds exactly that
+    /// forward: never a reused port with another remote end, never a forward it did not record.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_start_sweep_removes_only_recorded_forwards_adb_still_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.log");
+        let removed = dir.path().join("removed");
+        let adb = dir.path().join("adb");
+        crate::test_support::write_script(
+            &adb,
+            &format!(
+                r#"#!/bin/sh
+echo "$@" >> "{log}"
+case "$*" in
+  *"forward --remove tcp:7001"*) touch "{removed}" ;;
+  *"forward --list"*)
+    if [ ! -f "{removed}" ]; then printf 'SER tcp:7001 localabstract:scrcpy_aa\n'; fi
+    printf 'SER tcp:7002 localabstract:scrcpy_bb\nSER tcp:7004  localabstract:scrcpy_dd\nSER tcp:7005 localabstract:scrcpy_ee\n' ;;
+esac
+"#,
+                log = log.display(),
+                removed = removed.display()
+            ),
+        );
+        let records = "SER tcp:7001 localabstract:scrcpy_aa\n\
+                       SER tcp:7002 localabstract:scrcpy_zz\n\
+                       SER tcp:7003 localabstract:scrcpy_cc\n\
+                       SER tcp:7004 localabstract:scrcpy_dd\n";
+        let (count, left) = sweep_forwards(adb.to_str().unwrap(), records)
+            .await
+            .unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("-s SER forward --remove tcp:7001"));
+        assert!(
+            !calls.contains("tcp:7002"),
+            "the port was reused for another remote end"
+        );
+        assert!(!calls.contains("tcp:7003"), "adb no longer holds it");
+        assert!(!calls.contains("tcp:7005"), "this Node never recorded it");
+        // adb's spacing is not part of the match.
+        assert!(calls.contains("-s SER forward --remove tcp:7004"));
+        assert_eq!(count, 2);
+        // The fake adb keeps listing 7004, as an adb that refused the removal would.
+        assert_eq!(left, "SER tcp:7004 localabstract:scrcpy_dd\n");
+    }
+
+    #[test]
+    fn a_forward_is_live_from_its_registration_until_dropped() {
+        let remote = "localabstract:scrcpy_livetest";
+        assert!(!is_live_forward(remote));
+        let live = LiveForward::register(remote);
+        assert!(is_live_forward(remote));
+        drop(live);
+        assert!(!is_live_forward(remote));
     }
 }

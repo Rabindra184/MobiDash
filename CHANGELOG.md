@@ -7,6 +7,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Stale scrcpy port forwards were never removed** (`crates/xenon-node/src/scrcpy.rs`,
+  `cleanup.rs`, ADR-0013): lease cleanup kept every `localabstract:scrcpy*` forward, and a
+  forward whose guard died with the Node (a service manager ending the whole group) held its
+  host port until adb restarted. Cleanup now keeps only the scrcpy forwards the Node holds open,
+  and the Node removes at start the forwards an earlier run wrote down in
+  `<state>.scrcpy-forwards` and adb still holds exactly; it never removes one it did not write.
+
 - **Android screens: silent start failures, stale size after a rotation, corrupt late joins**
   (`crates/xenon-node/src/scrcpy.rs`, `stream.rs`, `packages/hub/src/stream/`): scrcpy-server's
   warnings and errors now reach the Node's log; a refused capture or encoder that cannot be

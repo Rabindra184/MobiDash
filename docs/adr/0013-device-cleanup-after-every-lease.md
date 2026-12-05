@@ -103,8 +103,10 @@ baseline were installed during a session.
    say `Success`).
 3. `pm clear` every remaining third-party package (output must say `Success`): app data cleared.
 4. `input keyevent KEYCODE_HOME`.
-5. Remove the device's `adb forward`s except the scrcpy forward of a live stream
-   (`localabstract:scrcpy_*`), and `adb reverse --remove-all`.
+5. Remove the device's `adb forward`s except the scrcpy forwards the Node holds open (a viewer
+   stream, a recording or an audio capture: `localabstract:scrcpy_<scid>` in the Node's live set),
+   and `adb reverse --remove-all`. A scrcpy forward the Node does not hold is stale and removed;
+   one whose removal fails because its own stream's guard removed it first does not fail the round.
 6. List packages again: an app that should be gone and is not fails the cleanup.
 
 **iOS** (libimobiledevice and the phone's own lockdown services; never `xcrun devicectl`,
@@ -328,6 +330,8 @@ On one phone each:
 - Samsung: a lease that expires (the client never ends it) is cleaned too. The demo app, by then
   outside the baseline, was uninstalled, the forward removed and the launcher in front.
 - Pixel: a viewer stream running through a cleanup keeps its scrcpy forward and stays open.
+  (Until 2026-12-05 every `localabstract:scrcpy*` forward was kept, so a stale one, left when its
+  guard died with the Node, survived every cleanup.)
 
 iOS:
 

@@ -74,6 +74,15 @@ can close, removes the forward when that pipe closes, so it also runs after a `k
 running. SIGTERM was clean before and after. Audio-only sessions share the code but were not run on
 a phone (they need Android 11+).
 
+A guard killed with the Node (a service manager ending the whole group) leaves its forward. So the
+Node writes each scrcpy forward it holds (`serial local remote`) to `<state>.scrcpy-forwards`, and
+at start removes, in the background, those an earlier run left that adb still lists exactly; it
+never removes one it did not write (another tool's scrcpy uses the same `scrcpy_<scid>` names).
+Records it could not clear stay for the next start. Lease cleanup removes any scrcpy forward the
+Node does not hold open (ADR-0013). Checked on the Galaxy S9+ (2026-12-05): a forward leaked by
+killing the guard and the Node was removed at the next start, and a hand-made
+`localabstract:scrcpy_deadbeef` forward was left alone.
+
 ## iOS (Built, macOS hosts)
 
 | Aspect    | Design                                                                                                                                                                                                                                     |
