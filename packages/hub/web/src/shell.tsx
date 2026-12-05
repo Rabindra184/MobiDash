@@ -16,6 +16,7 @@ import {
   LayoutGrid,
   Server,
   CalendarClock,
+  Cable,
   Box,
   Webhook,
   ChevronsLeft,
@@ -73,6 +74,7 @@ export const ROUTES: readonly Route[] = [
   { key: 'live', label: 'Live devices', icon: LayoutGrid, group: 'fleet' },
   { key: 'nodes', label: 'Nodes', icon: Server, group: 'fleet' },
   { key: 'reservations', label: 'Reservations', icon: CalendarClock, group: 'fleet' },
+  { key: 'tunnels', label: 'Tunnels', icon: Cable, group: 'fleet' },
   { key: 'apps', label: 'Apps', icon: Box, group: 'assets' },
   // Reached from the account menu, not the sidebar.
   { key: 'account', label: 'Account', icon: UserRound, group: 'admin' },
@@ -139,6 +141,7 @@ const ROUTE_PERMISSION: Partial<Record<string, string>> = {
   webhooks: 'webhooks:manage',
   ai: 'ai:manage',
   sso: 'sso:manage',
+  tunnels: 'network_tunnels:use',
 };
 
 /** Whether this person may see a route: the Hub refuses the rest anyway. */

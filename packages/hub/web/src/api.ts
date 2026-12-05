@@ -7,6 +7,7 @@
    screens expect (see types.ts). */
 
 import type { PoolBody, PoolMember } from './poolModel';
+import type { NetworkTunnel } from './tunnelModel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -492,6 +493,20 @@ export interface Team {
   createdAt: string;
   updatedAt: string;
 }
+
+// ───────── Private-network tunnels (ADR-0025) ─────────
+export const fetchTunnels = (): Promise<NetworkTunnel[]> =>
+  apiFetch<{ tunnels: NetworkTunnel[] }>('/v1/network-tunnels').then((r) => r.tunnels ?? []);
+
+export const createTunnel = (body: {
+  name?: string;
+  hosts: string[];
+  expiresInMinutes?: number;
+}): Promise<NetworkTunnel> =>
+  apiFetch<NetworkTunnel>('/v1/network-tunnels', jsonBody('POST', body));
+
+export const closeTunnel = (id: string): Promise<NetworkTunnel> =>
+  apiFetch<NetworkTunnel>(`/v1/network-tunnels/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 // ───────── Device pools (ADR-0020) ─────────
 export interface Pool {
