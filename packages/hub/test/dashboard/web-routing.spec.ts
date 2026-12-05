@@ -3,7 +3,9 @@ import {
   ROUTE_KEYS,
   initialRoute,
   mayWriteRoute,
+  pageHash,
   parseAppRoute,
+  rememberLinkedPage,
   routeHash,
   routeKey,
 } from '../../web/src/routing';
@@ -106,6 +108,52 @@ describe('dashboard page routes (web/src/routing)', () => {
       for (const hash of others) {
         expect(mayWriteRoute(hash), hash).to.equal(false);
       }
+    });
+  });
+
+  describe('pageHash', () => {
+    it('is the page alone when the hash carries no organisation', () => {
+      expect(pageHash('devices', '')).to.equal('#/devices');
+      expect(pageHash('devices', '#/nodes')).to.equal('#/devices');
+      expect(pageHash('devices', '#/nodes?view=grid')).to.equal('#/devices');
+    });
+
+    it('keeps the organisation a sign-in link carried, and only that', () => {
+      expect(pageHash('overview', '#/?org=acme')).to.equal('#/overview?org=acme');
+      expect(pageHash('apps', '#/devices?x=1&org=acme-2&y=2')).to.equal('#/apps?org=acme-2');
+      expect(parseAppRoute(pageHash('apps', '#/?org=acme'))).to.equal('apps');
+    });
+  });
+
+  describe('rememberLinkedPage', () => {
+    const store = () => {
+      const saved: Record<string, string> = {};
+      return { saved, setItem: (k: string, v: string) => void (saved[k] = v) };
+    };
+
+    it('remembers the page a link named, so a sign-in that comes back bare opens on it', () => {
+      const s = store();
+      rememberLinkedPage('#/nodes', s);
+      expect(s.saved).to.deep.equal({ 'xenon.route': 'nodes' });
+      expect(initialRoute('', s.saved['xenon.route'])).to.equal('nodes');
+    });
+
+    it('leaves the remembered page alone when the link named none', () => {
+      for (const hash of ['', '#/wall', '#/nope', '#/?org=acme']) {
+        const s = store();
+        rememberLinkedPage(hash, s);
+        expect(s.saved, hash).to.deep.equal({});
+      }
+    });
+
+    it('does not throw when storage refuses', () => {
+      expect(() =>
+        rememberLinkedPage('#/nodes', {
+          setItem: () => {
+            throw new Error('quota');
+          },
+        }),
+      ).to.not.throw();
     });
   });
 });

@@ -76,3 +76,30 @@ const NOT_A_PAGE = /^#\/(?:wall|watch|oauth|invite|reset|sso-denied|sso-test)(?:
 export function mayWriteRoute(hash: string | null | undefined): boolean {
   return !NOT_A_PAGE.test(hash ?? '');
 }
+
+/**
+ * The hash to write for a page over the current one, keeping an organisation a sign-in link
+ * carried in it (`#/?org=acme`, read by `orgSlugFrom`), so a later sign-in in this tab still asks
+ * about that organisation.
+ */
+export function pageHash(route: RouteKey, current: string | null | undefined): string {
+  const org = /[?&]org=([^&]+)/.exec(current ?? '');
+  return org ? `${routeHash(route)}?org=${org[1]}` : routeHash(route);
+}
+
+/**
+ * Before a sign-in that leaves the page (Microsoft or another OpenID provider comes back to a bare
+ * `/xenon/`), the page a link named becomes the remembered one, so the dashboard opens on it.
+ */
+export function rememberLinkedPage(
+  hash: string | null | undefined,
+  store: { setItem(key: string, value: string): void },
+) {
+  const linked = parseAppRoute(hash);
+  if (!linked) return;
+  try {
+    store.setItem('xenon.route', linked);
+  } catch {
+    /* storage off: the dashboard opens on its default page */
+  }
+}

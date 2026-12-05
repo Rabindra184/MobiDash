@@ -23,7 +23,7 @@ import { useLabHealth, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
 import { Toaster } from './toast';
 import type { DashboardBuild, Density, V1Session } from './types';
-import { initialRoute, mayWriteRoute, parseAppRoute, routeHash, type RouteKey } from './routing';
+import { initialRoute, mayWriteRoute, pageHash, parseAppRoute, type RouteKey } from './routing';
 
 interface Tweaks {
   density: Density;
@@ -98,7 +98,9 @@ export function App() {
     history.replaceState(
       null,
       '',
-      window.location.pathname + window.location.search + routeHash(routeRef.current),
+      window.location.pathname +
+        window.location.search +
+        pageHash(routeRef.current, window.location.hash),
     );
     setWall(false);
   }, []);
@@ -149,8 +151,9 @@ export function App() {
     const first = !opened.current;
     opened.current = true;
     const { hash, pathname, search } = window.location;
-    if (hash === routeHash(route) || !mayWriteRoute(hash)) return;
-    const url = pathname + search + routeHash(route);
+    const target = pageHash(route, hash);
+    if (hash === target || !mayWriteRoute(hash)) return;
+    const url = pathname + search + target;
     if (first) history.replaceState(null, '', url);
     else history.pushState(null, '', url);
   }, [route]);
@@ -163,7 +166,7 @@ export function App() {
       if (!next) {
         // A hash that names nothing shows the page it was on; the wall view's is its own.
         if (mayWriteRoute(hash)) {
-          history.replaceState(null, '', pathname + search + routeHash(routeRef.current));
+          history.replaceState(null, '', pathname + search + pageHash(routeRef.current, hash));
         }
         return;
       }
