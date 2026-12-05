@@ -68,7 +68,9 @@ async fn wake_if_off(phone: &mut impl Phone, wanted: impl Fn() -> bool) -> Resul
 }
 
 /// How long a capture's start waits for the whole attempt, and how long one step of it may take.
-pub const LIMIT: Duration = Duration::from_secs(6);
+/// With the capture's 20 s wait for a first frame it stays under a mid-lease recording's 25 s
+/// (`recording::START_TIMEOUT`); the presses and their gaps take about 2.3 s of it.
+pub const LIMIT: Duration = Duration::from_secs(4);
 
 /// One attempt at a time per phone: captures starting together would each find the screen off and
 /// press Home again.
@@ -108,6 +110,21 @@ pub async fn wake(udid: &str) {
     }
 }
 
+/// Tries to reach a phone, and the wait between them. For some seconds after a capture closes the
+/// phone leaves usbmuxd for a moment, twice, and connecting then fails (measured 2026-12-05).
+const REACH_TRIES: u32 = 3;
+const REACH_GAP: Duration = Duration::from_millis(700);
+
+async fn retried<T>(mut reach: impl AsyncFnMut() -> Result<T>) -> Result<T> {
+    for _ in 1..REACH_TRIES {
+        if let Ok(reached) = reach().await {
+            return Ok(reached);
+        }
+        tokio::time::sleep(REACH_GAP).await;
+    }
+    reach().await
+}
+
 /// On a thread with a runtime of its own: the crate's RSD futures are not `Send` for every
 /// lifetime (as in `ios_instruments.rs`). The thread outlives a caller that gives up, so each
 /// step has its own limit and nothing is pressed once nobody waits for the answer.
@@ -121,9 +138,15 @@ async fn attempt(udid: &str) -> Result<Outcome> {
         .name(format!("wake-{udid}"))
         .spawn(move || {
             let result = runtime.block_on(async {
-                let mut phone = timeout(LIMIT, Connected::open(&device))
-                    .await
-                    .map_err(|_| anyhow!("the phone did not answer"))??;
+                // Only reaching it is tried again: nothing is pressed yet.
+                let mut phone = retried(async || {
+                    let mut phone = timeout(LIMIT, Connected::open(&device))
+                        .await
+                        .map_err(|_| anyhow!("the phone did not answer"))??;
+                    phone.backlight().await?;
+                    Ok(phone)
+                })
+                .await?;
                 wake_if_off(&mut phone, || !tx.is_closed()).await
             });
             let _ = tx.send(result);
@@ -319,6 +342,30 @@ mod tests {
         let mut phone = Fake::new(Ok("inactiveOn"));
         assert!(wake_if_off(&mut phone, || false).await.is_err());
         assert_eq!(phone.presses, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_phone_off_the_bus_for_a_moment_is_reached_on_a_later_try() {
+        let mut calls = 0;
+        let reached = retried(async || {
+            calls += 1;
+            if calls < 2 {
+                Err(anyhow!("device not found"))
+            } else {
+                Ok(calls)
+            }
+        })
+        .await;
+        assert_eq!(reached.unwrap(), 2);
+
+        let mut calls = 0;
+        let gone: Result<()> = retried(async || {
+            calls += 1;
+            Err(anyhow!("device not found"))
+        })
+        .await;
+        assert!(gone.is_err());
+        assert_eq!(calls, REACH_TRIES);
     }
 
     #[test]

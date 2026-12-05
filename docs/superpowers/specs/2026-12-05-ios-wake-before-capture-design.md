@@ -13,6 +13,9 @@ Home twice through the CoreDevice HID service, then starts the capture. Any othe
 failure to ask, leaves the phone alone and the capture starts as before. `XENON_IOS_WAKE=0` turns
 it off. Needs Developer Mode.
 
+Reaching the phone is tried three times: for some seconds after a capture closes it leaves
+usbmuxd for a moment, twice. The whole attempt has 4 s.
+
 ## Approaches
 
 1. **Home press through CoreDevice (chosen).** No app and no signing profile; measured to work.
