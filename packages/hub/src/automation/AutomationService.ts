@@ -718,6 +718,30 @@ export class AutomationService {
     return headers;
   }
 
+  /** A script the Hub answered with an error, noted so the timeline shows why a test stopped. */
+  private noteFailure(
+    session: AutomationSession,
+    name: string,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+    reply: WebDriverReply,
+    withMessage = true,
+  ): WebDriverReply {
+    const failure = errorOf(reply.status, reply.body.toString());
+    if (!failure) return reply;
+    const headers = this.record(session.timeline, {
+      kind: 'note',
+      name,
+      status: reply.status,
+      error: failure.error,
+      message: withMessage ? failure.message : null,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    return { ...reply, headers: { ...reply.headers, ...headers } };
+  }
+
   /**
    * Serve tunnels on `server`; with `nodeServer` (the mutual-TLS Node listener, ADR-0016) serve
    * them there only, to Nodes with their pinned certificate, and refuse them on `server`.
@@ -1592,7 +1616,15 @@ export class AutomationService {
     trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     if (isCaptureScript(script.kind)) {
-      return this.captureScript(session, script.kind, script.args, startedAt, correlation);
+      // Status and code only: the message could repeat a rule, a URL or traffic (docs/adr/0034).
+      return this.noteFailure(
+        session,
+        `network capture: ${script.kind}`,
+        startedAt,
+        correlation,
+        await this.captureScript(session, script.kind, script.args, startedAt, correlation),
+        false,
+      );
     }
     if (isVisionScript(script.kind)) {
       // They act on the device: the profile's latency, as for a forwarded command.
@@ -1609,13 +1641,26 @@ export class AutomationService {
       );
     }
     if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
-      return this.networkScript(session, script.kind, script.args, startedAt, correlation);
+      return this.noteFailure(
+        session,
+        // Not the success note's name: that one lists the profiles applied.
+        'network profile refused',
+        startedAt,
+        correlation,
+        await this.networkScript(session, script.kind, script.args, startedAt, correlation),
+      );
     }
     if (script.kind === 'setAutowaitProperties' || script.kind === 'getAutowaitProperties') {
       return this.autowaitScript(session, { ...script, kind: script.kind }, startedAt, correlation);
     }
     if (script.kind === 'setAirplaneMode') {
-      return this.airplaneScript(session, script.args, startedAt, correlation);
+      return this.noteFailure(
+        session,
+        'airplane mode refused',
+        startedAt,
+        correlation,
+        await this.airplaneScript(session, script.args, startedAt, correlation),
+      );
     }
     if (script.kind === 'bookmark') {
       return this.bookmarkScript(session, script.args, startedAt, correlation);

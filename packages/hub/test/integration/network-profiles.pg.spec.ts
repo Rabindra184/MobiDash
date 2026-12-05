@@ -152,6 +152,13 @@ const WITH_LOSS = [...AT_START, 'network.loss'];
     ]);
     await script(id, 'setNetworkProfile', [{ profile: '3g' }]).expect(400);
     await quit(id).expect(200);
+    const refusals = await db.sessionCommand.findMany({
+      where: { name: 'network profile refused' },
+    });
+    expect(refusals.map((n: any) => [n.kind, n.status, n.error])).to.deep.equal([
+      ['note', 400, 'invalid argument'],
+    ]);
+    expect(refusals[0].message).to.contain('needs { profile }');
     const notes = await db.sessionCommand.findMany({ where: { name: 'network profile' } });
     expect(notes.map((n: any) => n.detail.split(':')[0])).to.deep.equal([
       'Offline',
@@ -346,6 +353,11 @@ const WITH_LOSS = [...AT_START, 'network.loss'];
     const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
     expect(now).to.include({ appTraffic: 'shaped', via: 'vpn' });
     await quit(id);
+    const failedNote = await db.sessionCommand.findFirst({
+      where: { name: 'airplane mode refused' },
+    });
+    expect(failedNote).to.include({ kind: 'note', status: 500, error: 'unknown error' });
+    expect(failedNote.message).to.contain('was not applied');
   });
 
   it('a session that starts in airplane mode over a shaped profile does not claim shaping', async () => {

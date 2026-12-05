@@ -284,8 +284,10 @@ screenshotArtifactId, correlation: { appiumSessionId, tunnelId, tunnelRequestId,
 `find element`, `detail` the locator), `step` (`xenon: step`), `note` (a line the test wrote with
 `xenon: debug`, in `message`) or `status` (a test verdict or why the session ended). A step or note
 carries `status` and `error` only when it failed the test's command: a breached
-`xenon: assertPerformance` (`500`, `unknown error`) and a refused `xenon: startRecording` /
-`stopRecording` (its reply's status and error). No body, typed text, script, URL or stacktrace is
+`xenon: assertPerformance` (`500`, `unknown error`), a refused `xenon: startRecording` /
+`stopRecording` (its reply's status and error), and a refused or failed `xenon: setNetworkProfile`
+(`network profile refused`), `setAirplaneMode` (`airplane mode refused`) or capture script
+(`network capture: <name>`, never with a `message`). No body, typed text, script, URL or stacktrace is
 ever stored. A failed command's
 `screenshotArtifactId` is the screenshot the Node took before answering, once it has been stored.
 

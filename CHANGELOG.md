@@ -156,7 +156,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
   capabilities. Agents signing in with OAuth may now be granted `artifacts:read` (ADR-0045
   amended), still only what their person's role holds, and a client that asks for no scope is
   offered it with the others. Existing grants do not gain it: the agent signs in again.
-  A breached `xenon: assertPerformance` and a refused recording script now carry the `status`
+  A breached `xenon: assertPerformance` and a refused recording, network profile, airplane mode
+  or network capture script now carry the `status`
   and `error` the test was answered on the session's timeline (`/commands`, bug reports, and
   `xenon sessions commands --failed`).
 - **App crashes and ANRs of an Appium session** (XEN-137, DBG-007, DBG-008, ADR-0058): the Node
