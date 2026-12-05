@@ -48,6 +48,11 @@ describe('Logger', () => {
         'url http://h/wd/hub xwd1.payload.signature',
         'url http://h/wd/hub [REDACTED]',
       ],
+      [
+        'a WebDriver command address',
+        'DELETE http://h/wd/hub/direct/xwc1.AbCd_ef-gh12/session/1',
+        'DELETE http://h/wd/hub/direct/[REDACTED]/session/1',
+      ],
       ['a stream token', 'token xst1.payload.signature', 'token [REDACTED]'],
       ['an access-key header', 'x-xenon-access-key: abc123', 'x-xenon-access-key: [REDACTED]'],
       [

@@ -41,7 +41,7 @@ const REDACTIONS: Array<[RegExp, string | ((m: string) => string)]> = [
     '$1$2[secret]',
   ],
   // The lab's own credentials, should a test have echoed one.
-  [/\b(?:xk|xne|xwd1)[._][\w.-]{8,}/g, '[secret]'],
+  [/\b(?:xk|xne|xwd1|xwc1)[._][\w.-]{8,}/g, '[secret]'],
   [/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[email]'],
   [/\+\d[\d\s-]{7,17}\d/g, '[phone]'],
   // Card numbers: 13 to 19 digits that pass the Luhn check.

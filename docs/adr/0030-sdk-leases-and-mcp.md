@@ -208,9 +208,36 @@ password is a WebDriver token, `xwd1.<payload>.<signature>`:
 - it is signed with `XENON_STREAM_TOKEN_SECRET`: unset, each Hub process signs with a random key,
   so an agent's `remoteServerUrl` stops working at a restart and on any other Hub process.
 
-This is the one credential the Hub puts in a URL it constructs. appium-mcp sends nothing else, and
-the URL goes only to the agent that asked, which is told never to repeat it. The caller's API key
-never goes in the URL.
+This is one of two secrets the Hub puts in a URL it constructs (the other is below). appium-mcp
+can send nothing else with a create, and the URL goes only to the agent that asked, which is told
+never to repeat it. The caller's API key never goes in the URL.
+
+**The command address (amended 2026-12-05).** appium-mcp's WebDriver library (`webdriver` 9 and 10) sends the URL's user info with `POST /session` only, so every later command arrived with no
+credential and was refused 401: an agent could start a session and never drive it. (A refused
+`DELETE` showed as `UND_ERR_CLOSED`: the library closes its connection, then retries on it.) The
+Hub's tests did not see it because they attached the credential to every request.
+
+A create made with a WebDriver token is therefore answered `appium:directConnectProtocol`, `Host`,
+`Port` and `Path`, which the library follows by default (appium-mcp turns it on): later commands go
+to `/wd/hub/direct/<secret>/session/<id>/…` on the origin of `XENON_PUBLIC_URL`, else the
+request's. The secret (`xwc1.`, 32 random bytes):
+
+- stands for the token the session was created with, and only on that session: no create, no other
+  session, nothing outside `/wd/hub`;
+- adds no authority: the token is resolved again on every command, so revocation, expiry (a day at
+  most) and the IP allowlist apply as if the client had sent it, and a command is audited and
+  limited as that caller;
+- is not consulted when the request carries a credential of its own, which is judged as anywhere;
+- ends with the session; a wrong, foreign or ended one answers 404 `invalid session id`;
+- is held in the Hub's memory as a hash, beside the session; the answer to the create is the only
+  place the Hub writes it (never the session's stored capabilities, timeline or traces), the
+  routes see the path without it, and `xwc1.` is in the log redaction lists.
+
+The cost: a bearer secret travels in the path of every command, so a proxy that logs paths logs it,
+and the client's own error messages (which an agent reads) quote it. It is worth less than the
+token, which was already in the agent's context: one session, while it runs. Other callers (API
+keys, the cookie) are answered as before. Rejected: letting the session id authorise commands (ids
+appear in the dashboard, logs and API answers), and waiting for the library to change.
 
 ## Consequences
 

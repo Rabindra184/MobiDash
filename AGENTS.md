@@ -97,8 +97,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   for the lease's creator, pinned to the member's `Device.id`. `/xenon/mcp` (outside `/xenon/api`)
   takes an API key or an agent's OAuth access token, never the cookie; its
   `xenon_session_capabilities` puts a WebDriver token (`xwd1.`, `/wd/hub` only, re-resolved from
-  the minting key or grant) in `remoteServerUrl`, the one credential the Hub writes into a URL
-  (signed with `XENON_STREAM_TOKEN_SECRET`: unset, it ends at a restart). Only an MCP call takes a
+  the minting key or grant) in `remoteServerUrl` (signed with `XENON_STREAM_TOKEN_SECRET`: unset,
+  it ends at a restart). appium-mcp sends it with the create only, so that create answers
+  `appium:directConnect*` naming `/wd/hub/direct/<xwc1 secret>`, which stands for the token on
+  that session alone and is re-resolved per command (`automation/commandAddress.ts`); these two are
+  the secrets the Hub writes into a URL. Test agent sessions with no credential after the create.
+  Only an MCP call takes a
   heartbeat-free lease; session intake drops `leaseToken`.
 - **Agent sign-in (OAuth 2.1)** (ADR-0045, `packages/hub/src/oauth/`,
   `routers/v1-oauth.router.ts`, dashboard `web/src/screens/OAuthConsent.tsx`): MCP clients find

@@ -70,6 +70,7 @@ import {
   isVirtualElementId,
   type VisionCommands,
 } from '../vision/VisionCommands';
+import { CommandAddresses } from './commandAddress';
 import {
   CommandTimeline,
   describeCommand,
@@ -657,6 +658,7 @@ export class AutomationService {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly tunnels = new Map<string, Tunnel>();
   private readonly active = new Map<string, AutomationSession>();
+  private readonly commandAddresses = new CommandAddresses();
   /**
    * Xenon sessions of Appium sessions being created: from the lease's grant until the create
    * answers, before `active` knows them (Appium and WebDriverAgent can take minutes to start).
@@ -780,6 +782,19 @@ export class AutomationService {
       udid: s.leaseSession.device.udid,
       sessionId: s.leaseSession.sessionId,
     }));
+  }
+
+  /**
+   * A secret standing for the WebDriver `token` on this session's commands (ADR-0030), dropped
+   * with the session; null when it has already ended.
+   */
+  commandAddress(appiumId: string, token: string): string | null {
+    return this.active.has(appiumId) ? this.commandAddresses.issue(appiumId, token) : null;
+  }
+
+  /** The token behind a command address of this session; null when it is none of ours. */
+  commandToken(secret: string, appiumId: string): string | null {
+    return this.commandAddresses.tokenFor(secret, appiumId);
   }
 
   /**
@@ -2827,6 +2842,7 @@ export class AutomationService {
     byClient = false,
   ) {
     if (!this.active.delete(session.appiumId)) return;
+    this.commandAddresses.drop(session.appiumId);
     if (session.span) {
       session.span.setAttributes({
         [ATTR.STOP_REASON]: reason.slice(0, 200),
