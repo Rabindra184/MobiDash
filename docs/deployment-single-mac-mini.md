@@ -219,6 +219,8 @@ nothing leaves the machine.
 
 - **Nodes** shows your Mac `ONLINE`, and **Devices** lists the phone.
 - Start a test session on the phone, watch its screen, end it: the device returns to `AVAILABLE`.
+  Watch it from the Mac mini itself, at `http://localhost:4723/xenon/`: see the note on live
+  screens below.
 - Restart the Mac with nobody at it: the Hub comes back (if Colima was installed with Homebrew and
   `brew services start colima` was run in step 1, it starts at login) and so does the Node. If the phone stays offline, check that automatic login is on.
 
@@ -276,3 +278,13 @@ Node connections on the Hub's mutual-TLS port (enterprise guide, section 6) inst
 
 Until you add HTTPS, keep the Mac mini on a trusted network: the dashboard and API are plain HTTP on
 port 4723, and sign-ins and API keys cross the network unencrypted.
+
+Live screens need HTTPS or `localhost`. Browsers decode the phones' screens with WebCodecs, which
+they offer only to secure pages: HTTPS, or `localhost` on the Hub's own machine. Over plain HTTP at
+the Mac mini's network address, Remote control, Live devices and share links show no picture in any
+browser. The page says so, and names the address to use instead. Share links are built from
+`XENON_PUBLIC_URL`, so with an `http://` address they show no picture for the person you send them
+to. Two more things need HTTPS or `localhost` for the same reason: uploading an app to the
+library (the browser hashes it with `crypto.subtle`) and the Copy buttons (the clipboard API).
+The rest of the dashboard works over plain HTTP. Seen on the 2026-12-05 run with Chrome
+156: no picture at `http://<mac>.local:4723`, about 41 fps at `http://localhost:4723`.

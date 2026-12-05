@@ -4,6 +4,8 @@
  * Shared by the remote-control screen and the share-link watch page.
  */
 
+import { liveVideoUnavailable } from './liveVideo';
+
 export interface ScreenMessage {
   type: 'status' | 'meta' | 'error' | 'ended';
   state?: string;
@@ -24,6 +26,17 @@ export interface ScreenDecoder {
 
 export const decoderSupported = (): boolean =>
   typeof window !== 'undefined' && 'VideoDecoder' in window;
+
+/** Why this page cannot show live screens, or null when it can (`liveVideo.ts`). */
+export function liveVideoUnavailableHere(): string | null {
+  if (typeof window === 'undefined') return null;
+  return liveVideoUnavailable({
+    isSecureContext: window.isSecureContext,
+    hasDecoder: decoderSupported(),
+    host: window.location.hostname,
+    port: window.location.port,
+  });
+}
 
 function codecFromSps(u8: Uint8Array): string {
   const hex = (b: number) => b.toString(16).padStart(2, '0');

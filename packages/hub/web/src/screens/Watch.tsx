@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { screenSocketUrl } from '../api';
 import { Btn, FieldError, IconAlert, Status } from '../primitives';
-import { decodeScreen, decoderSupported, streamTokenClaims } from '../screenStream';
+import {
+  decodeScreen,
+  decoderSupported,
+  liveVideoUnavailableHere,
+  streamTokenClaims,
+} from '../screenStream';
 import { reconnectDelayMs } from '../reconnect';
 
 type WatchState = 'connecting' | 'starting' | 'streaming' | 'ended' | 'error';
@@ -156,7 +161,7 @@ export function WatchScreen({ token }: { token: string }) {
           <Status tone="busy" size="sm">
             Live
           </Status>
-        ) : state === 'ended' || state === 'error' || expired || !claims ? (
+        ) : state === 'ended' || state === 'error' || expired || !claims || !supported ? (
           <Status tone="off" size="sm">
             Not connected
           </Status>
@@ -172,10 +177,7 @@ export function WatchScreen({ token }: { token: string }) {
       ) : expired ? (
         <FieldError>This link has expired. Ask for a new one.</FieldError>
       ) : !supported ? (
-        <FieldError>
-          This browser cannot decode the stream (WebCodecs is missing). Use a current Chrome, Edge
-          or Safari.
-        </FieldError>
+        <FieldError>{liveVideoUnavailableHere()}</FieldError>
       ) : (
         <>
           {message && (

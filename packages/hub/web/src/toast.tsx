@@ -65,6 +65,12 @@ export async function copyWithToast(text: string, what: string): Promise<void> {
     await navigator.clipboard.writeText(text);
     toast(`Copied ${what}`);
   } catch {
-    toast(`Could not copy ${what}: the browser refused the clipboard`, 'error');
+    // The clipboard API exists only on HTTPS pages and localhost; over plain HTTP the address,
+    // not the browser, is why.
+    const why =
+      typeof window !== 'undefined' && !window.isSecureContext
+        ? 'copying needs the dashboard over HTTPS or on localhost; select the text instead'
+        : 'the browser refused the clipboard';
+    toast(`Could not copy ${what}: ${why}`, 'error');
   }
 }
