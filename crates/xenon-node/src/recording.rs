@@ -47,6 +47,13 @@ const SPOOL_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 /// `unknown_device` is not one: the device may only be away for now.
 const PERMANENT_REFUSALS: &[&str] = &["unknown_session", "too_large", "invalid_request"];
 
+/// The encoder bit rate of an Android recording when the Hub names none (an older Hub). scrcpy's
+/// own 8 Mbps filled the default 1 GiB in under 15 minutes of a busy screen (ADR-0018); at 2 Mbps
+/// an hour, the default `max_seconds`, fits.
+pub const DEFAULT_BIT_RATE: u32 = 2_000_000;
+pub const MIN_BIT_RATE: u32 = 250_000;
+pub const MAX_BIT_RATE: u32 = 20_000_000;
+
 /// The Hub's limits for one recording, from `lease.grant` `recording`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -54,6 +61,9 @@ pub struct Limits {
     pub max_size: u32,
     pub max_bytes: u64,
     pub max_seconds: u64,
+    /// Bits per second for an Android recording's own encoder. An iPhone's recording joins the
+    /// lease's held capture, whose encoder it does not set.
+    pub bit_rate: u32,
 }
 
 impl Limits {
@@ -68,6 +78,9 @@ impl Limits {
                 .unwrap_or(1 << 30)
                 .clamp(1 << 20, 3_500 << 20),
             max_seconds: number("max_seconds").unwrap_or(3600).clamp(1, 24 * 3600),
+            bit_rate: number("bit_rate")
+                .unwrap_or(DEFAULT_BIT_RATE as u64)
+                .clamp(MIN_BIT_RATE as u64, MAX_BIT_RATE as u64) as u32,
         })
     }
 }
@@ -639,7 +652,7 @@ impl Recorder {
             (Some(usb), Some(_)) if !joining => usb.device_id(&device.udid).await,
             _ => None,
         };
-        let started = match self.source(device, limits.max_size).await {
+        let started = match self.source(device, limits).await {
             Ok(started) => started,
             Err(e) => {
                 warn!(device = device.udid, error = %format!("{e:#}"), "recording could not start");
@@ -710,8 +723,9 @@ impl Recorder {
     async fn source(
         &self,
         device: &ReportedDevice,
-        max_size: u32,
+        limits: Limits,
     ) -> Result<(Source, Box<dyn AsyncRead + Unpin + Send>, (u32, u32))> {
+        let max_size = limits.max_size;
         // The directory is made here, on first use, so a Node that never records leaves none.
         tokio::fs::create_dir_all(&self.spool)
             .await
@@ -729,7 +743,8 @@ impl Recorder {
         }
         match device.platform {
             Platform::Android => {
-                let mut session = scrcpy::start(&self.adb, &device.udid, max_size).await?;
+                let mut session =
+                    scrcpy::start(&self.adb, &device.udid, max_size, Some(limits.bit_rate)).await?;
                 let video = session
                     .video
                     .take()
@@ -1155,19 +1170,26 @@ mod tests {
             Some(Limits {
                 max_size: 1280,
                 max_bytes: 1 << 30,
-                max_seconds: 3600
+                max_seconds: 3600,
+                // An older Hub names no bit rate; scrcpy's own 8 Mbps would fill 1 GiB too soon.
+                bit_rate: 2_000_000,
             })
         );
         assert_eq!(
             Limits::from_params(&params(json!({
-                "recording": { "max_size": 99999, "max_bytes": 1, "max_seconds": 0 }
+                "recording": { "max_size": 99999, "max_bytes": 1, "max_seconds": 0, "bit_rate": 1 }
             }))),
             Some(Limits {
                 max_size: 4096,
                 max_bytes: 1 << 20,
-                max_seconds: 1
+                max_seconds: 1,
+                bit_rate: MIN_BIT_RATE,
             })
         );
+        let fast = Limits::from_params(&params(json!({ "recording": { "bit_rate": u64::MAX } })));
+        assert_eq!(fast.unwrap().bit_rate, MAX_BIT_RATE);
+        let named = Limits::from_params(&params(json!({ "recording": { "bit_rate": 4_000_000 } })));
+        assert_eq!(named.unwrap().bit_rate, 4_000_000);
         // Never more than a 32-bit MP4 can address.
         let huge = Limits::from_params(&params(json!({ "recording": { "max_bytes": u64::MAX } })));
         assert_eq!(huge.unwrap().max_bytes, 3_500 << 20);
@@ -1618,6 +1640,7 @@ mod tests {
         max_size: 1280,
         max_bytes: 1 << 20,
         max_seconds: 60,
+        bit_rate: DEFAULT_BIT_RATE,
     };
 
     async fn record(stream: Vec<u8>, limits: Limits, dir: &Path) -> (Vec<Part>, &'static str) {

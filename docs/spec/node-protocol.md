@@ -129,7 +129,10 @@ restarting adbd; `reason` is `real_device`, `android_14_or_later`, `no_root` or
 as not installed. An emulator the Node probed able at attach lists the device capability
 `network.capture.ca` in its inventory.
 
-`recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means
+`recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds, bit_rate? }`, with
+`bit_rate` in bits per second for an Android recording's encoder (250 000 to 20 000 000; a Node
+given none uses 2 000 000; an iPhone's recording joins the lease's held capture and ignores it;
+an older Node ignores it). Present means
 "record this lease and upload the result as a `video` artifact of session `owner_id`". The Hub
 sends it only to a Node whose `supported_commands` lists `session.recording` (a capability name,
 not a command type); an older Node ignores the parameter. The Node stops recording at `lease.end`,

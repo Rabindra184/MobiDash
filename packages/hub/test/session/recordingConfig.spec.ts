@@ -5,12 +5,25 @@ const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 
 describe('Recording limits', () => {
-  it('defaults to 1 GiB, one hour and 1280 pixels', () => {
+  it('defaults to 1 GiB, one hour, 1280 pixels and 2 Mbps', () => {
     expect(parseRecordingLimits({}, 2 * GIB)).to.deep.equal({
       maxBytes: GIB,
       maxSeconds: 3600,
       maxSize: 1280,
+      bitRate: 2_000_000,
     });
+  });
+
+  it('reads the recording bit rate within 250 kbps to 20 Mbps', () => {
+    expect(parseRecordingLimits({ XENON_RECORDING_BIT_RATE: '4000000' }, GIB).bitRate).to.equal(
+      4_000_000,
+    );
+    expect(() => parseRecordingLimits({ XENON_RECORDING_BIT_RATE: '100000' }, GIB)).to.throw(
+      'XENON_RECORDING_BIT_RATE',
+    );
+    expect(() => parseRecordingLimits({ XENON_RECORDING_BIT_RATE: '8M' }, GIB)).to.throw(
+      'XENON_RECORDING_BIT_RATE',
+    );
   });
 
   it('never allows a recording larger than an artifact may be', () => {
