@@ -97,8 +97,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   for the lease's creator, pinned to the member's `Device.id`. `/xenon/mcp` (outside `/xenon/api`)
   takes an API key or an agent's OAuth access token, never the cookie; its
   `xenon_session_capabilities` puts a WebDriver token (`xwd1.`, `/wd/hub` only, re-resolved from
-  the minting key or grant) in `remoteServerUrl`, the one credential the Hub writes into a URL
-  (signed with `XENON_STREAM_TOKEN_SECRET`: unset, it ends at a restart). Only an MCP call takes a
+  the minting key or grant) in `remoteServerUrl` (signed with `XENON_STREAM_TOKEN_SECRET`: unset,
+  it ends at a restart). appium-mcp sends it with the create only, so that create answers
+  `appium:directConnect*` naming `/wd/hub/direct/<xwc1 secret>`, which stands for the token on
+  that session alone and is re-resolved per command (`automation/commandAddress.ts`); these two are
+  the secrets the Hub writes into a URL. Test agent sessions with no credential after the create.
+  Only an MCP call takes a
   heartbeat-free lease; session intake drops `leaseToken`.
 - **Agent sign-in (OAuth 2.1)** (ADR-0045, `packages/hub/src/oauth/`,
   `routers/v1-oauth.router.ts`, dashboard `web/src/screens/OAuthConsent.tsx`): MCP clients find
@@ -762,9 +766,10 @@ real device; say so if you could not do one.
 - **Auth** is mounted once on `/xenon/api` in `createHubServer`, before and outside the lazy-import
   try blocks; don't add per-router key checks. An explicit credential (key header, Bearer, Basic)
   wins over the session cookie everywhere, and a failing one is 401 with no
-  cookie fallback. No API key is ever read from a URL: the media paths in `STREAM_TOKEN_PATHS`
-  (`auth/credentials.ts`: the device screen WebSocket only) take a signed
-  view-only `?token=` bound to that exact path (ADR-0015); never log tokens. A token principal
+  cookie fallback. No API key is ever read from a URL. A URL carries a narrower credential in two
+  places: the command address `/wd/hub/direct/<secret>` (ADR-0030), and the media paths in
+  `STREAM_TOKEN_PATHS` (`auth/credentials.ts`: the device screen WebSocket only), which take a
+  signed view-only `?token=` bound to that exact path (ADR-0015); never log either. A token principal
   (`via: 'stream_token'`) holds `streams:view` only and the relay never gives it input. Session
   renew/end, `/wd/hub` commands and stream input are
   bound to the session's creator (`auth/sessionOwnership.ts`). Sign-in rate
@@ -785,6 +790,7 @@ real device; say so if you could not do one.
 - TypeScript: Prettier (100 cols, single quotes, semicolons, trailing commas, LF), ESLint 9 flat
   config. Rust: `cargo fmt`, clippy clean.
 - Comments say why, not what. Tests describe behaviour in their names.
-- Secrets never go in logs, URLs you construct, commits or test fixtures. Node credentials are stored
+- Secrets never go in logs, URLs you construct (the two `/wd/hub` exceptions of ADR-0030 aside),
+  commits or test fixtures. Node credentials are stored
   hashed on the Hub and mode 0600 on the Node.
 - Commit messages: `type(scope): summary`, body explaining the change and anything not verified.

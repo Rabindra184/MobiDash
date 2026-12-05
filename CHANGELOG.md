@@ -20,6 +20,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **An AI agent could start a phone session but not drive it** (ADR-0030): appium-mcp's WebDriver
+  library sends the URL's credential with the create only, so finds, screenshots and the session
+  delete were refused 401. A create made with `xenon_session_capabilities`' token now answers
+  `appium:directConnect*`, an address of that session's own that later commands use. A proxy that
+  logs request paths will log it; it works for that one session while it runs. Behind a proxy, set
+  `XENON_PUBLIC_URL` to the address agents connect to.
+
 - **Remote control's tools were cut off on a 1024 px window**: with the device list open, the
   Tools column was 38 px wide. Below 1280 px the list is now 200 px, the screen's area may narrow
   to 300 px and the tools ask for 240 px; from 1280 px nothing changes. The inspector keeps its

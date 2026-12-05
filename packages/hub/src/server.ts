@@ -911,7 +911,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       recordingControl.note = (orgId, sessionId, name, detail) =>
         automation.noteForSession(orgId, sessionId, name, detail);
       automation.attach(server, nodeServer);
-      app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
+      app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions, config.publicUrl));
       // The lab's tools for AI agents (ADR-0030); outside /xenon/api, with its own sign-in. Its own
       // try: a failure to load it must not leave /wd/hub and the v1 routes below unmounted.
       // After /wd/hub: xenon_execute_script runs its commands through the same service.

@@ -28,7 +28,7 @@ const REDACTIONS: Array<[RegExp, string | ((m: string) => string)]> = [
     '$1$2[REDACTED]',
   ],
   // The lab's own credentials: API keys, enrollment tokens, WebDriver and stream tokens.
-  [/\b(?:xk|xne|xwd1|xst1)[._][\w.-]{8,}/g, '[REDACTED]'],
+  [/\b(?:xk|xne|xwd1|xwc1|xst1)[._][\w.-]{8,}/g, '[REDACTED]'],
   // URL userinfo (`//user:pass@host`) and URL fragments (`/xenon/#/watch/<token>` share links).
   // Each starts at most once per run of characters (a lookbehind, not \b), so a long line such as
   // `a-a-a-...` stays linear.

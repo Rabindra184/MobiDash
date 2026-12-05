@@ -25,6 +25,7 @@ import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
+import { StreamTokens } from '../../src/auth/StreamTokens';
 import { BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
@@ -55,6 +56,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     let automation: AutomationService;
     let node: FakeNode;
     let timeline: CommandTimeline;
+    let tokens: StreamTokens;
+    /** False once the key a WebDriver token stands on has been revoked. */
+    let keyLives = true;
+    let publicUrl: string | null = null;
+    let leasedSessions: LeasedSessionService;
 
     const wd = () => request(server);
     const stateOf = async (udid: string) =>
@@ -79,6 +85,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         history: new SessionHistory(db),
       });
       timeline = new CommandTimeline(db);
+      leasedSessions = sessions;
       automation = new AutomationService({
         db,
         gateway,
@@ -93,7 +100,18 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         '/wd/hub',
         makeWebDriverRouter(
           automation,
-          new PrincipalResolver({ bootstrapKey: API_KEY, devMode: false }),
+          new PrincipalResolver({
+            bootstrapKey: API_KEY,
+            devMode: false,
+            streamTokens: tokens,
+            minters: {
+              keyById: async () => (keyLives ? BOOTSTRAP_PRINCIPAL : null),
+              sessionById: async () => null,
+              user: async () => null,
+            },
+          }),
+          undefined,
+          publicUrl,
         ),
       );
       node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
@@ -113,6 +131,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     });
 
     beforeEach(async () => {
+      tokens = new StreamTokens(['w'.repeat(32)]);
+      keyLives = true;
+      publicUrl = null;
       await db.session.deleteMany();
       await db.sessionCommand.deleteMany();
       await db.artifact.deleteMany();
@@ -177,7 +198,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(404);
     });
 
-    it("answers an emulator-only mobile: script on a real phone itself, never reaching Appium (ADR-0055)", async () => {
+    it('answers an emulator-only mobile: script on a real phone itself, never reaching Appium (ADR-0055)', async () => {
       await start();
       const created = await wd()
         .post('/wd/hub/session')
@@ -969,6 +990,148 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(200);
       const request = await db.sessionRequest.findFirst();
       expect(request).to.include({ organizationId: 'org_default', createdByType: 'bootstrap' });
+    });
+
+    /**
+     * appium-mcp's WebDriver library sends the URL's credential with `POST /session` only, and
+     * follows `appium:directConnect*` for everything after. So these send none after the create.
+     */
+    describe('a session created with a WebDriver token (ADR-0030)', () => {
+      async function createAsAgent() {
+        const { token } = tokens.mintWebDriver(
+          BOOTSTRAP_PRINCIPAL,
+          { kind: 'key', keyId: 'key1' },
+          60_000,
+        );
+        const basic = `Basic ${Buffer.from(`xenon-session:${token}`).toString('base64')}`;
+        const created = await wd()
+          .post('/wd/hub/session')
+          .set('Authorization', basic)
+          .send(ANDROID)
+          .expect(200);
+        const { sessionId, capabilities } = created.body.value;
+        return {
+          sessionId: sessionId as string,
+          capabilities,
+          path: capabilities['appium:directConnectPath'] as string,
+          basic,
+        };
+      }
+
+      it('takes later commands without a credential at the address the create answered', async () => {
+        await start();
+        const { sessionId, capabilities, path } = await createAsAgent();
+        const { port } = server.address() as AddressInfo;
+        expect(capabilities).to.include({
+          'appium:directConnectProtocol': 'http',
+          'appium:directConnectHost': '127.0.0.1',
+          'appium:directConnectPort': port,
+        });
+        expect(path).to.match(/^\/wd\/hub\/direct\/xwc1\.[\w-]{43}$/);
+        expect(capabilities).to.include({ platformName: 'Android' });
+
+        const source = await wd().get(`${path}/session/${sessionId}/source`).expect(200);
+        expect(source.body.value).to.contain('Settings');
+        await wd().delete(`${path}/session/${sessionId}`).expect(200);
+        expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
+        // Appium sees the same paths as always.
+        expect(node.tunnelRequests.map((r) => r.path)).to.include(`/session/${sessionId}/source`);
+
+        // The address dies with the session.
+        const after = await wd().get(`${path}/session/${sessionId}/source`).expect(404);
+        expect(after.body.value.error).to.equal('invalid session id');
+        // It is never kept with the session's history.
+        const history = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+        expect(history.sessionCapabilities).to.not.contain('xwc1.');
+        expect(history.sessionCapabilities).to.not.contain('directConnect');
+      });
+
+      it('opens only that session, and nothing else', async () => {
+        await start();
+        const { sessionId, path } = await createAsAgent();
+        await wd().get(`${path}/session/appium-99/source`).expect(404);
+        await wd().post(`${path}/session`).send(ANDROID).expect(404);
+        await wd().get(`${path}/status`).expect(404);
+        await wd()
+          .get(`/wd/hub/direct/xwc1.${'a'.repeat(43)}/session/${sessionId}/source`)
+          .expect(404);
+        // Without the address a command still needs a credential.
+        await wd().get(`/wd/hub/session/${sessionId}/source`).expect(401);
+        // A credential sent to the address is still judged: a wrong one is not ignored.
+        await wd()
+          .get(`${path}/session/${sessionId}/source`)
+          .set('X-Xenon-API-Key', 'wrong')
+          .expect(401);
+      });
+
+      it('refuses the address once what minted the token is revoked', async () => {
+        await start();
+        const { sessionId, path } = await createAsAgent();
+        keyLives = false;
+        await wd().get(`${path}/session/${sessionId}/source`).expect(401);
+        expect(node.tunnelRequests.map((r) => r.path)).to.not.include(
+          `/session/${sessionId}/source`,
+        );
+      });
+
+      it('lets a caller with its own credential reach everything at the address', async () => {
+        await start();
+        const { path, basic } = await createAsAgent();
+        await wd().get(`${path}/status`).set('Authorization', basic).expect(200);
+        await wd().get(`${path}/status`).expect(404);
+      });
+
+      it("builds the address on the Hub's public URL when it has one", async () => {
+        publicUrl = 'https://lab.example/xenon/';
+        await start();
+        const { capabilities } = await createAsAgent();
+        expect(capabilities).to.include({
+          'appium:directConnectProtocol': 'https',
+          'appium:directConnectHost': 'lab.example',
+          'appium:directConnectPort': 443,
+        });
+      });
+
+      it('never stores the secret a test quotes back in what it says', async () => {
+        await start();
+        const { sessionId, path } = await createAsAgent();
+        const quoted = `no such element at ${path}/session/${sessionId}/element`;
+        const script = (name: string, arg: object) =>
+          wd()
+            .post(`${path}/session/${sessionId}/execute/sync`)
+            .send({ script: name, args: [arg] })
+            .expect(200);
+        await script('xenon: step', { name: quoted });
+        await script('xenon: status', { status: 'failed', reason: quoted });
+        await wd().delete(`${path}/session/${sessionId}`).expect(200);
+        await timeline.flush();
+        const history = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+        expect(history.failureReason).to.contain('no such element').and.not.contain('xwc1.');
+        const commands = await db.sessionCommand.findMany();
+        expect(JSON.stringify(commands)).to.contain('[secret]').and.not.contain('xwc1.');
+      });
+
+      it('never stores the secret in the reason a session is ended with', async () => {
+        await start();
+        const { path } = await createAsAgent();
+        const row = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+        await leasedSessions.end(row.id, row.organizationId, `lost ${path}`, 'failed');
+        const history = await db.session.findFirst({ where: { id: row.id } });
+        expect(history.failureReason).to.contain('lost').and.not.contain('xwc1.');
+        const leases = await db.deviceLease.findMany();
+        const released = JSON.stringify(leases.map((l: any) => l.releaseReason));
+        expect(released).to.contain('[secret]').and.not.contain('xwc1.');
+      });
+
+      it('is answered to no other caller', async () => {
+        await start();
+        const created = await wd()
+          .post('/wd/hub/session')
+          .set('Authorization', BASIC)
+          .send(ANDROID)
+          .expect(200);
+        expect(JSON.stringify(created.body)).to.not.contain('directConnect');
+      });
     });
 
     it('requires the API key, as a header or as basic auth', async () => {
