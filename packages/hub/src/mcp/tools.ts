@@ -9,6 +9,14 @@ import { XENON_SCRIPT_KINDS, xenonScriptKind } from '../automation/pluginCompat'
 import { SESSION_OWNED_BY_ANOTHER } from '../auth/sessionOwnership';
 import { TeamVisibility } from '../teams/TeamVisibility';
 import { ToolRefusal } from './refusal';
+import {
+  buildReport,
+  FAILURE_DETAIL_MAX,
+  RECENT_COMMANDS,
+  SESSIONS_MAX,
+  sessionReport,
+  type ReportReaders,
+} from './runReports';
 import { RecordingControlError, type RecordingControl } from '../recordings/RecordingControl';
 
 /**
@@ -18,7 +26,7 @@ import { RecordingControlError, type RecordingControl } from '../recordings/Reco
  * permissions and the audit trail are the caller's, exactly as on REST.
  *
  * `xenon_start_recording` and `xenon_stop_recording` record the caller's own session on a phone
- * mid-session (docs/adr/0048).
+ * mid-session (docs/adr/0048). The two run reports (`runReports.ts`) are Xenon's own.
  */
 
 /** Who calls, and where they reached this Hub. */
@@ -47,6 +55,11 @@ export interface McpToolDeps {
   automation?:
     | (Pick<AutomationService, 'command'> & Partial<Pick<AutomationService, 'activeSessions'>>)
     | null;
+  /**
+   * What the build and session reports read; without it (a reader did not load) neither report
+   * tool is served.
+   */
+  reports?: ReportReaders | null;
   /** On-demand recording (docs/adr/0048); without it the recording tools answer unsupported. */
   recording?: Pick<RecordingControl, 'start' | 'stop'> | null;
   /** Signs the WebDriver token `xenon_session_capabilities` hands out. */
@@ -488,6 +501,8 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     sessionCapabilities,
     ...(deps.automation ? [executeScriptTool(db, deps.automation)] : []),
     ...recordingTools(db, deps.recording),
+    // Before the healing check below: a report only lists fewer heals without healing.
+    ...(deps.reports ? reportTools(deps.reports) : []),
   ];
   const healing = deps.healing;
   if (!healing) return tools;
@@ -560,6 +575,46 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
   };
 
   return [...tools, healingEvents, selectorHealth];
+}
+
+/** How a run went, for an agent that ran a suite itself: one build, then each failed session. */
+function reportTools(readers: ReportReaders): McpTool[] {
+  const build: McpTool = {
+    name: 'xenon_build_report',
+    permission: 'devices:read',
+    description:
+      'How one build (a suite run, named by its xenon:build capability, matched exactly) went. ' +
+      'Returns {build,totals,running,complete,devices,sessions,truncated,failuresTruncated}. ' +
+      'complete is false while a session is still running. sessions are newest first, at most ' +
+      `${SESSIONS_MAX} (truncated when there are more); failure {reason,category,likelyCause} is ` +
+      `given for the ${FAILURE_DETAIL_MAX} newest failed ones (failuresTruncated when there are ` +
+      'more), with crash and ANR counts when you hold artifacts:read. Errors: not_found.',
+    params: z.object({
+      authToken: AUTH_TOKEN,
+      build: z.string().min(1).max(200).describe('The build name, exactly as the suite sent it.'),
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    run: (args, { principal }) => buildReport(readers, principal, args.build),
+  };
+
+  const session: McpTool = {
+    name: 'xenon_session_report',
+    // The only gate on the report's crashes: the builder returns them to whoever it is asked by.
+    permission: 'artifacts:read',
+    description:
+      "One session's detail: status, why it failed, firstFailure (the first failed command), " +
+      `the last ${RECENT_COMMANDS} commands, app crashes and ANRs, healed locators and the ids ` +
+      'of its artifacts (open them on the dashboard; no URLs are given). Long text is cut. ' +
+      'Errors: not_found.',
+    params: z.object({
+      authToken: AUTH_TOKEN,
+      sessionId: z.string().describe("The lab's session id, as xenon_build_report lists it."),
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    run: (args, { principal }) => sessionReport(readers, principal, args.sessionId),
+  };
+
+  return [build, session];
 }
 
 /** Only scripts under Xenon's prefix are looked at; anything else is refused unread. */
@@ -949,6 +1004,15 @@ export function instructionsFor(tools: readonly McpTool[]): string {
     has('xenon_release_device') ? 'release the lease with xenon_release_device' : null,
   ].filter((s): s is string => s !== null);
   if (finish.length) steps.push(`When done, also after a failure: ${finish.join(', then ')}.`);
+  if (has('xenon_build_report')) {
+    // Tools are filtered per caller: the session report is named only to who is served it.
+    steps.push(
+      'To run a suite: choose a unique build name, run the suite with `XENON_BUILD=<name>` (the suite must put it in `xenon:build`), then call `xenon_build_report`; when `complete` is false, wait and call again.' +
+        (has('xenon_session_report')
+          ? ' For each failed session call `xenon_session_report` and summarise for the person: what failed, the likely cause, crashes, and the session and artifact ids to open on the dashboard.'
+          : ''),
+    );
+  }
   if (steps.length) lines.push('Order:', ...steps.map((s, i) => `${i + 1}. ${s}`));
   if (has('xenon_execute_script')) {
     lines.push(

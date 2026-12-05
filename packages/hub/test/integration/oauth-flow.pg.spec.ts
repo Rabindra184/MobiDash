@@ -26,11 +26,14 @@ const OAUTH = '/xenon/api/v1/oauth';
 const RPC = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
 /** What `devices:read` alone shows on a Hub with self-healing (its two read tools). */
 const READ_ONLY_TOOLS = [
+  'xenon_build_report',
   'xenon_healing_events',
   'xenon_lab_info',
   'xenon_list_devices',
   'xenon_selector_health',
 ];
+/** A viewer who also consented to `artifacts:read` reads a session's report as well. */
+const VIEWER_TOOLS = [...READ_ONLY_TOOLS, 'xenon_session_report'];
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Browser {
@@ -428,7 +431,7 @@ interface SignedIn {
       const agent = await signIn(await browserOf(owner));
       expect(await toolsOf(agent.access)).to.include('xenon_acquire_device');
       await users.changeRole(ORG, owner.id, 'viewer');
-      expect(await toolsOf(agent.access)).to.deep.equal(READ_ONLY_TOOLS);
+      expect(await toolsOf(agent.access)).to.deep.equal(VIEWER_TOOLS);
       const refused = await callTool(agent.access, 'xenon_acquire_device', { udid: 'pixel' });
       expect(refused.isError).to.equal(true);
     });

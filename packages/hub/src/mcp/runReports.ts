@@ -112,6 +112,27 @@ export interface SessionReport {
   }[];
 }
 
+/** The session row a report starts from, read within the caller's organisation only. */
+export function sessionFinder(db: any): ReportReaders['sessions'] {
+  return {
+    async find(orgId, id) {
+      const row = await db.session.findFirst({
+        where: { id, organizationId: orgId },
+        select: {
+          status: true,
+          failureReason: true,
+          failureCategory: true,
+          aiAnalysis: true,
+          startTime: true,
+          endTime: true,
+          build: { select: { name: true } },
+        },
+      });
+      return row ? { ...row, build: row.build?.name ?? null } : null;
+    },
+  };
+}
+
 /** The one place text is cut: reasons and summaries come from tests and the device. */
 const cut = (s: string | null | undefined): string | null =>
   s == null ? null : s.length > TEXT_MAX ? s.slice(0, TEXT_MAX) : s;

@@ -918,6 +918,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       try {
         const { makeMcpRouter } = await import('./mcp/McpEndpoint');
         const { makeMcpTools } = await import('./mcp/tools');
+        const { sessionFinder } = await import('./mcp/runReports');
+        const { RunHistory } = await import('./session/RunHistory');
         const { HUB_VERSION } = await import('./version');
         app.use(
           '/xenon/mcp',
@@ -935,6 +937,19 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
               selfHealingDefault: !!healing && config.selfHealing !== false,
               automation,
               recording: recordingControl,
+              // The build and session reports. Artifacts are the one reader that may be
+              // missing here; without healing a report lists no heals.
+              reports: artifactService
+                ? {
+                    runs: new RunHistory(db),
+                    visibility,
+                    sessions: sessionFinder(db),
+                    timeline,
+                    crashes: sessionCrashes,
+                    artifacts: artifactService,
+                    healing: selectorHealth,
+                  }
+                : null,
               tokens: streamTokens,
               bootstrapKeySet: !!config.apiKey,
               hubVersion: HUB_VERSION,

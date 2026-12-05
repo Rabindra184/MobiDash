@@ -619,6 +619,19 @@ healedSelector, confidence, isSuccess, createdAt }]`, `not_found` for a session 
 does not have) and `xenon_selector_health` (`{ appId?, selector?, limit? }` → the list of
 `/healing/selector-health`), both `devices:read`.
 
+Run reports add two read-only tools for an agent that ran a suite itself. Both read as the caller
+(team pools included; hidden and unknown are the same `not_found`), give no URL or capabilities,
+and cut failure reasons, likely causes, command errors and crash summaries at 1,000 characters.
+
+- `xenon_build_report` (`devices:read`): `{ build }`, 1 to 200 characters, the exact `xenon:build`
+  → `{ build, totals, running, complete, devices, sessions, truncated, failuresTruncated }`. At
+  most 200 sessions, newest first; failure detail for the 20 newest failed ones, with crash and
+  ANR counts only to a caller holding `artifacts:read`.
+- `xenon_session_report` (`artifacts:read`): `{ sessionId }` → the session's `id`, `build`,
+  `status`, `startedAt`, `endedAt`, `failure`, `firstFailure`, `recent` (the last 30 commands),
+  `crashes`, `heals` and `artifacts` (at most 50, by id, kind, name, size and `createdAt`; a
+  network capture only with `devices:control`).
+
 ## Self-healing — `/xenon/api/v1/healing` and `/xenon/api/healing` (Built, XEN-186)
 
 Self-healing on `/wd/hub` (ADR-0031, ADR-0047): a root `find element` that answers
