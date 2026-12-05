@@ -108,7 +108,7 @@ describe('network control: the service', () => {
       } as any,
       capabilitiesOf: async () =>
         JSON.stringify(over.capabilities ?? ['network.offline', 'network.airplane']),
-      automation: { activeSessions: () => (over.appium ?? []).map((sessionId) => ({ sessionId })) },
+      automation: { isAppiumSession: (id: string) => (over.appium ?? []).includes(id) },
       audit: { record: async (e: any) => void audited.push(e) } as any,
     });
   }
@@ -131,7 +131,9 @@ describe('network control: the service', () => {
     expect(sent[0]).to.include({ commandType: 'device.network', deviceUdid: 'emu-1' });
     expect(sent[0].fencingToken).to.equal(7n);
     expect(sent[0].params).to.deep.equal({ profile: '3G' });
-    expect(answer).to.deep.equal({ network: { profile: '3G', appTraffic: 'shaped', via: 'console' } });
+    expect(answer).to.deep.equal({
+      network: { profile: '3G', appTraffic: 'shaped', via: 'console' },
+    });
     expect(audited[0]).to.include({ action: 'session.network_change', outcome: 'success' });
   });
 
@@ -149,8 +151,9 @@ describe('network control: the service', () => {
   });
 
   it('switches airplane mode only when the Node reads it back', async () => {
-    expect(await service({ reply: { airplane: true } }).change(ME, 's1', { airplane: true })).to
-      .deep.equal({ airplane: true });
+    expect(
+      await service({ reply: { airplane: true } }).change(ME, 's1', { airplane: true }),
+    ).to.deep.equal({ airplane: true });
     const err = await reject(service({ reply: {} }).change(ME, 's1', { airplane: true }));
     expect([err.status, err.code]).to.deep.equal([502, 'not_confirmed']);
   });
@@ -158,12 +161,12 @@ describe('network control: the service', () => {
   it('refuses an iPhone before anything is sent', async () => {
     for (const body of [{ profile: 'Offline' }, { airplane: true }]) {
       const err = await reject(service({ platform: 'ios' }).change(ME, 's1', body));
-      expect([err.status, err.code]).to.deep.equal([400, 'unsupported']);
+      expect([err.status, err.code]).to.deep.equal([501, 'unsupported']);
     }
     expect(sent).to.have.length(0);
   });
 
-  it("refuses what the device did not report it can do", async () => {
+  it('refuses what the device did not report it can do', async () => {
     const err = await reject(service({ capabilities: [] }).change(ME, 's1', { airplane: true }));
     expect([err.status, err.code]).to.deep.equal([501, 'unsupported']);
     expect(sent).to.have.length(0);
@@ -183,8 +186,9 @@ describe('network control: the service', () => {
   });
 
   it("answers another person's session 403 and an unknown one 404", async () => {
-    expect((await reject(service({ creator: 'u2' }).change(ME, 's1', { airplane: true }))).status)
-      .to.equal(403);
+    expect(
+      (await reject(service({ creator: 'u2' }).change(ME, 's1', { airplane: true }))).status,
+    ).to.equal(403);
     expect((await reject(service().change(ME, 'missing', { airplane: true }))).status).to.equal(
       404,
     );
@@ -197,6 +201,14 @@ describe('network control: the service', () => {
       }).change(ME, 's1', { airplane: true }),
     );
     expect([err.status, err.code]).to.deep.equal([409, 'no_record']);
+  });
+
+  it('says the outcome is unknown when the Node stopped answering after it may have acted', async () => {
+    // A timeout is one the Node may have acted on (CommandError.outcomeUnknown).
+    const timedOut = new CommandError('timeout', 'device.network: timed out');
+    const err = await reject(service({ error: timedOut }).change(ME, 's1', { airplane: true }));
+    expect([err.status, err.code]).to.deep.equal([504, 'timeout']);
+    expect(err.extra).to.deep.equal({ outcomeUnknown: true });
   });
 
   it("passes the Node's refusal on with its code", async () => {
