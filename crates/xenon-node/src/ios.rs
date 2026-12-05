@@ -326,7 +326,16 @@ pub async fn start_capture(
     let mut meta = [0u8; 12];
     timeout(Duration::from_secs(20), reader.read_exact(&mut meta))
         .await
-        .map_err(|_| anyhow!("no frames from the capture helper; see {}", log.display()))??;
+        // The cause first, for whoever opened the stream: a locked iPhone with its screen off
+        // lets a capture start and then sends no picture (measured 2026-12-05). The helper's
+        // log is for the Node's operator.
+        .map_err(|_| {
+            anyhow!(
+                "the iPhone sent no picture: its screen is probably locked or off, so unlock it \
+                 and try again (capture helper log on the Node: {})",
+                log.display()
+            )
+        })??;
     if &meta[..4] != b"h264" {
         bail!("capture helper sent an unexpected header");
     }

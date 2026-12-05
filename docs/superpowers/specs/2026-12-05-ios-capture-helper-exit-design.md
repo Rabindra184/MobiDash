@@ -50,5 +50,7 @@ locked phone has been measured.
 
 ## Measured
 
-A steady iPhone screen sent about 60 frames a second for two minutes with no gap. A locked phone
-with its display off was not measured.
+A steady iPhone screen sent about 60 frames a second for two minutes with no gap. A locked phone,
+measured later the same day: the capture starts and sends no frame at all, so a start fails after
+20 s. The start's error now says the screen is probably locked or off. Each such failed start
+used to leave its helper behind, which is where the eight came from.
