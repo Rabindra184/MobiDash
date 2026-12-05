@@ -7,7 +7,7 @@ import {
   liveVideoUnavailableHere,
   streamTokenClaims,
 } from '../screenStream';
-import { reconnectDelayMs } from '../reconnect';
+import { reconnectDelayMs, STREAM_STABLE_MS } from '../reconnect';
 
 type WatchState = 'connecting' | 'starting' | 'streaming' | 'ended' | 'error';
 
@@ -48,11 +48,12 @@ export function WatchScreen({ token }: { token: string }) {
     const screen = decodeScreen(ws, canvasRef.current!, (msg) => {
       if (msg.type === 'status') setState(msg.state === 'streaming' ? 'streaming' : 'starting');
       else if (msg.type === 'meta') {
-        failures.current = 0;
         refusedUpgrades.current = 0;
         setState('streaming');
-      } else if (msg.type === 'error') setMessage(msg.message ?? null);
-      else if (msg.type === 'ended') {
+      } else if (msg.type === 'error') {
+        if (msg.unsupported) setAuto(false);
+        setMessage(msg.message ?? null);
+      } else if (msg.type === 'ended') {
         setState('ended');
         setMessage(msg.reason ?? null);
       }
@@ -84,6 +85,16 @@ export function WatchScreen({ token }: { token: string }) {
     };
     // `claims` is derived from `token`.
   }, [token, supported, expired, attempt]);
+
+  // A stream that stays up resets the back-off; one picture does not, or a screen that shows one
+  // and drops again would be retried every second for good.
+  useEffect(() => {
+    if (state !== 'streaming') return;
+    const timer = setTimeout(() => {
+      failures.current = 0;
+    }, STREAM_STABLE_MS);
+    return () => clearTimeout(timer);
+  }, [state]);
 
   // A dropped screen opens again after a back-off, paused while the tab is hidden; never once the
   // link has expired or the Hub refused it.
