@@ -7,6 +7,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **An iPhone WebDriverAgent start's log was overwritten by the next start**
+  (`crates/xenon-node/src/wda.rs`): every start on a phone wrote the same
+  `xenon-wda-<udid>.log`, so a failed start's log, which the error names, was gone once the
+  next session began. Each start now writes its own log (`xenon-wda-<udid>-<time>.log` in the
+  temp directory), and a phone keeps its newest 10 (older ones at most 64 MiB together),
+  oldest by modification time. The single log of earlier builds is removed.
+
 - **iPhone WebDriverAgent starts failing now and then** (`crates/xenon-node/src/wda.rs`): the Node
   picked a port free on its host and asked the runner to listen on the same number on the phone.
   Both pick from the same ephemeral range, so the port was sometimes already taken on the phone and
