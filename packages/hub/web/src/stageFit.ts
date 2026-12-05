@@ -10,7 +10,7 @@ export interface PictureSize {
   height: number;
 }
 
-/** The narrowest stage: the viewer's header and mode switch need it. */
+/** The least the stage asks for: the viewer's header and mode switch. The layout may give less. */
 const STAGE_MIN_W = 440;
 /** Beside the picture: the stage's padding, the phone's frame and the hardware keys. */
 const BESIDE_PICTURE_W = 130;
