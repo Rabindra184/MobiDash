@@ -8,6 +8,7 @@
 
 import type { PoolBody, PoolMember } from './poolModel';
 import type { NetworkTunnel } from './tunnelModel';
+import type { SdkLeaseSummary } from './agentLeaseModel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -492,6 +493,27 @@ export interface Team {
   inUse: number;
   createdAt: string;
   updatedAt: string;
+}
+
+// ───────── Agent and SDK leases (ADR-0030) ─────────
+export const fetchSdkLeases = (): Promise<SdkLeaseSummary[]> =>
+  apiFetch<{ leases: SdkLeaseSummary[] }>('/v1/sdk/leases').then((r) => r.leases ?? []);
+
+/**
+ * Save the organisation's Nodes' capture CA certificates (`xenon-capture-ca.pem`), for a debug
+ * build's network_security_config. Fetched with the current credential, then saved as a file.
+ */
+export async function downloadCaptureCa(): Promise<void> {
+  const res = await hubFetch('/v1/network-capture/ca', {
+    headers: { Accept: 'application/x-pem-file' },
+  });
+  if (!res.ok) throw await failureOf(res);
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'xenon-capture-ca.pem';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // ───────── Private-network tunnels (ADR-0025) ─────────
