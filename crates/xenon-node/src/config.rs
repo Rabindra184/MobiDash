@@ -27,7 +27,9 @@ pub struct Config {
     pub ios_hold_capture: bool,
     /// xctestrun of the Xenon input runner; without it iOS streams are view-only.
     pub ios_input_xctestrun: Option<PathBuf>,
-    /// First local port for input runners; each iOS device uses two from here.
+    /// First port on this host for input runners; each iOS device uses two from here. Host side
+    /// only: on the phone the input runner always listens on `ios::INPUT_DEVICE_PORT` (8200) and
+    /// WebDriverAgent on `wda::DEVICE_PORT` (8100), whatever this is set to.
     pub ios_input_port_base: u16,
     /// xctestrun of the WebDriverAgent that iOS WebDriver sessions run on (native/ios-wda);
     /// without it the Node refuses iOS sessions.

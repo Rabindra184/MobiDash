@@ -7,6 +7,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **iPhone WebDriverAgent starts failing now and then** (`crates/xenon-node/src/wda.rs`): the Node
+  picked a port free on its host and asked the runner to listen on the same number on the phone.
+  Both pick from the same ephemeral range, so the port was sometimes already taken on the phone and
+  WebDriverAgent aborted ("Unable to start web server on port"), failing the session with
+  "xcodebuild exited before WebDriverAgent was ready" (2 of 12 starts in one acceptance run). The
+  runner now listens on WebDriverAgent's own 8100 (MJPEG 9100) on the phone, or 8101 and 8102 if
+  another WebDriverAgent left on the phone holds it; only the host side of the `iproxy` forward is
+  picked per session. The input runner likewise always listens on 8200 on the phone;
+  `XENON_IOS_INPUT_PORT_BASE` now sets host ports only.
+
 - **iPhone crash reports lost and session starts failing after the held capture**
   (`crates/xenon-node/src/evidence.rs`, `hub.rs`): a session's crash-report read runs a few seconds
   after it ends and took long enough to overlap the next lease, whose held capture re-enumerates

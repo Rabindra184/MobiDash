@@ -304,6 +304,10 @@ async fn http(port: u16, method: &str, path: &str, body: Option<Value>) -> Resul
 
 /// xcodebuild needs a moment after SIGTERM to end its test session on the device.
 const RUNNER_STOP_GRACE: Duration = Duration::from_secs(10);
+/// The input runner's ports on the phone (and its MJPEG server's, one up). Fixed, like
+/// WebDriverAgent's (`wda::DEVICE_PORT`, 8100), so that neither depends on which ports are free
+/// on this host, and clear of the iOS agent's 8300.
+pub const INPUT_DEVICE_PORT: u16 = 8200;
 const IPROXY_STOP_GRACE: Duration = Duration::from_secs(2);
 /// How long a runner may take to answer; it is usually ready in 5–10 s.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -358,8 +362,11 @@ impl InputRunner {
             .arg(xctestrun)
             .arg("-destination")
             .arg(format!("id={udid}"))
-            .env("TEST_RUNNER_USE_PORT", port.to_string())
-            .env("TEST_RUNNER_MJPEG_SERVER_PORT", (port + 1).to_string())
+            .env("TEST_RUNNER_USE_PORT", INPUT_DEVICE_PORT.to_string())
+            .env(
+                "TEST_RUNNER_MJPEG_SERVER_PORT",
+                (INPUT_DEVICE_PORT + 1).to_string(),
+            )
             .stdin(Stdio::null())
             .stdout(log_file.try_clone()?)
             .stderr(log_file);
@@ -367,7 +374,7 @@ impl InputRunner {
             .context("starting xcodebuild for the input runner")?;
         let mut forward = Command::new("iproxy");
         forward
-            .arg(format!("{port}:{port}"))
+            .arg(format!("{port}:{INPUT_DEVICE_PORT}"))
             .args(["-u", udid])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
