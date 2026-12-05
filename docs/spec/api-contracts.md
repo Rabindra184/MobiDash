@@ -627,11 +627,11 @@ does not have) and `xenon_selector_health` (`{ appId?, selector?, limit? }` → 
 
 Run reports add two read-only tools for an agent that ran a suite itself. Both need
 `artifacts:read` and read as the caller (team pools included; hidden and unknown are the same
-`not_found`), give no URL or capabilities, and cut session names, failure reasons, likely causes,
-command names, paths, errors and locators, heal selectors, crash processes and crash summaries at
-1,000 characters.
+`not_found`), give no URL or capabilities, and cut session, device and build names, failure
+reasons, likely causes, command names, paths, errors and locators, heal selectors, crash processes
+and crash summaries at 1,000 characters.
 
-- `xenon_build_report`: `{ build }`, 1 to 200 characters, the exact `xenon:build` →
+- `xenon_build_report`: `{ build }`, 1 to 1,000 characters, the exact `xenon:build` →
   `{ build, totals, running, complete, devices, sessions, truncated, failuresTruncated }`. At most
   200 sessions, newest first, each `status` a bucket (`passed`, `failed`, `running`, `other`);
   failure detail for the 20 newest failed ones (`failuresTruncated` when the build has more

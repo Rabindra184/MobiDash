@@ -494,6 +494,34 @@ describe('run reports after review', () => {
     ]);
   });
 
+  it('cuts long session, device and build names at 1000 characters', async () => {
+    const long = 'n'.repeat(2000);
+    const session = { ...summary(0), name: long, device: { ...summary(0).device, name: long } };
+    const r = await buildReport(
+      readers({
+        sessions: [session],
+        build: { name: long, devices: [{ name: long, platform: 'android' }] },
+        found: { build: long },
+      }),
+      FULL,
+      'b1',
+    );
+    for (const text of [
+      r.build,
+      r.sessions[0].name,
+      r.sessions[0].device.name,
+      r.devices[0].name,
+    ]) {
+      expect(text).to.have.length(1000);
+    }
+    const one = await sessionReport(
+      readers({ sessions: [session], found: { build: long } }),
+      FULL,
+      's0',
+    );
+    expect(one.build).to.have.length(1000);
+  });
+
   it('says failure detail was cut when the build has more failures than were detailed', async () => {
     const cutByList = await buildReport(
       readers({ sessions: [summary(0)], nextBefore: 'x', build: { failed: 3 } }),

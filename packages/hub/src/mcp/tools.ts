@@ -18,6 +18,7 @@ import {
   SESSIONS_MAX,
   sessionReport,
   type ReportReaders,
+  TEXT_MAX,
 } from './runReports';
 import { RecordingControlError, type RecordingControl } from '../recordings/RecordingControl';
 
@@ -597,7 +598,12 @@ function reportTools(readers: ReportReaders): McpTool[] {
       'more), with crash and ANR counts. Errors: not_found.',
     params: z.object({
       authToken: AUTH_TOKEN,
-      build: z.string().min(1).max(200).describe('The build name, exactly as the suite sent it.'),
+      // As long as a report returns text; a session's xenon:build is stored at any length.
+      build: z
+        .string()
+        .min(1)
+        .max(TEXT_MAX)
+        .describe('The build name, exactly as the suite sent it.'),
     }),
     annotations: { readOnlyHint: true, destructiveHint: false },
     run: (args, { principal }) => buildReport(readers, principal, args.build),

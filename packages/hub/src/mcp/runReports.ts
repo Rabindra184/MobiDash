@@ -178,7 +178,7 @@ export async function buildReport(
     const entry: BuildReport['sessions'][number] = {
       id: s.id,
       name: cut(s.name),
-      device: { name: s.device.name, platform: s.device.platform },
+      device: { name: cut(s.device.name), platform: s.device.platform },
       status: bucketOf(s.status),
       startedAt: s.startedAt,
       durationMs: endedMs === null ? null : Math.max(0, endedMs - Date.parse(s.startedAt)),
@@ -196,7 +196,7 @@ export async function buildReport(
   }
 
   return {
-    build: summary.name,
+    build: cut(summary.name) as string,
     totals: {
       total: summary.total,
       passed: summary.passed,
@@ -210,7 +210,7 @@ export async function buildReport(
     running: summary.running,
     complete: summary.running === 0,
     devices: (summary.devices ?? []).map((d) => ({
-      name: d.name,
+      name: cut(d.name) as string,
       platform: d.platform,
       total: d.total,
       passed: d.passed,
@@ -262,7 +262,7 @@ export async function sessionReport(
 
   return {
     id: sessionId,
-    build: row.build,
+    build: cut(row.build),
     status: bucketOf(row.status),
     startedAt: row.startTime.toISOString(),
     endedAt: row.endTime ? row.endTime.toISOString() : null,

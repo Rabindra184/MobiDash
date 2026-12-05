@@ -54,12 +54,12 @@ describe('MCP report tools', () => {
     }
   });
 
-  it('takes a build name of 1 to 200 characters', () => {
+  it('takes a build name of 1 to 1,000 characters', () => {
     const { params } = named(tools(empty), 'xenon_build_report');
 
-    expect(params.safeParse({ build: 'x'.repeat(200) }).success).to.equal(true);
+    expect(params.safeParse({ build: 'x'.repeat(1000) }).success).to.equal(true);
     expect(params.safeParse({ build: '' }).success).to.equal(false);
-    expect(params.safeParse({ build: 'x'.repeat(201) }).success).to.equal(false);
+    expect(params.safeParse({ build: 'x'.repeat(1001) }).success).to.equal(false);
   });
 
   it('refuses an unknown build and an unknown session as not found', async () => {
