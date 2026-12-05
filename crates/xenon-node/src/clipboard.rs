@@ -16,8 +16,11 @@ use anyhow::{bail, Result};
 use base64::Engine;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use tokio::sync::OwnedMutexGuard;
 use tracing::warn;
 use xenon_proto::{Command, CommandResult, Platform};
@@ -38,6 +41,9 @@ pub struct Clipboard {
 
 /// The fencing token an iPhone's clipboard was last emptied for. Held while a grant empties it.
 type Slot = Arc<tokio::sync::Mutex<Option<u64>>>;
+
+/// A grant's place in line for an iPhone's clipboard.
+pub type Turn = Pin<Box<dyn Future<Output = OwnedMutexGuard<Option<u64>>> + Send>>;
 
 /// The text of the answer to Appium Settings' clipboard broadcast:
 /// `Broadcast completed: result=-1, data="<base64>"`. `result=-1` is RESULT_OK; anything else
@@ -109,20 +115,23 @@ impl Clipboard {
         slots.entry(udid.to_string()).or_default().clone()
     }
 
-    /// Take the iPhone's clipboard before its grant is answered, so a read of the new lease waits
-    /// for the clear; pass what this returns to `clear_for_grant`.
-    pub async fn begin_grant(&self, udid: &str) -> OwnedMutexGuard<Option<u64>> {
-        self.slot(udid).lock_owned().await
+    /// Take a place in line for the iPhone's clipboard before its grant is answered, so a read of
+    /// the new lease waits for the clear; pass what this returns to `clear_for_grant`. It does not
+    /// wait for its turn: a slow call of the lease before must not hold up the grant's answer,
+    /// which the Hub gives seconds.
+    pub async fn begin_grant(&self, udid: &str) -> Turn {
+        let mut turn: Turn = Box::pin(self.slot(udid).lock_owned());
+        // Polled once, which is what joins the queue.
+        match futures_util::poll!(turn.as_mut()) {
+            Poll::Ready(emptied) => Box::pin(std::future::ready(emptied)),
+            Poll::Pending => turn,
+        }
     }
 
     /// Empty the iPhone's clipboard for the lease with `token`. A grant sent again for the same
     /// lease leaves what its user copied. A failure leaves the lease without clipboard reads.
-    pub async fn clear_for_grant(
-        &self,
-        udid: &str,
-        token: u64,
-        mut emptied: OwnedMutexGuard<Option<u64>>,
-    ) {
+    pub async fn clear_for_grant(&self, udid: &str, token: u64, turn: Turn) {
+        let mut emptied = turn.await;
         if *emptied == Some(token) {
             return;
         }
@@ -410,6 +419,33 @@ mod tests {
         clipboard.clear_for_grant("IPHONE-5", 7, slot).await;
         let result = pending.await.unwrap();
         assert_eq!(result.result.unwrap()["text"], "");
+    }
+
+    #[tokio::test]
+    async fn a_grant_never_waits_for_a_slow_call_of_the_lease_before() {
+        let pasteboard = Arc::new(FakePasteboard::default());
+        let clipboard = Arc::new(iphones(&pasteboard));
+        // The lease before still holds the phone: a read or a clear that has not answered.
+        let busy = clipboard.slot("IPHONE-6").lock_owned().await;
+        let slot = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            clipboard.begin_grant("IPHONE-6"),
+        )
+        .await
+        .expect("the grant's answer waited for the earlier call");
+        // A read of the new lease still lines up behind its clear.
+        let reader = clipboard.clone();
+        let pending = tokio::spawn(async move {
+            reader
+                .run(&read("IPHONE-6", 8), Some(Platform::Ios), false)
+                .await
+        });
+        tokio::task::yield_now().await;
+        drop(busy);
+        tokio::task::yield_now().await;
+        assert!(!pending.is_finished());
+        clipboard.clear_for_grant("IPHONE-6", 8, slot).await;
+        assert_eq!(pending.await.unwrap().status, CommandStatus::Ok);
     }
 
     #[tokio::test]

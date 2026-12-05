@@ -157,4 +157,5 @@ in light and dark themes. The clear at grant was run on the Galaxy: its buffer w
 to 8, and the view read back only lines written after the grant.
 
 iPhone read: measured in spike S10 on an iPhone18,2 (iOS 27.2.1): text Safari copied was read back
-exactly, and written text pasted into Safari. Not run: a native app, a locked phone, older iOS.
+exactly, and written text pasted into Safari. Not run: a native app, older iOS, or a locked phone, so whether the clear at
+the grant succeeds on a locked iPhone (and with it the lease's reads) is not known.

@@ -834,8 +834,9 @@ impl Agent {
                                     }
                                     recorder.start(&command).await;
                                     // An iPhone's clipboard is emptied for the new lease
-                                    // (docs/adr/0029). Taken before the grant is answered, so a
-                                    // read waits for it; emptied once the phone stays put.
+                                    // (docs/adr/0029). Its place in line is taken before the grant
+                                    // is answered, so a read waits for it; emptied once the phone
+                                    // stays put.
                                     if platform == Some(Platform::Ios)
                                         && !simulator
                                         && capabilities::supports_on(
