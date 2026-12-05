@@ -2216,7 +2216,9 @@ paths:
       description: |
         The device's clipboard as plain text (CTRL-014, ADR-0029), at most 64 KiB;
         `Cache-Control: no-store`. The command carries the lease's fencing token. The text is
-        never stored or logged; the audit trail records the read and its length.
+        never stored or logged; the audit trail records the read and its length. Android (with the
+        Appium Settings APK; refused as `busy` while an Appium session runs) and iPhones on iOS
+        17.4 or later, whose clipboard is emptied when the lease starts.
 
         Bound to the session's creator: someone else's session of the organisation answers
         `403 forbidden` ("session belongs to another user") unless the caller acts on others'

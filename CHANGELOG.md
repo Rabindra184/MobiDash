@@ -7,6 +7,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Read an iPhone's clipboard** from Remote control and
+  `GET /xenon/api/v1/sessions/:id/clipboard` (iOS 17.4 or later, on a Node with an iOS runner
+  configured; ADR-0029, amended). **The Node now empties such an iPhone's clipboard every time a
+  lease starts**, so a read does not return what was there before the lease; if it cannot, that
+  lease reads nothing.
 - **More of the keyboard, the wheel and paste in Remote control** (Android): arrows, Tab, Escape,
   forward Delete, Home, End and paging keys are sent to the phone (Shift+Tab still leaves the
   screen); the mouse wheel and trackpad scroll it; Ctrl or Cmd+V pastes text of up to 5,000
