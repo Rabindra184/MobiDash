@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 use tokio::time::{sleep, sleep_until, timeout, Instant};
 use tracing::{debug, info, warn};
 use xenon_proto::{AudioCapability, DeviceType, Platform, ReportedDevice};
@@ -123,30 +124,41 @@ struct AudioProbes {
     running: HashSet<String>,
 }
 
-async fn to_inventory(
+/// Keep what a device was found to be.
+fn learn(
     adb_path: &str,
-    snapshot: &[(String, String)],
+    serial: &str,
+    facts: Facts,
     known: &mut HashMap<String, Facts>,
-    probes: &Mutex<AudioProbes>,
     inventory: &Arc<watch::Sender<Vec<ReportedDevice>>>,
+) {
+    info!(serial, model = ?facts.model, os = facts.os_version, "device attached");
+    known.insert(serial.to_string(), facts);
+    // In the background: the device is re-stamped when the probe ends.
+    crate::emulator_ca::spawn_attach_probe(adb_path, serial, inventory.clone());
+}
+
+/// The usable devices of `snapshot` whose details have not been read.
+fn undescribed<'a>(
+    snapshot: &'a [(String, String)],
+    known: &'a HashMap<String, Facts>,
+) -> impl Iterator<Item = &'a String> {
+    snapshot
+        .iter()
+        .filter(|(serial, state)| state == "device" && !known.contains_key(serial))
+        .map(|(serial, _)| serial)
+}
+
+fn to_inventory(
+    snapshot: &[(String, String)],
+    known: &HashMap<String, Facts>,
+    probes: &Mutex<AudioProbes>,
 ) -> Vec<ReportedDevice> {
     let mut devices = Vec::new();
     for (serial, state) in snapshot {
-        let usable = state == "device";
-        if usable && !known.contains_key(serial) {
-            match describe(adb_path, serial).await {
-                Some(facts) => {
-                    info!(serial, model = ?facts.model, os = facts.os_version, "device attached");
-                    known.insert(serial.clone(), facts);
-                    // In the background: the device is re-stamped when the probe ends.
-                    crate::emulator_ca::spawn_attach_probe(adb_path, serial, inventory.clone());
-                }
-                None => warn!(serial, "device attached but could not be described yet"),
-            }
-        }
         let facts = known.get(serial);
         // Ready only once adb can use it and we know what it is.
-        let ready = usable && facts.is_some();
+        let ready = state == "device" && facts.is_some();
         devices.push(ReportedDevice {
             udid: serial.clone(),
             platform: Platform::Android,
@@ -208,6 +220,29 @@ fn spawn_probe(
     });
 }
 
+/// Report `snapshot` as it is now known, probing the audio of devices that became ready.
+fn publish(
+    adb_path: &str,
+    snapshot: &[(String, String)],
+    known: &HashMap<String, Facts>,
+    probes: &Arc<Mutex<AudioProbes>>,
+    inventory: &Arc<watch::Sender<Vec<ReportedDevice>>>,
+    probe_audio: bool,
+) {
+    let devices = to_inventory(snapshot, known, probes);
+    debug!(count = devices.len(), "adb snapshot");
+    if probe_audio {
+        for d in devices.iter().filter(|d| d.ready) {
+            spawn_probe(adb_path, &d.udid, probes, inventory);
+        }
+    }
+    inventory.send_if_modified(|current| {
+        let changed = *current != devices;
+        *current = devices;
+        changed
+    });
+}
+
 /// Keep `inventory` equal to the Android devices adb can see, for as long as the Node runs.
 /// With `probe_audio`, each device's audio capture is probed once per attach.
 pub async fn discover(
@@ -232,66 +267,93 @@ pub async fn discover(
                 let mut stdout = tracker.take_stdout().expect("stdout is piped");
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
-                // What adb said last, and when to look again at a device not yet described.
+                // What adb said last. A usable device that could not be described is tried again
+                // on the side, so that a phone that hangs never delays adb's next list.
                 let mut last: Vec<(String, String)> = Vec::new();
                 let mut retry = DESCRIBE_RETRY_FIRST;
                 let mut retry_at: Option<Instant> = None;
+                let mut retrying = JoinSet::new();
                 loop {
-                    // `read` is cancel safe, so a retry coming due loses nothing.
-                    let read = tokio::select! {
-                        read = stdout.read(&mut chunk) => Some(read),
-                        _ = sleep_until(retry_at.unwrap_or_else(Instant::now)), if retry_at.is_some() => None,
-                    };
-                    let snapshots = match read {
-                        Some(Ok(0) | Err(_)) => break,
-                        Some(Ok(n)) => {
+                    // `read` and `join_next` are cancel safe: the other branches lose nothing.
+                    tokio::select! {
+                        read = stdout.read(&mut chunk) => {
+                            let n = match read {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => n,
+                            };
                             buf.extend_from_slice(&chunk[..n]);
-                            let snapshots = parse_frames(&mut buf);
-                            if !snapshots.is_empty() {
-                                retry = DESCRIBE_RETRY_FIRST;
+                            for snapshot in parse_frames(&mut buf) {
+                                let seen: Vec<&String> = snapshot.iter().map(|(s, _)| s).collect();
+                                known.retain(|serial, _| {
+                                    let keep = seen.contains(&serial);
+                                    if !keep {
+                                        crate::emulator_ca::forget(serial);
+                                        crate::vpn_shaping::forget_device(serial);
+                                    }
+                                    keep
+                                });
+                                // A device that left is probed again when it comes back.
+                                probes
+                                    .lock()
+                                    .unwrap()
+                                    .done
+                                    .retain(|serial, _| seen.contains(&serial));
+                                // Only devices that just became usable are described here: one
+                                // that failed already is left to the retry.
+                                let new: Vec<String> = undescribed(&snapshot, &known)
+                                    .filter(|serial| {
+                                        !last.iter().any(|(s, state)| s == *serial && state == "device")
+                                    })
+                                    .cloned()
+                                    .collect();
+                                for serial in new {
+                                    match describe(&adb_path, &serial).await {
+                                        Some(facts) => {
+                                            learn(&adb_path, &serial, facts, &mut known, &inventory)
+                                        }
+                                        None => {
+                                            warn!(serial, "device attached but could not be described yet");
+                                            retry = DESCRIBE_RETRY_FIRST;
+                                            retry_at = Some(Instant::now() + retry);
+                                        }
+                                    }
+                                }
+                                publish(&adb_path, &snapshot, &known, &probes, &inventory, probe_audio);
+                                last = snapshot;
                             }
-                            snapshots
                         }
-                        None => {
+                        _ = sleep_until(retry_at.unwrap_or_else(Instant::now)),
+                            if retry_at.is_some() && retrying.is_empty() =>
+                        {
+                            for serial in undescribed(&last, &known) {
+                                let (adb_path, serial) = (adb_path.clone(), serial.clone());
+                                retrying.spawn(async move {
+                                    let facts = describe(&adb_path, &serial).await;
+                                    (serial, facts)
+                                });
+                            }
                             retry = (retry * 2).min(DESCRIBE_RETRY_MAX);
-                            vec![last.clone()]
+                            retry_at = None;
                         }
-                    };
-                    for snapshot in snapshots {
-                        let seen: Vec<&String> = snapshot.iter().map(|(s, _)| s).collect();
-                        known.retain(|serial, _| {
-                            let keep = seen.contains(&serial);
-                            if !keep {
-                                crate::emulator_ca::forget(serial);
-                                crate::vpn_shaping::forget_device(serial);
-                            }
-                            keep
-                        });
-                        // A device that left is probed again when it comes back.
-                        probes
-                            .lock()
-                            .unwrap()
-                            .done
-                            .retain(|serial, _| seen.contains(&serial));
-                        let devices =
-                            to_inventory(&adb_path, &snapshot, &mut known, &probes, &inventory)
-                                .await;
-                        debug!(count = devices.len(), "adb snapshot");
-                        if probe_audio {
-                            for d in devices.iter().filter(|d| d.ready) {
-                                spawn_probe(&adb_path, &d.udid, &probes, &inventory);
+                        Some(done) = retrying.join_next() => {
+                            match done {
+                                // It may have left, or been described, while this ran.
+                                Ok((serial, Some(facts)))
+                                    if undescribed(&last, &known).any(|s| *s == serial) =>
+                                {
+                                    learn(&adb_path, &serial, facts, &mut known, &inventory);
+                                    publish(&adb_path, &last, &known, &probes, &inventory, probe_audio);
+                                }
+                                Ok((serial, None)) => debug!(serial, "still could not be described"),
+                                _ => {}
                             }
                         }
-                        inventory.send_if_modified(|current| {
-                            let changed = *current != devices;
-                            *current = devices;
-                            changed
-                        });
-                        retry_at = snapshot
-                            .iter()
-                            .any(|(serial, state)| state == "device" && !known.contains_key(serial))
-                            .then(|| Instant::now() + retry);
-                        last = snapshot;
+                    }
+                    if undescribed(&last, &known).next().is_none() {
+                        retry_at = None;
+                        retry = DESCRIBE_RETRY_FIRST;
+                    } else if retry_at.is_none() && retrying.is_empty() {
+                        retry_at = Some(Instant::now() + retry);
                     }
                 }
                 tracker.stop().await;
@@ -405,6 +467,62 @@ mod tests {
         .clone();
         assert_eq!(ready[0].os_version, "14");
         assert_eq!(ready[0].not_ready_reason, None);
+        task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A phone that hangs is retried on the side: adb's next list is still read at once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hanging_description_does_not_delay_other_devices() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("xenon-adb-hang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tried = dir.join("tried");
+        let _ = std::fs::remove_file(&tried);
+        let script = dir.join("adb");
+        // FAKE1 fails at once, then hangs. A second phone appears while the retry hangs.
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = track-devices ]; then printf '000dFAKE1\\tdevice\\n'; sleep 7; \
+                 printf '001bFAKE1\\tdevice\\nFAKE2\\toffline\\n'; exec sleep 60; fi\n\
+                 if [ ! -f '{tried}' ]; then touch '{tried}'; exit 1; fi\n\
+                 exec sleep 30\n",
+                tried = tried.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (tx, mut rx) = tokio::sync::watch::channel(Vec::new());
+        let task = tokio::spawn(discover(script.display().to_string(), tx, false));
+        let spawned = std::time::Instant::now();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            rx.wait_for(|d| d.len() == 1),
+        )
+        .await
+        .expect("the first phone is listed")
+        .unwrap();
+        println!("first listed after {:?}", spawned.elapsed());
+        // Measured from the first list, so a slow first start of the script does not count.
+        let started = std::time::Instant::now();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(25),
+            rx.wait_for(|d| d.len() == 2),
+        )
+        .await
+        .expect("the second phone is listed")
+        .unwrap();
+        // The retry starts 5 s after the first list and hangs until 15 s after it.
+        println!("second listed {:?} after the first", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(11),
+            "listed after {:?}",
+            started.elapsed()
+        );
         task.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }

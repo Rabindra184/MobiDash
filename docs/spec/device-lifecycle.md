@@ -142,7 +142,8 @@ XEN-105.
 A Node may say why a device is not ready (`not_ready_reason`: Android's `unauthorized`,
 `offline`, `no_permissions`, `recovery`, `starting`). The Hub keeps it with the device and lists
 it only while the device is `NOT_READY`; it changes nothing about what is leasable. A usable
-Android phone whose details could not be read is tried again after 5 s, doubling to 60 s.
+Android phone whose details could not be read is tried again after 5 s, doubling to 60 s, without
+holding up the reading of `adb track-devices`.
 
 | Connection event     | To             | Driven by                                              |
 | -------------------- | -------------- | ------------------------------------------------------ |

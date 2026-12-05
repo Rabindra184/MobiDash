@@ -278,6 +278,8 @@ const Activity = ({ d }: { d: DashboardDevice }) => {
         )}
       </span>
     );
+  // Plugged in but not usable is not disconnected: the status column already says what it is.
+  if (d.connection === 'NOT_READY') return <span className="text-text-muted">—</span>;
   if (d.status === 'offline') return <span className="text-text-muted">Disconnected</span>;
   return <span className="text-text-muted">Idle</span>;
 };
