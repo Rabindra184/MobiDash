@@ -215,6 +215,19 @@ class Viewer {
     expect([...node.streams.keys()][0]).to.not.equal(media.streamId);
   });
 
+  it('counts a screen still starting when its Node was lost as a failed start', async () => {
+    node.streamBehaviour = 'never-connect';
+    const v = viewer(`apiKey=${API_KEY}`);
+    await v.opened;
+    for (let i = 0; i < 150 && !node.commands.some((c) => c.command_type === 'stream.open'); i++) {
+      await sleep(20);
+    }
+    await node.reconnect('mac-1');
+    await v.until(() => v.messages.some((m) => m.type === 'error'));
+    expect(v.messages.find((m) => m.type === 'error')?.message).to.equal('the Node disconnected');
+    expect(relay.healthSnapshot().events.map((e) => e.kind)).to.deep.equal(['start_failed']);
+  });
+
   it('keeps a stream when word of an earlier disconnect arrives after the Node is back', async () => {
     const { v } = await watching();
     gateway.emit('node:down', { nodeId: node.nodeId, name: 'mac-1', devices: 0 });

@@ -235,7 +235,11 @@ export class StreamRelay {
 
   private endNodeStreams(nodeId: string): void {
     for (const stream of [...this.streams.values()]) {
-      if (stream.nodeId === nodeId) this.end(stream, 'the Node disconnected', 'node_lost');
+      if (stream.nodeId !== nodeId) continue;
+      const reason = 'the Node disconnected';
+      // Before its first picture, this is a start that failed, and health counts it as one.
+      if (stream.meta) this.end(stream, reason, 'node_lost');
+      else this.fail(stream, reason, 'node_refused');
     }
   }
 
