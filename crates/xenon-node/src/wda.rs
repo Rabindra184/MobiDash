@@ -42,28 +42,46 @@ const PORT_TAKEN: &str = "WebDriverAgent could not listen on its port on the pho
 /// the next session (a single file per phone was overwritten by the very next start, which left
 /// failures such as "failed to initialize for UI testing" with nothing to read).
 const KEEP_LOGS: usize = 10;
+/// At most this much of a phone's older logs is kept, however few they are.
+const KEEP_LOG_BYTES: u64 = 64 * 1024 * 1024;
 /// The timestamp in a log's name: sortable, and the same length for every log.
 const LOG_STAMP: &str = "%Y%m%dT%H%M%S%.3fZ";
 
 /// A new log for a runner start on `udid` in `dir`, after removing the phone's oldest logs so that
-/// at most [`KEEP_LOGS`] remain with it. Nothing else in `dir` is touched.
+/// at most [`KEEP_LOGS`] remain with it and the older ones hold at most [`KEEP_LOG_BYTES`]. Oldest
+/// is by modification time, not the name's timestamp, so a clock stepped back never makes a new
+/// log look old. The single log of earlier builds goes too; nothing else in `dir` is touched.
 pub fn new_log(dir: &Path, udid: &str, now: chrono::DateTime<chrono::Utc>) -> PathBuf {
     let prefix = format!("xenon-wda-{udid}-");
     let stamp_len = now.format(LOG_STAMP).to_string().len();
-    let mut old: Vec<String> = std::fs::read_dir(dir)
+    let _ = std::fs::remove_file(dir.join(format!("xenon-wda-{udid}.log")));
+    let mut old: Vec<(std::time::SystemTime, String, u64)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|name| {
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let name = e.file_name().into_string().ok()?;
+            let meta = e.metadata().ok()?;
+            Some((meta.modified().ok()?, name, meta.len()))
+        })
+        .filter(|(_, name, _)| {
             name.strip_prefix(&prefix)
                 .and_then(|rest| rest.strip_suffix(".log"))
                 .is_some_and(|stamp| stamp.len() == stamp_len)
         })
         .collect();
-    old.sort();
-    let surplus = (old.len() + 1).saturating_sub(KEEP_LOGS);
-    for name in &old[..surplus] {
-        let _ = std::fs::remove_file(dir.join(name));
+    // Newest first; keep while within both limits, leaving room for the new one.
+    old.sort_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
+    // Once one does not fit, everything older goes too.
+    let (mut kept, mut bytes, mut full) = (0, 0u64, false);
+    for (_, name, len) in &old {
+        full = full || kept + 1 >= KEEP_LOGS || bytes + len > KEEP_LOG_BYTES;
+        if !full {
+            kept += 1;
+            bytes += len;
+        } else {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
     }
     dir.join(format!("{prefix}{}.log", now.format(LOG_STAMP)))
 }
@@ -438,6 +456,8 @@ mod tests {
         use chrono::TimeZone;
         let dir = tempfile::tempdir().unwrap();
         let at = |s: i64| chrono::Utc.timestamp_opt(1_800_000_000 + s, 0).unwrap();
+        let legacy = dir.path().join("xenon-wda-00008150-AB.log");
+        std::fs::write(&legacy, "").unwrap();
         let other = dir.path().join("xenon-wda-OTHER-20260101T000000.000Z.log");
         let unrelated = dir.path().join("notes.log");
         std::fs::write(&other, "").unwrap();
@@ -448,13 +468,61 @@ mod tests {
             let log = new_log(dir.path(), "00008150-AB", at(s));
             assert!(!made.contains(&log), "a start reused an earlier log");
             std::fs::write(&log, "").unwrap();
+            // Distinct modification times, oldest first, as starts would leave them.
+            let mtime = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + s as u64);
+            std::fs::File::options()
+                .write(true)
+                .open(&log)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
             made.push(log);
         }
+        assert!(
+            !legacy.exists(),
+            "the single log of earlier builds is removed"
+        );
 
         let left: Vec<_> = made.iter().filter(|p| p.exists()).cloned().collect();
         assert_eq!(left, made[3..].to_vec(), "the newest {KEEP_LOGS} remain");
         assert!(other.exists(), "another phone's log is left alone");
         assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn pruning_goes_by_age_on_disk_and_bounds_the_bytes_kept() {
+        use chrono::TimeZone;
+        let dir = tempfile::tempdir().unwrap();
+        let set = |p: &Path, secs: u64, len: u64| {
+            let f = std::fs::File::create(p).unwrap();
+            f.set_len(len).unwrap();
+            f.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        };
+        // Named later (a clock that has since stepped back) but written first.
+        let early_named_late = dir
+            .path()
+            .join("xenon-wda-00008150-AB-20300101T000000.000Z.log");
+        let big = dir
+            .path()
+            .join("xenon-wda-00008150-AB-20260101T000001.000Z.log");
+        let newest = dir
+            .path()
+            .join("xenon-wda-00008150-AB-20260101T000002.000Z.log");
+        set(&early_named_late, 1_000, 10);
+        set(&big, 2_000, KEEP_LOG_BYTES);
+        set(&newest, 3_000, 10);
+        new_log(
+            dir.path(),
+            "00008150-AB",
+            chrono::Utc.timestamp_opt(1_800_000_000, 0).unwrap(),
+        );
+        assert!(newest.exists(), "the newest on disk stays");
+        assert!(!big.exists(), "past the byte bound");
+        assert!(
+            !early_named_late.exists(),
+            "older on disk, whatever its name says"
+        );
     }
 
     #[test]
