@@ -143,11 +143,12 @@ the clipboard. The thread a pasteboard call runs on has no log subscriber, whate
 says (`tests/pasteboard_log.rs`).
 
 **Limits.** Whether an app's own paste also comes up empty after the clear was not checked: the
-read-back goes through the same service. A phone signed in to an Apple ID with Universal Clipboard can receive what that
-account copies on another machine during a lease; keep lab phones out of personal accounts. Whether
-the service needs a developer disk image mounted was not checked. go-ios reports that a wedged
-pasteboard daemon is recovered only by restarting the phone; each call is cut off after 15 s. An
-Appium test's own clipboard access is untouched. There is still no iPhone paste.
+read-back goes through the same service. A phone signed in to an Apple ID with Universal Clipboard
+can receive what that account copies on another machine during a lease; keep lab phones out of
+personal accounts. Whether the service needs a developer disk image mounted was not checked. go-ios
+reports that a wedged pasteboard daemon is recovered only by restarting the phone; each call is cut
+off after 15 s. An Appium test's own clipboard access is untouched. There is still no iPhone
+paste.
 
 **Android is unchanged:** text copied on an Android phone, as opposed to pasted from Remote
 control, is still not cleared between leases.

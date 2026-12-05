@@ -1,4 +1,5 @@
-//! The clipboard never reaches the log, whatever `RUST_LOG` says (docs/adr/0029). A file of its
+//! Nothing the pasteboard thread handles reaches the log, whatever `RUST_LOG` says
+//! (docs/adr/0029). Only that thread: this is not about what is sent on to the Hub. A file of its
 //! own: it installs the process's global log subscriber.
 
 use idevice::xpc::{XPCMessage, XPCObject};
@@ -25,6 +26,15 @@ fn decode(text: &str) {
     XPCMessage::decode(&message.encode(1).unwrap()).unwrap();
 }
 
+/// What is dropped with the thread's runtime, such as a tunnel still running on it.
+struct DecodesWhenDropped;
+
+impl Drop for DecodesWhenDropped {
+    fn drop(&mut self) {
+        decode("copied-at-teardown");
+    }
+}
+
 #[tokio::test]
 async fn what_the_pasteboard_thread_decodes_is_never_logged() {
     let log = Log::default();
@@ -41,9 +51,16 @@ async fn what_the_pasteboard_thread_decodes_is_never_logged() {
         tokio::spawn(async { decode("copied-in-a-task") })
             .await
             .unwrap();
+        let held = DecodesWhenDropped;
+        tokio::spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await
+        });
     })
     .await
     .unwrap();
+    // Time for a teardown that came after the answer.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
     let written = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(
@@ -52,4 +69,5 @@ async fn what_the_pasteboard_thread_decodes_is_never_logged() {
     );
     assert!(!written.contains("copied-secret"), "{written}");
     assert!(!written.contains("copied-in-a-task"), "{written}");
+    assert!(!written.contains("copied-at-teardown"), "{written}");
 }

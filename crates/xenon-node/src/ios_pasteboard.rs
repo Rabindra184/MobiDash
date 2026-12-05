@@ -110,7 +110,10 @@ where
         .spawn(move || {
             let _quiet =
                 tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
-            let _ = tx.send(runtime.block_on(work()));
+            let result = runtime.block_on(work());
+            // While still silent: what is left on the runtime, the tunnel, goes with it.
+            drop(runtime);
+            let _ = tx.send(result);
         })
         .context("starting the pasteboard thread")?;
     rx.await.context("the pasteboard thread ended")
