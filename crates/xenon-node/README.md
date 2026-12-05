@@ -190,7 +190,7 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
   an encoder running through the lease. `XENON_IOS_HOLD_CAPTURE=0` turns it off.
 - Waking: before a capture starts, an iPhone whose screen is off (a dimmed always-on display too)
   is woken with two Home presses through CoreDevice, so anyone who may view it wakes it, and
-  unlocks one with no passcode. Needs Developer Mode; `XENON_IOS_WAKE=0` turns it off. It does not
+  unlocks one with no passcode, during another's session too. Needs Developer Mode; `XENON_IOS_WAKE=0` turns it off. It does not
   keep the screen on: set Auto-Lock to Never on lab phones.
 - Input: set `XENON_IOS_INPUT_XCTESTRUN` to the xctestrun of the Xenon input runner (ADR-0007),
   built with `native/ios-input-runner/build.sh`.

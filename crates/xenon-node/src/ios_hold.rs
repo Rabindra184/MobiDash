@@ -37,8 +37,8 @@ use xenon_proto::{Platform, ReportedDevice};
 const MAX_SIZE: u32 = 320;
 /// How long a viewer or recording waits for a held capture still opening (the helper's own
 /// limits: 45 s to connect, then 20 s for the first frame, are longer, but an iPhone's capture
-/// opens in 1 to 5 s).
-pub const UP_WAIT: Duration = Duration::from_secs(20);
+/// opens in 1 to 5 s). Waking a sleeping phone comes before the open, so its limit is added.
+pub const UP_WAIT: Duration = Duration::from_secs(20 + crate::ios_wake::LIMIT.as_secs());
 /// How long a close waits for the held capture's task to drop it.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 

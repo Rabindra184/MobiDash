@@ -12,13 +12,18 @@ use idevice::core_device_proxy::CoreDeviceProxy;
 use idevice::provider::RsdProvider;
 use idevice::rsd::RsdHandshake;
 use idevice::{IdeviceService, ReadWrite, RsdService};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use tracing::info;
+use tokio::time::timeout;
+use tracing::{info, warn};
 
 /// What waking asks of a phone. Not `Send`: it runs on a thread of its own (`attempt`).
 trait Phone {
     /// The display's `backlightState`.
     async fn backlight(&mut self) -> Result<String>;
+    /// Connect what the presses need, so that a press itself is quick.
+    async fn ready_button(&mut self) -> Result<()>;
     async fn press_home(&mut self) -> Result<()>;
 }
 
@@ -32,20 +37,51 @@ fn screen_is_off(backlight: &str) -> bool {
     backlight == "off" || backlight.starts_with("inactive")
 }
 
-/// Press Home twice if the screen is off; true when it did.
-async fn wake_if_off(phone: &mut impl Phone) -> Result<bool> {
+/// What an attempt found and did.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    WasOn,
+    Woke,
+    /// Pressed, and the display still reports itself off: the phone dropped the presses.
+    StillOff,
+}
+
+/// Press Home twice if the screen is off, then look again. `wanted` is asked before each press:
+/// a capture given up meanwhile must not press anything.
+async fn wake_if_off(phone: &mut impl Phone, wanted: impl Fn() -> bool) -> Result<Outcome> {
     if !screen_is_off(&phone.backlight().await?) {
-        return Ok(false);
+        return Ok(Outcome::WasOn);
     }
+    phone.ready_button().await?;
     for _ in 0..2 {
+        if !wanted() {
+            return Err(anyhow!("the capture was given up"));
+        }
         phone.press_home().await?;
         tokio::time::sleep(PRESS_GAP).await;
     }
-    Ok(true)
+    Ok(if screen_is_off(&phone.backlight().await?) {
+        Outcome::StillOff
+    } else {
+        Outcome::Woke
+    })
 }
 
-/// The whole attempt, so a phone that does not answer cannot hold up the capture's start.
-const LIMIT: Duration = Duration::from_secs(10);
+/// How long a capture's start waits for the whole attempt, and how long one step of it may take.
+pub const LIMIT: Duration = Duration::from_secs(6);
+
+/// One attempt at a time per phone: captures starting together would each find the screen off and
+/// press Home again.
+fn turn(udid: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Mutex::default);
+    TURNS
+        .lock()
+        .unwrap()
+        .entry(udid.to_string())
+        .or_default()
+        .clone()
+}
 
 /// Wake the iPhone if its screen is off, before capturing it. Never fails: the capture is tried
 /// whatever happens here. `XENON_IOS_WAKE=0` turns it off.
@@ -53,17 +89,29 @@ pub async fn wake(udid: &str) {
     if std::env::var("XENON_IOS_WAKE").as_deref() == Ok("0") {
         return;
     }
-    match attempt(udid).await {
-        Ok(true) => info!(device = udid, "the iPhone's screen was off; woke it"),
-        Ok(false) => {}
+    let turn = turn(udid);
+    let result = timeout(LIMIT, async {
+        let _turn = turn.lock().await;
+        attempt(udid).await
+    })
+    .await
+    .unwrap_or_else(|_| Err(anyhow!("the phone did not answer in time")));
+    match result {
+        Ok(Outcome::WasOn) => {}
+        Ok(Outcome::Woke) => info!(device = udid, "the iPhone's screen was off; woke it"),
+        Ok(Outcome::StillOff) => warn!(
+            device = udid,
+            "the iPhone's screen is off and pressing Home did not wake it; unlock it by hand"
+        ),
         // Said aloud: it explains a capture that then fails for want of a picture.
         Err(e) => info!(device = udid, error = %format!("{e:#}"), "could not wake the iPhone"),
     }
 }
 
 /// On a thread with a runtime of its own: the crate's RSD futures are not `Send` for every
-/// lifetime (as in `ios_instruments.rs`).
-async fn attempt(udid: &str) -> Result<bool> {
+/// lifetime (as in `ios_instruments.rs`). The thread outlives a caller that gives up, so each
+/// step has its own limit and nothing is pressed once nobody waits for the answer.
+async fn attempt(udid: &str) -> Result<Outcome> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -73,12 +121,10 @@ async fn attempt(udid: &str) -> Result<bool> {
         .name(format!("wake-{udid}"))
         .spawn(move || {
             let result = runtime.block_on(async {
-                tokio::time::timeout(LIMIT, async {
-                    let mut phone = Connected::open(&device).await?;
-                    wake_if_off(&mut phone).await
-                })
-                .await
-                .unwrap_or_else(|_| Err(anyhow!("the phone did not answer")))
+                let mut phone = timeout(LIMIT, Connected::open(&device))
+                    .await
+                    .map_err(|_| anyhow!("the phone did not answer"))??;
+                wake_if_off(&mut phone, || !tx.is_closed()).await
             });
             let _ = tx.send(result);
         })?;
@@ -116,18 +162,8 @@ impl Connected {
             hid: None,
         })
     }
-}
 
-const DEVICE_INFO: &str = "com.apple.coredevice.deviceinfo";
-/// HID Consumer page, Menu: the Home button.
-const HOME: (u64, u64) = (0x0C, 0x40);
-/// How long Home is held down, and how long the connection is kept after: the phone dispatches
-/// events later, and closing at once can drop them.
-const HOLD: Duration = Duration::from_millis(50);
-const FLUSH: Duration = Duration::from_millis(100);
-
-impl Phone for Connected {
-    async fn backlight(&mut self) -> Result<String> {
+    async fn read_backlight(&mut self) -> Result<String> {
         let port = self
             .handshake
             .services
@@ -149,18 +185,48 @@ impl Phone for Connected {
             .map_err(|e| anyhow!("display information: {e}"))?;
         backlight_of(&reply).ok_or_else(|| anyhow!("no backlightState in the display information"))
     }
+}
 
+const SEND: Duration = Duration::from_secs(1);
+const DEVICE_INFO: &str = "com.apple.coredevice.deviceinfo";
+/// HID Consumer page, Menu: the Home button.
+const HOME: (u64, u64) = (0x0C, 0x40);
+/// How long Home is held down, and how long the connection is kept after: the phone dispatches
+/// events later, and closing at once can drop them.
+const HOLD: Duration = Duration::from_millis(50);
+const FLUSH: Duration = Duration::from_millis(100);
+
+impl Phone for Connected {
+    async fn backlight(&mut self) -> Result<String> {
+        timeout(LIMIT, self.read_backlight())
+            .await
+            .map_err(|_| anyhow!("no display information in time"))?
+    }
+
+    async fn ready_button(&mut self) -> Result<()> {
+        let client = timeout(
+            LIMIT,
+            IndigoHidClient::connect_rsd(&mut self.handle, &mut self.handshake),
+        )
+        .await
+        .map_err(|_| anyhow!("the button service did not answer"))?
+        .map_err(|e| anyhow!("the button service: {e}"))?;
+        self.hid = Some(client);
+        Ok(())
+    }
+
+    /// Never cancelled from outside between down and up, which would leave Home held: each send
+    /// has its own limit, and up is sent whatever down answered.
     async fn press_home(&mut self) -> Result<()> {
-        if self.hid.is_none() {
-            let client = IndigoHidClient::connect_rsd(&mut self.handle, &mut self.handshake)
-                .await
-                .map_err(|e| anyhow!("the button service: {e}"))?;
-            self.hid = Some(client);
-        }
-        let hid = self.hid.as_mut().expect("just connected");
-        hid.send_button(HOME.0, HOME.1, ButtonState::Down).await?;
+        let hid = self
+            .hid
+            .as_mut()
+            .ok_or_else(|| anyhow!("the button service is not connected"))?;
+        let down = timeout(SEND, hid.send_button(HOME.0, HOME.1, ButtonState::Down)).await;
         tokio::time::sleep(HOLD).await;
-        hid.send_button(HOME.0, HOME.1, ButtonState::Up).await?;
+        let up = timeout(SEND, hid.send_button(HOME.0, HOME.1, ButtonState::Up)).await;
+        down.map_err(|_| anyhow!("Home down was not taken"))??;
+        up.map_err(|_| anyhow!("Home up was not taken"))??;
         tokio::time::sleep(FLUSH).await;
         Ok(())
     }
@@ -178,14 +244,33 @@ fn backlight_of(reply: &plist::Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A phone that answers `before` until it has had `wakes_after` presses.
     struct Fake {
-        backlight: Result<&'static str, &'static str>,
+        before: Result<&'static str, &'static str>,
+        wakes_after: usize,
         presses: usize,
+    }
+
+    impl Fake {
+        fn new(before: Result<&'static str, &'static str>) -> Self {
+            Fake {
+                before,
+                wakes_after: 2,
+                presses: 0,
+            }
+        }
     }
 
     impl Phone for Fake {
         async fn backlight(&mut self) -> Result<String> {
-            self.backlight.map(String::from).map_err(|e| anyhow!(e))
+            if self.presses >= self.wakes_after {
+                return Ok("activeOn".into());
+            }
+            self.before.map(String::from).map_err(|e| anyhow!(e))
+        }
+
+        async fn ready_button(&mut self) -> Result<()> {
+            Ok(())
         }
 
         async fn press_home(&mut self) -> Result<()> {
@@ -194,29 +279,52 @@ mod tests {
         }
     }
 
-    async fn presses_for(backlight: Result<&'static str, &'static str>) -> usize {
-        let mut phone = Fake {
-            backlight,
-            presses: 0,
-        };
-        let _ = wake_if_off(&mut phone).await;
-        phone.presses
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_phone_with_its_screen_off_gets_home_twice() {
         // `inactiveOn` is what an iPhone's dimmed always-on display answers.
         for off in ["inactiveOn", "inactiveOff", "inactive", "off"] {
-            assert_eq!(presses_for(Ok(off)).await, 2, "{off}");
+            let mut phone = Fake::new(Ok(off));
+            let outcome = wake_if_off(&mut phone, || true).await.unwrap();
+            assert_eq!((outcome, phone.presses), (Outcome::Woke, 2), "{off}");
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_phone_that_is_awake_or_unclear_is_never_touched() {
-        for on in ["activeOn", "activeDimmed", "unknown", ""] {
-            assert_eq!(presses_for(Ok(on)).await, 0, "{on:?}");
+        for on in [
+            Ok("activeOn"),
+            Ok("activeDimmed"),
+            Ok("unknown"),
+            Ok(""),
+            Err("no Developer Mode"),
+        ] {
+            let mut phone = Fake::new(on);
+            let _ = wake_if_off(&mut phone, || true).await;
+            assert_eq!(phone.presses, 0, "{on:?}");
         }
-        assert_eq!(presses_for(Err("no Developer Mode")).await, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_phone_that_drops_the_presses_is_reported_as_still_off() {
+        let mut phone = Fake {
+            wakes_after: usize::MAX,
+            ..Fake::new(Ok("inactiveOn"))
+        };
+        let outcome = wake_if_off(&mut phone, || true).await.unwrap();
+        assert_eq!(outcome, Outcome::StillOff);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_capture_given_up_presses_nothing() {
+        let mut phone = Fake::new(Ok("inactiveOn"));
+        assert!(wake_if_off(&mut phone, || false).await.is_err());
+        assert_eq!(phone.presses, 0);
+    }
+
+    #[test]
+    fn one_phone_has_one_turn_and_two_phones_two() {
+        assert!(Arc::ptr_eq(&turn("00008150-A"), &turn("00008150-A")));
+        assert!(!Arc::ptr_eq(&turn("00008150-A"), &turn("00008150-B")));
     }
 
     #[test]

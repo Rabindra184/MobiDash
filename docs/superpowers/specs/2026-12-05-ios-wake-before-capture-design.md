@@ -26,6 +26,9 @@ it. Two kept the phone awake.
 
 - Anyone who may view an iPhone wakes it, and unlocks one with no passcode. A passcode phone shows
   its passcode screen at most.
+- Every capture that starts can wake, also one that joins a lease already running: if the screen
+  went off during a session, a viewer (a view-only link too) or a mid-lease recording presses Home
+  on the leased phone, which may leave the app under test.
 - Waking happens only as a capture starts, not when the screen dims later. Set Auto-Lock to Never
   on lab phones.
 - A phone in a call held to the ear has its screen off and would get the presses; not tested.
