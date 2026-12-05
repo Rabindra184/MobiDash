@@ -55,8 +55,8 @@ function parse(text: string): Line[] {
 }
 
 const SEV_COLOR: Record<Sev, string | undefined> = {
-  error: 'var(--state-error)',
-  warn: 'var(--state-warn)',
+  error: 'var(--state-error-text)',
+  warn: 'var(--state-warn-text)',
   other: undefined,
 };
 
@@ -124,7 +124,7 @@ export function DeviceLogViewer({
       className={`h-7 px-2.5 rounded text-[13px] whitespace-nowrap transition-colors duration-150 ease-out ${
         level === key ? 'bg-raised text-ink font-medium' : 'text-text-secondary hover:text-ink'
       }`}
-      style={level === key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+      style={level === key ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined}
     >
       {label}
     </button>

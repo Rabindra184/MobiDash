@@ -239,7 +239,7 @@ export function PoolsPanel({ q, onChanged }: { q: string; onChanged?: () => void
                     <span>{memberName(m)}</span>
                     <Btn
                       type="button"
-                      variant="ghost"
+                      variant="secondary"
                       size="sm"
                       title={`Remove ${memberName(m)}`}
                       onClick={() =>

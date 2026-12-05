@@ -64,7 +64,7 @@ export const BulkResults = ({
           </FieldError>
         ))}
       </div>
-      <Btn variant="ghost" size="sm" onClick={onDismiss}>
+      <Btn variant="secondary" size="sm" onClick={onDismiss}>
         Dismiss
       </Btn>
     </div>
@@ -155,7 +155,7 @@ export const TagDialog = ({
                   title={off ? `Keep ${t}` : `Remove ${t}`}
                   className="inline-flex items-center gap-1 h-6 px-2 rounded border border-line text-xs hover:border-line-strong"
                   style={{
-                    color: off ? 'var(--text-faint)' : 'var(--text-secondary)',
+                    color: off ? 'var(--text-muted)' : 'var(--text-secondary)',
                     textDecoration: off ? 'line-through' : undefined,
                   }}
                 >

@@ -19,6 +19,7 @@ import {
   Status,
   StatusDot,
   fmtAge,
+  useEscapeToClose,
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import { fetchDevices, fetchNodes, useResource } from '../api';
@@ -81,7 +82,7 @@ const PlatformGlyph = ({ platform }: { platform?: string | null }) => (
 /** A usage meter with its number; the fill only turns amber past a threshold. */
 const Meter = ({ pct, hot }: { pct: number | null; hot?: boolean }) =>
   pct === null ? (
-    <span className="text-text-faint">—</span>
+    <span className="text-text-muted">—</span>
   ) : (
     <span className="flex items-center gap-2">
       <span className="h-1.5 w-16 overflow-hidden rounded-full bg-inset" aria-hidden="true">
@@ -96,7 +97,7 @@ const Meter = ({ pct, hot }: { pct: number | null; hot?: boolean }) =>
       <span
         className="tabnum w-9 text-xs"
         style={{
-          color: hot ? 'var(--state-warn)' : 'var(--text-secondary)',
+          color: hot ? 'var(--state-warn-text)' : 'var(--text-secondary)',
           fontWeight: hot ? 500 : 400,
         }}
       >
@@ -223,7 +224,7 @@ export const NodesScreen = () => {
                     key={s}
                     type="button"
                     onClick={() => setTab(s)}
-                    className="flex items-center gap-1.5 text-[12.5px] text-text-secondary transition-colors duration-150 ease-out hover:text-ink"
+                    className="flex items-center gap-1.5 text-[13px] text-text-secondary transition-colors duration-150 ease-out hover:text-ink"
                   >
                     <StatusDot color={STATE_COLOR[TONE[s].tone]} size={8} />
                     {TONE[s].label}
@@ -259,7 +260,7 @@ export const NodesScreen = () => {
                   <div key={label} className="min-w-0">
                     <dt className="truncate text-xs text-text-muted">{label}</dt>
                     <dd className="tabnum m-0 mt-0.5 text-[17px] font-semibold">{value}</dd>
-                    <dd className="m-0 truncate text-[11.5px] text-text-faint">{note}</dd>
+                    <dd className="m-0 truncate text-xs text-text-muted">{note}</dd>
                   </div>
                 ))}
               </dl>
@@ -271,7 +272,10 @@ export const NodesScreen = () => {
           <div className="flex items-center gap-2 px-5 pb-2 pt-5">
             <h2 className="m-0 text-sm font-semibold text-ink">Needs attention</h2>
             {attention.length > 0 && (
-              <span className="tabnum text-xs font-medium" style={{ color: 'var(--state-warn)' }}>
+              <span
+                className="tabnum text-xs font-medium"
+                style={{ color: 'var(--state-warn-text)' }}
+              >
                 {attention.length}
               </span>
             )}
@@ -301,7 +305,7 @@ export const NodesScreen = () => {
                         <StatusDot color={STATE_COLOR[TONE[n.status].tone]} size={8} />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="mono block truncate text-[12.5px] font-medium text-ink">
+                        <span className="mono block truncate text-[13px] font-medium text-ink">
                           {n.host}
                         </span>
                         <span className="block truncate text-xs leading-4 text-text-muted">
@@ -351,7 +355,7 @@ export const NodesScreen = () => {
                 {k !== 'all' && <StatusDot color={STATE_COLOR[TONE[k].tone]} size={6} />}
                 {k === 'all' ? 'All Nodes' : TONE[k].label}
                 <span
-                  className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-faint'}`}
+                  className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-muted'}`}
                 >
                   {count(k)}
                 </span>
@@ -384,7 +388,9 @@ export const NodesScreen = () => {
                     className={`h-full whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
                       platform === key ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
                     }`}
-                    style={platform === key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+                    style={
+                      platform === key ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined
+                    }
                   >
                     {label}
                   </button>
@@ -466,7 +472,7 @@ export const NodesScreen = () => {
                         <div className="flex items-center gap-3">
                           <PlatformGlyph platform={n.platform} />
                           <div className="min-w-0">
-                            <div className="mono truncate text-[12.5px] font-medium text-ink">
+                            <div className="mono truncate text-[13px] font-medium text-ink">
                               {n.host}
                             </div>
                             <div className="text-xs leading-4 text-text-muted">
@@ -482,7 +488,7 @@ export const NodesScreen = () => {
                         <div
                           className="text-xs leading-4"
                           style={{
-                            color: reasons.length ? 'var(--state-warn)' : 'var(--text-muted)',
+                            color: reasons.length ? 'var(--state-warn-text)' : 'var(--text-muted)',
                           }}
                         >
                           {reasons.length
@@ -516,7 +522,7 @@ export const NodesScreen = () => {
                                     boxShadow:
                                       i < (n.devices_busy ?? 0)
                                         ? undefined
-                                        : 'inset 0 0 0 1px var(--line)',
+                                        : 'inset 0 0 0 1px var(--line-control)',
                                   }}
                                 />
                               ))}
@@ -537,11 +543,11 @@ export const NodesScreen = () => {
                       <td
                         className="num tabnum"
                         style={
-                          diskLow ? { color: 'var(--state-warn)', fontWeight: 500 } : undefined
+                          diskLow ? { color: 'var(--state-warn-text)', fontWeight: 500 } : undefined
                         }
                       >
                         {off || n.host_health?.disk_free_bytes == null ? (
-                          <span className="text-text-faint">—</span>
+                          <span className="text-text-muted">—</span>
                         ) : (
                           formatBytes(n.host_health.disk_free_bytes)
                         )}
@@ -550,7 +556,7 @@ export const NodesScreen = () => {
                         <span className="mono text-xs">{n.version ?? '—'}</span>
                         {newest && n.version && newer(newest, n.version) && (
                           <div
-                            className="text-[11px] leading-4 text-text-muted"
+                            className="text-xs leading-4 text-text-muted"
                             title={`Another Node here runs ${newest}`}
                           >
                             older than {newest}
@@ -601,7 +607,7 @@ function Resource({ label, detail, pct }: { label: string; detail: string; pct: 
               {' · '}
               <span
                 className="tabnum font-medium"
-                style={{ color: hot ? 'var(--state-warn)' : 'var(--text-primary)' }}
+                style={{ color: hot ? 'var(--state-warn-text)' : 'var(--text-primary)' }}
               >
                 {pct}%
               </span>
@@ -633,11 +639,7 @@ function NodeDrawer({
   devices: DashboardDevice[];
   onClose: () => void;
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscapeToClose(onClose);
   const h = node.host_health;
   const off = node.status === 'offline';
   const reasons = (node.degraded_reasons ?? []).map(degradedLabel);
@@ -664,7 +666,7 @@ function NodeDrawer({
             {node.platform && <span>{platformName(node.platform)}</span>}
           </div>
         </div>
-        <Btn variant="ghost" size="sm" onClick={onClose}>
+        <Btn variant="secondary" size="sm" onClick={onClose}>
           Close
         </Btn>
       </header>
@@ -778,7 +780,7 @@ function NodeDrawer({
                 className="flex items-center justify-between gap-3 border-b border-line py-2.5 last:border-b-0"
               >
                 <dt className="text-sm text-text-muted">{k}</dt>
-                <dd className="mono m-0 text-[12.5px] text-ink">{v}</dd>
+                <dd className="mono m-0 text-[13px] text-ink">{v}</dd>
               </div>
             ))}
           </dl>

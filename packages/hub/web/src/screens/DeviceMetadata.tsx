@@ -103,7 +103,7 @@ export function DeviceMetadata({
           />
           <Btn
             type="button"
-            variant="ghost"
+            variant="secondary"
             size="sm"
             title="Remove this row"
             onClick={() => setRows(rows.filter((_, j) => j !== i))}
@@ -116,7 +116,7 @@ export function DeviceMetadata({
       <div className="flex gap-2">
         <Btn
           type="button"
-          variant="ghost"
+          variant="secondary"
           size="sm"
           onClick={() => setRows([...rows, { key: '', value: '' }])}
         >

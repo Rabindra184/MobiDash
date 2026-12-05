@@ -28,9 +28,9 @@ const LEVELS: [string, string][] = [
 
 /** The level letter is the non-color cue; color marks only warnings and worse. */
 const LEVEL_COLOR: Record<string, string> = {
-  W: 'var(--state-warn)',
-  E: 'var(--state-error)',
-  F: 'var(--state-error)',
+  W: 'var(--state-warn-text)',
+  E: 'var(--state-error-text)',
+  F: 'var(--state-error-text)',
 };
 
 type Phase = 'idle' | 'opening' | 'live' | 'ended';
@@ -317,7 +317,7 @@ export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; pla
           </span>
         )}
         <Btn
-          variant="ghost"
+          variant="secondary"
           size="md"
           icon={<IconDownload size={14} />}
           onClick={save}
@@ -327,7 +327,7 @@ export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; pla
           Save
         </Btn>
         <Btn
-          variant="ghost"
+          variant="secondary"
           size="md"
           onClick={() => {
             held.current = [];

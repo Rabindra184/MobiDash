@@ -152,3 +152,26 @@ export function buildOfRun(raw: BuildSummary): DashboardBuild {
     tags: [],
   };
 }
+
+/**
+ * Sessions per day from `since` to `now`, every UTC day present: the summary lists only days
+ * that had sessions, and a chart without the empty ones squeezes a quiet week into a few bars.
+ * Without a start (all time) the days are returned as they are.
+ */
+export const padDays = (
+  daily: { day: string; passed: number; failed: number }[],
+  since: string | undefined,
+  now: number,
+): { day: string; passed: number; failed: number }[] => {
+  if (!since) return daily;
+  const byDay = new Map(daily.map((d) => [d.day, d]));
+  const out: { day: string; passed: number; failed: number }[] = [];
+  const DAY = 86_400_000;
+  const first = Math.floor(Date.parse(since) / DAY) * DAY;
+  // The server caps the chart at 62 days, so never draw more.
+  for (let t = first; t <= now && out.length < 62; t += DAY) {
+    const day = new Date(t).toISOString().slice(0, 10);
+    out.push(byDay.get(day) ?? { day, passed: 0, failed: 0 });
+  }
+  return out;
+};

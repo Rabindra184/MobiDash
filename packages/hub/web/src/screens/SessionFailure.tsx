@@ -198,7 +198,7 @@ export function SessionFailure({
         {sectionHead('Why it failed')}
         {data && (
           <Btn
-            variant="ghost"
+            variant="secondary"
             size="sm"
             icon={<IconCopy size={14} />}
             onClick={copy}

@@ -116,7 +116,7 @@ export function TunnelsScreen() {
             >
               Copy command
             </Btn>
-            <Btn variant="ghost" size="sm" onClick={() => setCreated(null)}>
+            <Btn variant="secondary" size="sm" onClick={() => setCreated(null)}>
               Done
             </Btn>
           </div>

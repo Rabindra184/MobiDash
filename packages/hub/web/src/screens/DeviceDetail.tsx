@@ -8,7 +8,7 @@ import { THERMAL, warningLabel } from '../health';
 import { connectionState, deviceState } from './RemoteControl';
 
 const caption = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' } as const;
-const faint = { color: 'var(--text-faint)' } as const;
+const faint = { color: 'var(--text-muted)' } as const;
 
 const Row = ({
   label,

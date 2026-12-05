@@ -42,7 +42,7 @@ import { stickyTh } from './Sessions';
 
 const caption: CSSProperties = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' };
 const body: CSSProperties = { fontSize: 14, lineHeight: '20px', color: 'var(--text-secondary)' };
-const dash = <span style={{ color: 'var(--text-faint)' }}>—</span>;
+const dash = <span style={{ color: 'var(--text-muted)' }}>—</span>;
 
 /** The enrollment tokens of this organisation. Renders nothing without `nodes:enroll`. */
 export function EnrollmentTokens({
@@ -84,7 +84,12 @@ export function EnrollmentTokens({
       right={
         <>
           {spent > 0 && (
-            <Btn type="button" variant="ghost" size="sm" onClick={() => setShowSpent((s) => !s)}>
+            <Btn
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowSpent((s) => !s)}
+            >
               {showSpent ? 'Hide used and expired' : `Show used and expired (${spent})`}
             </Btn>
           )}

@@ -15,6 +15,7 @@ import {
   Toggle,
   EmptyState,
   IconTerm,
+  useEscapeToClose,
 } from '../primitives';
 import { sectionStyle } from './Account';
 import {
@@ -193,14 +194,18 @@ function SummaryTiles({
     <div
       style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+        // Two by two: four tiles never leave one alone on a row, at any panel width.
+        gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
         gap: 12,
       }}
     >
       <Tile
         label="Result"
         value={
-          <Status tone={result.tone} style={{ fontSize: 20, lineHeight: '28px' }}>
+          <Status
+            tone={result.tone}
+            style={{ fontSize: 20, lineHeight: '28px', color: 'var(--text-primary)' }}
+          >
             {result.label}
           </Status>
         }
@@ -235,6 +240,19 @@ function SummaryTiles({
 function ScreenshotGallery({ shots }: { shots: SessionArtifact[] }) {
   const [open, setOpen] = useState<string | null>(null);
   const opened = shots.find((s) => s.id === open);
+  // Escape folds an open screenshot first; the next one closes the panel (useEscapeToClose
+  // skips a handled key). Capture runs before the panel's own listener on window.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      setOpen(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open]);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -255,8 +273,8 @@ function ScreenshotGallery({ shots }: { shots: SessionArtifact[] }) {
               className="mono"
               style={{
                 display: 'block',
-                fontSize: 11,
-                lineHeight: '14px',
+                fontSize: 12,
+                lineHeight: '16px',
                 marginTop: 4,
                 color: 'var(--text-muted)',
                 overflow: 'hidden',
@@ -528,6 +546,7 @@ export function SessionEvidence({
    */
   onInspect?: (session: V1Session) => void;
 }) {
+  useEscapeToClose(onClose);
   const [entries, setEntries] = useState<TimelineEntry[] | null>(null);
   const [logs, setLogs] = useState<SessionArtifact[] | null>(null);
   const [shots, setShots] = useState<SessionArtifact[] | null>(null);
@@ -633,7 +652,7 @@ export function SessionEvidence({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <StatusBadge status={session.status} size="sm" />
-              <span className="mono text-[11px] text-text-faint">{session.id.slice(0, 8)}</span>
+              <span className="mono text-xs text-text-muted">{session.id.slice(0, 8)}</span>
             </div>
             <h2 className="m-0 mt-1.5 truncate text-[16px] leading-6 font-semibold tracking-[-0.2px] text-ink">
               {session.name ?? `Session ${session.id.slice(0, 8)}`}
@@ -653,7 +672,7 @@ export function SessionEvidence({
               Inspect (read only)
             </Btn>
           )}
-          <Btn variant="ghost" size="sm" onClick={onClose}>
+          <Btn variant="secondary" size="sm" onClick={onClose}>
             Close
           </Btn>
         </div>

@@ -119,9 +119,7 @@ export function DeviceAppsDialog({
                     key={act}
                     type="button"
                     size="sm"
-                    variant={
-                      act === 'install' ? 'secondary' : act === 'uninstall' ? 'danger' : 'ghost'
-                    }
+                    variant={act === 'uninstall' ? 'danger' : 'secondary'}
                     disabled={!!busy}
                     onClick={() => void run(a.id, a.name, act)}
                   >

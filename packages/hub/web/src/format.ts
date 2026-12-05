@@ -12,8 +12,9 @@ export const formatDur = (ms: number): string => {
   const s = Math.floor(ms / 1000);
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${m}m ${rem}s`;
+  // From an hour, seconds are noise and "199m" has to be worked out: hours and minutes.
+  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${m}m ${s % 60}s`;
 };
 
 export const formatTime = (ms: number): string => {
