@@ -8,7 +8,7 @@ export interface Notches {
 const MOST = 16;
 
 /** How much of the browser's delta is one notch, by `deltaMode`: pixels, lines, pages. */
-const PER_NOTCH = [100, 3, 1];
+const PER_NOTCH = [100, 3, 1 / 3];
 
 /** `so far` plus one browser wheel event, so the events of a frame travel as one message. */
 export function addWheel(
