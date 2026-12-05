@@ -202,6 +202,17 @@ class Viewer {
     await v.until(() => media.socket.readyState === WebSocket.CLOSED);
   });
 
+  // A network cut can take the database with it: viewers are told whether or not it was written.
+  it('ends the stream though recording the disconnect fails', async () => {
+    const { v } = await watching();
+    (gateway as any).registry.markNodeClosed = async () => {
+      throw new Error('simulated: database unavailable');
+    };
+    await node.crash();
+    await v.until(() => v.messages.some((m) => m.type === 'ended'));
+    expect(v.messages.find((m) => m.type === 'ended')).to.deep.equal(ENDED);
+  });
+
   it('ends the streams of a Node that reconnects before it was seen gone, and opens new ones', async () => {
     const { v, media } = await watching();
     await node.reconnect('mac-1');

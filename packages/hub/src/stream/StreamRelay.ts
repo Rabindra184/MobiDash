@@ -41,6 +41,8 @@ const KEYFRAME_REQUEST_INTERVAL_MS = 3_000;
 /** Close codes for a viewer whose credential stopped resolving, or that lost access. */
 export const VIEWER_CLOSE_UNAUTHORIZED = 4401;
 export const VIEWER_CLOSE_FORBIDDEN = 4403;
+/** A token viewer's device is on a Node that is not connected: worth trying again. */
+export const VIEWER_CLOSE_NODE_OFFLINE = 4409;
 
 export interface StreamRelayOptions {
   db: any;
@@ -359,7 +361,15 @@ export class StreamRelay {
       if (!device || (await this.visibility?.deviceHidden(principal, device.udid))) {
         return this.refuse(socket, 404, 'Unknown device');
       }
-      if (!this.gateway.isConnected(device.nodeId)) return this.refuse(socket, 409, 'Node offline');
+      if (!this.gateway.isConnected(device.nodeId)) {
+        // A browser cannot read a refused upgrade's status, so a share link could not tell this
+        // from a dead link. A token that got this far is good: accept it and say why.
+        if (principal.via !== 'stream_token') return this.refuse(socket, 409, 'Node offline');
+        return this.wss.handleUpgrade(req, socket, head, (ws) => {
+          ws.on('error', () => undefined);
+          ws.close(VIEWER_CLOSE_NODE_OFFLINE, 'Node offline');
+        });
+      }
 
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         const viewer: Viewer = {
