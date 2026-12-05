@@ -31,6 +31,8 @@ const READ_ONLY_TOOLS = [
   'xenon_list_devices',
   'xenon_selector_health',
 ];
+/** A viewer who also consented to `artifacts:read` reads the run reports as well. */
+const VIEWER_TOOLS = [...READ_ONLY_TOOLS, 'xenon_build_report', 'xenon_session_report'].sort();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Browser {
@@ -428,7 +430,7 @@ interface SignedIn {
       const agent = await signIn(await browserOf(owner));
       expect(await toolsOf(agent.access)).to.include('xenon_acquire_device');
       await users.changeRole(ORG, owner.id, 'viewer');
-      expect(await toolsOf(agent.access)).to.deep.equal(READ_ONLY_TOOLS);
+      expect(await toolsOf(agent.access)).to.deep.equal(VIEWER_TOOLS);
       const refused = await callTool(agent.access, 'xenon_acquire_device', { udid: 'pixel' });
       expect(refused.isError).to.equal(true);
     });
@@ -569,7 +571,9 @@ interface SignedIn {
       });
       expect(refused.isError).to.equal(true);
       const full = await refreshWith(agent.clientId, narrow.body.refresh_token).expect(200);
-      expect(full.body.scope).to.equal('devices:read reservations:own sessions:create');
+      expect(full.body.scope).to.equal(
+        'devices:read reservations:own sessions:create artifacts:read',
+      );
       expect(await toolsOf(full.body.access_token)).to.include('xenon_acquire_device');
     });
 

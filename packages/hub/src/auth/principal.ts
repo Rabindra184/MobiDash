@@ -131,6 +131,7 @@ export const OAUTH_SCOPES: readonly Permission[] = [
   'devices:read',
   'reservations:own',
   'sessions:create',
+  'artifacts:read',
 ];
 
 /** Every permission; what a platform admin holds. */

@@ -319,6 +319,11 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
     ]);
     await timeline.flush();
     const notes = (await timeline.list(ORG, sessionId))!.items.filter((e) => e.kind === 'note');
+    expect(notes.map((n) => [n.status, n.error])).to.deep.equal([
+      [null, null],
+      [null, null],
+      [null, null],
+    ]);
     // One entry each, written by the script with the command's correlation, never twice.
     expect(notes.map((n) => [n.name, n.detail])).to.deep.equal([
       ['recording start', 'started'],
@@ -484,6 +489,10 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
     expect(refused.status).to.equal(400);
     expect(JSON.parse(refused.body).value.message).to.contain('devices:control');
     expect(node.recordingCommands).to.have.length(0);
+    await timeline.flush();
+    const note = (await timeline.list(ORG, sessionId))!.items.find((e) => e.kind === 'note');
+    expect(note).to.include({ name: 'recording start', status: 400, error: 'invalid argument' });
+    expect(note!.message).to.contain('devices:control');
 
     // An organisation admin acting on someone else's session is the one audited.
     await ownedBy(sessionId, 'u-me');
@@ -496,10 +505,19 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
 
   it('fails the script, with the reason, when the Node cannot record', async () => {
     await start(COMMANDS);
-    const { appiumId } = await open();
+    const { appiumId, sessionId } = await open();
     const res = await script(appiumId, 'xenon: startRecording').expect(500);
     expect(res.body.value.error).to.equal('unsupported operation');
     expect(res.body.value.message).to.contain('unsupported');
+    await timeline.flush();
+    const note = (await timeline.list(ORG, sessionId))!.items.find((e) => e.kind === 'note');
+    // The entry carries what the test was answered.
+    expect(note).to.include({
+      name: 'recording start',
+      status: 500,
+      error: 'unsupported operation',
+    });
+    expect(note!.message).to.match(/^unsupported: /);
     await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC);
   });
 });

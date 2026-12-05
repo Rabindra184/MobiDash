@@ -338,6 +338,14 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
       'performance: passed',
       'performance: breached',
     ]);
+    // Only the breach failed the test's command, and its entry says so, as the reply did.
+    const entry = (name: string) => timeline.find((c: any) => c.name === name);
+    expect(entry('performance: breached')).to.include({
+      kind: 'step',
+      status: 500,
+      error: 'unknown error',
+    });
+    expect(entry('performance: passed')).to.include({ status: null, error: null });
   });
 
   it('refuses xenon: assertPerformance with no limits at all', async () => {

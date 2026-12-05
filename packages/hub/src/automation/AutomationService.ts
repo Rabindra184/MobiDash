@@ -723,6 +723,30 @@ export class AutomationService {
     return headers;
   }
 
+  /** A script the Hub answered with an error, noted so the timeline shows why a test stopped. */
+  private noteFailure(
+    session: AutomationSession,
+    name: string,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+    reply: WebDriverReply,
+    withMessage = true,
+  ): WebDriverReply {
+    const failure = errorOf(reply.status, reply.body.toString());
+    if (!failure) return reply;
+    const headers = this.record(session.timeline, {
+      kind: 'note',
+      name,
+      status: reply.status,
+      error: failure.error,
+      message: withMessage ? failure.message : null,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    return { ...reply, headers: { ...reply.headers, ...headers } };
+  }
+
   /**
    * Serve tunnels on `server`; with `nodeServer` (the mutual-TLS Node listener, ADR-0016) serve
    * them there only, to Nodes with their pinned certificate, and refuse them on `server`.
@@ -1616,7 +1640,15 @@ export class AutomationService {
     trace: NodeTraceContext | null = null,
   ): Promise<WebDriverReply> {
     if (isCaptureScript(script.kind)) {
-      return this.captureScript(session, script.kind, script.args, startedAt, correlation);
+      // Status and code only: the message could repeat a rule, a URL or traffic (docs/adr/0034).
+      return this.noteFailure(
+        session,
+        `network capture: ${script.kind}`,
+        startedAt,
+        correlation,
+        await this.captureScript(session, script.kind, script.args, startedAt, correlation),
+        false,
+      );
     }
     if (isVisionScript(script.kind)) {
       // They act on the device: the profile's latency, as for a forwarded command.
@@ -1633,13 +1665,26 @@ export class AutomationService {
       );
     }
     if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
-      return this.networkScript(session, script.kind, script.args, startedAt, correlation);
+      return this.noteFailure(
+        session,
+        // Not the success note's name: that one lists the profiles applied.
+        'network profile refused',
+        startedAt,
+        correlation,
+        await this.networkScript(session, script.kind, script.args, startedAt, correlation),
+      );
     }
     if (script.kind === 'setAutowaitProperties' || script.kind === 'getAutowaitProperties') {
       return this.autowaitScript(session, { ...script, kind: script.kind }, startedAt, correlation);
     }
     if (script.kind === 'setAirplaneMode') {
-      return this.airplaneScript(session, script.args, startedAt, correlation);
+      return this.noteFailure(
+        session,
+        'airplane mode refused',
+        startedAt,
+        correlation,
+        await this.airplaneScript(session, script.args, startedAt, correlation),
+      );
     }
     if (script.kind === 'bookmark') {
       return this.bookmarkScript(session, script.args, startedAt, correlation);
@@ -1788,25 +1833,35 @@ export class AutomationService {
         };
       }
     }
+    // What the test is answered, which its timeline entry records too.
+    let refused: { status: number; error: string } | null = null;
+    if (failure) {
+      const unsupported =
+        failure.code === 'unsupported' || failure.code === 'storage_not_configured';
+      refused = {
+        status: unsupported || failure.status >= 500 ? 500 : 400,
+        error: unsupported
+          ? 'unsupported operation'
+          : failure.status >= 500
+            ? 'unknown error'
+            : 'invalid argument',
+      };
+    }
     const headers = this.record(session.timeline, {
       kind: 'note',
       name,
       detail: value ? String(value.state).replace('_', ' ') : null,
+      status: refused?.status ?? null,
+      error: refused?.error ?? null,
       message: failure ? `${failure.code}: ${failure.message}` : null,
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),
       ...correlation,
     });
-    if (failure) {
-      const unsupported =
-        failure.code === 'unsupported' || failure.code === 'storage_not_configured';
+    if (failure && refused) {
       const reply = webdriverError(
-        unsupported || failure.status >= 500 ? 500 : 400,
-        unsupported
-          ? 'unsupported operation'
-          : failure.status >= 500
-            ? 'unknown error'
-            : 'invalid argument',
+        refused.status,
+        refused.error,
         `xenon: ${kind}: ${failure.code}: ${failure.message}`,
       );
       return { ...reply, headers: { ...reply.headers, ...headers } };
@@ -1865,15 +1920,19 @@ export class AutomationService {
       );
     }
     const breaches = describeBreaches(result.checks);
+    const breached = result.verdict === 'breached';
     const headers = this.record(session.timeline, {
       kind: 'step',
       name: `performance: ${result.verdict}`,
       detail: breaches ? breaches.slice(0, 200) : null,
+      // A breach fails the test here, so the entry says what the test was answered.
+      status: breached ? 500 : null,
+      error: breached ? 'unknown error' : null,
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),
       ...correlation,
     });
-    if (result.verdict === 'breached') {
+    if (breached) {
       const reply = webdriverError(500, 'unknown error', `Performance over its limit: ${breaches}`);
       return { ...reply, headers: { ...reply.headers, ...headers } };
     }

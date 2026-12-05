@@ -109,7 +109,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `xoa_` access tokens (an hour, hashed, checked every request) are a credential only as Bearer on
   `/xenon/mcp` (`credentials.ts`: anywhere else an invalid credential, never open dev mode);
   `xor_` refresh tokens rotate, and reuse revokes the grant. A grant is the person's membership:
-  role read every use ∩ scopes (`devices:read`, `reservations:own`, `sessions:create`), no team,
+  role read every use ∩ scopes (`devices:read`, `reservations:own`, `sessions:create`, `artifacts:read`), no team,
   never platform admin. Revoking it ends its WebDriver tokens (`g:<id>`) and agent leases
   (`sdk_leases.grant_id`, `grant_revoked`); a person who leaves an organisation or is disabled
   loses their grants and agent leases there (`OAuthService.reconcileUser`). Public routes
@@ -118,6 +118,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `pluginCompat.ts`, one list with `/wd/hub`) through `AutomationService.command`, never one that
   would reach Appium; the two recording tools record the caller's own session on each phone
   named, mid-session, never another person's (ADR-0048: `groupId` is those session ids).
+  `xenon_build_report` and `xenon_session_report` (both `artifacts:read`,
+  `mcp/runReports.ts`) tell an agent how a suite run went, read as the caller, bounded, no URLs.
 - **Self-healing and Selector Health** (ADR-0031, ADR-0047, `packages/hub/src/healing/`): the
   Hub, not the Node, heals a root `find element` that answers `no such element` on `/wd/hub`,
   tier by tier, fetching the page source and screenshot once: Fuzzy XML from a fingerprint the

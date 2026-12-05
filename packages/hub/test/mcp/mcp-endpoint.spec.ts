@@ -27,7 +27,7 @@ function agent(role: Principal['role'], scopes: Principal['scopes']): Principal 
   };
 }
 
-function hub(opts: { publicUrl?: string; principal?: Principal } = {}) {
+function hub(opts: { publicUrl?: string; principal?: Principal; reports?: object } = {}) {
   const resolver = new PrincipalResolver({
     bootstrapKey: 'boot',
     devMode: false,
@@ -49,6 +49,8 @@ function hub(opts: { publicUrl?: string; principal?: Principal } = {}) {
         sdkLeases: {} as any,
         tokens: {} as any,
         automation: { command: async () => ({ status: 200, body: '{}' }) } as any,
+        // Listing never calls a reader, so an empty stand-in is enough.
+        reports: opts.reports as any,
         bootstrapKeySet: true,
         hubVersion: 'test',
       }),
@@ -130,5 +132,23 @@ describe('/xenon/mcp sign-in', () => {
       .send(LIST)
       .expect(200);
     expect(toolNames(res)).to.deep.equal(['xenon_lab_info', 'xenon_list_devices']);
+  });
+
+  it('lists the run reports only to a grant holding artifacts:read', async () => {
+    const list = async (scopes: Principal['scopes']) =>
+      toolNames(
+        await request(hub({ principal: agent('engineer', scopes), reports: {} }))
+          .post('/xenon/mcp')
+          .set(RPC)
+          .set('Authorization', `Bearer ${ACCESS}`)
+          .send(LIST)
+          .expect(200),
+      );
+
+    expect(await list(['devices:read'])).to.deep.equal(['xenon_lab_info', 'xenon_list_devices']);
+    expect(await list(['devices:read', 'artifacts:read'])).to.include.members([
+      'xenon_build_report',
+      'xenon_session_report',
+    ]);
   });
 });

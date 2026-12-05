@@ -8,6 +8,18 @@ import type { AutomationService } from '../automation/AutomationService';
 import { XENON_SCRIPT_KINDS, xenonScriptKind } from '../automation/pluginCompat';
 import { SESSION_OWNED_BY_ANOTHER } from '../auth/sessionOwnership';
 import { TeamVisibility } from '../teams/TeamVisibility';
+import { ToolRefusal } from './refusal';
+import {
+  ARTIFACTS_MAX,
+  HEALS_MAX,
+  buildReport,
+  FAILURE_DETAIL_MAX,
+  RECENT_COMMANDS,
+  SESSIONS_MAX,
+  sessionReport,
+  type ReportReaders,
+  TEXT_MAX,
+} from './runReports';
 import { RecordingControlError, type RecordingControl } from '../recordings/RecordingControl';
 
 /**
@@ -17,7 +29,7 @@ import { RecordingControlError, type RecordingControl } from '../recordings/Reco
  * permissions and the audit trail are the caller's, exactly as on REST.
  *
  * `xenon_start_recording` and `xenon_stop_recording` record the caller's own session on a phone
- * mid-session (docs/adr/0048).
+ * mid-session (docs/adr/0048). The two run reports (`runReports.ts`) are Xenon's own.
  */
 
 /** Who calls, and where they reached this Hub. */
@@ -46,6 +58,11 @@ export interface McpToolDeps {
   automation?:
     | (Pick<AutomationService, 'command'> & Partial<Pick<AutomationService, 'activeSessions'>>)
     | null;
+  /**
+   * What the build and session reports read; without it (a reader did not load) neither report
+   * tool is served.
+   */
+  reports?: ReportReaders | null;
   /** On-demand recording (docs/adr/0048); without it the recording tools answer unsupported. */
   recording?: Pick<RecordingControl, 'start' | 'stop'> | null;
   /** Signs the WebDriver token `xenon_session_capabilities` hands out. */
@@ -66,15 +83,7 @@ export interface McpTool {
 }
 
 /** A tool's refusal: `error` and message go to the agent as a tool error. */
-export class ToolRefusal extends Error {
-  constructor(
-    readonly error: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'ToolRefusal';
-  }
-}
+export { ToolRefusal } from './refusal';
 
 /** Accepted and ignored, as in the plugin: the caller is the one `/xenon/mcp` signed in. */
 const AUTH_TOKEN = z
@@ -495,6 +504,8 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     sessionCapabilities,
     ...(deps.automation ? [executeScriptTool(db, deps.automation)] : []),
     ...recordingTools(db, deps.recording),
+    // Before the healing check below: a report only lists fewer heals without healing.
+    ...(deps.reports ? reportTools(deps.reports) : []),
   ];
   const healing = deps.healing;
   if (!healing) return tools;
@@ -567,6 +578,59 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
   };
 
   return [...tools, healingEvents, selectorHealth];
+}
+
+/** How a run went, for an agent that ran a suite itself: one build, then each failed session. */
+function reportTools(readers: ReportReaders): McpTool[] {
+  const build: McpTool = {
+    name: 'xenon_build_report',
+    // Run results, so what an agent consented to read them with: not `devices:read`.
+    permission: 'artifacts:read',
+    description:
+      'How one build (a suite run, named by its xenon:build capability, matched exactly) went. ' +
+      'Returns {build,totals,running,complete,devices,sessions,truncated,failuresTruncated}. ' +
+      'complete means only that no session is running now (also between two tests and while others ' +
+      'wait for a device), not that the suite has finished. A session that never got a device (such ' +
+      "as one that timed out in the queue) is not counted, so compare with the test runner's own " +
+      'result. Each session status is passed, failed, running or other. sessions are newest first, at most ' +
+      `${SESSIONS_MAX} (truncated when there are more); failure {reason,category,likelyCause} is ` +
+      `given for the ${FAILURE_DETAIL_MAX} newest failed ones (failuresTruncated when there are ` +
+      'more), with crash and ANR counts. Errors: not_found.',
+    params: z.object({
+      authToken: AUTH_TOKEN,
+      // As long as a report returns text; a session's xenon:build is stored at any length.
+      build: z
+        .string()
+        .min(1)
+        .max(TEXT_MAX)
+        .describe('The build name, exactly as the suite sent it.'),
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    run: (args, { principal }) => buildReport(readers, principal, args.build),
+  };
+
+  const session: McpTool = {
+    name: 'xenon_session_report',
+    // The only gate on the report's crashes: the builder returns them to whoever it is asked by.
+    permission: 'artifacts:read',
+    description:
+      "One session's detail: status, why it failed, firstFailure (the first failed command or " +
+      "the test's failed verdict, which may be an expected miss such as a client polling for an " +
+      'element, so check recent and failure too), ' +
+      `the last ${RECENT_COMMANDS} commands (timelineTruncated when the timeline filled up and ` +
+      'later ones are missing), app crashes and ANRs, healed locators (the newest ' +
+      `${HEALS_MAX}; healsTruncated when there are more) and the ids of its artifacts (the ` +
+      `newest ${ARTIFACTS_MAX}, artifactsTruncated when there are more; open them on the ` +
+      'dashboard, no URLs are given). Long text is cut. Errors: not_found.',
+    params: z.object({
+      authToken: AUTH_TOKEN,
+      sessionId: z.string().describe("The lab's session id, as xenon_build_report lists it."),
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    run: (args, { principal }) => sessionReport(readers, principal, args.sessionId),
+  };
+
+  return [build, session];
 }
 
 /** Only scripts under Xenon's prefix are looked at; anything else is refused unread. */
@@ -957,6 +1021,18 @@ export function instructionsFor(tools: readonly McpTool[]): string {
   ].filter((s): s is string => s !== null);
   if (finish.length) steps.push(`When done, also after a failure: ${finish.join(', then ')}.`);
   if (steps.length) lines.push('Order:', ...steps.map((s, i) => `${i + 1}. ${s}`));
+  // Its own paragraph: a suite takes its own phones, so it is no step after releasing a lease.
+  if (has('xenon_build_report')) {
+    // Tools are filtered per caller: the session report is named only to who is served it.
+    lines.push(
+      'To run a suite: choose a unique build name, run the suite with `XENON_BUILD=<name>` (the suite must put it in `xenon:build`), then call `xenon_build_report`; when `complete` is false, wait and call again. `complete` only means no session is running now, not that the suite has finished.' +
+        " A session that never got a device (such as one that timed out in the queue) is not counted, so compare with the test runner's own result." +
+        (has('xenon_session_report')
+          ? ' For each failed session call `xenon_session_report` and summarise for the person: what failed, the likely cause when there is one, crashes, and the session and artifact ids to open on the dashboard.'
+          : '') +
+        " A failed session's category or likely cause can still be null after `complete` is true: both are worked out after the session ends. A likely cause is only given when the organisation has an AI provider, so a null one may stay null.",
+    );
+  }
   if (has('xenon_execute_script')) {
     lines.push(
       "xenon_execute_script runs the lab's own xe:/xenon: commands on a session of yours (its name, verdict, tags, steps, bookmarks, network profile and capture, taps and reads by on-screen text, AI vision, performance limits). AI vision needs the organisation's AI provider and its permission to send screenshots; without them those commands answer unsupported. It never runs any other script: use appium-mcp for those.",
