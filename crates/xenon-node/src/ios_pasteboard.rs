@@ -36,21 +36,28 @@ pub trait Pasteboard: Send + Sync {
     fn clear<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, Result<()>>;
 }
 
-/// The plain text of the first item that has any. Text the phone lists but does not hand over is
-/// an error, never an empty answer.
-pub fn plain_text(snapshot: &PasteboardSnapshot) -> Result<String> {
-    for item in &snapshot.items {
-        let entry = TEXT_TYPES
+/// The text of the first item that has any, as the phone sent it.
+fn text_payload(snapshot: &PasteboardSnapshot) -> Option<&PasteboardPayload> {
+    snapshot.items.iter().find_map(|item| {
+        TEXT_TYPES
             .iter()
-            .find_map(|wanted| item.data.iter().find(|e| e.uti == *wanted));
-        if let Some(entry) = entry {
-            return match &entry.payload {
-                PasteboardPayload::Inline(bytes) => Ok(String::from_utf8_lossy(bytes).into_owned()),
-                _ => bail!("the phone did not hand over the clipboard's text"),
-            };
-        }
+            .find_map(|wanted| item.data.iter().find(|e| e.uti == *wanted))
+            .map(|entry| &entry.payload)
+    })
+}
+
+/// The plain text of the first item that has any. Text the phone lists but does not hand over is
+/// an error, never an empty answer, and so is a reply that is no pasteboard: the crate reads any
+/// dictionary as a snapshot, an error as an empty one, and only the pasteboard has a change count.
+pub fn plain_text(snapshot: &PasteboardSnapshot) -> Result<String> {
+    if snapshot.change_count.is_none() {
+        bail!("the phone did not answer with its clipboard");
     }
-    Ok(String::new())
+    match text_payload(snapshot) {
+        None => Ok(String::new()),
+        Some(PasteboardPayload::Inline(bytes)) => Ok(String::from_utf8_lossy(bytes).into_owned()),
+        Some(_) => bail!("the phone did not hand over the clipboard's text"),
+    }
 }
 
 #[derive(Default)]
@@ -72,27 +79,50 @@ enum Op {
     Clear,
 }
 
-/// One operation on a connection of its own, on a thread with a single-threaded runtime: the
-/// crate's RSD futures are not `Send` for every lifetime (as in `ios_instruments.rs`).
+/// One operation on a connection of its own.
 async fn call(udid: &str, op: Op) -> Result<String> {
+    let device = udid.to_string();
+    unlogged(format!("pasteboard-{udid}"), move || async move {
+        tokio::time::timeout(CALL_TIMEOUT, run(&device, op))
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("the pasteboard service did not answer")))
+    })
+    .await?
+}
+
+/// Runs `work` on a thread with a single-threaded runtime of its own, and logs nothing there. The
+/// crate logs every XPC message it decodes at debug level, so with `RUST_LOG=debug` a read would
+/// put the clipboard in the log. The thread is also needed because the crate's RSD futures are not
+/// `Send` for every lifetime (as in `ios_instruments.rs`).
+pub async fn unlogged<T, F, Fut>(name: String, work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = T>,
+{
     let (tx, rx) = oneshot::channel();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("starting the pasteboard runtime")?;
-    let device = udid.to_string();
     std::thread::Builder::new()
-        .name(format!("pasteboard-{udid}"))
+        .name(name)
         .spawn(move || {
-            let result = runtime.block_on(async {
-                tokio::time::timeout(CALL_TIMEOUT, run(&device, op))
-                    .await
-                    .unwrap_or_else(|_| Err(anyhow!("the pasteboard service did not answer")))
-            });
-            let _ = tx.send(result);
+            let _quiet =
+                tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
+            let _ = tx.send(runtime.block_on(work()));
         })
         .context("starting the pasteboard thread")?;
-    rx.await.context("the pasteboard thread ended")?
+    rx.await.context("the pasteboard thread ended")
+}
+
+/// Whether the snapshot read back after emptying shows it took. The crate does not look at the
+/// phone's answer to a write, so the empty text that was written has to be there.
+fn emptied(snapshot: &PasteboardSnapshot) -> Result<()> {
+    if !plain_text(snapshot)?.is_empty() || text_payload(snapshot).is_none() {
+        bail!("the pasteboard was not emptied");
+    }
+    Ok(())
 }
 
 async fn run(udid: &str, op: Op) -> Result<String> {
@@ -127,8 +157,8 @@ async fn run(udid: &str, op: Op) -> Result<String> {
         .await
         .map_err(|e| anyhow!("reading the pasteboard: {e}"))?;
     let text = plain_text(&snapshot)?;
-    if matches!(op, Op::Clear) && !text.is_empty() {
-        bail!("the pasteboard still held text after it was emptied");
+    if matches!(op, Op::Clear) {
+        emptied(&snapshot)?;
     }
     Ok(text)
 }
@@ -186,6 +216,33 @@ mod tests {
         assert_eq!(plain_text(&snapshot(&[])).unwrap(), "");
         let image = snapshot(&[&[("public.png", inline("png"))]]);
         assert_eq!(plain_text(&image).unwrap(), "");
+    }
+
+    /// The crate reads any reply as a snapshot: an error comes out with no items and no counter.
+    fn not_a_pasteboard() -> PasteboardSnapshot {
+        PasteboardSnapshot {
+            pasteboard_name: None,
+            change_count: None,
+            items: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn does_not_read_a_reply_that_is_not_a_pasteboard_as_an_empty_one() {
+        assert!(plain_text(&not_a_pasteboard()).is_err());
+        assert!(emptied(&not_a_pasteboard()).is_err());
+    }
+
+    #[test]
+    fn counts_the_pasteboard_as_emptied_only_when_the_empty_text_is_there() {
+        let empty = snapshot(&[&[("public.utf8-plain-text", inline(""))]]);
+        assert!(emptied(&empty).is_ok());
+        // The emptying was not taken: what was there before still is.
+        let image = snapshot(&[&[("public.png", inline("png"))]]);
+        assert!(emptied(&image).is_err());
+        assert!(emptied(&snapshot(&[])).is_err());
+        let text = snapshot(&[&[("public.utf8-plain-text", inline("old"))]]);
+        assert!(emptied(&text).is_err());
     }
 
     #[test]

@@ -130,13 +130,20 @@ in front stays in front, and a running Appium session does not refuse it.
 
 **Emptied at the grant.** The clipboard survives from one lease to the next, so a plain read would
 hand a user what the one before copied. At every grant the Node writes empty text and reads it
-back, once the phone has settled from its held capture, and it reads the clipboard only under the
+back (the `idevice` crate does not look at the phone's answer to a write and parses any reply as a
+snapshot, so the reply must carry the pasteboard's change count and the written empty text), once
+the phone has settled from its held capture, and it reads the clipboard only under the
 token it emptied it for. A read arriving meanwhile waits. If the clear fails, or the Node restarted
 since the grant, that lease's reads fail (`clipboard_failed`): fail closed, as for Android's log
 buffer. A grant repeated for the same lease does not empty it again. Cleanup does nothing more: the
 next grant empties it.
 
-**Limits.** A phone signed in to an Apple ID with Universal Clipboard can receive what that
+**Not logged.** The crate logs every XPC message it decodes at debug level, which for a read is
+the clipboard. The thread a pasteboard call runs on has no log subscriber, whatever `RUST_LOG`
+says (`tests/pasteboard_log.rs`).
+
+**Limits.** Whether an app's own paste also comes up empty after the clear was not checked: the
+read-back goes through the same service. A phone signed in to an Apple ID with Universal Clipboard can receive what that
 account copies on another machine during a lease; keep lab phones out of personal accounts. Whether
 the service needs a developer disk image mounted was not checked. go-ios reports that a wedged
 pasteboard daemon is recovered only by restarting the phone; each call is cut off after 15 s. An
@@ -158,4 +165,7 @@ to 8, and the view read back only lines written after the grant.
 
 iPhone read: measured in spike S10 on an iPhone18,2 (iOS 27.2.1): text Safari copied was read back
 exactly, and written text pasted into Safari. Not run: a native app, older iOS, or a locked phone, so whether the clear at
-the grant succeeds on a locked iPhone (and with it the lease's reads) is not known.
+the grant succeeds on a locked iPhone (and with it the lease's reads) is not known. The stricter
+read-back and the silent thread were run on the same iPhone with the Node's pasteboard code
+(2026-12-06): clearing passed twice in a row, written text read back exactly, and no decoded
+message was logged at trace level.
