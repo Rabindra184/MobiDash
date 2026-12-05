@@ -164,6 +164,59 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
       }
     });
 
+    it("recent manual lists only the creator's unkept sessions within the grace period, running ones always", async () => {
+      const H = 3_600_000;
+      const ago = (ms: number) => new Date(Date.now() - ms);
+      const tester = { type: 'user', id: 'tester' };
+      await session('live', {
+        status: 'running',
+        start: ago(48 * H),
+        end: null,
+        manual: UNKEPT,
+        creator: 'tester',
+      });
+      await session('inside', {
+        status: 'failed',
+        start: ago(3 * H),
+        end: ago(2 * H),
+        manual: UNKEPT,
+        creator: 'tester',
+      });
+      // Past the grace, not yet purged by the sweep: no longer the tester's to see here.
+      await session('past', {
+        status: 'failed',
+        start: ago(26 * H),
+        end: ago(25 * H),
+        manual: UNKEPT,
+        creator: 'tester',
+      });
+      await session('kept', {
+        status: 'failed',
+        start: ago(3 * H),
+        end: ago(2 * H),
+        manual: KEPT,
+        creator: 'tester',
+      });
+      await session('theirs', {
+        status: 'failed',
+        start: ago(3 * H),
+        end: ago(2 * H),
+        manual: UNKEPT,
+        creator: 'colleague',
+      });
+      await session('test', {
+        status: 'success',
+        start: ago(3 * H),
+        end: ago(2 * H),
+        creator: 'tester',
+      });
+      const ids = async (graceMs: number) =>
+        (await runs.recentManual(A, tester, graceMs)).map((s) => s.id).sort();
+      expect(await ids(24 * H)).to.deep.equal(['inside', 'live']);
+      expect(await ids(H)).to.deep.equal(['live']);
+      expect(await ids(48 * H)).to.deep.equal(['inside', 'live', 'past']);
+    });
+
     it('origin=test (default) leaves out kept manual rows; origin=manual lists only them; origin=all lists both; neither ever counts a manual row as passed, failed or running', async () => {
       const day = (n: number) => new Date(Date.UTC(2026, 10, 20 + n, 12));
       await session('t-pass', { build: 'nightly', status: 'success', start: day(0) });

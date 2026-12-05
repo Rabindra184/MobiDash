@@ -148,7 +148,7 @@ export function makeV1SessionRouter(
     /** The live inspector attached to a running test, read only (ADR-0042). */
     inspector?: SessionInspector;
     /** Manual sessions (take control) become history only when their tester keeps them. */
-    manual?: Pick<ManualSessions, 'keep' | 'keptOf' | 'purgeAt'>;
+    manual?: Pick<ManualSessions, 'keep' | 'keptOf' | 'purgeAt' | 'graceMs'>;
   },
 ): Router {
   const router = Router();
@@ -334,7 +334,7 @@ export function makeV1SessionRouter(
     if (!runs || !manual) return res.status(503).json({ error: 'not configured' });
     try {
       const p = req.principal!;
-      const rows = await runs.recentManual(p.orgId, p.actor);
+      const rows = await runs.recentManual(p.orgId, p.actor, manual.graceMs);
       res.set('Cache-Control', 'no-store').json({
         sessions: rows.map((s) => ({ ...s, purgeAt: manual.purgeAt(s.endedAt) })),
       });

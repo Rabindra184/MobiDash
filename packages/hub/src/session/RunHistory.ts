@@ -368,19 +368,29 @@ export class RunHistory {
 
   /**
    * The actor's own unkept manual sessions, newest first: the only place they are listed, so the
-   * tester can keep one before it is purged. Nobody else's, whatever their role.
+   * tester can keep one before it is purged. Nobody else's, whatever their role. Running ones,
+   * and ended ones within `graceMs` of their end (on the database's clock, as the purge sweep
+   * reads it); one past it is only waiting for the sweep.
    */
   async recentManual(
     orgId: string,
     actor: { type: string; id: string },
+    graceMs: number,
   ): Promise<SessionSummary[]> {
-    const where = new Where(orgId).add(UNKEPT_MANUAL_SQL('s')).add(
-      `EXISTS (SELECT 1 FROM session_requests xr
+    const where = new Where(orgId)
+      .add(UNKEPT_MANUAL_SQL('s'))
+      .add(
+        `EXISTS (SELECT 1 FROM session_requests xr
                   WHERE xr.id = s.id AND xr.organization_id = s.organization_id
                     AND xr.created_by_type = ? AND xr.created_by_id = ?)`,
-      actor.type,
-      actor.id,
-    );
+        actor.type,
+        actor.id,
+      )
+      .add(
+        `(s."endTime" IS NULL OR s."endTime" >
+          (now() AT TIME ZONE 'utc') - make_interval(secs => ?::double precision / 1000))`,
+        graceMs,
+      );
     const rows: any[] = await this.db.$queryRawUnsafe(
       `${SELECT_SESSION} WHERE ${where.sql} ORDER BY s."startTime" DESC, s.id DESC
         LIMIT ${RECENT_MANUAL_LIMIT}`,
