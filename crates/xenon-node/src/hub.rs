@@ -748,8 +748,17 @@ impl Agent {
                                 let stopped = automation.stop_device(&command.device_udid).await;
                                 // Only now that Appium and WebDriverAgent are gone: closing an
                                 // iPhone's held capture re-enumerates it (`ios_hold.rs`), and the
-                                // cleanup's own device work waits that out.
-                                holder.close(&command.device_udid, None, "cleanup").await;
+                                // cleanup's own device work waits that out. The ended session's
+                                // crash reports are read first, on a phone that stays put: the
+                                // close would cut the read, and so would the next lease's open.
+                                holder
+                                    .close_after_reads(
+                                        &command.device_udid,
+                                        &crate::evidence::CRASH_READS,
+                                        crate::evidence::CRASH_READ_WAIT,
+                                        "cleanup",
+                                    )
+                                    .await;
                                 crate::ios_usb::wait_settled(&command.device_udid).await;
                                 let runners = streams.cleanup_runners(&command.device_udid);
                                 // The agent's shaping VPN (ADR-0049) and an emulator's

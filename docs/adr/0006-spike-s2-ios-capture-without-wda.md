@@ -188,6 +188,12 @@ twice at cleanup, which waited for both (7.5 s) before cleaning.
 Cost: every real-iPhone lease pays what only recorded ones paid before: a settle of about 1.5 to
 5 s at the grant, about 10 s more at cleanup, and the helper encoding for the whole lease.
 
+Cleanup lets the ended session's crash-report read finish (30 s at most) before it closes the held
+capture. Found by the iPhone acceptance runs right after the change: the read, a few seconds after
+the session, overlapped the next lease's open and close and was cut ("bad device"), and its retry
+overlapped that session's WebDriverAgent start, which failed three times in two runs. With the
+wait, the next run passed 8 of 8 with neither.
+
 A recording joining the held capture still holds the gate until its own capture runs, so a
 recording at the grant begins before the session as before.
 
