@@ -326,13 +326,16 @@ export class ArtifactService {
   }
 
   /** A short-lived signed GET for any row of the organisation the caller already resolved. */
-  presignDownloadFor(row: any): Promise<{ url: string; expiresAt: Date }> {
+  presignDownloadFor(row: any, ttlSeconds?: number): Promise<{ url: string; expiresAt: Date }> {
     if (!this.store) throw new ArtifactStorageUnavailable();
-    return this.store.presignDownload({
-      key: row.objectKey,
-      contentType: row.contentType,
-      fileName: row.name ?? `${row.kind}-${row.id}`,
-    });
+    return this.store.presignDownload(
+      {
+        key: row.objectKey,
+        contentType: row.contentType,
+        fileName: row.name ?? `${row.kind}-${row.id}`,
+      },
+      ttlSeconds,
+    );
   }
 
   /** Remove an object from the bucket; a failure is logged, since the row is already gone. */

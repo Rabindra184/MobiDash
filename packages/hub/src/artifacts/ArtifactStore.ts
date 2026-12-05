@@ -96,12 +96,12 @@ export class ArtifactStore {
     return { url, method: 'PUT', headers, expiresAt: new Date(Date.now() + expiresIn * 1000) };
   }
 
-  async presignDownload(object: {
-    key: string;
-    contentType: string;
-    fileName: string;
-  }): Promise<{ url: string; expiresAt: Date }> {
-    const expiresIn = this.config.downloadTtlSeconds;
+  /** `ttlSeconds`: a lifetime other than the configured one, for a reader that starts late. */
+  async presignDownload(
+    object: { key: string; contentType: string; fileName: string },
+    ttlSeconds?: number,
+  ): Promise<{ url: string; expiresAt: Date }> {
+    const expiresIn = ttlSeconds ?? this.config.downloadTtlSeconds;
     const url = await getSignedUrl(
       this.signer,
       new GetObjectCommand({

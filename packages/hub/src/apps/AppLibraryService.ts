@@ -5,7 +5,7 @@ import { createLogger } from '@xenon/core';
 import { ArtifactStorageUnavailable, type ArtifactService } from '../artifacts/ArtifactService';
 import type { UploadTarget } from '../artifacts/ArtifactStore';
 import { NO_AUDIT, type AuditAction, type AuditSink } from '../audit/AuditService';
-import type { Principal } from '../auth/principal';
+import { can, type Permission, type Principal } from '../auth/principal';
 import {
   SESSION_OWNED_BY_ANOTHER,
   mayActOnSession,
@@ -38,6 +38,18 @@ const TIMEOUT_MS: Record<AppAction, number> = {
 };
 
 const SHA256 = /^[0-9a-f]{64}$/;
+
+/**
+ * How long a session start's download URL lasts: the Node fetches only after it has waited for the
+ * grant, which can outlast the usual lifetime.
+ */
+const SESSION_APP_URL_TTL_S = 600;
+
+/**
+ * What naming a library app in a session takes. Not `devices:control`: a session can already
+ * install any file Appium can fetch.
+ */
+const SESSION_APP_PERMISSIONS: readonly Permission[] = ['artifacts:read', 'sessions:create'];
 
 /**
  * The farm's own apps, which cleanup always keeps (the Node's `is_kept` built-ins): installing a
@@ -84,6 +96,25 @@ export type StartUpload =
   /** These bytes are already in the library: nothing to upload. */
   { status: 'exists'; app: AppView } | { status: 'upload'; uploadId: string; upload: UploadTarget };
 
+/** What a session request already says about the device it wants. */
+export interface SessionAppWanted {
+  platform?: string;
+  deviceType?: string;
+  udid?: string;
+  udids?: string[];
+}
+
+/** A library app a session may start with, and how it narrows the choice of device. */
+export interface ResolvedSessionApp {
+  id: string;
+  packageId: string;
+  platform: 'android' | 'ios';
+  /** What to pin, iOS only. */
+  deviceType?: 'real' | 'simulator';
+  /** `Device.id`s that may be granted; null: any device. Never empty. */
+  deviceIds: string[] | null;
+}
+
 /** A refusal with the HTTP status the router answers and a stable code. */
 export class AppLibraryError extends Error {
   constructor(
@@ -120,8 +151,11 @@ export interface AppLibraryOptions {
   /** Largest upload accepted, in bytes (XENON_ARTIFACT_MAX_BYTES). */
   maxBytes: number;
   audit?: AuditSink;
-  /** Team pools (ADR-0038): a team's app is seen only by its members and org admins. */
-  visibility?: Pick<TeamVisibility, 'visibleTeamIds'>;
+  /**
+   * Team pools (ADR-0038): a team's app is seen only by its members and org admins, and a hidden
+   * device is never chosen for a session's app.
+   */
+  visibility?: Pick<TeamVisibility, 'visibleTeamIds' | 'hiddenUdids'>;
   /** The v1 device path; without it, device actions answer 503. */
   devices?: {
     leases: Pick<LeaseService, 'findActiveByOwner'>;
@@ -456,13 +490,7 @@ export class AppLibraryService {
       );
     }
     if (action === 'install' && isFarmApp(app.packageId)) {
-      return refuse(
-        new AppLibraryError(
-          403,
-          'protected_app',
-          `${app.packageId} is one of the farm's own apps; it is never installed from the library`,
-        ),
-      );
+      return refuse(protectedApp(app.packageId));
     }
     if (action === 'install') {
       // A simulator runs only a simulator build, an iPhone only a device-signed IPA (ADR-0039).
@@ -554,6 +582,144 @@ export class AppLibraryService {
     return { app: view(app), deviceId: device.id, udid: device.udid, result };
   }
 
+  // ── in a session's capabilities ───
+
+  /**
+   * Before a lease: whether `p` may start a session with this library build, and on which devices.
+   * An app that cannot run where asked is refused here, so no phone is leased for nothing.
+   */
+  async resolveForSession(
+    p: Principal,
+    appId: string,
+    wanted: SessionAppWanted,
+  ): Promise<ResolvedSessionApp> {
+    const { app } = await this.sessionApp(p, appId);
+    if (wanted.platform && wanted.platform.toLowerCase() !== app.platform) {
+      throw new AppLibraryError(422, 'platform_mismatch', `the app is for ${app.platform}`);
+    }
+    // The empty udid matches no profile, so only the answer about expiry means anything here.
+    const expired = installRefusal(app.signing ?? null, '');
+    if (expired?.code === 'profile_expired') {
+      throw new AppLibraryError(422, expired.code, expired.message);
+    }
+    const deviceType =
+      app.platform !== 'ios' ? undefined : app.buildTarget === 'simulator' ? 'simulator' : 'real';
+    if (deviceType && wanted.deviceType && wanted.deviceType.toLowerCase() !== deviceType) {
+      throw new AppLibraryError(
+        409,
+        'wrong_target',
+        deviceType === 'simulator'
+          ? 'this is a simulator build; it installs only on an iOS simulator'
+          : 'this IPA is built for iPhones; a simulator installs only a zipped .app built for it',
+        { buildTarget: app.buildTarget, deviceType: wanted.deviceType },
+      );
+    }
+    return {
+      id: app.id,
+      packageId: app.packageId,
+      platform: app.platform,
+      deviceType,
+      deviceIds: await this.provisionedDeviceIds(p, app.signing ?? null, wanted),
+    };
+  }
+
+  /**
+   * After the grant: the Node's `app` params. Everything is read again, since the request may have
+   * queued while the app was deleted or hidden, and checked against the device that was granted.
+   * The signed URL is for the Node only; never logged or audited.
+   */
+  async startParams(
+    p: Principal,
+    appId: string,
+    device: { id: string; udid: string },
+  ): Promise<{
+    app_id: string;
+    platform: string;
+    package_id: string;
+    size_bytes: number;
+    sha256: string;
+    download: { url: string; expires_at: string };
+  }> {
+    const { app, artifact } = await this.sessionApp(p, appId);
+    const refusal = installRefusal(app.signing ?? null, device.udid);
+    if (refusal) throw new AppLibraryError(422, refusal.code, refusal.message);
+    // Within the organisation, and closed when there is no row: unknown capabilities would pass.
+    const granted = await this.db.device.findFirst({
+      where: { id: device.id, organizationId: p.orgId },
+      select: { reportedCapabilities: true },
+    });
+    if (!granted || !deviceSupports(granted.reportedCapabilities, COMMAND.install)) {
+      throw new AppLibraryError(501, 'unsupported', 'this device does not support app.install');
+    }
+    let signed;
+    try {
+      signed = await this.artifacts.presignDownloadFor(artifact, SESSION_APP_URL_TTL_S);
+    } catch (err) {
+      throw storageError(err);
+    }
+    return {
+      app_id: app.id,
+      platform: app.platform,
+      package_id: app.packageId,
+      size_bytes: Number(app.sizeBytes),
+      sha256: app.sha256,
+      download: { url: signed.url, expires_at: signed.expiresAt.toISOString() },
+    };
+  }
+
+  /** The app and its stored file, if `p` may start a session with it. */
+  private async sessionApp(p: Principal, appId: string): Promise<{ app: any; artifact: any }> {
+    const missing = SESSION_APP_PERMISSIONS.find((permission) => !can(p, permission));
+    if (missing) throw new AppLibraryError(403, 'forbidden', `missing permission: ${missing}`);
+    const app = await this.find(p.orgId, appId, p);
+    if (!app) throw new AppLibraryError(404, 'not_found', 'app not found');
+    const artifact = await this.db.artifact.findFirst({
+      where: { id: app.artifactId, organizationId: p.orgId, status: 'AVAILABLE' },
+    });
+    if (!artifact) {
+      throw new AppLibraryError(409, 'app_unavailable', "the app's file is missing");
+    }
+    if (isFarmApp(app.packageId)) throw protectedApp(app.packageId);
+    return { app, artifact };
+  }
+
+  /**
+   * For a profile that lists devices: the organisation's devices `p` may see that it lists, and
+   * that the test pins if it pins any. Null when the build is not limited to listed devices.
+   */
+  private async provisionedDeviceIds(
+    p: Principal,
+    signing: AppSigning | null,
+    wanted: SessionAppWanted,
+  ): Promise<string[] | null> {
+    if (!signing || signing.platform !== 'ios' || !('profile' in signing)) return null;
+    if (signing.profile.devices === 'all') return null;
+    const hidden = (await this.visibility?.hiddenUdids(p)) ?? new Set<string>();
+    const devices: { id: string; udid: string }[] = await this.db.device.findMany({
+      where: { organizationId: p.orgId },
+      select: { id: true, udid: true },
+    });
+    // Pins are matched exactly, as the lease matches them; the profile without case.
+    const ids = devices
+      .filter(
+        (d) =>
+          !hidden.has(d.udid) &&
+          !installRefusal(signing, d.udid) &&
+          (!wanted.udid || d.udid === wanted.udid) &&
+          (!wanted.udids?.length || wanted.udids.includes(d.udid)),
+      )
+      .map((d) => d.id);
+    // Never an empty list: a lease request reads that as any device.
+    if (ids.length === 0) {
+      throw new AppLibraryError(
+        422,
+        'device_not_provisioned',
+        "no device this session could use is in the app's provisioning profile; add one to the profile and re-sign",
+      );
+    }
+    return ids;
+  }
+
   /** Another team's app, for someone not in it, is as unknown as one that does not exist. */
   private async find(orgId: string, appId: string, viewer?: Principal): Promise<any | null> {
     return this.db.libraryApp.findFirst({
@@ -606,6 +772,14 @@ export class AppLibraryService {
     await this.db.artifact.deleteMany({ where: { id: row.id } });
     await this.artifacts.deleteObject(row);
   }
+}
+
+function protectedApp(packageId: string): AppLibraryError {
+  return new AppLibraryError(
+    403,
+    'protected_app',
+    `${packageId} is one of the farm's own apps; it is never installed from the library`,
+  );
 }
 
 function storageError(err: unknown): unknown {
