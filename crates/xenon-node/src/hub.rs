@@ -750,9 +750,9 @@ impl Agent {
                                 // and closes only after it (`ios_hold.rs`): its close re-enumerates
                                 // the phone, and while it is held a viewer closing meanwhile is not
                                 // the last capture, so nothing re-enumerates under the work. The
-                                // close also waits for the ended session's crash-report read, and
-                                // the phone settles before the cleanup is answered, so the next
-                                // lease starts on a phone that stays put.
+                                // ended session's crash reports are read before the work, and the
+                                // phone settles after the close, before the cleanup is answered,
+                                // so the next lease starts on a phone that stays put.
                                 let work = async {
                                     let runners = streams.cleanup_runners(&command.device_udid);
                                     // The agent's shaping VPN (ADR-0049) and an emulator's
