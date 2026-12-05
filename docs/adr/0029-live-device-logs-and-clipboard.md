@@ -1,6 +1,6 @@
 # ADR-0029: Live device logs and clipboard reads, bound to the session's lease
 
-Status: accepted, 2026-11-26; amended 2026-12-05 (paste)
+Status: accepted, 2026-11-26; amended 2026-12-05 (paste, iPhone read)
 
 ## Context
 
@@ -83,8 +83,7 @@ itself (`mobile: getClipboard`).
 
 - A session's creator can watch its device's log and read its clipboard from the remote-control
   page or the API, for as long as the session holds the device, and no longer.
-- iOS clipboard reads are not offered: unsupported, not faked. An Appium session reads it through
-  WebDriverAgent itself.
+- iOS clipboard reads were not offered at first. See the amendment below.
 - iOS records carry the time the Node read the line: the syslog relay gives the phone's local time
   to the second with no year. Debug-level iOS messages are not in the syslog relay (the plugin's
   os_trace source has them); nor are crash reports or sysdiagnose (DBG-006 stays partial).
@@ -120,6 +119,32 @@ here can clear that history, so do not paste secrets into a shared phone. What t
 saved of a text goes only with that app's data, and copying on the phone without a paste leaves no
 record, so cleanup does not touch the clipboard then, as before.
 
+## Amendment: iPhone read (2026-12-05)
+
+The context above says iOS gives the clipboard only to the app in front. That holds for apps, not
+for a host: CoreDevice's `com.apple.coredevice.pasteboardservice` reads and writes it over the same
+tunnel the Node already uses for instruments (spike S10, `spikes/ios-pasteboard-conditions`). The
+Node therefore answers `device.clipboard` for an iPhone (`ios_pasteboard.rs`): iOS 17.4 or later
+(CoreDeviceProxy), on a Node with an iOS runner configured (which implies Developer Mode). The app
+in front stays in front, and a running Appium session does not refuse it.
+
+**Emptied at the grant.** The clipboard survives from one lease to the next, so a plain read would
+hand a user what the one before copied. At every grant the Node writes empty text and reads it
+back, once the phone has settled from its held capture, and it reads the clipboard only under the
+token it emptied it for. A read arriving meanwhile waits. If the clear fails, or the Node restarted
+since the grant, that lease's reads fail (`clipboard_failed`): fail closed, as for Android's log
+buffer. A grant repeated for the same lease does not empty it again. Cleanup does nothing more: the
+next grant empties it.
+
+**Limits.** A phone signed in to an Apple ID with Universal Clipboard can receive what that
+account copies on another machine during a lease; keep lab phones out of personal accounts. Whether
+the service needs a developer disk image mounted was not checked. go-ios reports that a wedged
+pasteboard daemon is recovered only by restarting the phone; each call is cut off after 15 s. An
+Appium test's own clipboard access is untouched. There is still no iPhone paste.
+
+**Android is unchanged:** text copied on an Android phone, as opposed to pasted from Remote
+control, is still not cleared between leases.
+
 ## Verified
 
 On a Galaxy S9+ (Android 10) and an iPhone (iOS 27) through a local Hub and the Rust Node: both
@@ -130,3 +155,6 @@ was the Samsung one again afterwards, the iPhone's read answered 501. Not verifi
 panel in the dashboard (its log was followed through the API only). The dashboard panel was viewed
 in light and dark themes. The clear at grant was run on the Galaxy: its buffer went from 1374 lines
 to 8, and the view read back only lines written after the grant.
+
+iPhone read: measured in spike S10 on an iPhone18,2 (iOS 27.2.1): text Safari copied was read back
+exactly, and written text pasted into Safari. Not run: a native app, a locked phone, older iOS.
