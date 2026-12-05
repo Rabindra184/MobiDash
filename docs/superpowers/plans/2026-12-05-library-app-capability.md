@@ -16,12 +16,12 @@
 - The reference is `xenon://<uuid>` (scheme case-insensitive) or a bare UUID. Nothing else is a reference.
 - Node capability and `supported_commands` name: `automation.app`.
 - Hub-owned capability: `xenon:libraryApp: { id, packageId, devices? }`. Never trusted from a client, never forwarded to Appium.
-- No signed URL and no Node path in: the stored request, `Session.sessionCapabilities`, the timeline, an end reason, the audit trail, a log line, a reply to the client.
+- No signed URL anywhere but the command to the Node. No Node path in: the stored request, `Session.sessionCapabilities`, the timeline, an end reason, the audit trail, a Hub log line, a reply to the client. Exempt: Appium's own log on the Node, and its masked upload under `xenon:debugLog`, which names the local file as it would any `appium:app` path.
 - Permission: `artifacts:read` (with `sessions:create`); not `devices:control`.
 - Protocol additions are optional fields; `packages/core/src/**/v1.generated.ts` is generated, never edited.
 - Hub single-file test command: `pnpm --filter @xenon/hub exec mocha --no-config -r ts-node/register --exit <file>`. `*.pg.spec.ts` need `XENON_TEST_DATABASE_URL` (AGENTS.md, "Commands"); remove the test container afterwards.
 - Comments say why. Commit messages `type(scope): summary`, no attribution lines.
-- Two decisions this plan makes beyond the spec (the spec is updated in Task 8):
+- Two decisions made while planning, already written into the spec:
   1. The device restriction uses `LeaseRequest.deviceIds` (`Device.id`, already uncapped) rather than udid spellings.
   2. The Node fetches inside `start_with`, after the start is reserved, so a stop can cancel it; the Hub signs this one URL for 600 s instead of the default 60 s, since a simulator's settle wait comes first.
 
@@ -34,6 +34,15 @@
 5. The app is deleted while the request waits in the queue: the session ends failed with "unknown app", the device goes back through cleanup, and no `automation.start` is sent (Task 7).
 
 ---
+
+### Task 0: Check the premise on the phones (no code)
+
+Approach B rests on Appium installing a local file itself on a leased lab phone. The acceptance suite has only ever installed through the library, so this has not been seen. Needs the person: it uses their phones and the deployed Hub.
+
+- [ ] **Step 1:** Put the demo APK and the re-signed demo IPA in a directory on the Node's Mac.
+- [ ] **Step 2:** Through the deployed Hub's `/wd/hub`, run one session per phone with `appium:app` set to that absolute path: once plain, once with `appium:fullReset: true`.
+- [ ] **Step 3:** Expected: all four sessions start with the app in front, and on the iPhone the Node logs no capture re-enumeration warning and the session's first commands succeed. If the iPhone install fails or cuts the session, stop and return to the design (approach C for iOS) before Task 1.
+- [ ] **Step 4:** Note the result in the spec under Tests.
 
 ### Task 1: Read the reference from capabilities
 
@@ -128,7 +137,7 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
 - Produces, on `AppLibraryService`:
 
   ```ts
-  export interface SessionAppWanted { platform?: string; deviceType?: string; udid?: string; udids?: string[]; leaseDeviceId?: string }
+  export interface SessionAppWanted { platform?: string; deviceType?: string; udid?: string; udids?: string[] }
   export interface ResolvedSessionApp {
     id: string; packageId: string; platform: 'android' | 'ios';
     deviceType?: 'real' | 'simulator';       // what to pin, iOS only
@@ -152,7 +161,7 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
   - Simulator build → `deviceType: 'simulator'`; IPA → `'real'`; APK → `undefined`. `wanted.deviceType: 'real'` with a simulator build → `409 wrong_target`.
   - Expired profile → `422 profile_expired`.
   - Profile listing `['AAA', 'bbb']` with organisation devices `aaa`, `BBB`, `ccc` (the caller may see all) → `deviceIds` is exactly the ids of `aaa` and `BBB`. A device hidden from the caller by a team pool is left out. None in the lab → `422 device_not_provisioned`.
-  - `wanted.udid: 'ccc'` (or `udids: ['ccc']`, or `leaseDeviceId` of `ccc`) → `422 device_not_provisioned`; `wanted.udids: ['aaa','ccc']` → only `aaa`'s id.
+  - `wanted.udid: 'ccc'` (or `udids: ['ccc']`) → `422 device_not_provisioned`; `wanted.udids: ['aaa','ccc']` → only `aaa`'s id.
   - Profile `devices: 'all'` and Android → `deviceIds: null`.
   - `startParams` for a device not in the profile → `422 device_not_provisioned`; for a device whose reported capabilities lack `app.install` → `501 unsupported`; after the app is deleted → `404 not_found`; success → the six fields, `expires_at` about 600 s ahead.
 - [ ] **Step 2: Run** → FAIL.
@@ -164,7 +173,7 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
 
 **Files:**
 
-- Modify: `packages/hub/src/session/LeasedSessionService.ts` (`CreateSessionOptions`, `createSession`, `createSessionGroup`, `criteriaFor`)
+- Modify: `packages/hub/src/session/LeasedSessionService.ts` (`CreateSessionOptions`, `createSession`, `createSessionGroup`, `checkRequest`, `criteriaFor`)
 - Test: `packages/hub/test/integration/session-library-app.pg.spec.ts` (new)
 
 **Interfaces:**
@@ -179,7 +188,7 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
   - The same with B leased → `QUEUED`, then granted B once it is free; A is never granted.
   - On an SDK lease whose member is A, with `devices: [idOfB]` → refused before queueing (`SdkLeaseError`, 409) rather than waiting.
 - [ ] **Step 2: Run** → FAIL.
-- [ ] **Step 3: Implement.** Both intakes delete the client's capability, then set it from the option. `criteriaFor` passes `deviceIds` from the binding, intersected with an SDK lease's device.
+- [ ] **Step 3: Implement.** Both intakes delete the client's capability, then set it from the option. `checkRequest` already binds an SDK lease (`bindLease`): there, a lease member's device outside the binding's `devices` throws `SdkLeaseError` 409, so it never queues. `criteriaFor` passes `deviceIds` from the binding; on an SDK lease the member's device stays the only one. (`LeaseService.candidatesTx` applies `deviceIds` as a plain `d.id = ANY(...)` filter.)
 - [ ] **Step 4: Run** this file, `session-queue.pg.spec.ts`, `session-groups.pg.spec.ts`, `lease-service.pg.spec.ts` → PASS.
 - [ ] **Step 5: Commit** `feat(hub): a session request carries its library app and the devices it may run on`
 
@@ -187,7 +196,7 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
 
 **Files:**
 
-- Modify: `proto/node-v1/protocol.schema.json`, `proto/node-v1/fixtures/valid.json`, `crates/xenon-proto/src/lib.rs` (or the file holding `AutomationStartResult`), `packages/core` generated types via the generator, `docs/spec/node-protocol.md`
+- Modify: `proto/node-v1/protocol.schema.json`, `proto/node-v1/fixtures/valid.json`, `crates/xenon-proto/src/lib.rs` (or the file holding `AutomationStartResult`), `packages/core` generated types via the generator, `docs/spec/node-protocol.md` (one paragraph on `app`, where `network_profile` at start is described)
 
 **Interfaces:**
 
@@ -222,8 +231,10 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
           -> Result<Option<SessionApp>, Failure>;
       pub fn clear_session_apps(&self);              // at Node start
   }
-  // automation.rs
-  impl Automation { pub fn with_apps(self, apps: Arc<Apps>) -> Self }
+  // automation.rs: `Automation` is already an `Arc` when `Apps` is built (hub.rs), so apps are
+  // passed per call, as `profiles` is.
+  pub async fn start_with(self: Arc<Self>, command: &Command,
+      profiles: Option<Arc<NetworkProfiles>>, apps: Option<Arc<Apps>>) -> CommandResult
   ```
 
   `Running` and `Unserved` each gain `app: Option<SessionApp>`.
@@ -238,7 +249,7 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
   - `capabilities.rs`: `of_device` lists `automation.app` for Android and a real iPhone, and for a simulator only with the install opt-in.
   - `automation.rs`: a start whose `app` fetch fails answers the fetch's code and starts no Appium (the existing fake-Appium start tests show how to assert that); a cancelled ticket during the fetch ends it and removes the file; a successful start's result carries `app.path`.
 - [ ] **Step 2: Run** `cargo test -p xenon-node apps:: automation:: capabilities::` → FAIL.
-- [ ] **Step 3: Implement.** In `start_with`, after `reserve` and the lease check, before the network profile: `tokio::select!` between `ticket.cancelled()` and `fetch_for_session` with deadline 270 s; check the lease again after it. The error code of a failed fetch is the `Failure`'s own code. Move the `SessionApp` into `Running` on success and into `Unserved` or drop it on every failure path. Add `SESSION_APP` to `supported_commands` in `hub.rs` and to the device capabilities beside `APP_INSTALL`. Call `clear_session_apps` once at start-up.
+- [ ] **Step 3: Implement.** In `start_with`, after `reserve` and the lease check, before the network profile: `tokio::select!` between `ticket.cancelled()` and `apps.fetch_for_session`; a start that carries `app` with `apps` None answers `unsupported` with deadline 270 s; check the lease again after it. The error code of a failed fetch is the `Failure`'s own code. Move the `SessionApp` into `Running` on success and into `Unserved` or drop it on every failure path. Add `SESSION_APP` to `supported_commands` in `hub.rs` and to the device capabilities beside `APP_INSTALL`. Call `clear_session_apps` once at start-up.
 - [ ] **Step 4: Run** `cargo test -p xenon-node && cargo clippy --all-targets -- -D warnings && cargo fmt --all --check` → clean.
 - [ ] **Step 5: Commit** `feat(node): fetch a library app for an Appium session`
 
@@ -264,8 +275,9 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
   - **Deleted while queued:** device busy, app deleted, device freed → 500 `session not created` "unknown app", no `automation.start` sent, device ends `AVAILABLE` after cleanup.
   - **Old Node at the grant:** device reports the capability but the Node's `supportedCommands` lacks `automation.app` → 500 naming the upgrade, no start sent.
   - **Appium refuses, quoting the path:** `fakeNode.appium` answers `POST /session` with 500 and a message containing the fake path → the client's message and the timeline entry contain `xenon://<id>` instead; `automation.stop` was sent; audit failure.
-  - **Node refuses the fetch:** start fails with `download_failed` → 500 whose message names the download, `automation.stop` sent, session failed, device not counted as a failed grant against quarantine (three in a row leave it un-quarantined).
-  - **Renewal:** `leaseTtlMs: 2000`, `START_RENEW_INTERVAL_MS` overridable through a new option `startRenewIntervalMs: 500`, `appiumDelayMs` 4000 on `POST /session` → the session starts and its lease is still active. With renewal made to fail (end the session from the test during the delay) → the create answers 500 and the Appium session is deleted.
+  - **Node refuses the fetch:** start fails with `download_failed` → 500 whose message names the download, `automation.stop` sent, session failed, end reason `appium_start_failed`.
+  - **Renewal:** `leaseTtlMs: 2000`, `START_RENEW_INTERVAL_MS` overridable through a new option `startRenewIntervalMs: 500`, `appiumDelayMs` 4000 on `POST /session` → the session starts, and the lease's `expires_at` read during the delay is later than the grant's (call `leases.expireDue()` at 3000 ms to prove nothing was due). With renewal made to fail (end the session from the test during the delay) → the create answers 500 and the Appium session is deleted.
+  - **Later replies:** `fakeNode.appium` answers `GET /session/:id` (get capabilities) with the fake path in `appium:app` → the client sees `xenon://<id>`.
   - **Crash filing:** a `session.crash` for the app's package on such a session (no `appPackage`) is stored with `app: true` (follow `session-crashes.pg.spec.ts`).
   - **Unchanged:** `appium:app: 'https://x/a.apk'` is forwarded as written and no `app` goes to the Node.
 - [ ] **Step 2: Run** → FAIL.
@@ -273,12 +285,12 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
   1. Right after `translatePluginCapabilities`: delete a client `xenon:libraryApp`; `readLibraryAppRef`; on a ref, check `this.apps` and `can(principal, 'artifacts:read')`, call `resolveForSession` with the request's `platformName`, `xenon:deviceType`, `appium:udid`, `xenon:udids` and the SDK lease member's device; then set `platformName` when absent, `xenon:deviceType` when the app pins one, and add `AUTOMATION_APP` to `xenon:capabilities` the way capture adds its own. `AppLibraryError` → `webdriverError(status ≥ 500 ? 500 : status === 403 ? 403 : 400, …)`.
   2. Pass `libraryApp: { id, packageId, devices }` to `this.sessions.create`.
   3. After the grant, before `appInstallsAllowed`: `gateway.supports(nodeId, AUTOMATION_APP)`, then `startParams`; a refusal ends the session as failed (`library_app_unavailable`) like the neighbouring checks.
-  4. Start a renewal timer at the grant (`this.sessions.renew(sessionId, orgId, this.leaseTtlMs)` every interval); a `null` renewal sets a flag checked after `automation.start` and after `POST /session`; clear the timer in a `finally`.
+  4. For every `/wd/hub` create, with or without an app (a slow WebDriverAgent start has the same exposure), start a renewal timer at the grant (`this.sessions.renew(sessionId, orgId, this.leaseTtlMs)` every interval); a `null` renewal sets a flag checked after `automation.start` and after `POST /session`; clear the timer in a `finally`.
   5. Send `app` with `automation.start`; add `APP_START_ALLOWANCE_MS` to its timeout. Read `startAnswer.app.path`; absent → failure.
   6. `capabilitiesForDevice(withApp(requested, path), device)`; `capabilitiesForDevice` also deletes `xenon:libraryApp` (top level and inside `appium:options`).
-  7. Pass every Appium reply body and error message of the create through `scrubAppPath` before `started(...)`, before `sessionCapabilities` is stored and before it is returned. Keep `{ path, written }` on the active session and scrub replies of later commands the same way in `forward`'s caller.
+  7. Pass every Appium reply body and error message of the create through `scrubAppPath` before `started(...)`, before `sessionCapabilities` is stored and before it is returned. Keep `{ path, written }` on the active session and scrub replies of later commands the same way in `forward`'s caller. Replies can be 64 MB: test the raw `Buffer` with `includes(path)` first and decode only on a hit.
   8. On every failure after a start that carried an app, call `stopOnNode` (today it runs only with a network channel).
-  9. Audit `app.install` (`via: 'capability'`) on success after `POST /session`, on failure with the refusal's code; never the URL or path. A Node failure code from the fetch must be treated as the Node's failure, as `appium_start_failed` is today.
+  9. Audit `app.install` (`via: 'capability'`) on success after `POST /session`, on failure with the refusal's code; never the URL or path. A fetch the Node refuses ends the session with `appium_start_failed`, as any failed start does.
 - [ ] **Step 4: Run** this file, then `automation.pg.spec.ts`, `network-capture.pg.spec.ts`, `network-profiles.pg.spec.ts`, `session-crashes.pg.spec.ts`, `isolation-matrix.pg.spec.ts` → PASS. `pnpm lint`.
 - [ ] **Step 5: Commit** `feat(hub): install a library app named in appium:app (xenon://<id>)`
 
@@ -287,7 +299,7 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
 **Files:**
 
 - Create: `docs/adr/0059-library-app-in-session-capabilities.md`
-- Modify: `docs/superpowers/specs/2026-12-05-library-app-capability-design.md` (the two decisions under Global Constraints), `docs/spec/feature-catalogue.md` (row `APP-019`, P1; INT-019 note; Summary counts for area 7 and the total; delete the three repeated Summary tables), `docs/cli.md` ("A CI job": upload, then tests with `xenon://$APP`), `AGENTS.md` (App library paragraph), `docs/adr/0058-crash-and-anr-detection.md` (the `appium:app`-only limit no longer holds for library apps), `CHANGELOG.md` (Unreleased → Added)
+- Modify: `docs/spec/feature-catalogue.md` (row `APP-019`, P1; INT-019 note; Summary counts for area 7 and the total; delete the three repeated Summary tables), `docs/cli.md` ("A CI job": upload, then tests with `xenon://$APP`), `AGENTS.md` (App library paragraph), `docs/adr/0058-crash-and-anr-detection.md` (the `appium:app`-only limit no longer holds for library apps), `CHANGELOG.md` (Unreleased → Added)
 
 - [ ] **Step 1:** Write the ADR (context, the three approaches, decision, the reference rules, permission exception, what is not built: `otherApps`, lease-only sessions, a Node cache, "latest"). Update the other documents.
 - [ ] **Step 2: Run** `pnpm lint && pnpm build && pnpm test`, the Postgres suites (`XENON_TEST_DATABASE_URL`, MinIO for the artifact and app-library suites), and `cargo test && cargo clippy --all-targets -- -D warnings`. All green three times for the new Postgres files. Remove the test containers.
