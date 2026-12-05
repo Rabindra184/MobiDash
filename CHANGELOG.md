@@ -7,6 +7,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Remote control's tools were cut off on a 1024 px window**: with the device list open, the
+  Tools column was 38 px wide. Below 1280 px the list is now 200 px, the screen's area may narrow
+  to 300 px and the tools ask for 240 px; from 1280 px nothing changes.
+
 - **A landscape screen overflowed Remote control** (`packages/hub/web/src/stageFit.ts`): from
   1024 px up the stage took its width from the picture as already laid out, so a landscape stream
   grew past its panel, cutting the picture off and pushing the tools out of view. The stage now
