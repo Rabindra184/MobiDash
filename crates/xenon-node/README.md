@@ -190,8 +190,9 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
   an encoder running through the lease. `XENON_IOS_HOLD_CAPTURE=0` turns it off.
 - Input: set `XENON_IOS_INPUT_XCTESTRUN` to the xctestrun of the Xenon input runner (ADR-0007),
   built with `native/ios-input-runner/build.sh`.
-  Without it iOS streams are view-only. Ports from `XENON_IOS_INPUT_PORT_BASE` (default 8200), two
-  per device.
+  Without it iOS streams are view-only. Host ports from `XENON_IOS_INPUT_PORT_BASE` (default
+  8200), two per device; on the phone the input runner always listens on 8200 and WebDriverAgent
+  on 8100 (8101, 8102 if that is taken).
 - Profiles: on a free Apple team the runners' provisioning profiles last 7 days. The Node logs when
   each ends. Set `XENON_IOS_RENEW_COMMAND` (for example
   `XENON_INPUT_RUNNER_SOURCE=/path/to/fork /path/to/native/ios-renew-runner.sh`) and it renews a profile

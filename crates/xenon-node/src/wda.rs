@@ -14,7 +14,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::time::sleep;
-use tracing::info;
+use tracing::{info, warn};
 
 /// Below the Hub's 120 s `automation.start` timeout, so a runner that never comes up is reported
 /// as this Node's error rather than as the Hub giving up.
@@ -26,11 +26,17 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 /// of the forward is picked per session. The phone's port is fixed because a port that happens to
 /// be free on this host can be in use on the phone (both pick ephemeral ports from the same range),
 /// and WebDriverAgent aborts when it cannot listen (seen on hardware: "Unable to start web server
-/// on port"). Nothing else on the phone listens on these; the input runner uses
-/// `XENON_IOS_INPUT_PORT_BASE` (8200 and up), and a new runner ends the old one when it launches.
+/// on port"). Xenon's other runners listen elsewhere (input runner 8200, iOS agent 8300), and a
+/// new runner ends an older one of its own bundle when it launches. Another WebDriverAgent left
+/// running on the phone (Appium's own also defaults to 8100) is not ended, so a runner that cannot
+/// listen is started again on the next port, up to [`DEVICE_PORT_TRIES`] ports.
 pub const DEVICE_PORT: u16 = 8100;
-/// Never used, but always bound by WebDriverAgent.
+/// Never used, but always bound by WebDriverAgent; moves with [`DEVICE_PORT`].
 pub const DEVICE_MJPEG_PORT: u16 = 9100;
+/// How many device ports from [`DEVICE_PORT`] (and [`DEVICE_MJPEG_PORT`]) a start tries.
+pub const DEVICE_PORT_TRIES: u16 = 3;
+/// Said by a start whose runner could not listen on its device port.
+const PORT_TAKEN: &str = "WebDriverAgent could not listen on its port on the phone";
 
 /// How to start WebDriverAgent on this Node.
 #[derive(Debug, Clone)]
@@ -48,9 +54,14 @@ pub struct Wda {
     _in_use: Option<crate::renewal::InUse>,
 }
 
-/// `xcodebuild` running the runner from `xctestrun` on `udid`, listening on [`DEVICE_PORT`] and
-/// [`DEVICE_MJPEG_PORT`] on the device.
-pub fn xcodebuild_command(xctestrun: &Path, udid: &str) -> Command {
+/// `xcodebuild` running the runner from `xctestrun` on `udid`, listening on `device_port` and
+/// `device_mjpeg_port` on the device.
+pub fn xcodebuild_command(
+    xctestrun: &Path,
+    udid: &str,
+    device_port: u16,
+    device_mjpeg_port: u16,
+) -> Command {
     let mut command = Command::new("xcodebuild");
     command
         .arg("test-without-building")
@@ -58,21 +69,21 @@ pub fn xcodebuild_command(xctestrun: &Path, udid: &str) -> Command {
         .arg(xctestrun)
         .arg("-destination")
         .arg(format!("id={udid}"))
-        .env("USE_PORT", DEVICE_PORT.to_string())
-        .env("TEST_RUNNER_USE_PORT", DEVICE_PORT.to_string())
-        .env("MJPEG_SERVER_PORT", DEVICE_MJPEG_PORT.to_string())
+        .env("USE_PORT", device_port.to_string())
+        .env("TEST_RUNNER_USE_PORT", device_port.to_string())
+        .env("MJPEG_SERVER_PORT", device_mjpeg_port.to_string())
         .env(
             "TEST_RUNNER_MJPEG_SERVER_PORT",
-            DEVICE_MJPEG_PORT.to_string(),
+            device_mjpeg_port.to_string(),
         );
     command
 }
 
-/// `iproxy` forwarding `port` on this host to the runner's [`DEVICE_PORT`] on `udid`.
-pub fn iproxy_command(iproxy: &str, udid: &str, port: u16) -> Command {
+/// `iproxy` forwarding `port` on this host to the runner's `device_port` on `udid`.
+pub fn iproxy_command(iproxy: &str, udid: &str, port: u16, device_port: u16) -> Command {
     let mut command = Command::new(iproxy);
     command
-        .arg(format!("{port}:{DEVICE_PORT}"))
+        .arg(format!("{port}:{device_port}"))
         .args(["-u", udid]);
     command
 }
@@ -119,6 +130,12 @@ pub fn appium_args_with(args: &[String], extra: Map<String, Value>) -> Result<Ve
     Ok(out)
 }
 
+/// Whether xcodebuild's output says the runner could not listen on its port: WebDriverAgent logs
+/// it, then aborts, which xcodebuild reports as the runner's crash.
+pub fn port_taken(log: &str) -> bool {
+    log.contains("Unable to start web server on port") || log.contains("abort() called")
+}
+
 /// Why xcodebuild's output says it is waiting on the phone, if it does.
 pub fn waiting_on_the_device(log: &str) -> Option<&'static str> {
     // The only wait seen on hardware so far (iOS 27.2.1, Xcode 26.6).
@@ -129,18 +146,46 @@ pub fn waiting_on_the_device(log: &str) -> Option<&'static str> {
 impl Wda {
     /// Start the runner, reachable on `port` on this host, and wait until it reports ready.
     pub async fn start(config: &WdaConfig, udid: &str, port: u16) -> Result<Wda> {
+        let mut offset = 0;
+        loop {
+            let device_port = DEVICE_PORT + offset;
+            match Self::start_on(config, udid, port, device_port, DEVICE_MJPEG_PORT + offset).await
+            {
+                Err(e)
+                    if offset + 1 < DEVICE_PORT_TRIES
+                        && e.chain().any(|c| c.to_string().contains(PORT_TAKEN)) =>
+                {
+                    warn!(
+                        udid,
+                        device_port, "port taken on the phone; trying the next one"
+                    );
+                    offset += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    async fn start_on(
+        config: &WdaConfig,
+        udid: &str,
+        port: u16,
+        device_port: u16,
+        device_mjpeg_port: u16,
+    ) -> Result<Wda> {
         // Waits here while a renewal is rebuilding the runner.
         let in_use = crate::renewal::in_use().await;
         let log = std::env::temp_dir().join(format!("xenon-wda-{udid}.log"));
         let log_file = std::fs::File::create(&log)?;
-        let mut command = xcodebuild_command(&config.xctestrun, udid);
+        let mut command =
+            xcodebuild_command(&config.xctestrun, udid, device_port, device_mjpeg_port);
         command
             .stdin(Stdio::null())
             .stdout(log_file.try_clone()?)
             .stderr(log_file);
         let mut xcodebuild = ProcessTree::spawn(command, STOP_GRACE)
             .context("starting xcodebuild for WebDriverAgent")?;
-        let mut forward = iproxy_command(&config.iproxy, udid, port);
+        let mut forward = iproxy_command(&config.iproxy, udid, port, device_port);
         forward
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -167,6 +212,12 @@ impl Wda {
                 }
             }
             if xcodebuild.has_exited() {
+                if std::fs::read_to_string(&log).is_ok_and(|text| port_taken(&text)) {
+                    break Err(anyhow::anyhow!(
+                        "{PORT_TAKEN} ({device_port}); see {}",
+                        log.display()
+                    ));
+                }
                 break Err(anyhow::anyhow!(
                     "xcodebuild exited before WebDriverAgent was ready (an expired provisioning profile or a locked phone?); see {}",
                     log.display()
@@ -301,7 +352,12 @@ mod tests {
 
     #[test]
     fn runs_the_prebuilt_runner_on_the_device_on_fixed_device_ports() {
-        let command = xcodebuild_command(Path::new("/w/wda.xctestrun"), "00008150-AB");
+        let command = xcodebuild_command(
+            Path::new("/w/wda.xctestrun"),
+            "00008150-AB",
+            DEVICE_PORT,
+            DEVICE_MJPEG_PORT,
+        );
         let std = command.as_std();
         assert_eq!(std.get_program(), "xcodebuild");
         let args: Vec<_> = std
@@ -337,7 +393,7 @@ mod tests {
     fn forwards_the_hosts_session_port_to_the_runners_fixed_port_on_the_phone() {
         // The host port is whatever was free here; the phone's is always WebDriverAgent's own,
         // since a port free on this host may be taken on the phone.
-        let command = iproxy_command("iproxy", "00008150-AB", 51000);
+        let command = iproxy_command("iproxy", "00008150-AB", 51000, DEVICE_PORT);
         let std = command.as_std();
         assert_eq!(std.get_program(), "iproxy");
         let args: Vec<_> = std
@@ -345,5 +401,18 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, strings(&["51000:8100", "-u", "00008150-AB"]));
+    }
+
+    #[test]
+    fn a_runner_that_could_not_listen_is_told_from_other_failures() {
+        assert!(port_taken(
+            "Test runner will finish with error: Crash: WebDriverAgentRunner-Runner at -[UITestingUITests testRunner]. libsystem_c.dylib: abort() called"
+        ));
+        assert!(port_taken(
+            "Failed to start web server on port 8100 with error Unable to start web server on port 8100"
+        ));
+        assert!(!port_taken(
+            "The test runner failed to initialize for UI testing"
+        ));
     }
 }
