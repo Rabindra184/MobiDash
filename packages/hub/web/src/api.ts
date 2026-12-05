@@ -6,6 +6,7 @@
    Shape adapters normalise backend responses to the flatter shape the
    screens expect (see types.ts). */
 
+import type { PoolBody, PoolMember } from './poolModel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -491,6 +492,50 @@ export interface Team {
   createdAt: string;
   updatedAt: string;
 }
+
+// ───────── Device pools (ADR-0020) ─────────
+export interface Pool {
+  id: string;
+  name: string;
+  description: string | null;
+  /** Udids, sorted. */
+  devices: string[];
+  members: { type: 'user' | 'service_account' | 'bootstrap' | 'team'; id: string }[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A pool refusal keeps the Hub's whole body: it names the clashing devices or members. */
+export interface PoolError extends ApiError {
+  body?: { error?: string; message?: string; devices?: string[]; members?: PoolMember[] };
+}
+
+async function poolRequest<T>(path: string, init: RequestInit): Promise<T> {
+  const res = await hubFetch(path, {
+    ...init,
+    headers: { Accept: 'application/json', ...((init.headers as Record<string, string>) ?? {}) },
+  });
+  if (!res.ok) {
+    const copy = res.clone();
+    const err: PoolError = await failureOf(res);
+    err.body = (await copy.json().catch(() => undefined)) as PoolError['body'];
+    throw err;
+  }
+  const raw = await res.text();
+  return (raw ? JSON.parse(raw) : undefined) as T;
+}
+
+export const fetchPools = (): Promise<Pool[]> =>
+  apiFetch<{ pools: Pool[] }>('/v1/pools').then((r) => r.pools ?? []);
+
+export const createPool = (body: PoolBody): Promise<Pool> =>
+  poolRequest<Pool>('/v1/pools', jsonBody('POST', body));
+
+export const updatePool = (id: string, body: Partial<PoolBody>): Promise<Pool> =>
+  poolRequest<Pool>(`/v1/pools/${encodeURIComponent(id)}`, jsonBody('PATCH', body));
+
+export const deletePool = (id: string): Promise<void> =>
+  poolRequest<void>(`/v1/pools/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export const fetchTeams = (): Promise<Team[]> =>
   apiFetch<{ teams: Team[] }>('/v1/teams').then((r) => r.teams ?? []);
