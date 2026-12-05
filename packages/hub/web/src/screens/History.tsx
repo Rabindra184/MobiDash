@@ -442,6 +442,7 @@ function SessionTable({
   onBuild,
   empty,
   hideBuild,
+  stickyHeader,
   onInspect,
   openId: linkedId,
   onOpenChange,
@@ -454,10 +455,17 @@ function SessionTable({
   onInspect?: (session: V1Session) => void;
   /** Inside one build, its name on every row says nothing. */
   hideBuild?: boolean;
+  /**
+   * Header pinned to the page's scroll: only where the table has the page's width (Sessions).
+   * In a narrower panel (a build's page) a long name widens the table past the panel, so it
+   * keeps a sideways scroll of its own, and a scroll container is what a sticky cell sticks to.
+   */
+  stickyHeader?: boolean;
   onTag?: (tag: string) => void;
   onBuild?: (build: string) => void;
   empty: ReactNode;
 }) {
+  const th = stickyHeader ? stickyTh : undefined;
   const { sessions, loading, error, more } = useRunPages(filter);
   const [ownOpenId, setOwnOpenId] = useState<string | null>(null);
   const linked = onOpenChange !== undefined;
@@ -506,33 +514,33 @@ function SessionTable({
       )}
       {!loading && !error && sessions.length === 0 && empty}
       {sessions.length > 0 && (
-        // No scroll container of its own: the header sticks to the page's scroll at desktop
-        // width, and below 1280px tokens.css lets the table scroll sideways instead.
-        <div>
+        // With a sticky header, no scroll container of its own: the header sticks to the page's
+        // scroll at desktop width, and below 1280px tokens.css lets the table scroll sideways.
+        <div style={stickyHeader ? undefined : { overflowX: 'auto' }}>
           <table className="ds-table">
             <thead>
               <tr>
-                <th scope="col" style={stickyTh}>
+                <th scope="col" style={th}>
                   Session
                 </th>
-                <th scope="col" style={stickyTh}>
+                <th scope="col" style={th}>
                   Status
                 </th>
                 {!hideBuild && (
-                  <th scope="col" style={stickyTh}>
+                  <th scope="col" style={th}>
                     Build
                   </th>
                 )}
-                <th scope="col" style={stickyTh}>
+                <th scope="col" style={th}>
                   Device
                 </th>
-                <th scope="col" style={stickyTh}>
+                <th scope="col" style={th}>
                   Started
                 </th>
-                <th scope="col" className="num" style={stickyTh}>
+                <th scope="col" className="num" style={th}>
                   Length
                 </th>
-                <th scope="col" style={stickyTh}>
+                <th scope="col" style={th}>
                   Tags
                 </th>
               </tr>
@@ -543,7 +551,7 @@ function SessionTable({
                   key={s.id}
                   style={openId === s.id ? { background: 'var(--surface-inset)' } : undefined}
                 >
-                  <td style={{ maxWidth: 360 }}>
+                  <td style={{ maxWidth: 320 }}>
                     {/* One line: a long name is cut, never the recording mark pushed under it. */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                       <button
@@ -988,6 +996,7 @@ export function SessionsPage({
         <SessionTable
           filter={filter}
           onTag={setTag}
+          stickyHeader
           onBuild={onOpenBuild ?? setBuild}
           onInspect={onInspect}
           openId={openSession}
