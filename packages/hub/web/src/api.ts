@@ -791,6 +791,7 @@ function adaptV1Node(raw: RawV1Node): DashboardNode {
 interface RawV1Device {
   id: string;
   udid: string;
+  metadata?: Record<string, string> | null;
   name?: string | null;
   platform?: string | null;
   osVersion?: string | null;
@@ -864,6 +865,7 @@ function adaptV1Device(raw: RawV1Device): DashboardDevice {
     battery: raw.batteryLevel ?? null,
     thermal: raw.thermalStatus ?? null,
     tags: raw.tags ?? [],
+    metadata: raw.metadata ?? {},
     current_session: raw.sessionId ?? null,
     reserved_by: raw.reservedBy ?? null,
     reserved_until: raw.reservedUntil ?? null,
@@ -1489,6 +1491,27 @@ export const unblockDevice = (id: string): Promise<void> =>
   apiFetch(`/v1/devices/${encodeURIComponent(id)}/unblock`, jsonBody('POST', {})).then(
     () => undefined,
   );
+
+/** Mark a device faulty with a reason; 409 while it is leased, executing or reserved. */
+export const quarantineDevice = (id: string, reason: string): Promise<void> =>
+  apiFetch(`/v1/devices/${encodeURIComponent(id)}/quarantine`, jsonBody('POST', { reason })).then(
+    () => undefined,
+  );
+
+export const unquarantineDevice = (id: string): Promise<void> =>
+  apiFetch(`/v1/devices/${encodeURIComponent(id)}/unquarantine`, jsonBody('POST', {})).then(
+    () => undefined,
+  );
+
+/** Replace the metadata people keep on a device; answers what is now stored. */
+export const replaceDeviceMetadata = (
+  id: string,
+  metadata: Record<string, string>,
+): Promise<Record<string, string>> =>
+  apiFetch<{ metadata: Record<string, string> }>(
+    `/v1/devices/${encodeURIComponent(id)}/metadata`,
+    jsonBody('PUT', { metadata }),
+  ).then((r) => r.metadata);
 
 export const fetchDeviceTags = (id: string): Promise<string[]> =>
   apiFetch<{ tags: string[] }>(`/v1/devices/${encodeURIComponent(id)}/tags`).then(

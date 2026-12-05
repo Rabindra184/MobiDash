@@ -74,6 +74,8 @@ export interface DashboardDevice {
   battery: number | null;
   thermal: string | null;
   tags: string[];
+  /** What people keep on the device (ADR-0020): at most 32 keys. */
+  metadata?: Record<string, string>;
   current_session: string | null;
   reserved_by: string | null;
   /** When the reservation ends (ISO), if reserved. */
