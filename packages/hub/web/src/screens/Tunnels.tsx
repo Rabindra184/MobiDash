@@ -7,8 +7,13 @@ import type { FormEvent } from 'react';
 import { Btn, FieldError, IconPlus, LoadError, Panel } from '../primitives';
 import { closeTunnel, createTunnel, fetchTunnels, useResource } from '../api';
 import { useMe } from '../LoginGate';
-import { parseHosts, tunnelCommand, tunnelStateLabel, type NetworkTunnel } from '../tunnelModel';
-import { relTime } from '../format';
+import {
+  endsIn,
+  parseHosts,
+  tunnelCommand,
+  tunnelStateLabel,
+  type NetworkTunnel,
+} from '../tunnelModel';
 import { fieldStyle, formArea, Labeled, Page, sectionStyle } from './Account';
 import { copyWithToast } from '../toast';
 
@@ -204,7 +209,7 @@ export function TunnelsScreen() {
                   </td>
                   <td>{tunnelStateLabel(t)}</td>
                   <td className="tabnum">
-                    {t.state === 'open' ? relTime(new Date(t.expiresAt).getTime()) : '—'}
+                    {t.state === 'open' ? endsIn(t.expiresAt, Date.now()) : '—'}
                   </td>
                   <td className="actions">
                     {t.state === 'open' && (mine(t) || mayCloseAny) && (

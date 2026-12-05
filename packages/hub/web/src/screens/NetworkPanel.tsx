@@ -256,7 +256,33 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
 
   // Nothing to say when the session captured nothing, or the viewer may not read captures.
   if (!allowed) return null;
-  if (!capture && live !== 'unsupported' && current === null) return null;
+  const caButton = (
+    <Btn
+      variant="ghost"
+      size="sm"
+      icon={<IconDownload size={14} />}
+      title="The Nodes' capture CA, to trust in a debug build's network_security_config"
+      onClick={() =>
+        void downloadCaptureCa().catch((e) =>
+          toast(`Could not download the CA certificate: ${(e as Error).message}`, 'error'),
+        )
+      }
+    >
+      CA certificate
+    </Btn>
+  );
+  // Nothing captured: say so, and offer the CA a debug build trusts before capturing.
+  if (!capture && live !== 'unsupported' && current === null) {
+    return (
+      <section aria-label="Network traffic">
+        {sectionHead(
+          'Network traffic',
+          'This session captured none. Start a session with xenon:networkCapture to record it.',
+        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{caButton}</div>
+      </section>
+    );
+  }
   const failedCount = (current ?? []).filter(harFailed).length;
 
   return (
@@ -293,19 +319,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
           </>
         )}
         <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 4 }}>
-          <Btn
-            variant="ghost"
-            size="sm"
-            icon={<IconDownload size={14} />}
-            title="The Nodes' capture CA, to trust in a debug build's network_security_config"
-            onClick={() =>
-              void downloadCaptureCa().catch((e) =>
-                toast(`Could not download the CA certificate: ${(e as Error).message}`, 'error'),
-              )
-            }
-          >
-            CA certificate
-          </Btn>
+          {caButton}
           {capture && (
             <Btn variant="ghost" size="sm" icon={<IconDownload size={14} />} onClick={download}>
               Download HAR

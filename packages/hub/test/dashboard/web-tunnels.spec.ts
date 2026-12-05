@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { parseHosts, tunnelCommand, tunnelStateLabel } from '../../web/src/tunnelModel';
+import { endsIn, parseHosts, tunnelCommand, tunnelStateLabel } from '../../web/src/tunnelModel';
 
 const base = {
   id: 't-1',
@@ -39,6 +39,15 @@ describe('dashboard: private-network tunnels', () => {
     expect(cmd).to.contain('--allow api.local:8080');
     expect(cmd).to.contain('--hub https://hub.example.com');
     expect(cmd).not.to.match(/xk_[A-Za-z0-9]/);
+  });
+
+  it('says when an open tunnel ends, in the future, never as a time ago', () => {
+    const now = Date.UTC(2026, 11, 5, 10, 0, 0);
+    expect(endsIn('2026-12-06T10:00:00.000Z', now)).to.equal('in 1 d');
+    expect(endsIn('2026-12-05T21:30:00.000Z', now)).to.equal('in 11 h');
+    expect(endsIn('2026-12-05T10:05:30.000Z', now)).to.equal('in 5 min');
+    expect(endsIn('2026-12-05T10:00:30.000Z', now)).to.equal('in under a minute');
+    expect(endsIn('2026-12-05T09:00:00.000Z', now)).to.equal('now');
   });
 
   it('labels a tunnel by its state and whether the client is attached', () => {

@@ -47,6 +47,16 @@ export function tunnelCommand(hubUrl: string, t: NetworkTunnel): string {
   return `XENON_API_KEY=<your key> xenon-tunnel --hub ${hubUrl} --tunnel ${t.id}${allow}`;
 }
 
+/** When an open tunnel ends, from now: `in 23 h`, `in 5 min`, `in under a minute`. */
+export function endsIn(expiresAt: string, now: number): string {
+  const s = Math.floor((new Date(expiresAt).getTime() - now) / 1000);
+  if (s <= 0) return 'now';
+  if (s < 60) return 'in under a minute';
+  if (s < 3600) return `in ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `in ${Math.floor(s / 3600)} h`;
+  return `in ${Math.floor(s / 86400)} d`;
+}
+
 export function tunnelStateLabel(t: NetworkTunnel): string {
   if (t.state === 'open')
     return t.connected ? 'Open, client attached' : 'Open, waiting for the client';

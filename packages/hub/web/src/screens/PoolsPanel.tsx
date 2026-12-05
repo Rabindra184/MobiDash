@@ -34,7 +34,7 @@ const emptyDraft = (): Draft => ({ id: null, name: '', description: '', devices:
 
 const memberKey = (m: { type: string; id: string }) => `${m.type}:${m.id}`;
 
-export function PoolsPanel({ q }: { q: string }) {
+export function PoolsPanel({ q, onChanged }: { q: string; onChanged?: () => void }) {
   const { can } = useMe();
   const editable = can('devices:maintain');
   const people = can('members:manage');
@@ -99,6 +99,7 @@ export function PoolsPanel({ q }: { q: string }) {
       }
       setDraft(null);
       pools.refetch();
+      onChanged?.();
     } catch (e2) {
       const pe = e2 as PoolError;
       setErr(pe.body ? poolErrorText(pe.body) : pe.message);
@@ -114,6 +115,7 @@ export function PoolsPanel({ q }: { q: string }) {
     try {
       await deletePool(p.id);
       pools.refetch();
+      onChanged?.();
     } catch (e2) {
       setErr((e2 as Error).message);
     } finally {

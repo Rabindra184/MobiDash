@@ -240,7 +240,7 @@ function OrganizationTabs({
       {tab === 'members' && members && <MembersPanel selfId={selfId} q={q} />}
       {tab === 'service' && members && <ServiceAccountsPanel canKeys={allKeys} q={q} />}
       {tab === 'teams' && members && <TeamsPanel q={q} />}
-      {tab === 'pools' && poolsVisible && <PoolsPanel q={q} />}
+      {tab === 'pools' && poolsVisible && <PoolsPanel q={q} onChanged={pools.refetch} />}
       {tab === 'keys' && allKeys && <AllKeysPanel q={q} />}
     </>
   );
