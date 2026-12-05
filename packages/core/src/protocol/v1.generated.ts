@@ -601,7 +601,7 @@ export interface HubAppReinstallError {
 }
 
 /**
- * Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit (or, with codec jpeg, one JPEG image). Not part of the /ws/nodes message union.
+ * Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame (and again whenever the picture's size changes, as after a rotation, before that size's codec config frame), then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit (or, with codec jpeg, one JPEG image). Not part of the /ws/nodes message union.
  */
 export interface MediaMeta {
   type: 'stream.meta';
@@ -640,6 +640,14 @@ export interface KeyEvent {
 export interface TextEvent {
   kind: 'text';
   text: string;
+  [k: string]: unknown;
+}
+
+/**
+ * Media channel, Hub to Node: asks for a fresh codec config and keyframe, for a viewer that joined when the Hub held no whole group of frames. The Node restarts the stream's encoder (on Android, scrcpy's RESET_VIDEO), which resets every viewer's decoder, so it honours at most one request every two seconds and ignores it where it cannot (an iPhone's capture, a simulator). Sent only to Nodes that list stream.keyframe in supported_commands; needs no lease, since it changes nothing on the device.
+ */
+export interface MediaKeyframeRequest {
+  type: 'stream.keyframe';
   [k: string]: unknown;
 }
 
@@ -1509,7 +1517,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     "MediaMeta": {
       "title": "MediaMeta",
-      "description": "Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit (or, with codec jpeg, one JPEG image). Not part of the /ws/nodes message union.",
+      "description": "Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame (and again whenever the picture's size changes, as after a rotation, before that size's codec config frame), then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit (or, with codec jpeg, one JPEG image). Not part of the /ws/nodes message union.",
       "type": "object",
       "required": [
         "type",
@@ -1537,6 +1545,20 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
         "height": {
           "type": "integer",
           "minimum": 1
+        }
+      }
+    },
+    "MediaKeyframeRequest": {
+      "title": "MediaKeyframeRequest",
+      "description": "Media channel, Hub to Node: asks for a fresh codec config and keyframe, for a viewer that joined when the Hub held no whole group of frames. The Node restarts the stream's encoder (on Android, scrcpy's RESET_VIDEO), which resets every viewer's decoder, so it honours at most one request every two seconds and ignores it where it cannot (an iPhone's capture, a simulator). Sent only to Nodes that list stream.keyframe in supported_commands; needs no lease, since it changes nothing on the device.",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "stream.keyframe"
         }
       }
     },

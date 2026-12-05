@@ -365,6 +365,9 @@ model SessionRequest {
   /// The request's inbound W3C `traceparent`, normalised, kept so its spans join the test's trace
   /// after a wait in the queue or a Hub restart. Null when it sent none, or none readable.
   traceParent    String?      @map("trace_parent")
+  /// An Appium session of /wd/hub (ADR-0032), set when the request is stored: its network is its
+  /// own, so the take-control route refuses it whichever Hub process asks, after a restart too.
+  webdriver      Boolean      @default(false)
   organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@unique([groupId, groupIndex])

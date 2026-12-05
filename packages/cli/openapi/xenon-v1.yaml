@@ -2158,13 +2158,16 @@ paths:
         sessions.
 
         Codes: `400 invalid_request` (not exactly a profile or airplane mode, a bad profile or
-        loss), `unsupported` (an iPhone), `invalid_params` (from the Node); `404
+        loss), `invalid_params` (from the Node); `404
         unknown_session`; `409 appium_session`, `lease_not_held`, `lease_not_current`,
         `airplane_on` (Offline or shaping while airplane mode is on), `no_record` (the Node has
         not yet recorded the radios after the grant: try again), `device_unreachable`,
-        `rejected_by_node`; `501 not_supported_by_node`, `unsupported`; `502 not_confirmed`,
+        `rejected_by_node`; `501 not_supported_by_node`, `unsupported` (an iPhone, or a device
+        without the capability); `502 not_confirmed`,
         `console_failed` or another Node error code; `503 network_control_unavailable`,
-        `node_offline`; `504 not_acknowledged`, `timeout`, `node_disconnected`.
+        `node_offline`; `504 not_acknowledged`, `timeout`, `node_disconnected` (with
+        `outcomeUnknown: true` when the Node may have changed the network before it stopped
+        answering).
       x-xenon-permissions: ['devices:control']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }

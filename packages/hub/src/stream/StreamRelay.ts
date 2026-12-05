@@ -11,7 +11,7 @@ import { extractCredential, type Credential } from '../auth/credentials';
 import { actsOnOthersSessions, mayActOnSession } from '../auth/sessionOwnership';
 import { originAllowed } from '../auth/origin';
 import { can, type Principal } from '../auth/principal';
-import { hashCredential } from '../node-gateway/NodeGateway';
+import { STREAM_KEYFRAME_CAPABILITY, hashCredential } from '../node-gateway/NodeGateway';
 import {
   admitNodeChannel,
   certificateMatchesPin,
@@ -25,6 +25,7 @@ import { StreamHealth } from './StreamHealth';
 import type { EndCause, StartFailure, StreamHealthSnapshot } from './StreamHealth';
 import { recordSlowViewer, recordStreamDropped, recordStreamStart } from '../telemetry/tracing';
 import { claimUpgrade } from '../http/upgradeClaim';
+import { cacheFrame, gopHasKeyframe } from './gopCache';
 const log = createLogger('StreamRelay');
 
 /**
@@ -34,16 +35,16 @@ const log = createLogger('StreamRelay');
 const VIEWER_PATH = /^\/xenon\/api\/v1\/devices\/([^/]+)\/screen$/;
 /** A viewer this far behind is dropped rather than buffered without bound. */
 const MAX_VIEWER_BUFFER_BYTES = 8 * 1024 * 1024;
-/** Frames kept since the last keyframe, so a late viewer can start decoding at once. */
-const MAX_GOP_FRAMES = 900;
 const LEASE_CHECK_TTL_MS = 2_000;
+/** The least time between two keyframe requests on one stream; the Node keeps two seconds. */
+const KEYFRAME_REQUEST_INTERVAL_MS = 3_000;
 /** Close codes for a viewer whose credential stopped resolving, or that lost access. */
 export const VIEWER_CLOSE_UNAUTHORIZED = 4401;
 export const VIEWER_CLOSE_FORBIDDEN = 4403;
 
 export interface StreamRelayOptions {
   db: any;
-  gateway: Pick<NodeGateway, 'sendCommand' | 'isConnected'>;
+  gateway: Pick<NodeGateway, 'sendCommand' | 'isConnected' | 'supports'>;
   leases: Pick<LeaseService, 'findActiveByOwner'>;
   /** Authenticates viewers: header, cookie or a stream token (browsers cannot set WebSocket headers). */
   resolver: PrincipalResolver;
@@ -111,6 +112,13 @@ interface Stream {
   media: WebSocket | null;
   meta: nodeProtocol.MediaMeta | null;
   gop: Buffer[];
+  /** When this stream last asked its Node for a keyframe (ms), so requests stay rare. */
+  keyframeAskedAt: number;
+  /**
+   * The cache dropped a group that outgrew it and holds no keyframe until the next one. Only
+   * then is one asked for: between a config and its keyframe (milliseconds) one is coming anyway.
+   */
+  gopOverflowed: boolean;
   viewers: Set<Viewer>;
   idleTimer: NodeJS.Timeout | null;
   ready: Promise<void>;
@@ -413,6 +421,27 @@ export class StreamRelay {
     }
     for (const frame of stream.gop) viewer.ws.send(frame);
     viewer.primed = true;
+    this.askForKeyframe(stream);
+  }
+
+  /**
+   * A viewer handed the codec config and no keyframe (the group outgrew the cache) would wait
+   * for the encoder's next one, up to ten seconds. Ask the Node for one now. Restarting the
+   * encoder resets every viewer's decoder, so this is never done for a viewer that can already
+   * decode, and at most once every few seconds per stream. Any viewer may cause it, a view-only
+   * one too, but only once per overflow: the keyframe it brings is cached until the group
+   * outgrows the cache again.
+   */
+  private askForKeyframe(stream: Stream): void {
+    if ((stream.meta?.codec ?? 'h264') !== 'h264') return;
+    if (!stream.gopOverflowed) return;
+    if (!stream.media || stream.media.readyState !== WebSocket.OPEN) return;
+    if (!this.gateway.supports(stream.nodeId, STREAM_KEYFRAME_CAPABILITY)) return;
+    const now = Date.now();
+    if (now - stream.keyframeAskedAt < KEYFRAME_REQUEST_INTERVAL_MS) return;
+    stream.keyframeAskedAt = now;
+    const request: nodeProtocol.MediaKeyframeRequest = { type: 'stream.keyframe' };
+    stream.media.send(JSON.stringify(request));
   }
 
   private leave(stream: Stream, viewer: Viewer): void {
@@ -665,6 +694,8 @@ export class StreamRelay {
       media: null,
       meta: null,
       gop: [],
+      keyframeAskedAt: 0,
+      gopOverflowed: false,
       viewers: new Set(),
       idleTimer: null,
       ready,
@@ -827,11 +858,11 @@ export class StreamRelay {
       const flags = buffer[0];
       // A config packet is codec setup, not a picture.
       if (!(flags & nodeProtocol.MEDIA_FLAG_CONFIG)) this.health.frame(stream.id, buffer.length);
-      if (flags & nodeProtocol.MEDIA_FLAG_CONFIG) stream.gop = [buffer];
-      else if (flags & nodeProtocol.MEDIA_FLAG_KEYFRAME) {
-        stream.gop = stream.gop.filter((f) => f[0] & nodeProtocol.MEDIA_FLAG_CONFIG);
-        stream.gop.push(buffer);
-      } else if (stream.gop.length < MAX_GOP_FRAMES) stream.gop.push(buffer);
+      const hadKeyframe = gopHasKeyframe(stream.gop);
+      stream.gop = cacheFrame(stream.gop, buffer);
+      if (flags & (nodeProtocol.MEDIA_FLAG_CONFIG | nodeProtocol.MEDIA_FLAG_KEYFRAME)) {
+        stream.gopOverflowed = false;
+      } else if (hadKeyframe && !gopHasKeyframe(stream.gop)) stream.gopOverflowed = true;
       this.broadcast(stream, buffer);
     });
     ws.on('close', () => {

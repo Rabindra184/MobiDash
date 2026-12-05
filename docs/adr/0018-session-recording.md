@@ -48,8 +48,9 @@ these hold: the session asked, artifact storage is configured, and the session's
 
 ### The Node records with its own capture
 
-The recorder starts its own capture of the device (a second scrcpy server without the control
-socket, or a second capture helper), independent of any viewer stream. Viewers come and go without
+The recorder starts its own capture of the device (a second scrcpy server, or a second capture
+helper; the scrcpy one opens a control socket it never writes to, since `scrcpy::start` is
+shared with live view), independent of any viewer stream. Viewers come and go without
 touching the recording, and the recorder needs nothing from `StreamRelay`.
 
 It writes samples to a spool directory of its own beside the Node state (`<state>.recordings/`) as they
