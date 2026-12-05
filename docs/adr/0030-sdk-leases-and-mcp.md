@@ -229,6 +229,8 @@ request's. The secret (`xwc1.`, 32 random bytes):
   limited as that caller;
 - is not consulted when the request carries a credential of its own, which is judged as anywhere;
 - ends with the session; a wrong, foreign or ended one answers 404 `invalid session id`;
+- is taken out of what a test records through the Hub's scripts and of a session's end reason, as a
+  test that records a client error would otherwise keep it where others can read it;
 - is held in the Hub's memory as a hash, beside the session; the answer to the create is the only
   place the Hub writes it (never the session's stored capabilities, timeline or traces), the
   routes see the path without it, and `xwc1.` is in the log redaction lists.

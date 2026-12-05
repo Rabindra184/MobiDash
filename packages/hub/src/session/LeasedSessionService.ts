@@ -10,6 +10,7 @@ import type { NodeGateway } from '../node-gateway/NodeGateway';
 import type { DeviceAdminService } from '../device/DeviceAdminService';
 import type { DeviceCleanupService } from '../device/DeviceCleanupService';
 import type { Principal } from '../auth/principal';
+import { withoutCommandSecrets } from '../automation/commandAddress';
 import { audited, type AuditSink } from '../audit/AuditService';
 import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { ClaimedRequest, SessionQueue, SessionRequest } from './SessionQueue';
@@ -734,9 +735,11 @@ export class LeasedSessionService {
   async end(
     sessionId: string,
     orgId: string,
-    reason = 'session_ended',
+    said = 'session_ended',
     result: SessionResult = 'success',
   ): Promise<boolean> {
+    // Kept with the history, the lease and the audit trail: never with a command address in it.
+    const reason = withoutCommandSecrets(said);
     const audit = (outcome: 'success' | 'failure', detail: Record<string, string | null>) =>
       this.audit?.record({
         orgId,

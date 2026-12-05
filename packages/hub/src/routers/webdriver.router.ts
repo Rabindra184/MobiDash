@@ -51,16 +51,17 @@ export function makeWebDriverRouter(
   // log line, see `/session/<id>/...` and never the secret.
   router.use((req: Request, res: Response, next: NextFunction) => {
     if (!/^\/direct(\/|$)/i.test(req.path)) return next();
-    const parts = /^\/direct\/([^/]+)(\/session\/([^/]+)(?:\/.*)?)$/.exec(req.path);
-    const query = req.url.slice(req.path.length);
-    // Only commands on a session: never a create, never anything else.
-    const appiumId = parts ? safeDecode(parts[3]) : null;
-    if (!parts || appiumId === null) return send(res, noSuchAddress());
-    req.url = parts[2] + query;
+    const parts = /^\/direct\/([^/]+)(\/.*)$/.exec(req.path);
+    if (!parts) return send(res, noSuchAddress());
+    const [, secret, path] = parts;
+    req.url = path + req.url.slice(req.path.length);
     // A caller who sends a credential is judged by it, as anywhere else; a cookie is not one here.
     const sent = extractCredential(req);
     if (sent && sent.kind !== 'cookie') return next();
-    const token = automation.commandToken(parts[1], appiumId);
+    // The secret alone opens commands on its session: never a create, never anything else.
+    const named = /^\/session\/([^/]+)/.exec(path)?.[1];
+    const appiumId = named ? safeDecode(named) : null;
+    const token = appiumId === null ? null : automation.commandToken(secret, appiumId);
     if (!token) return send(res, noSuchAddress());
     res.locals.commandToken = token;
     next();

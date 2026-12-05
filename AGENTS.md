@@ -760,9 +760,10 @@ real device; say so if you could not do one.
 - **Auth** is mounted once on `/xenon/api` in `createHubServer`, before and outside the lazy-import
   try blocks; don't add per-router key checks. An explicit credential (key header, Bearer, Basic)
   wins over the session cookie everywhere, and a failing one is 401 with no
-  cookie fallback. No API key is ever read from a URL: the media paths in `STREAM_TOKEN_PATHS`
-  (`auth/credentials.ts`: the device screen WebSocket only) take a signed
-  view-only `?token=` bound to that exact path (ADR-0015); never log tokens. A token principal
+  cookie fallback. No API key is ever read from a URL. A URL carries a narrower credential in two
+  places: the command address `/wd/hub/direct/<secret>` (ADR-0030), and the media paths in
+  `STREAM_TOKEN_PATHS` (`auth/credentials.ts`: the device screen WebSocket only), which take a
+  signed view-only `?token=` bound to that exact path (ADR-0015); never log either. A token principal
   (`via: 'stream_token'`) holds `streams:view` only and the relay never gives it input. Session
   renew/end, `/wd/hub` commands and stream input are
   bound to the session's creator (`auth/sessionOwnership.ts`). Sign-in rate
@@ -783,6 +784,7 @@ real device; say so if you could not do one.
 - TypeScript: Prettier (100 cols, single quotes, semicolons, trailing commas, LF), ESLint 9 flat
   config. Rust: `cargo fmt`, clippy clean.
 - Comments say why, not what. Tests describe behaviour in their names.
-- Secrets never go in logs, URLs you construct, commits or test fixtures. Node credentials are stored
+- Secrets never go in logs, URLs you construct (the two `/wd/hub` exceptions of ADR-0030 aside),
+  commits or test fixtures. Node credentials are stored
   hashed on the Hub and mode 0600 on the Node.
 - Commit messages: `type(scope): summary`, body explaining the change and anything not verified.

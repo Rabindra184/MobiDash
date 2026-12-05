@@ -70,7 +70,7 @@ import {
   isVirtualElementId,
   type VisionCommands,
 } from '../vision/VisionCommands';
-import { CommandAddresses } from './commandAddress';
+import { CommandAddresses, withoutCommandSecrets } from './commandAddress';
 import {
   CommandTimeline,
   describeCommand,
@@ -1518,7 +1518,8 @@ export class AutomationService {
       );
     }
     if (method === 'POST' && rest === '/execute/sync') {
-      const script = xenonScript(body);
+      // What a test says through the Hub's own scripts is kept, so no address secret in it.
+      const script = xenonScript(body === undefined ? body : withoutCommandSecrets(body));
       if (script) return this.mark(session, script, startedAt, correlation, principal, trace);
     }
     // The plugin's OCR and AI vision commands are the Hub's (docs/adr/0041), never Appium's.

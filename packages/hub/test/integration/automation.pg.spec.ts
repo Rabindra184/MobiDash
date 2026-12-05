@@ -59,6 +59,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     let tokens: StreamTokens;
     /** False once the key a WebDriver token stands on has been revoked. */
     let keyLives = true;
+    let publicUrl: string | null = null;
+    let leasedSessions: LeasedSessionService;
 
     const wd = () => request(server);
     const stateOf = async (udid: string) =>
@@ -83,6 +85,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         history: new SessionHistory(db),
       });
       timeline = new CommandTimeline(db);
+      leasedSessions = sessions;
       automation = new AutomationService({
         db,
         gateway,
@@ -107,6 +110,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
               user: async () => null,
             },
           }),
+          undefined,
+          publicUrl,
         ),
       );
       node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
@@ -128,6 +133,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     beforeEach(async () => {
       tokens = new StreamTokens(['w'.repeat(32)]);
       keyLives = true;
+      publicUrl = null;
       await db.session.deleteMany();
       await db.sessionCommand.deleteMany();
       await db.artifact.deleteMany();
@@ -1066,6 +1072,55 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         expect(node.tunnelRequests.map((r) => r.path)).to.not.include(
           `/session/${sessionId}/source`,
         );
+      });
+
+      it('lets a caller with its own credential reach everything at the address', async () => {
+        await start();
+        const { path, basic } = await createAsAgent();
+        await wd().get(`${path}/status`).set('Authorization', basic).expect(200);
+        await wd().get(`${path}/status`).expect(404);
+      });
+
+      it("builds the address on the Hub's public URL when it has one", async () => {
+        publicUrl = 'https://lab.example/xenon/';
+        await start();
+        const { capabilities } = await createAsAgent();
+        expect(capabilities).to.include({
+          'appium:directConnectProtocol': 'https',
+          'appium:directConnectHost': 'lab.example',
+          'appium:directConnectPort': 443,
+        });
+      });
+
+      it('never stores the secret a test quotes back in what it says', async () => {
+        await start();
+        const { sessionId, path } = await createAsAgent();
+        const quoted = `no such element at ${path}/session/${sessionId}/element`;
+        const script = (name: string, arg: object) =>
+          wd()
+            .post(`${path}/session/${sessionId}/execute/sync`)
+            .send({ script: name, args: [arg] })
+            .expect(200);
+        await script('xenon: step', { name: quoted });
+        await script('xenon: status', { status: 'failed', reason: quoted });
+        await wd().delete(`${path}/session/${sessionId}`).expect(200);
+        await timeline.flush();
+        const history = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+        expect(history.failureReason).to.contain('no such element').and.not.contain('xwc1.');
+        const commands = await db.sessionCommand.findMany();
+        expect(JSON.stringify(commands)).to.contain('[secret]').and.not.contain('xwc1.');
+      });
+
+      it('never stores the secret in the reason a session is ended with', async () => {
+        await start();
+        const { path } = await createAsAgent();
+        const row = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+        await leasedSessions.end(row.id, row.organizationId, `lost ${path}`, 'failed');
+        const history = await db.session.findFirst({ where: { id: row.id } });
+        expect(history.failureReason).to.contain('lost').and.not.contain('xwc1.');
+        const leases = await db.deviceLease.findMany();
+        const released = JSON.stringify(leases.map((l: any) => l.releaseReason));
+        expect(released).to.contain('[secret]').and.not.contain('xwc1.');
       });
 
       it('is answered to no other caller', async () => {

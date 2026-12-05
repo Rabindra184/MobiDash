@@ -13,6 +13,14 @@ import { sha256Hex } from '../auth/secrets';
 /** Named in the log redaction lists: the secret is a bearer secret wherever the path is seen. */
 export const COMMAND_SECRET_PREFIX = 'xwc1.';
 
+/**
+ * `text` with any command address secret taken out. A client's errors quote the address, so a test
+ * that records one would otherwise keep the secret where others in the organisation can read it.
+ */
+export function withoutCommandSecrets(text: string): string {
+  return text.replace(/xwc1\.[\w-]+/g, '[secret]');
+}
+
 export class CommandAddresses {
   /** Keyed by the secret's hash, so a lookup compares nothing secret. */
   private readonly bySecret = new Map<string, { appiumId: string; token: string }>();
