@@ -3,7 +3,7 @@ import { actorOf } from '../audit/context';
 import type { Principal } from '../auth/principal';
 
 const NOW = `(now() AT TIME ZONE 'utc')`;
-/** 24 hours: what the Hub uses until the grace is configurable. */
+/** 24 hours, `XENON_MANUAL_SESSION_GRACE_HOURS`'s default; the Hub passes the configured value. */
 const DEFAULT_GRACE_MS = 24 * 3_600_000;
 
 /**

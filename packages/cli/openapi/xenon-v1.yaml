@@ -10569,6 +10569,7 @@ components:
         - session.recording_stop
         - session.recording_burn
         - session.keep
+        - session.manual_purge
 
     AuditRecord:
       type: object

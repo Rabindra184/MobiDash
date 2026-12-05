@@ -46,6 +46,7 @@ import { SecuritySettingsService } from './auth/SecuritySettingsService';
 import { makeMfaRouter, makeSecuritySettingsRouter } from './routers/v1-mfa.router';
 import { AuditService } from './audit/AuditService';
 import { ManualSessions } from './session/manualSessions';
+import { ManualSessionSweeper } from './retention/ManualSessionSweeper';
 import { bindAuditPrincipal, openAuditContext } from './audit/context';
 import { makeAuditRouter } from './routers/audit.router';
 import { OAuthService } from './oauth/OAuthService';
@@ -172,7 +173,13 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   audit.startRetentionSweep();
   closers.push(() => audit.stopRetentionSweep());
   // One keep rule for take-control sessions: the routes that store evidence and the Node uploads.
-  const manualSessions = new ManualSessions(lazyDb, audit, 24 * 3_600_000);
+  const manualGraceMs = (config.manualSessionGraceHours ?? 24) * 3_600_000;
+  const manualSessions = new ManualSessions(lazyDb, audit, manualGraceMs);
+  // Unkept ones are purged once the grace has passed, on every Hub, with or without artifact
+  // storage (their artifacts are only made due; the artifact sweep deletes them).
+  const manualSweeper = new ManualSessionSweeper({ db: lazyDb, audit, graceMs: manualGraceMs });
+  manualSweeper.start();
+  closers.push(() => void manualSweeper.stop());
   // One instance for verification and the key management API (it keeps the last-used throttle).
   const apiKeys = new ApiKeyService(lazyDb, {
     onRevoke: (keyId) => revocationRef.current?.forKey(keyId),
