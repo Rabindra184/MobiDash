@@ -39,7 +39,7 @@
 
 **Files:**
 - Modify: `packages/core/prisma/schema.prisma` (`Session`, `SessionRequest`)
-- Create: `packages/core/prisma/migrations/20261205120000_manual_sessions/migration.sql`
+- Create: `packages/core/prisma/migrations/20261205130000_manual_sessions/migration.sql`
 - Create: `packages/hub/src/session/manualSessions.ts`
 - Test: `packages/hub/test/integration/manual-sessions.pg.spec.ts`
 

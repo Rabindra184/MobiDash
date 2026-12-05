@@ -117,25 +117,25 @@ engine or WDA screenshots.
 
 ## 5. Remote interaction and control
 
-| Id       | Feature                          | Pri | Status | Notes                                                                                                           |
-| -------- | -------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------- |
-| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                                                                                 |
-| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release                                                                                             |
-| CTRL-003 | Long press                       | P1  | ✅     |                                                                                                                 |
-| CTRL-004 | Text input                       | P1  | ✅     |                                                                                                                 |
-| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace; Android volume and power keys                                                     |
-| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                                                                                 |
-| CTRL-007 | Rotation                         | P1  | ⬜     |                                                                                                                 |
-| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                                                                                 |
-| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease; a person's is a manual session, history only if kept (ADR-0059)                   |
-| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device                                                         |
-| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                                                                            |
-| CTRL-012 | Audit manual interactions        | P1  | ✅     | `control.take` / `control.release` per viewer (ADR-0014), kept after a manual session's purge; no inputs        |
-| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                                            |
-| CTRL-014 | Remote clipboard                 | P2  | 🟡     | Android read through Appium Settings (ADR-0029); iOS: unsupported (only the app in front may read it); no write |
-| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                                                 |
-| CTRL-016 | Remote lock and unlock           | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                      |
-| CTRL-017 | Manual session retention         | P1  | ✅     | manual sessions silent and unlisted until the tester keeps them, purged after a grace (ADR-0059)                |
+| Id       | Feature                          | Pri | Status | Notes                                                                                                                             |
+| -------- | -------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                                                                                                   |
+| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release                                                                                                               |
+| CTRL-003 | Long press                       | P1  | ✅     |                                                                                                                                   |
+| CTRL-004 | Text input                       | P1  | ✅     |                                                                                                                                   |
+| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace; Android volume and power keys                                                                       |
+| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                                                                                                   |
+| CTRL-007 | Rotation                         | P1  | ⬜     |                                                                                                                                   |
+| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                                                                                                   |
+| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease; a person's is a manual session, history only if kept (ADR-0059)                                     |
+| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device                                                                           |
+| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                                                                                              |
+| CTRL-012 | Audit manual interactions        | P1  | ✅     | `control.take` / `control.release` per viewer (ADR-0014), kept after a manual session's purge; individual inputs are not recorded |
+| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                                                              |
+| CTRL-014 | Remote clipboard                 | P2  | 🟡     | Android read through Appium Settings (ADR-0029); iOS: unsupported (only the app in front may read it); no write                   |
+| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                                                                   |
+| CTRL-016 | Remote lock and unlock           | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                                        |
+| CTRL-017 | Manual session retention         | P1  | ✅     | manual sessions silent and unlisted until the tester keeps them, purged after a grace (ADR-0059)                                  |
 
 ## 6. Native automation engine (core differentiator — ADR-0009)
 

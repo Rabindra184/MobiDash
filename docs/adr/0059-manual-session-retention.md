@@ -69,9 +69,15 @@ tester keeps it.
 - **Live events.** An unkept session's `session.started` / `session.ended` reach only its
   creator's streams. Both events carry `origin`. Once kept, what follows reaches everyone allowed;
   a start said privately is not said again.
+- **Telemetry.** A manual session's end writes no `xenon.session` span and is not counted in
+  `xenon.sessions.ended` (ADR-0040): it never passed or failed. Its `xenon.session.create` span
+  and `xenon.sessions.started` count stay, since they record how the request settled. The MCP
+  `xenon_session_report` gives it `origin: manual` and a `status` of only `running` or `ended`.
 - **Not hidden from single-session reads.** `GET /sessions/:id`, the routes under it, bug reports
-  and proof bundles answer under their existing rules while the row exists, so an admin
-  investigating a held device is not blocked. Downloading is not keeping.
+  and proof bundles answer under their existing rules, so an admin investigating a held device is
+  not blocked. Downloading is not keeping. `GET /sessions/:id` answers from `session_requests`,
+  so it still answers after the purge; only the reads of the history row and of what is filed
+  under it depend on the `Session` row.
 
 ### Keeping
 
@@ -81,7 +87,8 @@ tester keeps it.
   org admin holding `devices:maintain` included (admins may watch, control and end it, never keep
   it); 404 unknown, another organisation's or hidden by team visibility; 409 `not_manual` for the
   creator's test session. Audited `session.keep` when it sets the row. There is no time check:
-  past the grace it still works until the sweep claims the row.
+  past the grace it still works until the sweep claims the row; a keep arriving after that
+  answers 404.
 - `GET /xenon/api/v1/sessions/recent-manual`: the caller's own unkept sessions, running or ended
   within the grace, newest first, at most 100, each with `purgeAt` (null while running), and
   `graceHours`. Nobody else's, whatever their role. `Cache-Control: no-store`.
@@ -97,8 +104,11 @@ tester keeps it.
   stores them: a capture that then fails leaves the session kept.
 - **Upload guard.** The Hub refuses `artifact.upload_request` for an unkept manual session, and
   for a purged one (its request says manual, its row is gone; the lease outlives it), with
-  `manual_not_kept`. The Rust Node treats it as any refusal and does not retry. Nothing is stored
-  under an unkept session.
+  `manual_not_kept`. The Rust Node drops a refused screenshot, device log or capture, but its
+  recording spool does not list `manual_not_kept` among the permanent refusals
+  (`PERMANENT_REFUSALS`, `recording.rs`), so a refused recording part stays spooled and is offered
+  again at the next reconnect or finished recording until the spool drops it after a day; every
+  try is refused the same. Nothing is stored under an unkept session.
 
 ### Purging
 
@@ -126,7 +136,8 @@ refuses to start. Every Hub should use the same value.
 ### The access record
 
 For every manual session, kept or purged, under audit retention: `session.create` (the actor, the
-address, the device's udid), `session.end` (the person ending it, or the `system` actor with
+address, and the device's udid when it was granted at once; `udid: null` when the request was
+queued, and then the lease and `device_events` identify the device), `session.end` (the person ending it, or the `system` actor with
 `lease expired` when the lease lapses, the usual end of a closed tab), `control.take` /
 `control.release` per viewer once input is accepted (ADR-0014), `session.keep`; the
 `device_leases` row, the device's `device_events` and the `session_requests` row (creator,

@@ -276,7 +276,7 @@ Nobody else's, whatever the caller's role. Any member; `Cache-Control: no-store`
 Keeps a manual session as history; its creator only, while it runs or after it ends, until it is
 purged. `200 { kept: true, keptReason, keptAt }` with the stored reason (`keep`, `recording`,
 `screenshot`, `mark`, `bookmark`, `backfill`) and time, the same on a repeat. `403 { error:
-"not_session_creator" }` for anyone else, an org admin with `devices:maintain` included; `404`
+"not_session_creator", message }` for anyone else, an org admin with `devices:maintain` included; `404`
 unknown, hidden or another organisation's (also once the purge has claimed it); `409 { error:
 "not_manual" }` for the creator's test session. Needs `sessions:create`; audited `session.keep`.
 
@@ -679,9 +679,11 @@ and crash summaries at 1,000 characters.
   now (also between two tests, or while others wait for a device), not that the suite has finished.
   The totals and the session list are two reads, so a session that starts or ends between them may
   count one way and be listed another. A session that never got a device (such as one that timed
-  out in the queue) is not counted. `likelyCause` needs the organisation's AI provider.
+  out in the queue) is not counted, nor is a manual session (builds hold test runs only).
+  `likelyCause` needs the organisation's AI provider.
 - `xenon_session_report`: `{ sessionId }` → the session's `id`, `build`, `status` (the same bucket
-  as the build report's), `startedAt`, `endedAt`, `failure`, `firstFailure`, `recent` (the last 30
+  as the build report's; a manual session, which never passed or failed, is `running` or `ended`,
+  its reason still under `failure`, ADR-0059), `origin` (`test` or `manual`), `startedAt`, `endedAt`, `failure`, `firstFailure`, `recent` (the last 30
   commands), `timelineTruncated` (the timeline reached its cap, so later entries are missing),
   `crashes`, `heals` (each with `strategy`, `selector`, `healedStrategy`, `healedSelector` and
   `tier`; the newest 100, `healsTruncated` when there are more) and `artifacts` (the newest 50,

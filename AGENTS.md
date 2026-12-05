@@ -83,7 +83,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `SessionHistory` records runs in the dashboard's `Session` table; end one as failed with
   `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`. A person's take control is a
   manual session (`manual: true`, ADR-0059, `session/manualSessions.ts`): no session webhooks or
-  `onFailed`, listed nowhere until its creator keeps it (`POST .../keep`, or a screenshot,
+  `onFailed`, listed only in its creator's `GET .../sessions/recent-manual` until they keep it
+  (`POST .../keep`, or a screenshot,
   recording, mark or bookmark of theirs; anyone else's is `409 manual_not_kept`), and purged by
   `ManualSessionSweeper` a grace after it ends. Listing or counting `"Session"` splices
   `UNKEPT_MANUAL_SQL` and treats `origin = 'manual'` as no verdict; storing under a session calls
@@ -237,7 +238,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Tracing and live events** (ADR-0040, `packages/hub/src/telemetry/tracing.ts`,
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
   to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable refuses
-  a request); the session's trace id goes to `Session.trace_id`. Lease-only sessions (`POST /v1/sessions`, `/session-groups`) hold no span in memory: the request stores its normalised `traceparent` (`session_requests.traced`, `trace_parent`), `xenon.session.create` is written when it settles and `xenon.session` when its end commits (`SessionHistory`, from `Session.trace_parent`), by whichever Hub does it; `/wd/hub` passes no `trace` and traces its own. Session metrics carry `path` (`lease`, `webdriver`). Span and metric names are in
+  a request); the session's trace id goes to `Session.trace_id`. Lease-only sessions (`POST /v1/sessions`, `/session-groups`) hold no span in memory: the request stores its normalised `traceparent` (`session_requests.traced`, `trace_parent`), `xenon.session.create` is written when it settles and `xenon.session` when its end commits (`SessionHistory`, from `Session.trace_parent`; never for a manual session, which has no result and no end count), by whichever Hub does it; `/wd/hub` passes no `trace` and traces its own. Session metrics carry `path` (`lease`, `webdriver`). Span and metric names are in
   `ATTR`/`METRIC` only; metrics never carry an id. Heals the tiers ran (`xenon.healing.attempts`, `.duration_ms`, by outcome and tier) and recording parts a Node completed (`xenon.recordings.parts`, `xenon.recordings.bytes`, by outcome and exact or approximate timing) are OTLP metrics only, not on Prometheus. The Hub hands the Node its create and command spans' context (`trace` on `automation.start` and tunnel requests, Nodes only); the Node (`crates/xenon-node/src/telemetry.rs`) exports its own spans under them over OTLP HTTP only when its `OTEL_EXPORTER_OTLP_ENDPOINT` is set, only spans of target `xenon_node::otel`, with attributes set one by one, never params, URLs or messages. `GET /xenon/api/v1/events` streams NDJSON
   device-state, session, Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
   remembered state) and heal (`healing.healed`, from `healing_events`, read 5 s behind the newest

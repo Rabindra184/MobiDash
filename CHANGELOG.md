@@ -20,6 +20,17 @@ version, set from the release tag (`.github/workflows/release.yml`).
   commands are backfilled as kept manual sessions, so they leave the default lists and totals but
   are never deleted. Listed sessions carry `origin`, the CSV export gains an `origin` column (last),
   and live session events carry `origin`.
+- **`GET /xenon/api/v1/events` sends an unkept manual session's `session.started` and
+  `session.ended` to its creator only**; once kept, what follows reaches everyone allowed.
+- **Sessions opened by the Apps page's install dialog are manual sessions** for a person signed
+  in: they leave no history and are purged `XENON_MANUAL_SESSION_GRACE_HOURS` after they end
+  unless the tester keeps them.
+- **Upgrade every Hub sharing a database together**: an older Hub allocating a manual request
+  writes an ordinary test row that queues session webhooks, and its lists show unkept manual
+  rows.
+- **A manual session's end writes no `xenon.session` span** and is not counted in
+  `xenon.sessions.ended` (OTLP): it never passed or failed. Its `xenon.session.create` span and
+  start count stay, since they record how the request settled.
 
 ### Fixed
 
@@ -213,7 +224,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
   same code. `GET /sessions/recent-manual` lists the caller's own unkept sessions with `purgeAt`
   and `graceHours`. The audit log and the lease remain the record of who held the device.
   Dashboard: a "Not kept" line and Keep on Remote control, an Origin filter and "Recent manual
-  sessions" on Sessions; manual rows read "Ended", never passed or failed. Sessions from the Apps
+  sessions" on Sessions; manual rows read "Ended", never passed or failed, as
+  `xenon_session_report` does (`origin: manual`, `status` only `running` or `ended`). Sessions from the Apps
   page's install dialog are manual too.
 - **Run reports for agents over MCP** (INT-018, ADR-0030): `xenon_build_report`
   answers how a suite run went, by its exact `xenon:build` name, and `xenon_session_report`

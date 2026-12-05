@@ -402,7 +402,7 @@ to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); th
 | `20261130010000_library_app_build_target` | `library_apps.build_target` (XEN-188)                                                       |
 | `20261130020000_session_trace_parent`     | `session_requests.traced`, `trace_parent`; `Session.trace_parent` (ADR-0040)                |
 | `20261130030000_healing_settings`         | `healing_settings` (an organisation's self-healing default, ADR-0031)                       |
-| `20261205120000_manual_sessions`          | `Session` `origin`, `kept_*`; `session_requests.manual`; backfill (ADR-0059)                |
+| `20261205130000_manual_sessions`          | `Session` `origin`, `kept_*`; `session_requests.manual`; backfill (ADR-0059)                |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

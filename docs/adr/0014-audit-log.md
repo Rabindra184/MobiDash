@@ -139,8 +139,10 @@ tracing (XEN-073).
 
 - A new service that changes security-relevant state takes an optional `audit` and calls it; the
   action names live in one union type (`audit/AuditService.ts`).
-- Failed sign-ins for unknown emails, expired leases and reservations ended by their sweep are not
-  recorded yet (only operator and caller actions are).
+- Failed sign-ins for unknown emails and reservations ended by their sweep are not recorded yet.
+  A session whose lease lapses is: whoever closes it writes `session.end` as the `system` actor
+  with `lease expired` (`LeasedSessionService.closeLapsed`); the lease's own expiry has no record
+  beyond that.
 - De-duplication and the request context are per Hub process, like rate limiting (XEN-072).
 - The CLI writes as the `system` actor `cli`; it has no principal. Records by the `system` actor
   never carry an address, even when a request triggered them.
@@ -154,9 +156,11 @@ tracing (XEN-073).
 - The record of who held a device during manual control is the audit log and the lease, not
   session history. A manual session (the dashboard's take control) leaves history only when its
   tester keeps it, and is purged a grace period after it ends otherwise; its `session.create`
-  (actor, address, device), `session.end` (the `system` actor with `lease expired` when the lease
-  lapses), `control.take` / `control.release` and `session.keep` records stay, under audit
-  retention, as do its `device_leases` row, `device_events` and `session_requests` row.
+  (actor, address, and the device's udid when it was granted at once; `udid: null` when the
+  request was queued, and then the lease and `device_events` name the device), `session.end` (the
+  `system` actor with `lease expired` when the lease lapses), `control.take` / `control.release`
+  and `session.keep` records stay, under audit retention, as do its `device_leases` row,
+  `device_events` and `session_requests` row.
 - New actions: `session.keep` (with `detail.reason`; written when it sets the row, also when a
   screenshot, recording start, mark or bookmark keeps it) and `session.manual_purge` (one per
   organisation per sweep run that purged something, `system` actor, target the organisation,
