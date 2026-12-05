@@ -34,7 +34,7 @@ import {
 } from '../primitives';
 import { deviceCan, fetchFarmDevices, useResource } from '../api';
 import type { FarmDevice } from '../api';
-import { decoderSupported } from '../screenStream';
+import { decoderSupported, liveVideoUnavailableHere } from '../screenStream';
 import { connectionState, deviceState } from './RemoteControl';
 import { LiveScreen } from './Wall';
 import { PageTitle } from './Sessions';
@@ -202,7 +202,7 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
         <EmptyState
           icon={IconDevices}
           title="This browser cannot show live screens"
-          note="Live devices needs WebCodecs: use a current Chrome, Edge or Safari."
+          note={liveVideoUnavailableHere() ?? undefined}
         />
       </div>
     );

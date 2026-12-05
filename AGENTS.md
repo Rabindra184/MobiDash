@@ -281,7 +281,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
   only for the session holding the lease. Browser elements that cannot send headers use signed,
   view-only stream tokens (`POST /xenon/api/v1/stream-tokens`, ADR-0015), also behind share links
-  (`/xenon/#/watch/<token>`). Live devices (`web/src/screens/LiveGrid.tsx`) shows chosen devices'
+  (`/xenon/#/watch/<token>`). Live screens need a secure page (HTTPS or `localhost`), since only
+  those get WebCodecs; a plain-HTTP page says so (`web/src/liveVideo.ts`). Live devices (`web/src/screens/LiveGrid.tsx`) shows chosen devices'
   streams in a grid, view only; its Record composes the tiles, drawings (Annotate: draw, rectangle, circle,
   arrow) and marks (Mark
   error, M) into a video in the browser and never uploads it. Device list: `GET /xenon/api/v1/devices`, one device's state history

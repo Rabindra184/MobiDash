@@ -7,6 +7,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Live screens blamed the browser over plain HTTP** (`packages/hub/web/src/liveVideo.ts`):
+  browsers offer WebCodecs only on HTTPS or `localhost`, so Remote control, Live devices and share
+  links opened at the Hub's network address over HTTP showed "use a current Chrome, Edge or
+  Safari" in a current Chrome. They now say the page needs HTTPS or `localhost` and name the
+  `localhost` address to use. The single-Mac deployment guide says the same.
+
 - **An iPhone WebDriverAgent start's log was overwritten by the next start**
   (`crates/xenon-node/src/wda.rs`): every start on a phone wrote the same
   `xenon-wda-<udid>.log`, so a failed start's log, which the error names, was gone once the

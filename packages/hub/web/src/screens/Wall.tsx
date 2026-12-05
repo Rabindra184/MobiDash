@@ -8,7 +8,7 @@ import { Btn, Status, Toggle, EmptyState, IconDevices, LoadError, Platform } fro
 import type { StateTone } from '../primitives';
 import { deviceCan, fetchFarmDevices, openScreen, useResource } from '../api';
 import type { FarmDevice } from '../api';
-import { decodeScreen, decoderSupported } from '../screenStream';
+import { decodeScreen, decoderSupported, liveVideoUnavailableHere } from '../screenStream';
 import { reconnectDelayMs } from '../reconnect';
 import { connectionState, deviceState } from './RemoteControl';
 import { useMe } from '../LoginGate';
@@ -125,7 +125,7 @@ export function WallScreen({ onExit }: { onExit: () => void }) {
             title={
               canDecode
                 ? 'Shows every reachable device’s screen; each one starts a stream on its Node'
-                : 'This browser cannot decode the video stream'
+                : (liveVideoUnavailableHere() ?? undefined)
             }
           />
           <Btn variant="secondary" onClick={onExit} title="Leave the wall view (Escape)">

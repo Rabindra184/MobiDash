@@ -52,6 +52,7 @@ import {
 import {
   decodeScreen,
   decoderSupported,
+  liveVideoUnavailableHere,
   type ScreenDecoder,
   type ScreenMessage,
 } from '../screenStream';
@@ -1098,8 +1099,7 @@ function DeviceViewer({
         {!supported ? (
           <div className="p-6">
             <FieldError style={{ fontSize: 14, lineHeight: '20px' }}>
-              This browser cannot decode the stream (WebCodecs is missing). Use a current Chrome,
-              Edge or Safari.
+              {liveVideoUnavailableHere()}
             </FieldError>
           </div>
         ) : (
