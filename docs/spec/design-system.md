@@ -153,6 +153,16 @@ Nothing is set below the caption's 12px, and sizes stay on the scale (no 11px or
 - App shell: left sidebar for navigation, top bar for search, organisation and account. Content
   area on `--surface-canvas`, max width 1440px for reading screens; device walls may use the full
   width.
+- Every page has an address: its hash (`#/devices`, `#/sessions`, `web/src/routing.ts`), so a
+  page can be linked, bookmarked and reloaded, and back and forward move between pages. Each move
+  is a history entry, and the tab's title names the page. A device's drawer and a session's
+  evidence panel have addresses too (`#/devices/<Device.id>`, `#/sessions/<id>`): opening or
+  closing one is a history entry, and an id the viewer cannot see, or that does not exist, opens
+  the page alone and drops the id. Opening a bare `/xenon/` shows the
+  last page this browser showed, and a sign-in through Microsoft or another provider (which comes
+  back to a bare `/xenon/`) opens on the page its link named; an `org=` a sign-in link carried in the
+  hash stays in it. Hash routes that are not pages (`#/wall`, share, consent,
+  invitation, reset and SSO links) keep their own readers, and no secret goes in a page's hash.
 - Content grid: 12 columns desktop, 6 tablet, 4 mobile. Prose blocks span 6–7 columns; tables,
   charts and device walls span 12.
 - Pages are one continuous canvas. Earn a card only for a real group (a device, a form, a chart),

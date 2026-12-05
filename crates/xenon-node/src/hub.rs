@@ -746,49 +746,58 @@ impl Agent {
                                 wait_settled(&settling, &command.device_udid).await;
                                 let _device = locks.lock(&command.device_udid).await;
                                 let stopped = automation.stop_device(&command.device_udid).await;
-                                // Only now that Appium and WebDriverAgent are gone: closing an
-                                // iPhone's held capture re-enumerates it (`ios_hold.rs`), and the
-                                // cleanup's own device work waits that out. The ended session's
-                                // crash reports are read first, on a phone that stays put: the
-                                // close would cut the read, and so would the next lease's open.
-                                holder
-                                    .close_after_reads(
+                                // An iPhone's held capture stays open through the cleanup's work
+                                // and closes only after it (`ios_hold.rs`): its close re-enumerates
+                                // the phone, and while it is held a viewer closing meanwhile is not
+                                // the last capture, so nothing re-enumerates under the work. The
+                                // ended session's crash reports are read before the work, and the
+                                // phone settles after the close, before the cleanup is answered,
+                                // so the next lease starts on a phone that stays put.
+                                let work = async {
+                                    let runners = streams.cleanup_runners(&command.device_udid);
+                                    // The agent's shaping VPN (ADR-0049) and an emulator's
+                                    // throttling first (docs/adr/0032); the radios come back with
+                                    // the settings. A shape not put back fails the cleanup.
+                                    match profiles.restore(&command.device_udid).await {
+                                        Ok(Some(shape)) => {
+                                            info!(
+                                                device = command.device_udid,
+                                                shape, "network shape restored"
+                                            )
+                                        }
+                                        Ok(None) => {}
+                                        Err(e) => {
+                                            return Err(CommandResult::error(
+                                                &command.command_id,
+                                                "cleanup_failed",
+                                                format!("putting back the device's network: {e:#}"),
+                                            ));
+                                        }
+                                    }
+                                    Ok(cleaner.run(&command, platform, stopped, runners).await)
+                                };
+                                let outcome = holder
+                                    .clean_while_held(
                                         &command.device_udid,
                                         &crate::evidence::CRASH_READS,
                                         crate::evidence::CRASH_READ_WAIT,
-                                        "cleanup",
+                                        work,
                                     )
                                     .await;
                                 crate::ios_usb::wait_settled(&command.device_udid).await;
-                                let runners = streams.cleanup_runners(&command.device_udid);
-                                // The agent's shaping VPN (ADR-0049) and an emulator's
-                                // throttling first (docs/adr/0032); the radios come back with
-                                // the settings. A shape not put back fails the cleanup.
-                                match profiles.restore(&command.device_udid).await {
-                                    Ok(Some(shape)) => {
-                                        info!(
-                                            device = command.device_udid,
-                                            shape, "network shape restored"
-                                        )
-                                    }
-                                    Ok(None) => {}
-                                    Err(e) => {
+                                match outcome {
+                                    Ok(result) => result,
+                                    Err(result) => {
                                         return {
                                             crate::telemetry::set_error(
                                                 &tracing::Span::current(),
                                                 "cleanup_failed",
-                                            );
-                                            let result = CommandResult::error(
-                                                &command.command_id,
-                                                "cleanup_failed",
-                                                format!("putting back the device's network: {e:#}"),
                                             );
                                             book.lock().unwrap().remember(result.clone());
                                             let _ = results.send(result).await;
                                         };
                                     }
                                 }
-                                cleaner.run(&command, platform, stopped, runners).await
                             }
                             CommandType::LeaseGrant => {
                                 // Held from before the grant is answered until the baseline is

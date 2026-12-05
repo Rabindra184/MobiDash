@@ -2,7 +2,7 @@
 // inventory as a list or a grid, a bar of actions for what is selected, and a drawer for one
 // device. Every figure is the Hub's; "Busy" keeps the word the rest of the product uses.
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Btn,
@@ -326,7 +326,16 @@ function SortHead({
   );
 }
 
-export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) => void }) => {
+export const DevicesScreen = ({
+  onOpenDevice,
+  openId: linkedId,
+  onOpenChange,
+}: {
+  onOpenDevice?: (udid: string) => void;
+  /** The device whose drawer is open, when the address bar holds it (`#/devices/<Device.id>`). */
+  openId?: string | null;
+  onOpenChange?: (id: string | null, opts?: { replace?: boolean }) => void;
+}) => {
   const { data: devices, loading, error, refetch } = useResource(fetchDevices);
   const { can } = useMe();
 
@@ -351,11 +360,21 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
     }
   });
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [openId, setOpenId] = useState<string | null>(null);
-  // The details drawer closes on Escape, like every side panel (useEscapeToClose).
-  const closeDrawer = useCallback(() => setOpenId(null), []);
+  const [ownOpenId, setOwnOpenId] = useState<string | null>(null);
+  const linked = onOpenChange !== undefined;
+  const openId = linked ? (linkedId ?? null) : ownOpenId;
+  const setOpenId = (id: string | null) => (linked ? onOpenChange(id) : setOwnOpenId(id));
+  // The details drawer closes on Escape, like every side panel (useEscapeToClose); only when one
+  // is open, so a stray Escape adds no history entry to the linked address.
+  const closeDrawer = useCallback(() => {
+    if (!openId) return;
+    if (linked) onOpenChange(null);
+    else setOwnOpenId(null);
+  }, [openId, linked, onOpenChange]);
   useEscapeToClose(closeDrawer);
   const [tab, setTab] = useState<'overview' | 'history'>('overview');
+  // Another device's drawer opens on Overview, however it was opened (a row, Back or a link).
+  useEffect(() => setTab('overview'), [openId]);
   const [dialog, setDialog] = useState<{ kind: 'reserve' | 'tag'; ids: string[] } | null>(null);
   const [bulk, setBulk] = useState<{ action: string; results: BulkResult[] } | null>(null);
   const [running, setRunning] = useState<string | null>(null);
@@ -428,6 +447,13 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
   };
 
   const open = devices.find((d) => d.id === openId) ?? null;
+  // A linked device this viewer cannot see (another team's pool, removed, or never there) shows
+  // the page without a drawer, and the address drops the id in place.
+  useEffect(() => {
+    if (linked && openId && !loading && !error && !devices.some((d) => d.id === openId)) {
+      onOpenChange(null, { replace: true });
+    }
+  }, [linked, openId, loading, error, devices, onOpenChange]);
   const allPicked = rows.length > 0 && rows.every((r) => selected.has(r.id));
   const toggle = (id: string) =>
     setSelected((s) => {

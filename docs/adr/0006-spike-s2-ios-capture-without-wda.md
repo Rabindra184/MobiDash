@@ -199,5 +199,30 @@ recording at the grant begins before the session as before.
 
 Still open: a held capture that dies mid-lease leaves the lease as it was before this change (it
 is not reopened, even for a grant of the same lease sent again); a Node restarted mid-lease holds
-none for that lease; a viewer that stays through a cleanup and closes during it still
-re-enumerates the phone under the cleanup's work.
+none for that lease.
+
+Through the cleanup (2026-12-05). The held capture first closed right after Appium stopped, before
+the cleanup's work, so a viewer that stayed through the cleanup and closed during it was the last
+capture and re-enumerated the phone under that work. The capture now stays held through the work
+(network restore, settings, apps) and closes after it; the session's crash reports are still read
+before the work, which terminates and uninstalls apps. The phone settles before the cleanup is
+answered (`Holder::clean_while_held`). A viewer closing meanwhile is not the last capture and
+changes nothing. The phone still re-enumerates once per cleanup, at that close. The cleanup takes
+about as long as before: the same read, work, close and settle, in a different order (measured on
+one short cleanup only, whose work took about 1 s).
+
+Moving the close to the end exposed discovery to it: its 3 s `idevice_id` poll could catch the
+phone mid re-enumeration and report it unplugged, and the cleanup was then answered while the Hub
+still showed it disconnected (iPhone run, 2026-12-05: 4 of 11 cleanups, and a booking posted in
+that moment was refused `busy`; before the change this happened in 1 of 4 runs). Discovery now
+keeps a phone listed while its USB gate is held (`ios::listed`), so a re-enumeration the Node
+expects is not reported; a phone really unplugged is dropped once the hold ends.
+
+A stop that re-enumerates nothing (2026-12-05). Once in 43 capture stops checked across five
+acceptance runs, the Node warned "iPhone did not settle" after a cleanup's close (no change, two
+expected) and again after the next lease's open (none, one expected). macOS's log shows its
+`iOSScreenCaptureAssistant` stopped discovery for that capture without the `usb_setDisconnected`
+that follows every other stop, so the phone stayed in its capture configuration: the close changed
+nothing, and the next open found it already there. Why the assistant skips it is not known. The
+Node's behaviour is right as it is: it waits its limits (15 s, then 10 s), warns and goes on, and
+the capture and the session that followed worked. It costs that one cleanup and grant about 25 s.

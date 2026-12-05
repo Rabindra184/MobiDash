@@ -219,6 +219,15 @@ impl UsbGate {
         }
     }
 
+    /// Whether anything holds the device now: a re-enumeration is expected or under way.
+    pub fn held(&self, udid: &str) -> bool {
+        self.holds
+            .lock()
+            .unwrap()
+            .get(udid)
+            .is_some_and(|count| *count.borrow() > 0)
+    }
+
     /// Wait until nothing holds the device, at most `limit`. False if it was still held then.
     pub async fn wait(&self, udid: &str, limit: Duration) -> bool {
         let mut count = match self.holds.lock().unwrap().get(udid) {
@@ -315,7 +324,11 @@ mod tests {
     }
 
     /// A phone whose id follows `script` over "seconds", counted in polls of a quarter each, so
-    /// what it answers never depends on how promptly a loaded machine runs the polls.
+    /// what it answers never depends on how promptly a loaded machine runs the polls. The tests
+    /// that use it run on tokio's paused clock: `settle` measures its quiet spell and limit in
+    /// time, and on a real clock a slow machine stretched the polls until a quiet spell passed
+    /// before the scripted change came (seen once on a macOS runner). Paused, each poll takes
+    /// exactly a quarter "second", so time and the script cannot drift apart.
     struct Scripted {
         polls: std::sync::atomic::AtomicUsize,
         script: fn(f64) -> Option<u32>,
@@ -353,7 +366,7 @@ mod tests {
         settle_every(probe, "phone", before, scaled(expect), secs(0.25)).await
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stop_waits_for_both_re_enumerations_and_a_quiet_spell() {
         // As measured: 297 while capturing, gone at 4 s, 298 from 5 s, gone at 9 s, 299 from 9.5 s.
         let probe = Scripted::new(|t| match t {
@@ -374,7 +387,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_gap_between_the_two_re_enumerations_is_not_taken_for_settled() {
         // Back and quiet for four seconds after the first change: still one change short.
         let probe = Scripted::new(|t| {
@@ -396,7 +409,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_start_whose_change_already_happened_settles_after_the_quiet_spell() {
         let probe = Scripted::new(|_| Some(297));
         let outcome = run(&probe, Some(296), AFTER_START).await;
@@ -406,7 +419,7 @@ mod tests {
         assert!(waited >= secs(1.5), "{waited:?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_phone_that_is_listed_but_does_not_answer_is_not_settled() {
         let mut probe = Scripted::new(|_| Some(298));
         probe.answers = |t| t >= 4.0;
@@ -417,7 +430,7 @@ mod tests {
         assert!(waited >= secs(4.0), "{waited:?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_re_enumeration_that_never_comes_gives_up_at_the_limit() {
         let probe = Scripted::new(|_| Some(297));
         let started = Instant::now();
@@ -426,7 +439,7 @@ mod tests {
         assert!(started.elapsed() >= secs(15.0));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn without_the_id_from_before_a_steady_answering_phone_is_settled() {
         // The change may have come before the first poll; waiting for one would run to the limit.
         let probe = Scripted::new(|_| Some(297));

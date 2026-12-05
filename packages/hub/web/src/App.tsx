@@ -1,4 +1,4 @@
-import { useCallback, useState, useEffect } from 'react';
+import { useCallback, useState, useEffect, useRef } from 'react';
 import { AccountMenu, Sidebar, Topbar, TweaksPanel } from './shell';
 import { OverviewScreen } from './screens/Overview';
 import { SessionsPage, BuildsPage } from './screens/History';
@@ -23,26 +23,16 @@ import { useLabHealth, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
 import { Toaster } from './toast';
 import type { DashboardBuild, Density, V1Session } from './types';
-
-type RouteKey =
-  | 'overview'
-  | 'lab'
-  | 'sessions'
-  | 'builds'
-  | 'healing'
-  | 'devices'
-  | 'remote'
-  | 'live'
-  | 'nodes'
-  | 'reservations'
-  | 'apps'
-  | 'webhooks'
-  | 'ai'
-  | 'sso'
-  | 'retention'
-  | 'account'
-  | 'organization'
-  | 'audit';
+import {
+  initialRoute,
+  mayWriteRoute,
+  pageHash,
+  parseAppLocation,
+  keptLinkedItem,
+  forgetLinkedItem,
+  type RouteKey,
+} from './routing';
+import { tabStore } from './consentReturn';
 
 interface Tweaks {
   density: Density;
@@ -77,15 +67,29 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
 
 export function App() {
   const { can } = useMe();
-  const [route, setRoute] = useState<RouteKey>(() => {
-    // Runs was folded into Sessions (its recordings are a filter there).
-    const raw = localStorage.getItem('xenon.route');
-    const saved = (
-      raw === 'recordings' ? 'sessions' : raw === 'settings' ? 'account' : raw
-    ) as RouteKey | null;
-    if (saved && saved in BREADCRUMBS) return saved;
-    return 'overview';
+  // The page is the address bar's hash (`#/devices`), else the last one this browser showed.
+  const [route, setRoute] = useState<RouteKey>(() =>
+    initialRoute(window.location.hash, localStorage.getItem('xenon.route')),
+  );
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  // The one device or session the page has open (`#/devices/<id>`, `#/sessions/<id>`), or null.
+  const [item, setItem] = useState<string | null>(() => {
+    const at = parseAppLocation(window.location.hash);
+    if (at?.route === route && at.item) return at.item;
+    // An item a Microsoft or OpenID sign-in carried for this tab (it came back to a bare /xenon/).
+    return at ? null : keptLinkedItem(route, tabStore());
   });
+  const itemRef = useRef(item);
+  itemRef.current = item;
+  useEffect(() => forgetLinkedItem(tabStore()), []);
+  // Set when the next address change replaces its entry instead of adding one (an id that turned
+  // out to name nothing the viewer can see).
+  const replaceNext = useRef(false);
+  const openItem = useCallback((id: string | null, opts?: { replace?: boolean }) => {
+    if (opts?.replace) replaceNext.current = true;
+    setItem(id);
+  }, []);
   // The build the Builds screen opens on, when another screen sends the user there.
   const [buildOpen, setBuildOpen] = useState<string | null>(null);
   const [buildsKey, setBuildsKey] = useState(0);
@@ -116,8 +120,14 @@ export function App() {
     window.location.hash = '#/wall';
   }, []);
   const closeWall = useCallback(() => {
-    // Drop the hash without a reload or an extra history entry.
-    history.replaceState(null, '', window.location.pathname + window.location.search);
+    // Back to the page's own hash, without a reload or an extra history entry.
+    history.replaceState(
+      null,
+      '',
+      window.location.pathname +
+        window.location.search +
+        pageHash(routeRef.current, window.location.hash, itemRef.current),
+    );
     setWall(false);
   }, []);
   // The navigation drawer below 1024px.
@@ -156,6 +166,55 @@ export function App() {
   useEffect(() => {
     localStorage.setItem('xenon.route', route);
   }, [route]);
+  // The tab's title names the page, so history entries and bookmarks tell pages apart.
+  useEffect(() => {
+    document.title = `${wall ? 'Wall view' : BREADCRUMBS[route][1]} · Xenon Orchestrator`;
+  }, [route, wall]);
+  // The page goes into the address bar: each move is a history entry, and opening the dashboard
+  // replaces the entry it opened on. A hash route that is not a page (the wall view) is left alone.
+  const opened = useRef(false);
+  useEffect(() => {
+    const first = !opened.current;
+    opened.current = true;
+    const { hash, pathname, search } = window.location;
+    const replace = replaceNext.current;
+    replaceNext.current = false;
+    const target = pageHash(route, hash, item);
+    if (hash === target || !mayWriteRoute(hash)) return;
+    const url = pathname + search + target;
+    if (first || replace) history.replaceState(null, '', url);
+    else history.pushState(null, '', url);
+  }, [route, item]);
+  // Back, forward, a typed or followed link: the hash names the page. pushState fires neither event,
+  // so a page the dashboard wrote is not read back.
+  useEffect(() => {
+    const onUrl = () => {
+      const { hash, pathname, search } = window.location;
+      const next = parseAppLocation(hash);
+      if (!next) {
+        // A hash that names nothing shows the page it was on; the wall view's is its own.
+        if (mayWriteRoute(hash)) {
+          history.replaceState(
+            null,
+            '',
+            pathname + search + pageHash(routeRef.current, hash, itemRef.current),
+          );
+        }
+        return;
+      }
+      if (next.route !== routeRef.current) {
+        setBuildOpen(null);
+        setRoute(next.route);
+      }
+      setItem(next.item);
+    };
+    window.addEventListener('popstate', onUrl);
+    window.addEventListener('hashchange', onUrl);
+    return () => {
+      window.removeEventListener('popstate', onUrl);
+      window.removeEventListener('hashchange', onUrl);
+    };
+  }, []);
   useEffect(() => {
     localStorage.setItem('xenon.tweaks', JSON.stringify({ ...tweaks, v: 2 }));
   }, [tweaks]);
@@ -164,12 +223,14 @@ export function App() {
 
   const goTo = (r: RouteKey) => {
     setBuildOpen(null);
+    setItem(null);
     setRoute(r);
   };
 
   const openBuildByName = (name: string) => {
     setBuildOpen(name);
     setBuildsKey((k) => k + 1);
+    setItem(null);
     setRoute('builds');
   };
   // A device picked in the palette opens on Remote control; the key remounts the screen so it
@@ -204,10 +265,17 @@ export function App() {
     {
       overview: <OverviewScreen onNav={(k) => goTo(k as RouteKey)} onOpenBuild={openBuild} />,
       lab: <LabScreen />,
-      sessions: <SessionsPage onOpenBuild={openBuildByName} onInspect={inspectSession} />,
+      sessions: (
+        <SessionsPage
+          onOpenBuild={openBuildByName}
+          onInspect={inspectSession}
+          openSession={item}
+          onOpenSession={openItem}
+        />
+      ),
       builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
       healing: <SelectorHealthScreen />,
-      devices: <DevicesScreen onOpenDevice={openDevice} />,
+      devices: <DevicesScreen onOpenDevice={openDevice} openId={item} onOpenChange={openItem} />,
       remote: (
         <RemoteControlScreen key={remoteKey} attach={attach} onAttachUsed={() => setAttach(null)} />
       ),
