@@ -1764,25 +1764,35 @@ export class AutomationService {
         };
       }
     }
+    // What the test is answered, which its timeline entry records too.
+    let refused: { status: number; error: string } | null = null;
+    if (failure) {
+      const unsupported =
+        failure.code === 'unsupported' || failure.code === 'storage_not_configured';
+      refused = {
+        status: unsupported || failure.status >= 500 ? 500 : 400,
+        error: unsupported
+          ? 'unsupported operation'
+          : failure.status >= 500
+            ? 'unknown error'
+            : 'invalid argument',
+      };
+    }
     const headers = this.record(session.timeline, {
       kind: 'note',
       name,
       detail: value ? String(value.state).replace('_', ' ') : null,
+      status: refused?.status ?? null,
+      error: refused?.error ?? null,
       message: failure ? `${failure.code}: ${failure.message}` : null,
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),
       ...correlation,
     });
-    if (failure) {
-      const unsupported =
-        failure.code === 'unsupported' || failure.code === 'storage_not_configured';
+    if (failure && refused) {
       const reply = webdriverError(
-        unsupported || failure.status >= 500 ? 500 : 400,
-        unsupported
-          ? 'unsupported operation'
-          : failure.status >= 500
-            ? 'unknown error'
-            : 'invalid argument',
+        refused.status,
+        refused.error,
         `xenon: ${kind}: ${failure.code}: ${failure.message}`,
       );
       return { ...reply, headers: { ...reply.headers, ...headers } };
@@ -1841,15 +1851,19 @@ export class AutomationService {
       );
     }
     const breaches = describeBreaches(result.checks);
+    const breached = result.verdict === 'breached';
     const headers = this.record(session.timeline, {
       kind: 'step',
       name: `performance: ${result.verdict}`,
       detail: breaches ? breaches.slice(0, 200) : null,
+      // A breach fails the test here, so the entry says what the test was answered.
+      status: breached ? 500 : null,
+      error: breached ? 'unknown error' : null,
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),
       ...correlation,
     });
-    if (result.verdict === 'breached') {
+    if (breached) {
       const reply = webdriverError(500, 'unknown error', `Performance over its limit: ${breaches}`);
       return { ...reply, headers: { ...reply.headers, ...headers } };
     }

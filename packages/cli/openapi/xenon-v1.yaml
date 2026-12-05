@@ -7177,7 +7177,11 @@ components:
         path: { type: [string, 'null'], description: The WebDriver route, ids masked }
         name: { type: string }
         detail: { type: [string, 'null'] }
-        status: { type: [integer, 'null'], description: HTTP status the command answered }
+        status:
+          type: [integer, 'null']
+          description: >-
+            HTTP status the command answered; on a step or note, set only when it failed the
+            test's command
         error:
           { type: [string, 'null'], description: 'The WebDriver error, e.g. `no such element`' }
         message: { type: [string, 'null'] }
