@@ -113,11 +113,11 @@ Then the Hub narrows the choice of device:
 
 - iOS simulator build: `xenon:deviceType: simulator`. Device-signed IPA: `real`. APK: nothing.
 - A profile that lists devices: only those devices may be granted. This is a Hub-internal
-  criterion, not a rewrite of the client's `xenon:udids`, which is capped at 64 entries and
-  matched with case. It holds the `Device.udid` spellings of the organisation's devices the caller
-  may see that the profile lists (compared without case). An empty set is a refusal, never "any
-  device". It is stored with the request, so whichever Hub serves the queue applies it
-  (`LeaseService.candidatesTx`).
+  criterion, not a rewrite of the client's `xenon:udids` (capped at 64 entries, matched with
+  case): the `Device.id`s of the organisation's devices the caller may see that the profile lists
+  (udids compared without case), passed as the lease request's existing `deviceIds`. An empty set
+  is a refusal, never "any device". It is stored with the request, so whichever Hub serves the
+  queue applies it.
 - No `platformName`: the app's platform.
 - Only devices whose Node can do this: `automation.app` is added to `xenon:capabilities`, as
   network capture adds `network.capture`. In a mixed fleet the session waits for a device that can,
@@ -148,7 +148,8 @@ end, on-phone shaping, metrics and `appCpu` / `appMemMb` limits. Nothing adds `a
 3. The Node must still list `automation.app` in `supported_commands`; else end the session with
    "the device's Node cannot install a library app; upgrade it".
 4. The simulator rule (`appInstallsAllowed`) is unchanged.
-5. Mint the signed URL immediately before `automation.start` and send it only to the Node.
+5. Mint the signed URL (600 s, see Node) immediately before `automation.start` and send it only
+   to the Node.
 6. In what is forwarded to Appium, replace every spelling that held the reference with the path the
    Node answered.
 7. Replace that exact path with the client's value in every Appium reply and error before it is
@@ -188,9 +189,9 @@ The usual procedure applies: schema, `proto:gen`, `crates/xenon-proto`, a fixtur
 - Fetch with `apps.rs`'s `download` (size and SHA-256 checked, URL never logged), through its
   no-redirect client. The client, directory, `simulator_installs` and `baseline` live on `Apps`
   today; `Automation` has to share them, not build its own (a fresh client follows redirects).
-- Start the fetch as soon as the command arrives, before any wait for the device or the grant: the
-  signed URL lives 60 s by default. That is ahead of `start_after_grant` in `hub.rs`, so the start
-  is reserved (its ticket) before the fetch: `automation.stop` and cleanup can then cancel it.
+- Fetch inside the start, once it is reserved (its ticket), so `automation.stop` and cleanup can
+  cancel it, and after the wait for the grant, when a simulator's baseline exists. That wait can
+  outlast the default 60 s of a signed URL, so the Hub signs this one URL for 600 s.
 - Bound the fetch by the command's deadline, shorter than the Hub's timeout. `download`'s own
   limit grows with the size and can exceed it; a build too large for the time fails as
   `download_failed`.
