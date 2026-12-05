@@ -7,6 +7,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Stale scrcpy port forwards were never removed** (`crates/xenon-node/src/scrcpy.rs`,
+  `cleanup.rs`, ADR-0013): lease cleanup kept every `localabstract:scrcpy*` forward, and a
+  forward whose guard died with the Node (a service manager ending the whole group) held its
+  host port until adb restarted. Cleanup now keeps only the scrcpy forwards the Node holds open,
+  and the Node removes at start the forwards an earlier run wrote down in
+  `<state>.scrcpy-forwards` and adb still holds exactly; it never removes one it did not write.
 - **Android recordings filled their size limit in minutes** (`crates/xenon-node/src/recording.rs`,
   `packages/hub/src/session/recordingConfig.ts`, ADR-0018): the recorder's scrcpy server ran at
   scrcpy's default 8 Mbps, so a busy screen reached the default 1 GiB in under 15 minutes and the

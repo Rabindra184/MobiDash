@@ -117,6 +117,11 @@ async fn run_agent() -> Result<()> {
     );
     // What a Node that died mid-install left behind: unpacked apps and downloads.
     sim_install::sweep(&config.state_path.with_extension("apps"));
+    // scrcpy forwards an earlier run wrote down and could not remove (docs/adr/0013).
+    xenon_node::scrcpy::start_forward_records(
+        &config.adb,
+        &config.state_path.with_extension("scrcpy-forwards"),
+    );
     info!(
         name = config.name,
         hub = config.hub_url,
