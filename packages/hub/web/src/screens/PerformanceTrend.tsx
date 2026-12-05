@@ -21,8 +21,8 @@ const fmt = (v: number | null, unit: '%' | 'MB') =>
 
 // The chart takes its panel's width (never narrower than MIN_W) and a fixed height.
 const MIN_W = 240;
-const H = 160;
-const PAD = { top: 12, right: 44, bottom: 22, left: 44 };
+const H = 164;
+const PAD = { top: 12, right: 44, bottom: 26, left: 44 };
 
 function label(key: string, by: 'day' | 'build') {
   return by === 'day'

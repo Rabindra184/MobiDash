@@ -366,7 +366,7 @@ export const ReservationsScreen = () => {
           </section>
 
           <Panel noPad style={{ ...sectionStyle, minWidth: 0 }}>
-            <div className="flex flex-col gap-2 border-b border-line px-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-col gap-2 border-b border-line px-3 xl:flex-row xl:items-center xl:justify-between">
               <div role="tablist" aria-label="Whose" className="flex gap-1 overflow-x-auto">
                 {(
                   [
@@ -397,7 +397,7 @@ export const ReservationsScreen = () => {
                   </button>
                 ))}
               </div>
-              <div className="flex w-full flex-wrap items-center gap-2 pb-2 lg:w-auto lg:flex-nowrap lg:pb-0">
+              <div className="flex w-full flex-wrap items-center gap-2 pb-2 xl:w-auto xl:flex-nowrap xl:pb-0">
                 <Input
                   placeholder="Search device, person or reason"
                   icon={<IconSearch size={14} style={{ color: 'var(--text-muted)' }} />}
