@@ -277,7 +277,9 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
       <section aria-label="Network traffic">
         {sectionHead(
           'Network traffic',
-          'This session captured none. Start a session with xenon:networkCapture to record it.',
+          running
+            ? 'No traffic captured yet.'
+            : 'This session captured none. Start a session with xenon:networkCapture to record it.',
         )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{caButton}</div>
       </section>

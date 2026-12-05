@@ -77,7 +77,7 @@ export function PoolsPanel({ q, onChanged }: { q: string; onChanged?: () => void
       name: p.name,
       description: p.description ?? '',
       devices: [...p.devices],
-      members: p.members.filter((m): m is PoolMember => m.type !== 'bootstrap'),
+      members: [...p.members],
     });
   };
 

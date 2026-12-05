@@ -1150,18 +1150,20 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                         >
                           Edit tags
                         </Btn>
-                        <Btn
-                          variant="outline"
-                          size="sm"
-                          disabled={!!running}
-                          onClick={() =>
-                            void runAction(open.status === 'blocked' ? 'Unblock' : 'Block', [
-                              open.id,
-                            ])
-                          }
-                        >
-                          {open.status === 'blocked' ? 'Unblock' : 'Block for maintenance'}
-                        </Btn>
+                        {open.state !== 'QUARANTINED' && (
+                          <Btn
+                            variant="outline"
+                            size="sm"
+                            disabled={!!running}
+                            onClick={() =>
+                              void runAction(open.status === 'blocked' ? 'Unblock' : 'Block', [
+                                open.id,
+                              ])
+                            }
+                          >
+                            {open.status === 'blocked' ? 'Unblock' : 'Block for maintenance'}
+                          </Btn>
+                        )}
                         <Btn
                           variant="outline"
                           size="sm"

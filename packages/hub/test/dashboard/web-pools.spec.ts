@@ -45,6 +45,13 @@ describe('dashboard: device pools', () => {
     expect('body' in described && described.body.description).to.equal('For the payments team');
   });
 
+  it('keeps a bootstrap member when a pool is saved again', () => {
+    const out = poolBody(form({ members: [{ type: 'bootstrap', id: 'bootstrap' }] }));
+    expect('body' in out && out.body.members).to.deep.equal([
+      { type: 'bootstrap', id: 'bootstrap' },
+    ]);
+  });
+
   it('refuses a description over 500 characters', () => {
     const out = poolBody(form({ description: 'x'.repeat(501) }));
     expect('error' in out && out.error).to.contain('500');

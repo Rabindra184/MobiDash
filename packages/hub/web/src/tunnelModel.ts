@@ -39,12 +39,13 @@ export function parseHosts(text: string): { hosts: string[] } | { error: string 
 }
 
 /**
- * The client command for this tunnel (`packages/tunnel`). The key comes from `XENON_API_KEY` in
+ * The client command for this tunnel, as `packages/tunnel/README.md` runs it from a checkout
+ * (`xenon-tunnel` where the package is installed). The key comes from `XENON_API_KEY` in
  * the tester's shell and is never put in the command.
  */
 export function tunnelCommand(hubUrl: string, t: NetworkTunnel): string {
   const allow = t.hosts.map((h) => ` \\\n  --allow ${h}`).join('');
-  return `XENON_API_KEY=<your key> xenon-tunnel --hub ${hubUrl} --tunnel ${t.id}${allow}`;
+  return `XENON_API_KEY=<your key> node packages/tunnel/dist/cli.js --hub ${hubUrl} --tunnel ${t.id}${allow}`;
 }
 
 /** When an open tunnel ends, from now: `in 23 h`, `in 5 min`, `in under a minute`. */

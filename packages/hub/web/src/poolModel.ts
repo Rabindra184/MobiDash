@@ -2,7 +2,8 @@
 // React and no network, so it can be tested on its own; the Hub checks every field again.
 
 export interface PoolMember {
-  type: 'user' | 'service_account' | 'team';
+  /** `bootstrap` is the bootstrap key: kept as it is, never offered to add. */
+  type: 'user' | 'service_account' | 'team' | 'bootstrap';
   id: string;
 }
 

@@ -38,6 +38,7 @@ describe('dashboard: private-network tunnels', () => {
     expect(cmd).to.contain('--tunnel t-1');
     expect(cmd).to.contain('--allow api.local:8080');
     expect(cmd).to.contain('--hub https://hub.example.com');
+    expect(cmd).to.contain('packages/tunnel/dist/cli.js');
     expect(cmd).not.to.match(/xk_[A-Za-z0-9]/);
   });
 

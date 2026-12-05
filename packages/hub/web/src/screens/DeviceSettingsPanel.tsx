@@ -63,7 +63,14 @@ export function DeviceSettingsPanel({
       setForm(emptySettingsForm());
     } catch (err) {
       const e2 = err as ApiError & { unsupported?: string[] };
-      setError(e2.code ? configErrorText(e2.code, e2.unsupported) : e2.message);
+      // The Hub's own sentence names the settings an `unsupported` device lacks.
+      setError(
+        e2.code === 'unsupported' && e2.detail
+          ? e2.detail
+          : e2.code
+            ? configErrorText(e2.code, e2.unsupported)
+            : e2.message,
+      );
     } finally {
       setBusy(false);
     }
