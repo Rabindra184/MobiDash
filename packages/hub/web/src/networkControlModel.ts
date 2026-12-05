@@ -62,6 +62,8 @@ export function networkErrorText(code: string | undefined, detail: string | unde
   switch (code) {
     case 'airplane_on':
       return 'Airplane mode is on: turn it off first.';
+    case 'no_record':
+      return 'The device is still being prepared: try again in a moment.';
     case 'lease_not_held':
     case 'lease_not_current':
       return 'Control has ended.';

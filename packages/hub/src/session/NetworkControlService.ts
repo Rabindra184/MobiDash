@@ -85,6 +85,8 @@ const NODE_CODE_STATUS: Record<string, number> = {
   invalid_params: 400,
   unsupported: 501,
   airplane_on: 409,
+  // The Node records the radios just after the grant; until then it changes none.
+  no_record: 409,
   lease_not_current: 409,
   device_unreachable: 409,
   console_failed: 502,

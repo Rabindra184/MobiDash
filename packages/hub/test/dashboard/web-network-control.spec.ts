@@ -50,6 +50,7 @@ describe('dashboard network control (web/src/networkControlModel)', () => {
   it("names the refusals a person can act on, else uses the Hub's sentence", () => {
     expect(networkErrorText('airplane_on', 'x')).to.match(/turn it off first/);
     expect(networkErrorText('lease_not_held', undefined)).to.equal('Control has ended.');
+    expect(networkErrorText('no_record', 'x')).to.match(/try again in a moment/);
     expect(networkErrorText('unsupported', 'this device cannot be taken offline')).to.equal(
       'this device cannot be taken offline',
     );

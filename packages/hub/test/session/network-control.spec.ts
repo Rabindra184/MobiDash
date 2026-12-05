@@ -190,6 +190,15 @@ describe('network control: the service', () => {
     );
   });
 
+  it('answers 409 while the Node has not recorded the radios yet', async () => {
+    const err = await reject(
+      service({
+        error: new CommandError('failed', 'device.network: not recorded yet', 'no_record'),
+      }).change(ME, 's1', { airplane: true }),
+    );
+    expect([err.status, err.code]).to.deep.equal([409, 'no_record']);
+  });
+
   it("passes the Node's refusal on with its code", async () => {
     const err = await reject(
       service({
