@@ -363,4 +363,98 @@ describe('sessionReport', () => {
     for (const bad of ['capabilities', 'url', 'desiredCapabilities'])
       expect(k.has(bad)).to.equal(false);
   });
+
+  const artifactRows = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `a${i}`,
+      kind: 'screenshot',
+      name: `${i}.png`,
+      sizeBytes: 1,
+      createdAt: 't',
+    }));
+  const healRows = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      originalSelector: `#a${i}`,
+      originalStrategy: 'id',
+      tier: 'Fuzzy XML',
+      healedSelector: `#b${i}`,
+    }));
+
+  /** Readers that record the limit asked of them and honour it, as the real ones do. */
+  function limited(artifacts: number, heals: number) {
+    const asked: { artifacts?: number; heals?: number } = {};
+    const r = readers();
+    r.artifacts = {
+      async list(_org, f) {
+        asked.artifacts = f?.limit;
+        return artifactRows(artifacts).slice(0, f?.limit) as any;
+      },
+    };
+    r.healing = {
+      async events(_org, o) {
+        asked.heals = o.limit;
+        return { events: healRows(heals).slice(0, o.limit) };
+      },
+    };
+    return { r, asked };
+  }
+
+  it('returns at most 50 artifacts and 100 heals and says when either list was cut', async () => {
+    const { r, asked } = limited(60, 150);
+    const report = await sessionReport(r, FULL, 's1');
+    expect(asked).to.deep.equal({ artifacts: 51, heals: 101 });
+    expect(report.artifacts.length).to.equal(50);
+    expect(report.artifactsTruncated).to.equal(true);
+    expect(report.heals.length).to.equal(100);
+    expect(report.healsTruncated).to.equal(true);
+  });
+
+  it('does not call a list of exactly the limit cut', async () => {
+    const report = await sessionReport(limited(50, 100).r, FULL, 's1');
+    expect(report.artifacts.length).to.equal(50);
+    expect(report.artifactsTruncated).to.equal(false);
+    expect(report.heals.length).to.equal(100);
+    expect(report.healsTruncated).to.equal(false);
+  });
+
+  it('cuts both heal selectors at 1000 characters', async () => {
+    const report = await sessionReport(
+      readers({
+        healing: [
+          {
+            originalSelector: 'a'.repeat(2000),
+            originalStrategy: 'xpath',
+            tier: 'LLM',
+            healedSelector: 'b'.repeat(2000),
+          },
+        ],
+      }),
+      FULL,
+      's1',
+    );
+    expect(report.heals[0].selector.length).to.equal(1000);
+    expect(report.heals[0].healedSelector.length).to.equal(1000);
+  });
+
+  it("names a command's locator and failure screenshot, the locator cut", async () => {
+    const report = await sessionReport(
+      readers({
+        timeline: [
+          entry(1, {
+            error: 'no such element',
+            detail: 'd'.repeat(2000),
+            screenshotArtifactId: 'shot-1',
+          }),
+          entry(2),
+        ],
+      }),
+      FULL,
+      's1',
+    );
+    for (const c of [report.firstFailure!, report.recent[0]]) {
+      expect(c.detail).to.equal('d'.repeat(1000));
+      expect(c.screenshotArtifactId).to.equal('shot-1');
+    }
+    expect(report.recent[1]).to.include({ detail: null, screenshotArtifactId: null });
+  });
 });

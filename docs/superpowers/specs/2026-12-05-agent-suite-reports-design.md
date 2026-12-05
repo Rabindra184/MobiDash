@@ -47,7 +47,8 @@ artifacts all live behind REST routes it does not use. This adds the reading sid
    - Heals in the session (tier, locator, healed locator).
    - Artifacts: id, kind, name, size, created; never a URL. A HAR is listed only to a caller
      holding `devices:control`, as `hiddenKindsFor` already decides.
-3. **Workflow guidance** in the MCP server instructions (`mcp/tools.ts`, the steps list): pick a
+3. **Workflow guidance** in the MCP server instructions (`mcp/tools.ts`, a paragraph of its own
+   after the steps list): pick a
    unique build name, pass it to the suite (`XENON_BUILD`), run it, then call
    `xenon_build_report` and `xenon_session_report` for each failure, and summarise for the
    person with session ids and artifact ids they can open on the dashboard.

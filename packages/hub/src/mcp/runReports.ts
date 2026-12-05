@@ -16,7 +16,9 @@ export const SESSIONS_MAX = 200;
 export const FAILURE_DETAIL_MAX = 20;
 export const RECENT_COMMANDS = 30;
 const TIMELINE_PAGE = 1000;
-const ARTIFACTS_MAX = 50;
+export const ARTIFACTS_MAX = 50;
+// SelectorHealthService.events answers 200 at most, so one more than this can be asked for.
+export const HEALS_MAX = 100;
 
 export interface ReportReaders {
   runs: Pick<RunHistory, 'build' | 'list'>;
@@ -84,12 +86,14 @@ export interface Command {
   seq: number;
   at: string;
   name: string;
+  detail: string | null;
   method: string | null;
   path: string | null;
   status: number | null;
   durationMs: number;
   error: string | null;
   message: string | null;
+  screenshotArtifactId: string | null;
 }
 
 export interface SessionReport {
@@ -103,6 +107,7 @@ export interface SessionReport {
   recent: Command[];
   crashes: { kind: string; process: string; app: boolean | null; at: string; summary: string }[];
   heals: { selector: string; strategy: string; tier: number | string; healedSelector: string }[];
+  healsTruncated: boolean;
   artifacts: {
     id: string;
     kind: string;
@@ -110,6 +115,7 @@ export interface SessionReport {
     sizeBytes: number;
     createdAt: string;
   }[];
+  artifactsTruncated: boolean;
 }
 
 /** The session row a report starts from, read within the caller's organisation only. */
@@ -222,12 +228,14 @@ const commandOf = (e: any): Command => ({
   seq: e.seq,
   at: e.at,
   name: e.name,
+  detail: cut(e.detail),
   method: e.method,
   path: e.path,
   status: e.status,
   durationMs: e.durationMs,
   error: cut(e.error),
   message: cut(e.message),
+  screenshotArtifactId: e.screenshotArtifactId,
 });
 
 export async function sessionReport(
@@ -257,12 +265,12 @@ export async function sessionReport(
 
   const crashRows = await r.crashes.list(p.orgId, sessionId);
   const events = r.healing
-    ? (await r.healing.events(p.orgId, { sessionId, limit: 200 })).events
+    ? (await r.healing.events(p.orgId, { sessionId, limit: HEALS_MAX + 1 })).events
     : [];
   const artifacts = await r.artifacts.list(p.orgId, {
     sessionId,
     hidden: hiddenKindsFor(p),
-    limit: ARTIFACTS_MAX,
+    limit: ARTIFACTS_MAX + 1,
   });
 
   return {
@@ -285,18 +293,20 @@ export async function sessionReport(
       at: new Date(c.at).toISOString(),
       summary: cut(c.summary) ?? '',
     })),
-    heals: events.map((e: any) => ({
-      selector: e.originalSelector,
+    heals: events.slice(0, HEALS_MAX).map((e: any) => ({
+      selector: cut(e.originalSelector) ?? '',
       strategy: e.originalStrategy,
       tier: e.tier,
-      healedSelector: e.healedSelector,
+      healedSelector: cut(e.healedSelector) ?? '',
     })),
-    artifacts: artifacts.map((a) => ({
+    healsTruncated: events.length > HEALS_MAX,
+    artifacts: artifacts.slice(0, ARTIFACTS_MAX).map((a) => ({
       id: a.id,
       kind: a.kind,
       name: a.name,
       sizeBytes: a.sizeBytes,
       createdAt: a.createdAt,
     })),
+    artifactsTruncated: artifacts.length > ARTIFACTS_MAX,
   };
 }

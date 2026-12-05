@@ -621,7 +621,8 @@ does not have) and `xenon_selector_health` (`{ appId?, selector?, limit? }` → 
 
 Run reports add two read-only tools for an agent that ran a suite itself. Both read as the caller
 (team pools included; hidden and unknown are the same `not_found`), give no URL or capabilities,
-and cut failure reasons, likely causes, command errors and crash summaries at 1,000 characters.
+and cut failure reasons, likely causes, command errors and locators, heal selectors and crash
+summaries at 1,000 characters.
 
 - `xenon_build_report` (`devices:read`): `{ build }`, 1 to 200 characters, the exact `xenon:build`
   → `{ build, totals, running, complete, devices, sessions, truncated, failuresTruncated }`. At
@@ -629,8 +630,10 @@ and cut failure reasons, likely causes, command errors and crash summaries at 1,
   ANR counts only to a caller holding `artifacts:read`.
 - `xenon_session_report` (`artifacts:read`): `{ sessionId }` → the session's `id`, `build`,
   `status`, `startedAt`, `endedAt`, `failure`, `firstFailure`, `recent` (the last 30 commands),
-  `crashes`, `heals` and `artifacts` (at most 50, by id, kind, name, size and `createdAt`; a
-  network capture only with `devices:control`).
+  `crashes`, `heals` (the newest 100, `healsTruncated` when there are more) and `artifacts` (the
+  newest 50, `artifactsTruncated` when there are more; by id, kind, name, size and `createdAt`; a
+  network capture only with `devices:control`). `firstFailure` and each `recent` command carry
+  `detail` (the locator, script or step name) and `screenshotArtifactId`, as `/commands` does.
 
 ## Self-healing — `/xenon/api/v1/healing` and `/xenon/api/healing` (Built, XEN-186)
 

@@ -10,6 +10,8 @@ import { SESSION_OWNED_BY_ANOTHER } from '../auth/sessionOwnership';
 import { TeamVisibility } from '../teams/TeamVisibility';
 import { ToolRefusal } from './refusal';
 import {
+  ARTIFACTS_MAX,
+  HEALS_MAX,
   buildReport,
   FAILURE_DETAIL_MAX,
   RECENT_COMMANDS,
@@ -603,9 +605,10 @@ function reportTools(readers: ReportReaders): McpTool[] {
     permission: 'artifacts:read',
     description:
       "One session's detail: status, why it failed, firstFailure (the first failed command), " +
-      `the last ${RECENT_COMMANDS} commands, app crashes and ANRs, healed locators and the ids ` +
-      'of its artifacts (open them on the dashboard; no URLs are given). Long text is cut. ' +
-      'Errors: not_found.',
+      `the last ${RECENT_COMMANDS} commands, app crashes and ANRs, healed locators (the newest ` +
+      `${HEALS_MAX}; healsTruncated when there are more) and the ids of its artifacts (the ` +
+      `newest ${ARTIFACTS_MAX}, artifactsTruncated when there are more; open them on the ` +
+      'dashboard, no URLs are given). Long text is cut. Errors: not_found.',
     params: z.object({
       authToken: AUTH_TOKEN,
       sessionId: z.string().describe("The lab's session id, as xenon_build_report lists it."),
@@ -1004,16 +1007,18 @@ export function instructionsFor(tools: readonly McpTool[]): string {
     has('xenon_release_device') ? 'release the lease with xenon_release_device' : null,
   ].filter((s): s is string => s !== null);
   if (finish.length) steps.push(`When done, also after a failure: ${finish.join(', then ')}.`);
+  if (steps.length) lines.push('Order:', ...steps.map((s, i) => `${i + 1}. ${s}`));
+  // Its own paragraph: a suite takes its own phones, so it is no step after releasing a lease.
   if (has('xenon_build_report')) {
     // Tools are filtered per caller: the session report is named only to who is served it.
-    steps.push(
+    lines.push(
       'To run a suite: choose a unique build name, run the suite with `XENON_BUILD=<name>` (the suite must put it in `xenon:build`), then call `xenon_build_report`; when `complete` is false, wait and call again.' +
         (has('xenon_session_report')
           ? ' For each failed session call `xenon_session_report` and summarise for the person: what failed, the likely cause, crashes, and the session and artifact ids to open on the dashboard.'
-          : ''),
+          : '') +
+        " A failed session's category or likely cause can still be null after `complete` is true: both are worked out after the session ends.",
     );
   }
-  if (steps.length) lines.push('Order:', ...steps.map((s, i) => `${i + 1}. ${s}`));
   if (has('xenon_execute_script')) {
     lines.push(
       "xenon_execute_script runs the lab's own xe:/xenon: commands on a session of yours (its name, verdict, tags, steps, bookmarks, network profile and capture, taps and reads by on-screen text, AI vision, performance limits). AI vision needs the organisation's AI provider and its permission to send screenshots; without them those commands answer unsupported. It never runs any other script: use appium-mcp for those.",

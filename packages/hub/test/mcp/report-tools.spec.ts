@@ -89,6 +89,17 @@ describe('MCP report tools', () => {
     expect(text).to.include('xenon_session_report');
   });
 
+  it('gives the suite flow its own paragraph, not a step after releasing the lease', () => {
+    const lines = instructionsFor(tools(empty)).split('\n');
+    const suite = lines.find((line) => line.includes('XENON_BUILD=<name>')) as string;
+
+    expect(suite.startsWith('To run a suite:')).to.equal(true);
+    expect(suite).to.match(/category or likely cause can still be null after `complete` is true/);
+    // A caller without the session report sees these fields too, in the build report.
+    const withoutSession = tools(empty).filter((t) => t.name !== 'xenon_session_report');
+    expect(instructionsFor(withoutSession)).to.include('can still be null');
+  });
+
   it('does not name the session report to a caller who is not served it', () => {
     const text = instructionsFor(tools(empty).filter((t) => t.name !== 'xenon_session_report'));
 
