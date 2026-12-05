@@ -36,5 +36,9 @@ export function parseRecordingLimits(
     ),
     maxSeconds: whole(env, 'XENON_RECORDING_MAX_SECONDS', 3600, 1, 24 * 3600),
     maxSize: whole(env, 'XENON_RECORDING_MAX_SIZE', 1280, 320, 4096),
+    // scrcpy's own 8 Mbps filled the default 1 GiB in under 15 minutes (ADR-0018); 2 Mbps keeps
+    // an hour, the default length, under it. Android only: an iPhone's recording joins the
+    // lease's held capture and does not set its encoder.
+    bitRate: whole(env, 'XENON_RECORDING_BIT_RATE', 2_000_000, 250_000, 20_000_000),
   };
 }

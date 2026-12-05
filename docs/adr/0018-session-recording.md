@@ -42,7 +42,9 @@ these hold: the session asked, artifact storage is configured, and the session's
   means "record this lease". `max_bytes` and `max_seconds` are the Hub's limits
   (`XENON_RECORDING_MAX_BYTES`, default 1 GiB, never above the artifact limit or 3.5 GiB;
   `XENON_RECORDING_MAX_SECONDS`, default 3600); `max_size` is the longer side in pixels
-  (`XENON_RECORDING_MAX_SIZE`, default 1280).
+  (`XENON_RECORDING_MAX_SIZE`, default 1280). Added later, `bit_rate` is an Android recording's
+  encoder rate in bits per second (`XENON_RECORDING_BIT_RATE`, default 2 000 000, 250 000 to
+  20 000 000; a Node given none uses 2 000 000).
 - No new message for the result. The Node uploads the file as an artifact of kind `video`,
   content type `video/mp4`, with the session id, through the existing `artifact.upload_request`.
 
@@ -112,8 +114,11 @@ A plain MP4 written by the Node itself (`mp4.rs`), no ffmpeg: one H.264 track, `
 - Recordings accumulate until retention exists (XEN-067). Opt-in keeps that bounded by intent.
 - An hour of iOS capture at about 6 Mbps is roughly 2.7 GB, above the default 1 GiB limit; such a
   recording stops early. Lowering the recorder's bitrate is a follow-up.
-- Android capture runs at scrcpy's default bitrate: 30 s of scrolling at 576×1280 was 38 MB, so a
-  busy session reaches the default 1 GiB limit in under 15 minutes. Same follow-up as iOS.
+- Android capture ran at scrcpy's default bitrate (8 Mbps): 30 s of scrolling at 576×1280 was
+  38 MB, so a busy session reached the default 1 GiB limit in under 15 minutes. The recorder's own
+  scrcpy server now runs at `bit_rate` (2 Mbps by default), so an hour of a busy screen fits;
+  live viewing keeps scrcpy's default. iOS is unchanged: a recording joins the lease's held
+  capture, whose encoder (6 Mbps) it does not own.
 - Since ADR-0019 a device whose Node cannot record it (an iPhone on a Node without
   `XENON_IOS_CAPTURE_APP`) is answered `unavailable` with reason `device_unsupported`.
 - A lease the Hub gave up on, but the Node applied, is recorded until `max_seconds` and uploaded:

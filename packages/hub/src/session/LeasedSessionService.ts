@@ -77,6 +77,8 @@ export interface RecordingLimits {
   maxSize: number;
   maxBytes: number;
   maxSeconds: number;
+  /** Bits per second of an Android recording's encoder (an older Node ignores it). */
+  bitRate: number;
 }
 
 export interface QueuedSession {
@@ -1151,6 +1153,7 @@ export class LeasedSessionService {
             max_size: limits.maxSize,
             max_bytes: limits.maxBytes,
             max_seconds: limits.maxSeconds,
+            bit_rate: limits.bitRate,
           },
         }),
       },

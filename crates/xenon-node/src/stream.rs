@@ -233,7 +233,7 @@ impl Streams {
         // Start the capture source; both deliver the same frame layout.
         let (source, video, control, width, height) = match device.platform {
             Platform::Android => {
-                let mut session = scrcpy::start(&self.adb, udid, max_size).await?;
+                let mut session = scrcpy::start(&self.adb, udid, max_size, None).await?;
                 let video = session.video.take().expect("a new session has its video");
                 let socket = session
                     .control

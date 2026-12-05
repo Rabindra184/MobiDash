@@ -7,6 +7,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Android recordings filled their size limit in minutes** (`crates/xenon-node/src/recording.rs`,
+  `packages/hub/src/session/recordingConfig.ts`, ADR-0018): the recorder's scrcpy server ran at
+  scrcpy's default 8 Mbps, so a busy screen reached the default 1 GiB in under 15 minutes and the
+  recording stopped early. It now runs at `XENON_RECORDING_BIT_RATE` (default 2 Mbps), sent as
+  `recording.bit_rate`; a Node given none (an older Hub) uses 2 Mbps too. A Hub that raised
+  `XENON_RECORDING_MAX_SIZE` should raise the bit rate with it. Live viewing is unchanged. iPhone recordings are unchanged: they join the lease's held capture.
+
 - **Android screens: silent start failures, stale size after a rotation, corrupt late joins**
   (`crates/xenon-node/src/scrcpy.rs`, `stream.rs`, `packages/hub/src/stream/`): scrcpy-server's
   warnings and errors now reach the Node's log; a refused capture or encoder that cannot be
