@@ -49,6 +49,7 @@ import {
 } from './api';
 import { hasPermission, modeFromMe, parseLinkRoute, type AuthMode, type LinkRoute } from './auth';
 import { deniedMessage, orgSlugFrom, parseSsoRoute, type SsoRoute } from './ssoModel';
+import { rememberLinkedPage } from './routing';
 import { SecondStepForm } from './MfaStep';
 
 // ───────── Who is signed in ─────────
@@ -387,11 +388,13 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
         <>
           {/* A navigation, not a fetch: the Hub sets a cookie and redirects to Microsoft. */}
           <SecondaryButton
-            onClick={() =>
+            onClick={() => {
+              // The provider comes back to a bare /xenon/: keep the page a link named.
+              rememberLinkedPage(window.location.hash, localStorage);
               window.location.assign(
                 `/xenon/api/v1/auth/sso/start?org=${encodeURIComponent(orgSlug)}`,
-              )
-            }
+              );
+            }}
           >
             Sign in with {sso}
           </SecondaryButton>
