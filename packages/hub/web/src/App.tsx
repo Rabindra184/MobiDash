@@ -23,7 +23,16 @@ import { useLabHealth, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
 import { Toaster } from './toast';
 import type { DashboardBuild, Density, V1Session } from './types';
-import { initialRoute, mayWriteRoute, pageHash, parseAppRoute, type RouteKey } from './routing';
+import {
+  initialRoute,
+  mayWriteRoute,
+  pageHash,
+  parseAppLocation,
+  keptLinkedItem,
+  forgetLinkedItem,
+  type RouteKey,
+} from './routing';
+import { tabStore } from './consentReturn';
 
 interface Tweaks {
   density: Density;
@@ -64,6 +73,23 @@ export function App() {
   );
   const routeRef = useRef(route);
   routeRef.current = route;
+  // The one device or session the page has open (`#/devices/<id>`, `#/sessions/<id>`), or null.
+  const [item, setItem] = useState<string | null>(() => {
+    const at = parseAppLocation(window.location.hash);
+    if (at?.route === route && at.item) return at.item;
+    // An item a Microsoft or OpenID sign-in carried for this tab (it came back to a bare /xenon/).
+    return at ? null : keptLinkedItem(route, tabStore());
+  });
+  const itemRef = useRef(item);
+  itemRef.current = item;
+  useEffect(() => forgetLinkedItem(tabStore()), []);
+  // Set when the next address change replaces its entry instead of adding one (an id that turned
+  // out to name nothing the viewer can see).
+  const replaceNext = useRef(false);
+  const openItem = useCallback((id: string | null, opts?: { replace?: boolean }) => {
+    if (opts?.replace) replaceNext.current = true;
+    setItem(id);
+  }, []);
   // The build the Builds screen opens on, when another screen sends the user there.
   const [buildOpen, setBuildOpen] = useState<string | null>(null);
   const [buildsKey, setBuildsKey] = useState(0);
@@ -100,7 +126,7 @@ export function App() {
       '',
       window.location.pathname +
         window.location.search +
-        pageHash(routeRef.current, window.location.hash),
+        pageHash(routeRef.current, window.location.hash, itemRef.current),
     );
     setWall(false);
   }, []);
@@ -151,28 +177,36 @@ export function App() {
     const first = !opened.current;
     opened.current = true;
     const { hash, pathname, search } = window.location;
-    const target = pageHash(route, hash);
+    const replace = replaceNext.current;
+    replaceNext.current = false;
+    const target = pageHash(route, hash, item);
     if (hash === target || !mayWriteRoute(hash)) return;
     const url = pathname + search + target;
-    if (first) history.replaceState(null, '', url);
+    if (first || replace) history.replaceState(null, '', url);
     else history.pushState(null, '', url);
-  }, [route]);
+  }, [route, item]);
   // Back, forward, a typed or followed link: the hash names the page. pushState fires neither event,
   // so a page the dashboard wrote is not read back.
   useEffect(() => {
     const onUrl = () => {
       const { hash, pathname, search } = window.location;
-      const next = parseAppRoute(hash);
+      const next = parseAppLocation(hash);
       if (!next) {
         // A hash that names nothing shows the page it was on; the wall view's is its own.
         if (mayWriteRoute(hash)) {
-          history.replaceState(null, '', pathname + search + pageHash(routeRef.current, hash));
+          history.replaceState(
+            null,
+            '',
+            pathname + search + pageHash(routeRef.current, hash, itemRef.current),
+          );
         }
         return;
       }
-      if (next === routeRef.current) return;
-      setBuildOpen(null);
-      setRoute(next);
+      if (next.route !== routeRef.current) {
+        setBuildOpen(null);
+        setRoute(next.route);
+      }
+      setItem(next.item);
     };
     window.addEventListener('popstate', onUrl);
     window.addEventListener('hashchange', onUrl);
@@ -189,12 +223,14 @@ export function App() {
 
   const goTo = (r: RouteKey) => {
     setBuildOpen(null);
+    setItem(null);
     setRoute(r);
   };
 
   const openBuildByName = (name: string) => {
     setBuildOpen(name);
     setBuildsKey((k) => k + 1);
+    setItem(null);
     setRoute('builds');
   };
   // A device picked in the palette opens on Remote control; the key remounts the screen so it
@@ -229,10 +265,17 @@ export function App() {
     {
       overview: <OverviewScreen onNav={(k) => goTo(k as RouteKey)} onOpenBuild={openBuild} />,
       lab: <LabScreen />,
-      sessions: <SessionsPage onOpenBuild={openBuildByName} onInspect={inspectSession} />,
+      sessions: (
+        <SessionsPage
+          onOpenBuild={openBuildByName}
+          onInspect={inspectSession}
+          openSession={item}
+          onOpenSession={openItem}
+        />
+      ),
       builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
       healing: <SelectorHealthScreen />,
-      devices: <DevicesScreen onOpenDevice={openDevice} />,
+      devices: <DevicesScreen onOpenDevice={openDevice} openId={item} onOpenChange={openItem} />,
       remote: (
         <RemoteControlScreen key={remoteKey} attach={attach} onAttachUsed={() => setAttach(null)} />
       ),

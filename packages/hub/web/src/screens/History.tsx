@@ -380,6 +380,34 @@ function useRunPages(filter: RunFilter) {
   };
 }
 
+/**
+ * The session a link names, when it is not among the loaded rows: one search by its id (the list's
+ * `q` matches ids, and leaves out sessions hidden from the caller), keeping the exact match only.
+ */
+function useLinkedRun(id: string | null, loaded: RunSession[], loading: boolean) {
+  const [found, setFound] = useState<{ id: string; session: RunSession | null } | null>(null);
+  const onPage = id !== null && loaded.some((s) => s.id === id);
+  useEffect(() => {
+    if (!id || onPage || loading || found?.id === id) return;
+    let live = true;
+    fetchRunPage({ q: id }, null, 20)
+      .then((page) => {
+        if (live) setFound({ id, session: page.sessions.find((s) => s.id === id) ?? null });
+      })
+      .catch(() => {
+        // Unreachable is not "not there": leave the id in place and show no panel.
+      });
+    return () => {
+      live = false;
+    };
+  }, [id, onPage, loading, found?.id]);
+  const mine = id !== null && found?.id === id;
+  return {
+    session: mine ? found.session : null,
+    missing: mine && !onPage && found.session === null,
+  };
+}
+
 function SessionTable({
   filter,
   onTag,
@@ -387,8 +415,13 @@ function SessionTable({
   empty,
   hideBuild,
   onInspect,
+  openId: linkedId,
+  onOpenChange,
 }: {
   filter: RunFilter;
+  /** The session whose evidence is open, when the address bar holds it (`#/sessions/<id>`). */
+  openId?: string | null;
+  onOpenChange?: (id: string | null, opts?: { replace?: boolean }) => void;
   /** Opens the live inspector attached to a running session, read only (ADR-0042). */
   onInspect?: (session: V1Session) => void;
   /** Inside one build, its name on every row says nothing. */
@@ -398,8 +431,19 @@ function SessionTable({
   empty: ReactNode;
 }) {
   const { sessions, loading, error, more } = useRunPages(filter);
-  const [openId, setOpenId] = useState<string | null>(null);
-  const open = sessions.find((s) => s.id === openId) ?? null;
+  const [ownOpenId, setOwnOpenId] = useState<string | null>(null);
+  const linked = onOpenChange !== undefined;
+  const openId = linked ? (linkedId ?? null) : ownOpenId;
+  const setOpenId = (id: string | null) => (linked ? onOpenChange(id) : setOwnOpenId(id));
+  // A linked session need not be on the loaded page (another period, filter or page): it is
+  // looked up by id, through the same list and the same visibility.
+  const linkedRun = useLinkedRun(linked ? openId : null, sessions, loading);
+  const open = sessions.find((s) => s.id === openId) ?? linkedRun.session;
+  // One this viewer cannot see, or that does not exist, shows the list without a panel, and the
+  // address drops the id in place.
+  useEffect(() => {
+    if (linked && openId && linkedRun.missing) onOpenChange(null, { replace: true });
+  }, [linked, openId, linkedRun.missing, onOpenChange]);
   const linkStyle: CSSProperties = {
     background: 'none',
     border: 0,
@@ -722,9 +766,14 @@ export function SessionsPage({
   initialFilter,
   onOpenBuild,
   onInspect,
+  openSession,
+  onOpenSession,
 }: {
   initialFilter?: { q?: string; build?: string };
   onOpenBuild?: (name: string) => void;
+  /** The session whose evidence is open, from the address bar (`#/sessions/<id>`). */
+  openSession?: string | null;
+  onOpenSession?: (id: string | null, opts?: { replace?: boolean }) => void;
   /** Opens the live inspector attached to a running session, read only (ADR-0042). */
   onInspect?: (session: V1Session) => void;
 }) {
@@ -882,6 +931,8 @@ export function SessionsPage({
           onTag={setTag}
           onBuild={onOpenBuild ?? setBuild}
           onInspect={onInspect}
+          openId={openSession}
+          onOpenChange={onOpenSession}
           empty={
             <EmptyState
               icon={IconSessions}
