@@ -11,7 +11,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
   browsers offer WebCodecs only on HTTPS or `localhost`, so Remote control, Live devices and share
   links opened at the Hub's network address over HTTP showed "use a current Chrome, Edge or
   Safari" in a current Chrome. They now say the page needs HTTPS or `localhost` and name the
-  `localhost` address to use. The single-Mac deployment guide says the same.
+  `localhost` address to use. A Copy button that fails on such a page says so too. The single-Mac
+  deployment guide lists all three (live screens, app uploads, Copy).
 
 - **An iPhone WebDriverAgent start's log was overwritten by the next start**
   (`crates/xenon-node/src/wda.rs`): every start on a phone wrote the same
