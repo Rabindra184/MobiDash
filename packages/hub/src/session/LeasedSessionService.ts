@@ -23,6 +23,7 @@ import {
 } from '../device/selection';
 import { SdkLeaseError, type SdkLeaseService } from '../lease/SdkLeaseService';
 import type { SessionHistory, SessionResult, SessionSummary } from './SessionHistory';
+import { LIBRARY_APP_CAPABILITY, libraryAppOf, type LibraryAppBinding } from './sessionApp';
 import {
   ATTR,
   countSessionStart,
@@ -153,6 +154,12 @@ export interface CreateSessionOptions {
    * Hub process can tell it from a lease-only session (`originOf`).
    */
   webdriver?: boolean;
+  /**
+   * The library build the session names, already resolved by the Hub
+   * (`AppLibraryService.resolveForSession`). Stored as `xenon:libraryApp`; its `devices` are the
+   * only ones that may be granted. Absent `devices`: any device. Empty: refused.
+   */
+  libraryApp?: LibraryAppBinding;
 }
 
 /** The stored form of a request's trace context, or undefined when the queue does not trace it. */
@@ -280,7 +287,7 @@ export class LeasedSessionService {
     options: CreateSessionOptions,
   ): Promise<SessionOutcome> {
     const orgId = principal.orgId;
-    const capabilities = withoutOptionSecrets(requested);
+    const capabilities = storedCapabilities(requested, options.libraryApp);
     await this.checkRequest(principal, capabilities);
     await this.queue.enqueue({
       id: sessionId,
@@ -329,7 +336,10 @@ export class LeasedSessionService {
     if (checked && checked.teamId) capabilities['xenon:team'] = checked.teamId;
     // A lease that is not the caller's, or not granted, is refused before anything is queued.
     const lease = leaseOf(capabilities);
-    if (lease) await this.bindLease(principal.orgId, principal.actor, lease);
+    if (lease) {
+      const bound = await this.bindLease(principal.orgId, principal.actor, lease);
+      requireAppRunsOn(libraryAppOf(capabilities), bound.deviceId);
+    }
     // Which team a device is charged to (ADR-0046) depends on its pool, so it can be known
     // before the grant only when the request names its pool or device.
     if (
@@ -379,9 +389,9 @@ export class LeasedSessionService {
   }
 
   /**
-   * What a stored request asks of its device: its selectors, and for a session on an SDK lease
-   * the lease member's device alone, reserved for that lease. Throws SelectorError or
-   * SdkLeaseError when it can no longer be served.
+   * What a stored request asks of its device: its selectors, the devices its library app can run
+   * on, and for a session on an SDK lease the lease member's device alone, reserved for that
+   * lease. Throws SelectorError or SdkLeaseError when it can no longer be served.
    */
   private async criteriaFor(request: SessionRequest) {
     const selectors = parseSelectors(request.capabilities);
@@ -389,9 +399,19 @@ export class LeasedSessionService {
       request.createdByType && request.createdById
         ? { type: request.createdByType, id: request.createdById }
         : null;
+    const app = storedLibraryApp(request.capabilities);
     const lease = leaseOf(request.capabilities);
-    if (!lease) return { ...selectors, creator, reservedBy: reservationOwnerFor(request) };
+    if (!lease) {
+      return {
+        ...selectors,
+        creator,
+        reservedBy: reservationOwnerFor(request),
+        // An empty list stays a restriction: the lease query then matches no device.
+        ...(app?.devices !== undefined && { deviceIds: app.devices }),
+      };
+    }
     const bound = await this.bindLease(request.organizationId, creator, lease);
+    requireAppRunsOn(app, bound.deviceId);
     return {
       ...selectors,
       creator,
@@ -460,7 +480,7 @@ export class LeasedSessionService {
       }
     }
     // Checked as stored, so a team the check settles is the one the member is served with.
-    const stored = members.map((m) => withoutOptionSecrets(m.capabilities ?? {}));
+    const stored = members.map((m) => storedCapabilities(m.capabilities ?? {}, options.libraryApp));
     for (const caps of stored) await this.checkRequest(principal, caps);
     await this.checkGroupQuota(principal.orgId, stored);
     await this.queue.enqueueGroup({
@@ -1202,6 +1222,49 @@ function reservationOwnerFor(request: SessionRequest): string | undefined {
     if (named !== undefined) return named;
   }
   return request.createdById ?? undefined;
+}
+
+/**
+ * A client's capabilities as a session request stores them. `xenon:libraryApp` is the Hub's own
+ * record, since it decides which devices may be granted: whatever a client sent under that name
+ * is dropped, and only the Hub's option sets it.
+ */
+function storedCapabilities(
+  requested: Record<string, unknown>,
+  libraryApp: LibraryAppBinding | undefined,
+): Record<string, unknown> {
+  const caps = withoutOptionSecrets(requested);
+  delete caps[LIBRARY_APP_CAPABILITY];
+  if (!libraryApp) return caps;
+  const { id, packageId, devices } = libraryApp;
+  // Refused here rather than queued to time out: no device could ever serve it.
+  if (devices?.length === 0) {
+    throw new SelectorError('no device can run the library app this session names');
+  }
+  caps[LIBRARY_APP_CAPABILITY] = { id, packageId, ...(devices !== undefined && { devices }) };
+  // One that does not read back would be stored and then restrict nothing.
+  if (!libraryAppOf(caps)) throw new Error('malformed library app binding');
+  return caps;
+}
+
+/** The library app of a stored request; one that cannot be read never means "any device". */
+function storedLibraryApp(caps: Record<string, unknown>): LibraryAppBinding | null {
+  const app = libraryAppOf(caps);
+  if (!app && caps[LIBRARY_APP_CAPABILITY] !== undefined) {
+    throw new SelectorError('the stored library app of this session cannot be read');
+  }
+  return app;
+}
+
+/** A session on an SDK lease can take only its member's device, so waiting would not help. */
+function requireAppRunsOn(app: LibraryAppBinding | null, deviceId: string): void {
+  if (app?.devices !== undefined && !app.devices.includes(deviceId)) {
+    throw new SdkLeaseError(
+      409,
+      'device_not_provisioned',
+      "the leased device cannot run the library app: it is not in the app's provisioning profile",
+    );
+  }
 }
 
 /** Secrets a client may send in Xenon's options, as the plugin's clients do (ADR-0027, 0030). */
