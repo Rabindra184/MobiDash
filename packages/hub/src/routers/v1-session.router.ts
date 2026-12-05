@@ -11,6 +11,7 @@ import {
   type SessionOutcome,
 } from '../session/LeasedSessionService';
 import { ScreenshotError, type ScreenshotService } from '../session/ScreenshotService';
+import { NotSessionCreatorError, type ManualSessions } from '../session/manualSessions';
 import { DeviceConfigError, type DeviceConfigService } from '../session/DeviceConfigService';
 import { NetworkControlError, type NetworkControlService } from '../session/NetworkControlService';
 import type { CommandTimeline } from '../automation/CommandTimeline';
@@ -82,6 +83,7 @@ const optionalNumber = (value: unknown): number | undefined =>
  *                            `traceparent` header puts its spans in the caller's trace (ADR-0040)
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
+ *   POST   /:sessionId/keep  keep a manual session (take control) as history: its creator only
  *   POST   /:sessionId/screenshots  capture the session's device; a screenshot artifact
  *   POST   /:sessionId/network { profile, packetLoss? } | { airplane }: a held device's network
  *                            (devices:control; not an Appium session's, docs/adr/0032)
@@ -143,6 +145,8 @@ export function makeV1SessionRouter(
     visibility?: TeamVisibility;
     /** The live inspector attached to a running test, read only (ADR-0042). */
     inspector?: SessionInspector;
+    /** Manual sessions (take control) become history only when their tester keeps them. */
+    manual?: Pick<ManualSessions, 'keep' | 'keptOf'>;
   },
 ): Router {
   const router = Router();
@@ -514,7 +518,7 @@ export function makeV1SessionRouter(
       const p = req.principal!;
       res
         .status(201)
-        .json(await marks.addMark(p.orgId, p.actor, req.params.sessionId, req.body ?? {}));
+        .json(await marks.addMark(p.orgId, p.actor, req.params.sessionId, req.body ?? {}, p));
     } catch (err: any) {
       markFailure(res, err);
     }
@@ -543,7 +547,14 @@ export function makeV1SessionRouter(
       res
         .status(201)
         .json(
-          await marks.addBookmark(p.orgId, p.actor, req.params.sessionId, req.body ?? {}, 'user'),
+          await marks.addBookmark(
+            p.orgId,
+            p.actor,
+            req.params.sessionId,
+            req.body ?? {},
+            'user',
+            p,
+          ),
         );
     } catch (err: any) {
       markFailure(res, err);
@@ -625,6 +636,30 @@ export function makeV1SessionRouter(
       res.json({ sessionId: req.params.sessionId, expiresAt });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Only the tester keeps their manual session: an admin may watch, control and end it, never
+  // turn it into history (session.keep is audited by ManualSessions).
+  router.post('/:sessionId/keep', canCreate, async (req, res) => {
+    const manual = live?.manual;
+    if (!manual) {
+      return res.status(503).json({ error: 'keep_unavailable', message: 'not configured' });
+    }
+    try {
+      const p = req.principal!;
+      const result = await manual.keep(p, req.params.sessionId, 'keep');
+      if (result === null) return res.status(404).json({ error: 'unknown session' });
+      if (result === 'not_manual') return res.status(409).json({ error: 'not_manual' });
+      // Kept now or before: the stored reason and time, never the ones asked for now.
+      const kept = await manual.keptOf(req.params.sessionId, p.orgId);
+      if (!kept) return res.status(404).json({ error: 'unknown session' });
+      res.json({ kept: true, keptReason: kept.keptReason, keptAt: kept.keptAt.toISOString() });
+    } catch (err) {
+      if (err instanceof NotSessionCreatorError) {
+        return res.status(403).json({ error: err.code });
+      }
+      res.status(500).json({ error: 'internal error' });
     }
   });
 

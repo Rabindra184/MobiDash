@@ -15,6 +15,9 @@ export const UNKEPT_MANUAL_SQL = (alias: string): string =>
 /** Why a manual session was kept: the tester's Keep, evidence they stored, or the migration. */
 export type KeptReason = 'keep' | 'recording' | 'screenshot' | 'mark' | 'bookmark' | 'backfill';
 
+/** What a storing route or a Node's upload is told when `ManualNotKeptError` refuses it. */
+export const MANUAL_NOT_KEPT_MESSAGE = 'the tester has not kept this session';
+
 /** Someone other than its creator tried to store something under an unkept manual session. */
 export class ManualNotKeptError extends Error {
   readonly code = 'manual_not_kept';
@@ -103,6 +106,20 @@ export class ManualSessions {
       orgId,
     );
     return rows.length > 0;
+  }
+
+  /** Why and when the session was kept; null when it is not in `orgId` or not kept. */
+  async keptOf(
+    sessionId: string,
+    orgId: string,
+  ): Promise<{ keptReason: KeptReason; keptAt: Date } | null> {
+    const rows: { kept_reason: KeptReason; kept_at: Date }[] = await this.db.$queryRawUnsafe(
+      `SELECT s.kept_reason, s.kept_at FROM "Session" s
+        WHERE s.id = $1 AND s.organization_id = $2 AND s.kept_at IS NOT NULL`,
+      sessionId,
+      orgId,
+    );
+    return rows[0] ? { keptReason: rows[0].kept_reason, keptAt: rows[0].kept_at } : null;
   }
 
   private async keepTx(

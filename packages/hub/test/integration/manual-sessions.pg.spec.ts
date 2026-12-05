@@ -6,6 +6,7 @@ import { expect } from 'chai';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
+import { ArtifactService } from '../../src/artifacts/ArtifactService';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { UserService } from '../../src/auth/UserService';
 import { createHubServer } from '../../src/server';
@@ -288,6 +289,8 @@ class RecordingSink implements AuditSink {
     let tester: Headers;
     let testerId: string;
     let serviceKey: Headers;
+    let admin: Headers;
+    let otherOrgKey: Headers;
     const bootstrap: Headers = { 'X-Xenon-API-Key': BOOTSTRAP };
 
     const call = (method: string, path: string, headers: Headers, body?: object) => {
@@ -345,6 +348,35 @@ class RecordingSink implements AuditSink {
         scopes: 'all',
       });
       serviceKey = { 'X-Xenon-API-Key': key };
+
+      const a = await users.createUser({
+        email: 'admin@example.com',
+        name: 'Admin',
+        password: PASSWORD,
+      });
+      await users.addMembership(a.id, ORG, 'org_admin');
+      const adminLogin = await call(
+        'post',
+        `${V1}/auth/login`,
+        {},
+        { email: a.email, password: PASSWORD },
+      );
+      expect(adminLogin.status, JSON.stringify(adminLogin.body)).to.equal(200);
+      admin = {
+        Cookie: String(adminLogin.headers['set-cookie'][0]).split(';')[0],
+        'X-Xenon-CSRF': adminLogin.body.csrfToken,
+      };
+
+      const otherSa = await db.serviceAccount.create({
+        data: { organizationId: OTHER_ORG, name: 'other', role: 'org_admin', createdBy: 'test' },
+      });
+      const other = await new ApiKeyService(db).create({
+        orgId: OTHER_ORG,
+        owner: { type: 'service_account', id: otherSa.id },
+        name: 'other-key',
+        scopes: 'all',
+      });
+      otherOrgKey = { 'X-Xenon-API-Key': other.key };
     });
 
     after(async () => {
@@ -445,6 +477,122 @@ class RecordingSink implements AuditSink {
       }
       expect(await db.sessionRequest.count()).to.equal(0);
       expect(await db.sdkLease.count()).to.equal(0);
+    });
+
+    /** A manual (or, with `manual: false`, a test) session of the tester on `udid`. */
+    async function sessionOf(udid: string, manual = true): Promise<string> {
+      const res = await call('post', `${V1}/sessions`, tester, {
+        capabilities: { 'appium:udid': udid },
+        manual,
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body.sessionId;
+    }
+    const end = (id: string) => call('delete', `${V1}/sessions/${id}`, tester).expect(204);
+    const bookmark = (id: string, headers: Headers) =>
+      call('post', `${V1}/sessions/${id}/bookmarks`, headers, { label: 'here' });
+
+    it('POST keep by the creator keeps; by an org admin is 403 not_session_creator; from another organisation is 404', async () => {
+      const id = await sessionOf('m1');
+
+      const refused = await call('post', `${V1}/sessions/${id}/keep`, admin, {});
+      expect(refused.status, JSON.stringify(refused.body)).to.equal(403);
+      expect(refused.body.error).to.equal('not_session_creator');
+      const elsewhere = await call('post', `${V1}/sessions/${id}/keep`, otherOrgKey, {});
+      expect(elsewhere.status).to.equal(404);
+      expect((await storedRow(id)).kept_at).to.equal(null);
+
+      const kept = await call('post', `${V1}/sessions/${id}/keep`, tester, {});
+      expect(kept.status, JSON.stringify(kept.body)).to.equal(200);
+      expect(kept.body).to.include({ kept: true, keptReason: 'keep' });
+      expect(Date.parse(kept.body.keptAt)).to.be.closeTo(Date.now(), 60_000);
+      // Again: the stored reason and time, unchanged.
+      const again = await call('post', `${V1}/sessions/${id}/keep`, tester, {});
+      expect(again.status).to.equal(200);
+      expect(again.body).to.deep.equal(kept.body);
+      expect(await storedRow(id)).to.include({ kept_by_id: testerId, kept_reason: 'keep' });
+      await end(id);
+    });
+
+    it("POST keep of the creator's test session is 409 not_manual", async () => {
+      const id = await sessionOf('m1', false);
+      const res = await call('post', `${V1}/sessions/${id}/keep`, tester, {});
+      expect(res.status, JSON.stringify(res.body)).to.equal(409);
+      expect(res.body.error).to.equal('not_manual');
+      expect(await storedRow(id)).to.include({ origin: 'test', kept_at: null });
+      await end(id);
+    });
+
+    it('a mark by the creator through the route keeps the session with reason mark', async () => {
+      const id = await sessionOf('m1');
+      const res = await call('post', `${V1}/sessions/${id}/marks`, tester, {
+        at: Date.now(),
+        shape: 'rect',
+        geometry: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+        color: '#ff0000',
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      expect(await storedRow(id)).to.include({ kept_by_id: testerId, kept_reason: 'mark' });
+      await end(id);
+    });
+
+    it("an admin's bookmark on someone's unkept session is 409 manual_not_kept and stores nothing; once kept it is taken", async () => {
+      const id = await sessionOf('m1');
+      const refused = await bookmark(id, admin);
+      expect(refused.status, JSON.stringify(refused.body)).to.equal(409);
+      expect(refused.body).to.deep.equal({
+        error: 'manual_not_kept',
+        message: 'the tester has not kept this session',
+      });
+      expect(await db.recordingBookmark.count({ where: { sessionId: id } })).to.equal(0);
+      expect((await storedRow(id)).kept_at).to.equal(null);
+
+      await call('post', `${V1}/sessions/${id}/keep`, tester, {}).expect(200);
+      expect((await bookmark(id, admin)).status).to.equal(201);
+      await end(id);
+    });
+
+    it('an upload request for an unkept manual session is refused, also after it ended; kept, it is granted', async () => {
+      const id = await sessionOf('m2');
+      const { id: nodeId } = await db.node.findFirstOrThrow({ where: { organizationId: ORG } });
+      const store = {
+        presignUpload: async () => ({
+          url: 'http://store.test/put',
+          headers: {},
+          expiresAt: new Date(Date.now() + 60_000),
+        }),
+      };
+      const artifacts = new ArtifactService(
+        db,
+        store as any,
+        { maxBytes: 1 << 20, sse: 'AES256' },
+        null,
+        new ManualSessions(db),
+      );
+      let n = 0;
+      const ask = () =>
+        artifacts.requestUpload(nodeId, {
+          request_id: `manual-upload-${++n}`,
+          device_udid: 'm2',
+          session_id: id,
+          kind: 'device_log',
+          content_type: 'text/plain',
+          size_bytes: 4,
+          sha256: 'ab'.repeat(32),
+        });
+
+      const unkept = await ask();
+      expect(unkept.status).to.equal('error');
+      expect(unkept.error).to.deep.equal({
+        code: 'manual_not_kept',
+        message: 'the tester has not kept this session',
+      });
+      await end(id);
+      expect((await ask()).error?.code).to.equal('manual_not_kept');
+      expect(await db.artifact.count({ where: { sessionId: id } })).to.equal(0);
+
+      await call('post', `${V1}/sessions/${id}/keep`, tester, {}).expect(200);
+      expect((await ask()).status).to.equal('ok');
     });
   });
 });

@@ -1233,6 +1233,20 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/keep`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/keep`, id, {});
+          // A's key started a test session: its creator reaches the rule, which is not manual.
+          const own = await call('post', `${V1}/sessions/${id}/keep`, asA, {});
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          expect(own.body.error).to.equal('not_manual');
+          await endSession(id);
+        },
+      },
+      {
         method: 'get',
         path: `${V1}/sessions/:sessionId/commands`,
         kind: 'by-id',

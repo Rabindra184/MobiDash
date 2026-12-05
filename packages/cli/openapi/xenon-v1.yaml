@@ -536,6 +536,48 @@ paths:
         - { ApiKey: [] }
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/sessions/{sessionId}/keep:
+    post:
+      operationId: keepSession
+      tags: [Sessions]
+      summary: Keep a manual session as session history
+      description: |
+        A manual session (the dashboard's take control, `manual: true` on create) leaves no
+        history unless its tester keeps it. Only the session's creator may: an org admin may
+        watch, control and end it, never keep it. Keeping again changes nothing and answers the
+        stored reason and time. A screenshot, a recording start, a mark or a bookmark by the
+        tester keeps it too, with that reason. Audited (`session.keep`) when it keeps.
+
+        Errors: `403 not_session_creator` for anyone but the creator (a test session included),
+        `404` an unknown session or another organisation's, `409 not_manual` for the creator's
+        test session.
+      x-xenon-permissions: ['sessions:create']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Kept, now or before
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kept, keptReason, keptAt]
+                properties:
+                  kept: { type: boolean, enum: [true] }
+                  keptReason:
+                    type: string
+                    enum: [keep, recording, screenshot, mark, bookmark, backfill]
+                    description: Why it was first kept
+                  keptAt: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
   /xenon/api/v1/sessions/{sessionId}/commands:
     get:
       operationId: listSessionCommands
@@ -1692,6 +1734,10 @@ paths:
         the session, an unknown `shape`, a `color` that is not `#RRGGBB`, or bad geometry; `404
         not_found` for an unknown session (a legacy one included); `409 too_many` once the
         session holds 2000 marks; `503 marks_unavailable` when not configured.
+
+        On a manual session (the dashboard's take control) not yet kept, its tester's mark keeps
+        it (reason `mark`, in the mark's transaction); anyone else is refused `409
+        manual_not_kept` and nothing is stored.
       x-xenon-permissions: ['artifacts:read', 'sessions:create']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -1795,6 +1841,10 @@ paths:
         outside the session; `404 not_found` for an unknown session (a legacy one included);
         `409 too_many` once the session holds 1000 bookmarks; `503 marks_unavailable` when not
         configured.
+
+        On a manual session (the dashboard's take control) not yet kept, its tester's bookmark
+        keeps it (reason `bookmark`, in the bookmark's transaction); anyone else is refused `409
+        manual_not_kept` and nothing is stored.
       x-xenon-permissions: ['artifacts:read', 'sessions:create']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -1916,6 +1966,10 @@ paths:
         device), `409 recording_limit_reached`, `409 too_many_takes`, `429 too_soon`, `501
         storage_not_configured`, `502 capture_failed` (the device's capture did not start, within
         25 s), `503 node_offline`.
+
+        On a manual session (the dashboard's take control) not yet kept, its tester's start keeps
+        it (reason `recording`) before the Node is asked; anyone else is refused `409
+        manual_not_kept` and nothing is sent to the Node. Stopping is unchanged.
       x-xenon-permissions: ['devices:control']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -2037,6 +2091,10 @@ paths:
         or another Node error code; `503 screenshots_unavailable` (not configured),
         `artifact_storage_unavailable`, `node_offline`; `504 not_acknowledged`, `timeout`,
         `node_disconnected`, with `outcomeUnknown`.
+
+        On a manual session (the dashboard's take control) not yet kept, its tester's screenshot
+        keeps it (reason `screenshot`) before the Node is asked, whatever the capture then does;
+        anyone else is refused `409 manual_not_kept` and nothing is sent to the Node.
       x-xenon-permissions: ['devices:control']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }

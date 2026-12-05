@@ -20,6 +20,7 @@ import { BOOTSTRAP_PRINCIPAL, type Principal } from '../../src/auth/principal';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
+import { ManualSessions } from '../../src/session/manualSessions';
 import {
   MAX_TAKES,
   MIN_START_INTERVAL_MS,
@@ -87,6 +88,7 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
       limits: () => limits,
       now: () => clock ?? Date.now(),
       audit: { record: async (e: any) => void audited.push(e) },
+      manual: new ManualSessions(db),
     });
     automation = new AutomationService({
       db,
@@ -500,6 +502,50 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
     const res = await script(appiumId, 'xenon: startRecording').expect(500);
     expect(res.body.value.error).to.equal('unsupported operation');
     expect(res.body.value.message).to.contain('unsupported');
+    await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC);
+  });
+
+  /** The session made u-me's manual one, as the dashboard's take control leaves it. */
+  const manualOf = async (sessionId: string) => {
+    await ownedBy(sessionId, 'u-me');
+    await db.$executeRawUnsafe(`UPDATE "Session" SET origin = 'manual' WHERE id = $1`, sessionId);
+  };
+  const keptOf = async (id: string) =>
+    ((await db.$queryRawUnsafe(`SELECT kept_reason FROM "Session" WHERE id = $1`, id)) as any[])[0]
+      .kept_reason;
+
+  it('a recording start by the creator keeps the session before the Node is asked, even when the capture fails', async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    const { appiumId, sessionId } = await open();
+    await manualOf(sessionId);
+    node.recordingBehaviour = 'unsupported';
+    const error = await refusal(control.start({ principal: user('u-me') }, sessionId, 'api'));
+    expect(error.code).to.equal('unsupported');
+    expect(node.recordingCommands).to.have.length(1);
+    expect(await keptOf(sessionId)).to.equal('recording');
+    await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC);
+  });
+
+  it("an admin's recording start on someone's unkept session is 409 manual_not_kept, sends nothing and keeps nothing; stop is unchanged", async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    const { appiumId, sessionId } = await open();
+    await manualOf(sessionId);
+    const res = await request(server)
+      .post(`/v1/sessions/${sessionId}/recording/start`)
+      .set('x-test-user', 'u-admin');
+    // The route's principal is an engineer; an org admin goes through the service.
+    expect(res.status).to.equal(403);
+    const admin = { principal: user('u-admin', 'org_admin') };
+    const error = await refusal(control.start(admin, sessionId, 'api'));
+    expect([error.status, error.code, error.message]).to.deep.equal([
+      409,
+      'manual_not_kept',
+      'the tester has not kept this session',
+    ]);
+    expect(node.recordingCommands).to.have.length(0);
+    expect(await keptOf(sessionId)).to.equal(null);
+    expect(await control.stop(admin, sessionId, 'api')).to.deep.include({ state: 'not_recording' });
+    expect(await keptOf(sessionId)).to.equal(null);
     await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC);
   });
 });
