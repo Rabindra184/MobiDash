@@ -18,6 +18,13 @@ import type { NetworkProfile } from '../networkControlModel';
 
 const input = { ...controlStyle, width: '100%', height: 32, fontSize: 13 };
 
+/**
+ * The last profile applied and the Node's answer, per control session: the Hub keeps no state,
+ * and the panel remounts when Tools closes and opens, so the select would otherwise fall back to
+ * Normal while the device is Offline.
+ */
+const lastApplied = new Map<string, { profile: NetworkProfile; status: string | null }>();
+
 export function NetworkControlPanel({
   sessionId,
   capabilities,
@@ -29,10 +36,14 @@ export function NetworkControlPanel({
 }) {
   const profiles = offeredProfiles(capabilities, deviceType);
   const airplane = offersAirplane(capabilities);
-  const [profile, setProfile] = useState<NetworkProfile>('Normal');
+  const [profile, setProfile] = useState<NetworkProfile>(
+    () => lastApplied.get(sessionId)?.profile ?? 'Normal',
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(
+    () => lastApplied.get(sessionId)?.status ?? null,
+  );
 
   if (profiles.length === 0 && !airplane) {
     return (
@@ -48,10 +59,17 @@ export function NetworkControlPanel({
     setError(null);
     setStatus(null);
     try {
-      setStatus(networkAnswerText(await changeSessionNetwork(sessionId, body)));
+      const answer = await changeSessionNetwork(sessionId, body);
+      const text = networkAnswerText(answer);
+      setStatus(text);
+      const prev = lastApplied.get(sessionId);
+      lastApplied.set(sessionId, {
+        profile: answer.network?.profile ?? prev?.profile ?? 'Normal',
+        status: text,
+      });
     } catch (err) {
       const e2 = err as ApiError;
-      setError(networkErrorText(e2.code, e2.detail ?? e2.message));
+      setError(networkErrorText(e2.code, e2.detail ?? e2.message, e2.outcomeUnknown));
     } finally {
       setBusy(false);
     }

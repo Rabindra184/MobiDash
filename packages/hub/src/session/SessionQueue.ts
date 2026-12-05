@@ -55,6 +55,8 @@ export interface SessionRequest {
   traced: boolean;
   /** Its inbound W3C `traceparent`, normalised; null when it sent none. */
   traceParent: string | null;
+  /** An Appium session of /wd/hub (ADR-0032). */
+  webdriver: boolean;
   /** `team_limit` while its team holds all the devices it may (ADR-0056); else null. */
   waitingFor: WaitingFor | null;
 }
@@ -82,6 +84,8 @@ export interface EnqueueRequest {
    * ends, parented by `traceParent` (the inbound context, normalised) when there is one.
    */
   trace?: { traceParent: string | null };
+  /** An Appium session of /wd/hub (ADR-0032); stored as `webdriver`. */
+  webdriver?: boolean;
 }
 
 export interface EnqueueGroupRequest extends Omit<EnqueueRequest, 'id' | 'capabilities'> {
@@ -101,7 +105,7 @@ const COLUMNS = `id, organization_id AS "organizationId", state, capabilities, p
   recording, queued_at AS "queuedAt", deadline_at AS "deadlineAt",
   created_by_type AS "createdByType", created_by_id AS "createdById", group_id AS "groupId",
   group_index AS "groupIndex", group_role AS "groupRole", kind, traced,
-  trace_parent AS "traceParent", waiting_for AS "waitingFor"`;
+  trace_parent AS "traceParent", waiting_for AS "waitingFor", webdriver`;
 /** The rows of the request `$1` names: itself, or every member of its group. */
 const SAME_REQUEST = `(id = $1 OR group_id = (SELECT group_id FROM session_requests WHERE id = $1))`;
 /** Queue order; a group sorts by its id, so all its members sit at one place in line. */
@@ -131,10 +135,11 @@ export class SessionQueue {
     const [row] = await this.db.$queryRawUnsafe<SessionRequest[]>(
       `INSERT INTO session_requests (id, state, capabilities, priority, lease_ttl_ms, queued_at,
                                      fair_at, deadline_at, organization_id, created_by_type,
-                                     created_by_id, traced, trace_parent)
+                                     created_by_id, traced, trace_parent, webdriver)
        VALUES ($1, 'QUEUED', $2::jsonb, $3, $4, ${NOW},
                ${fairAtSql('$6', '$3', `($2::jsonb)->>'xenon:team'`)},
-               ${NOW} + ($5::double precision * interval '1 millisecond'), $6, $7, $8, $9, $10)
+               ${NOW} + ($5::double precision * interval '1 millisecond'), $6, $7, $8, $9, $10,
+               $11)
        RETURNING ${COLUMNS}`,
       request.id,
       JSON.stringify(request.capabilities),
@@ -146,6 +151,7 @@ export class SessionQueue {
       request.createdBy?.id ?? null,
       request.trace !== undefined,
       request.trace?.traceParent ?? null,
+      request.webdriver ?? false,
     );
     return row;
   }

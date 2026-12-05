@@ -19,6 +19,11 @@ import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { CommandTimeline } from '../../src/automation/CommandTimeline';
+import {
+  NetworkControlError,
+  NetworkControlService,
+} from '../../src/session/NetworkControlService';
+import type { Principal } from '../../src/auth/principal';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -38,6 +43,7 @@ const WITH_LOSS = [...AT_START, 'network.loss'];
   let server: http.Server;
   let gateway: NodeGateway;
   let automation: AutomationService;
+  let sessions: LeasedSessionService;
   let node: FakeNode;
 
   const wd = () => request(server);
@@ -55,7 +61,7 @@ const WITH_LOSS = [...AT_START, 'network.loss'];
     const port = (server.address() as AddressInfo).port;
     gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
     gateway.attach(server);
-    const sessions = new LeasedSessionService({
+    sessions = new LeasedSessionService({
       leases: new LeaseService(db),
       queue: new SessionQueue(db),
       gateway,
@@ -747,5 +753,57 @@ const WITH_LOSS = [...AT_START, 'network.loss'];
       expect(now.packetLossNotApplied.reason).to.equal('console');
       await quit(id).expect(200);
     });
+  });
+
+  it("refuses take control's network route for an Appium session from Postgres, as after a restart", async () => {
+    await start([{ udid: 'pixel', capabilities: ['automation.start', 'network.offline'] }]);
+    const id = (await open({}).expect(200)).body.value.sessionId;
+    const [appium] = await db.sessionRequest.findMany();
+    expect(appium.webdriver).to.equal(true);
+    const admin = {
+      orgId: appium.organizationId,
+      actor: { type: appium.createdByType, id: appium.createdById },
+      role: 'org_admin',
+      platformAdmin: true,
+      scopes: 'all',
+      via: 'key',
+    } as unknown as Principal;
+    // A Hub that holds no Appium session in memory: this one after a restart, the lease and the
+    // device's Node still in place.
+    const control = () =>
+      new NetworkControlService({
+        sessions: new LeasedSessionService({
+          leases: new LeaseService(db),
+          queue: new SessionQueue(db),
+          gateway,
+          history: new SessionHistory(db),
+        }),
+        leases: new LeaseService(db),
+        gateway,
+      });
+    const refusal = await control()
+      .change(admin, appium.id, { profile: 'Offline' })
+      .then(
+        () => null,
+        (err) => err,
+      );
+    expect(refusal).to.be.instanceOf(NetworkControlError);
+    expect([refusal.status, refusal.code]).to.deep.equal([409, 'appium_session']);
+    expect(networkCommands()).to.deep.equal([]);
+    await quit(id).expect(200);
+
+    // A lease-only session of the same device is stored without it and gets past the check.
+    const lease = await sessions.create(admin, { platformName: 'Android' }, { waitMs: 3_000 });
+    expect(lease.status).to.equal('ALLOCATED');
+    const stored = await db.sessionRequest.findUnique({ where: { id: lease.sessionId } });
+    expect(stored.webdriver).to.equal(false);
+    const passed = await control()
+      .change(admin, lease.sessionId, { profile: 'Offline' })
+      .then(
+        (answer) => answer,
+        (err) => err,
+      );
+    expect(passed).to.not.be.instanceOf(Error);
+    expect(networkCommands().map((c) => c.params)).to.deep.equal([{ profile: 'Offline' }]);
   });
 });

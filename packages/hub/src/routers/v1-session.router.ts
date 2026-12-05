@@ -666,7 +666,7 @@ export function makeV1SessionRouter(
       res.json(await control.change(req.principal!, req.params.sessionId, req.body));
     } catch (err: any) {
       if (err instanceof NetworkControlError) {
-        return res.status(err.status).json({ error: err.code, message: err.message });
+        return res.status(err.status).json({ error: err.code, message: err.message, ...err.extra });
       }
       res.status(500).json({ error: 'internal error' });
     }

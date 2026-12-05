@@ -143,6 +143,8 @@ export interface ApiError extends Error {
   code?: string;
   /** The Hub's `message` sentence, when it sent one beside the code. */
   detail?: string;
+  /** The Node did not answer in time but may have acted (a 504's `outcomeUnknown`). */
+  outcomeUnknown?: boolean;
 }
 
 export interface ApiFetchOptions extends RequestInit {
@@ -186,6 +188,9 @@ export async function failureOf(res: Response, quietUnauthorized = false): Promi
   if (typeof code === 'string') err.code = code;
   const detail = (body as { message?: unknown } | null)?.message;
   if (typeof detail === 'string' && detail) err.detail = detail;
+  if ((body as { outcomeUnknown?: unknown } | null)?.outcomeUnknown === true) {
+    err.outcomeUnknown = true;
+  }
   if (err.kind === 'unauthenticated' && !quietUnauthorized) clearApiKeyAndSignalUnauth();
   return err;
 }
