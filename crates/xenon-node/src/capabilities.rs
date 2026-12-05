@@ -388,6 +388,7 @@ mod tests {
             name: None,
             device_type: None,
             ready: true,
+            not_ready_reason: None,
             audio: None,
             capabilities: None,
         };
@@ -423,6 +424,7 @@ mod tests {
             name: None,
             device_type: None,
             ready: true,
+            not_ready_reason: None,
             audio: None,
             capabilities: None,
         };

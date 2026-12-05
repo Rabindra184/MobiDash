@@ -41,7 +41,8 @@
           "udid": "48241FDAS000BM",
           "platform": "android",
           "os_version": "17",
-          "ready": false
+          "ready": false,
+          "not_ready_reason": "unauthorized"
         }
       ]
     }

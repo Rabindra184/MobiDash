@@ -88,6 +88,10 @@ export interface ReportedDevice {
    * False while the Node can see the device but cannot use it yet (unauthorized, locked, booting).
    */
   ready: boolean;
+  /**
+   * Why ready is false, as a code: unauthorized, offline, no_permissions, recovery, starting. Sent only when ready is false; absent from older Nodes and when the Node cannot name it. No enum, so a newer code never fails an older Hub.
+   */
+  not_ready_reason?: string;
   audio?: AudioCapability;
   /**
    * What this Node will attempt on the device, from its platform and the Node's configuration (docs/adr/0019): command names such as device.screenshot or app.launch, session.recording, and screen.input for input on a stream. Absent from older Nodes, which the Hub treats as unknown.
@@ -883,6 +887,12 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
         "ready": {
           "description": "False while the Node can see the device but cannot use it yet (unauthorized, locked, booting).",
           "type": "boolean"
+        },
+        "not_ready_reason": {
+          "description": "Why ready is false, as a code: unauthorized, offline, no_permissions, recovery, starting. Sent only when ready is false; absent from older Nodes and when the Node cannot name it. No enum, so a newer code never fails an older Hub.",
+          "type": "string",
+          "pattern": "^[a-z_]+$",
+          "maxLength": 64
         },
         "audio": {
           "$ref": "#/definitions/AudioCapability"

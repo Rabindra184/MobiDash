@@ -54,6 +54,7 @@ async fn main() -> anyhow::Result<()> {
         name: Some("upload example".into()),
         device_type: Some(DeviceType::Real),
         ready: true,
+        not_ready_reason: None,
         audio: None,
         capabilities: None,
     }]);

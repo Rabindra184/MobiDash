@@ -102,6 +102,12 @@
           "description": "False while the Node can see the device but cannot use it yet (unauthorized, locked, booting).",
           "type": "boolean"
         },
+        "not_ready_reason": {
+          "description": "Why ready is false, as a code: unauthorized, offline, no_permissions, recovery, starting. Sent only when ready is false; absent from older Nodes and when the Node cannot name it. No enum, so a newer code never fails an older Hub.",
+          "type": "string",
+          "pattern": "^[a-z_]+$",
+          "maxLength": 64
+        },
         "audio": {
           "$ref": "#/definitions/AudioCapability"
         },

@@ -62,6 +62,9 @@ pub struct ReportedDevice {
     pub device_type: Option<DeviceType>,
     /// False while the Node can see the device but cannot use it (unauthorized, offline).
     pub ready: bool,
+    /// Why not, as a code; only when not ready, and absent from older Nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_ready_reason: Option<String>,
     /// Audio capture the Node probed on attach (ADR-0017); absent until probed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<AudioCapability>,
