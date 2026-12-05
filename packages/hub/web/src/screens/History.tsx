@@ -40,7 +40,7 @@ import {
 } from '../api';
 import type { BuildDevice, BuildSummary, RunFilter, RunSession, RunSummary } from '../api';
 import type { V1Session } from '../types';
-import { buildKey } from '../runModel';
+import { buildKey, padDays } from '../runModel';
 import { formatDur, relTime } from '../format';
 
 type Period = '24h' | '7d' | '30d' | 'all';
@@ -62,6 +62,15 @@ const PERIOD_WORDS: Record<Exclude<Period, 'all'>, string> = {
 };
 const sinceOf = (p: Period): string | undefined =>
   p === 'all' ? undefined : new Date(Date.now() - PERIOD_MS[p]).toISOString();
+
+/** One line, cut with an ellipsis: the full text goes in the element's title. */
+const truncate: CSSProperties = {
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+};
+/** Build names are often a commit hash: past this they are cut, so they never take the row. */
+const BUILD_NAME_MAX = 180;
 
 const STATUS_OPTIONS: [string, string][] = [
   ['', 'All'],
@@ -102,17 +111,99 @@ const sentence = (code: string) => {
 };
 
 /**
+ * Sessions per UTC day as one stacked bar each, failed on top of passed, with a legend: the one
+ * day chart of the Sessions and Builds pages. `daily` already has every day of the period.
+ */
+function DayChart({ daily }: { daily: { day: string; passed: number; failed: number }[] }) {
+  const maxDay = Math.max(1, ...daily.map((d) => d.passed + d.failed));
+  const every = Math.max(1, Math.ceil(daily.length / 8));
+  return (
+    <div>
+      <div
+        role="img"
+        aria-label="Sessions per day, passed and failed"
+        className="flex h-24 items-end gap-1.5"
+      >
+        {daily.map((d) => {
+          const total = d.passed + d.failed;
+          return (
+            <div
+              key={d.day}
+              className="flex h-full min-w-0 flex-1 flex-col justify-end"
+              title={`${d.day}: ${total ? `${d.passed} passed, ${d.failed} failed` : 'no finished sessions'}`}
+            >
+              {total ? (
+                <div
+                  className="flex flex-col overflow-hidden rounded-[3px]"
+                  style={{ height: `${(total / maxDay) * 100}%`, minHeight: 3 }}
+                >
+                  <div
+                    style={{
+                      height: `${(d.failed / total) * 100}%`,
+                      minHeight: d.failed ? 2 : 0,
+                      background: 'var(--state-error)',
+                    }}
+                  />
+                  <div className="flex-1" style={{ background: 'var(--line-strong)' }} />
+                </div>
+              ) : (
+                // An empty day keeps its place on the axis without reading as a value.
+                <div className="h-px w-full bg-line" />
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="mt-1 flex gap-1.5">
+        {daily.map((d, i) => (
+          <div
+            key={d.day}
+            className="min-w-0 flex-1 whitespace-nowrap text-center text-xs text-text-muted"
+          >
+            {i % every === 0
+              ? new Date(`${d.day}T00:00:00Z`).toLocaleDateString(undefined, {
+                  day: 'numeric',
+                  month: 'short',
+                  timeZone: 'UTC',
+                })
+              : ''}
+          </div>
+        ))}
+      </div>
+      <div className="mt-2 flex gap-4 text-xs text-text-muted">
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--line-strong)' }}
+          />
+          Passed
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--state-error)' }}
+          />
+          Failed
+        </span>
+        <span className="ml-auto">Days in UTC</span>
+      </div>
+    </div>
+  );
+}
+
+/**
  * The page's verdict: pass rate and its change, the numbers beside it, sessions per day as one
  * stacked bar each, and the commonest reasons sessions failed (a click filters to them).
  */
 function ResultsPanel({
   summary,
   periodWords,
+  since,
   onReason,
   onOverLimit,
 }: {
   summary: RunSummary | null;
   periodWords: string | null;
+  /** Start of the period, so the chart has a bar for every day of it. */
+  since: string | undefined;
   onReason: (category: string) => void;
   /** Shows only the sessions over their performance limits. */
   onOverLimit?: () => void;
@@ -128,9 +219,7 @@ function ResultsPanel({
   const now = rate(current.passed, current.failed);
   const before = previous ? rate(previous.passed, previous.failed) : null;
   const delta = now !== null && before !== null && periodWords ? now - before : null;
-  const maxDay = Math.max(1, ...(daily ?? []).map((d) => d.passed + d.failed));
   const maxReason = Math.max(1, ...failureCategories.map((c) => c.count));
-  const every = Math.max(1, Math.ceil((daily?.length ?? 1) / 8));
   const stat = (label: string, value: ReactNode, note?: string, bad?: boolean) => (
     <div>
       <dt style={{ fontSize: 12, color: 'var(--text-muted)' }}>{label}</dt>
@@ -229,68 +318,7 @@ function ResultsPanel({
             )}
           </dl>
         </div>
-        {daily && daily.length > 0 && (
-          <div>
-            <div
-              role="img"
-              aria-label="Sessions per day, passed and failed"
-              className="flex h-24 items-end gap-1.5"
-            >
-              {daily.map((d) => {
-                const total = d.passed + d.failed;
-                return (
-                  <div
-                    key={d.day}
-                    className="flex h-full min-w-0 flex-1 flex-col justify-end"
-                    title={`${d.day}: ${d.passed} passed, ${d.failed} failed`}
-                  >
-                    <div
-                      className="flex flex-col overflow-hidden rounded-[3px]"
-                      style={{ height: `${(total / maxDay) * 100}%`, minHeight: total ? 3 : 0 }}
-                    >
-                      <div
-                        style={{
-                          height: `${total ? (d.failed / total) * 100 : 0}%`,
-                          minHeight: d.failed ? 2 : 0,
-                          background: 'var(--state-error)',
-                        }}
-                      />
-                      <div className="flex-1" style={{ background: 'var(--line-strong)' }} />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="mt-1 flex gap-1.5">
-              {daily.map((d, i) => (
-                <div key={d.day} className="flex-1 min-w-0 text-center text-xs text-text-muted">
-                  {i % every === 0
-                    ? new Date(`${d.day}T00:00:00Z`).toLocaleDateString(undefined, {
-                        day: 'numeric',
-                        month: 'short',
-                        timeZone: 'UTC',
-                      })
-                    : ''}
-                </div>
-              ))}
-            </div>
-            <div className="mt-2 flex gap-4 text-xs text-text-muted">
-              <span className="inline-flex items-center gap-1.5">
-                <span
-                  style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--line-strong)' }}
-                />
-                Passed
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span
-                  style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--state-error)' }}
-                />
-                Failed
-              </span>
-              <span className="ml-auto">Days in UTC</span>
-            </div>
-          </div>
-        )}
+        {daily && daily.length > 0 && <DayChart daily={padDays(daily, since, Date.now())} />}
       </div>
       <div className="min-w-0 border-t border-line lg:border-t-0 lg:border-l flex flex-col">
         <div className="px-5 pt-4 pb-2 text-[14px] font-semibold">Top failure reasons</div>
@@ -456,28 +484,32 @@ function SessionTable({
                   style={openId === s.id ? { background: 'var(--surface-inset)' } : undefined}
                 >
                   <td style={{ maxWidth: 360 }}>
-                    <button
-                      type="button"
-                      onClick={() => setOpenId(s.id)}
-                      className={s.name ? 'primary' : 'primary mono'}
-                      title={s.name ? `Open ${s.name}` : s.id}
-                      style={linkStyle}
-                    >
-                      {titleOf(s)}
-                    </button>
-                    {s.recording && (
-                      <span
-                        title="Recorded"
-                        aria-label="Recorded"
-                        style={{
-                          marginLeft: 8,
-                          color: 'var(--text-muted)',
-                          verticalAlign: 'middle',
-                        }}
+                    {/* One line: a long name is cut, never the recording mark pushed under it. */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <button
+                        type="button"
+                        onClick={() => setOpenId(s.id)}
+                        className={s.name ? 'primary' : 'primary mono'}
+                        title={s.name ? `Open ${s.name}` : s.id}
+                        style={{ ...linkStyle, minWidth: 0, ...truncate }}
                       >
-                        <IconVideo size={14} />
-                      </span>
-                    )}
+                        {titleOf(s)}
+                      </button>
+                      {s.recording && (
+                        <span
+                          title="Recorded"
+                          aria-label="Recorded"
+                          role="img"
+                          style={{
+                            flex: 'none',
+                            display: 'inline-flex',
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          <IconVideo size={14} />
+                        </span>
+                      )}
+                    </div>
                     {s.failureReason && (
                       <div
                         title={s.failureReason}
@@ -519,14 +551,24 @@ function SessionTable({
                             title={`Show build ${s.build}`}
                             style={{
                               ...linkStyle,
+                              ...truncate,
+                              display: 'block',
+                              maxWidth: BUILD_NAME_MAX,
                               color: 'var(--text-secondary)',
-                              whiteSpace: 'nowrap',
                             }}
                           >
                             {s.build}
                           </button>
                         ) : (
-                          <span style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                          <span
+                            title={s.build}
+                            style={{
+                              ...truncate,
+                              display: 'block',
+                              maxWidth: BUILD_NAME_MAX,
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
                             {s.build}
                           </span>
                         )
@@ -778,6 +820,7 @@ export function SessionsPage({
     >
       <ResultsPanel
         summary={all}
+        since={since}
         periodWords={
           period === 'all' || q || tag || category || recorded || overLimit || build
             ? null
@@ -789,7 +832,7 @@ export function SessionsPage({
         }}
         onOverLimit={() => setOverLimit(true)}
       />
-      <PerformanceTrend filter={unfiltered} by="day" />
+      <PerformanceTrend filter={unfiltered} by="day" collapsible />
       <Panel noPad style={sectionStyle}>
         <div
           role="tablist"
@@ -1047,9 +1090,6 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
     : null;
   const delta = now !== null && before !== null ? now - before : null;
   const daily = overview?.daily ?? null;
-  const dayRates = (daily ?? []).map((d) => rate(d.passed, d.failed));
-  const known = dayRates.filter((r): r is number => r !== null);
-  const floor = Math.min(80, ...(known.length ? [Math.min(...known)] : [80]));
   const periodWords = period === 'all' ? null : PERIOD_WORDS[period];
 
   return (
@@ -1063,7 +1103,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
       right={
         <div className="flex flex-wrap items-center gap-2">
           <FilterPill
-            label="active"
+            label="period"
             value={period}
             setValue={(v) => setPeriod(v as Period)}
             options={PERIODS}
@@ -1120,60 +1160,12 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
               </div>
 
               {daily && daily.length > 0 ? (
-                <>
-                  <div
-                    role="img"
-                    aria-label="Pass rate per day"
-                    className="mt-5 flex h-24 items-end gap-[3px]"
-                  >
-                    {daily.map((d, i) => {
-                      const r = dayRates[i];
-                      return (
-                        <div
-                          key={d.day}
-                          className="flex h-full min-w-0 max-w-8 flex-1 items-end"
-                          title={`${d.day}: ${r === null ? 'no finished sessions' : `${r}% (${d.passed} passed, ${d.failed} failed)`}`}
-                        >
-                          {r === null ? (
-                            <span className="h-[3px] w-full rounded-sm bg-inset" />
-                          ) : (
-                            <span
-                              className="w-full rounded-[3px]"
-                              style={{
-                                height: `${Math.max(8, ((r - floor) / Math.max(1, 100 - floor)) * 100)}%`,
-                                background: r < 90 ? 'var(--state-error)' : 'var(--line-strong)',
-                                opacity: r < 90 ? 0.75 : 1,
-                              }}
-                            />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="mt-2 flex justify-between text-xs text-text-muted tabnum">
-                    <span>
-                      {new Date(`${daily[0].day}T00:00:00Z`).toLocaleDateString(undefined, {
-                        day: 'numeric',
-                        month: 'short',
-                        timeZone: 'UTC',
-                      })}
-                    </span>
-                    {known.length > 0 && (
-                      <span>
-                        Low {Math.min(...known)}% · High {Math.max(...known)}% · days in UTC
-                      </span>
-                    )}
-                    <span>
-                      {new Date(`${daily[daily.length - 1].day}T00:00:00Z`).toLocaleDateString(
-                        undefined,
-                        { day: 'numeric', month: 'short', timeZone: 'UTC' },
-                      )}
-                    </span>
-                  </div>
-                </>
+                <div className="mt-5">
+                  <DayChart daily={padDays(daily, since, Date.now())} />
+                </div>
               ) : (
                 <p className="m-0 mt-5 text-sm text-text-muted">
-                  Pick a period to see the pass rate day by day.
+                  Pick a period to see sessions day by day.
                 </p>
               )}
 
@@ -1223,7 +1215,9 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                       <StatusDot color={STATE_COLOR[BUILD_TONE[b.status].tone]} size={8} />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-ink">{b.name}</span>
+                      <span className="block truncate font-medium text-ink" title={b.name}>
+                        {b.name}
+                      </span>
                       <span
                         className="block truncate text-xs leading-4"
                         style={{
@@ -1235,6 +1229,9 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                           ? `${b.failed} failed of ${b.total} sessions`
                           : `${b.running} of ${b.total} sessions running · started ${relTime(Date.parse(b.startedAt))}`}
                       </span>
+                    </span>
+                    <span className="mt-0.5 flex-none text-text-faint transition-colors duration-150 ease-out group-hover:text-text-secondary">
+                      <IconChevRight size={16} />
                     </span>
                   </button>
                 </li>
@@ -1319,11 +1316,15 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                         <button
                           type="button"
                           className="primary"
+                          title={b.name}
                           onClick={(e) => {
                             e.stopPropagation();
                             onOpen(b.name);
                           }}
                           style={{
+                            ...truncate,
+                            display: 'block',
+                            maxWidth: 280,
                             background: 'none',
                             border: 0,
                             padding: 0,
@@ -1493,7 +1494,11 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
         build
           ? `Started ${new Date(build.startedAt).toLocaleString()}${
               devices.length > 1 ? ` · ${devices.length} devices` : ''
-            } · ${formatDur(Math.max(0, spanOf(build)))} so far`
+            } · ${
+              build.status === 'running'
+                ? `${formatDur(Math.max(0, spanOf(build)))} so far`
+                : `took ${formatDur(Math.max(0, spanOf(build)))}`
+            }`
           : undefined
       }
       right={

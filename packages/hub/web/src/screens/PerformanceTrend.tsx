@@ -3,7 +3,7 @@
 // what it leaves out, and the same figures as a table.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { LoadError, Panel, Skeleton } from '../primitives';
+import { Btn, IconChevDown, IconChevUp, LoadError, Panel, Skeleton } from '../primitives';
 import { fetchPerformanceTrends, type RunFilter } from '../api';
 import type { PerfMetric, PerformanceTrends } from '../types';
 import { FilterPill } from './Sessions';
@@ -18,6 +18,16 @@ const METRICS: { key: PerfMetric; label: string; unit: '%' | 'MB'; app: boolean 
 
 const fmt = (v: number | null, unit: '%' | 'MB') =>
   v === null ? '—' : unit === '%' ? `${v.toFixed(1)}%` : `${Math.round(v)} MB`;
+
+// Whether a collapsible trend is open, per browser: on the Sessions page the list comes first.
+const OPEN_KEY = 'xenon.sessions.trendOpen';
+const readOpen = () => {
+  try {
+    return localStorage.getItem(OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
 
 // The chart takes its panel's width (never narrower than MIN_W) and a fixed height.
 const MIN_W = 240;
@@ -219,12 +229,27 @@ export function PerformanceTrend({
   filter,
   by,
   highlight,
+  collapsible,
 }: {
   filter: RunFilter;
   by: 'day' | 'build';
   /** A build to mark on the chart (the one being looked at). */
   highlight?: string;
+  /**
+   * Shown as one line with its headline until opened, so the page's own list stays near the
+   * top; the choice is remembered in this browser.
+   */
+  collapsible?: boolean;
 }) {
+  const [open, setOpenState] = useState(() => !collapsible || readOpen());
+  const setOpen = (v: boolean) => {
+    setOpenState(v);
+    try {
+      localStorage.setItem(OPEN_KEY, v ? '1' : '0');
+    } catch {
+      // Private mode: the choice lasts for this page only.
+    }
+  };
   const [app, setApp] = useState('');
   const [metricKey, setMetricKey] = useState<PerfMetric>('appCpu');
   const [data, setData] = useState<PerformanceTrends | null>(null);
@@ -305,6 +330,36 @@ export function PerformanceTrend({
         ? `${metric.label} is unchanged across ${withValue.length} ${by === 'day' ? 'days' : 'builds'}`
         : `${metric.label} ${latest > first ? 'rose' : 'fell'} from ${fmt(first, metric.unit)} to ${fmt(latest, metric.unit)} on average`;
 
+  if (!open) {
+    const headline = error
+      ? 'Could not read CPU and memory figures'
+      : !data
+        ? 'Reading CPU and memory figures…'
+        : !has
+          ? 'No session in this range has CPU and memory figures yet'
+          : `${title} · ${sessions.toLocaleString()} sessions${overLimit ? `, ${overLimit} over their limits` : ''}`;
+    return (
+      <section className="rounded-card border border-line bg-raised" style={sectionStyle}>
+        <div className="flex flex-wrap items-center gap-3 px-4 py-2.5">
+          <div className="min-w-[min(100%,12rem)] flex-1">
+            <h2 className="m-0 text-[14px] font-semibold leading-5 tracking-[-0.14px] text-ink">
+              Performance trend
+            </h2>
+            <div className="mt-0.5 text-xs leading-4 text-text-muted">{headline}</div>
+          </div>
+          <Btn
+            size="sm"
+            icon={<IconChevDown size={14} />}
+            aria-expanded={false}
+            onClick={() => setOpen(true)}
+          >
+            Show chart
+          </Btn>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <Panel
       title="Performance trend"
@@ -330,6 +385,16 @@ export function PerformanceTrend({
             setValue={(v) => setMetricKey(v as PerfMetric)}
             options={METRICS.map((m) => [m.key, m.label] as [string, string])}
           />
+          {collapsible && (
+            <Btn
+              size="sm"
+              icon={<IconChevUp size={14} />}
+              aria-expanded
+              onClick={() => setOpen(false)}
+            >
+              Hide chart
+            </Btn>
+          )}
         </div>
       }
       style={sectionStyle}

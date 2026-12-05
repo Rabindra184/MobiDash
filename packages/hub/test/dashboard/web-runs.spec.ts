@@ -3,10 +3,12 @@ import { STATUS_BUCKETS } from '../../src/session/RunHistory';
 import {
   buildKey,
   buildOfRun,
+  padDays,
   runSessionOf,
   sessionOfRun,
   type RawRunSession,
 } from '../../web/src/runModel';
+import { formatDur } from '../../web/src/format';
 
 const NOW = Date.parse('2026-11-29T12:00:00.000Z');
 
@@ -170,5 +172,42 @@ describe('History sessions from GET /v1/sessions (runModel.ts)', () => {
   it("keeps whether the viewer started it, for the read-only inspector's entry (ADR-0042)", () => {
     expect(runSessionOf(raw({ mine: true })).mine).to.equal(true);
     expect(runSessionOf(raw({})).mine).to.equal(false);
+  });
+});
+
+describe('Day chart and durations (runModel.ts, format.ts)', () => {
+  it('gives every UTC day from the start of the period a bar, empty ones included', () => {
+    const days = padDays(
+      [
+        { day: '2026-11-24', passed: 3, failed: 1 },
+        { day: '2026-11-27', passed: 2, failed: 0 },
+      ],
+      '2026-11-22T12:00:00.000Z',
+      NOW,
+    );
+    expect(days.map((d) => d.day)).to.deep.equal([
+      '2026-11-22',
+      '2026-11-23',
+      '2026-11-24',
+      '2026-11-25',
+      '2026-11-26',
+      '2026-11-27',
+      '2026-11-28',
+      '2026-11-29',
+    ]);
+    expect(days[2]).to.deep.equal({ day: '2026-11-24', passed: 3, failed: 1 });
+    expect(days[3]).to.deep.equal({ day: '2026-11-25', passed: 0, failed: 0 });
+  });
+
+  it('leaves all-time days as they are', () => {
+    const daily = [{ day: '2026-01-01', passed: 1, failed: 0 }];
+    expect(padDays(daily, undefined, NOW)).to.equal(daily);
+  });
+
+  it('shows hours and minutes from an hour, not hundreds of minutes', () => {
+    expect(formatDur(42_000)).to.equal('42s');
+    expect(formatDur(125_000)).to.equal('2m 5s');
+    expect(formatDur(199 * 60_000 + 44_000)).to.equal('3h 19m');
+    expect(formatDur(3_600_000)).to.equal('1h 0m');
   });
 });
