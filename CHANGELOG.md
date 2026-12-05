@@ -7,6 +7,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **A landscape screen overflowed Remote control** (`packages/hub/web/src/stageFit.ts`): from
+  1024 px up the stage took its width from the picture as already laid out, so a landscape stream
+  grew past its panel, cutting the picture off and pushing the tools out of view. The stage now
+  takes its width from the picture's own shape and the stage's height, narrows when the row has
+  less room, and the screen keeps its shape at every width.
+
 - **Stale scrcpy port forwards were never removed** (`crates/xenon-node/src/scrcpy.rs`,
   `cleanup.rs`, ADR-0013): lease cleanup kept every `localabstract:scrcpy*` forward, and a
   forward whose guard died with the Node (a service manager ending the whole group) held its
