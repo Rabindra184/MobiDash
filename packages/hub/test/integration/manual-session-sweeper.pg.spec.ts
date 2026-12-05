@@ -5,6 +5,7 @@
 import { expect } from 'chai';
 import { randomUUID } from 'crypto';
 import { DeviceState } from '@xenon/core';
+import { AuditService } from '../../src/audit/AuditService';
 import type { AuditEventInput, AuditSink } from '../../src/audit/AuditService';
 import { SYSTEM_ACTOR } from '../../src/audit/context';
 import { DEFAULT_ORG_ID, type Principal } from '../../src/auth/principal';
@@ -477,6 +478,22 @@ const TESTER: Principal = {
       // A run that purges nothing writes nothing.
       await sweeper.sweep();
       expect(audit.events).to.have.length(2);
+
+      // Through the real audit trail, the record is stored as it was sent.
+      await seed('c1', { endedAgo: GRACE + HOUR });
+      const stored = new ManualSessionSweeper({ db, audit: new AuditService(db), graceMs: GRACE });
+      expect(await stored.sweep()).to.deep.equal({ purged: 1 });
+      const rows = await db.auditEvent.findMany({ where: { action: 'session.manual_purge' } });
+      expect(rows).to.have.length(1);
+      expect(rows[0]).to.include({
+        organizationId: ORG,
+        actorType: 'system',
+        actorId: 'hub',
+        targetType: 'organization',
+        targetId: ORG,
+        outcome: 'success',
+      });
+      expect(rows[0].detail).to.include({ sessions: 1, commands: 0, artifactsExpired: 0 });
     });
   },
 );

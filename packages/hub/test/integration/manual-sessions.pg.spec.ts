@@ -307,6 +307,8 @@ class RecordingSink implements AuditSink {
         apiKey: BOOTSTRAP,
         allowedOrigins: [],
         devMode: false,
+        // Not the default, so the purge time below proves the configured grace reaches the routes.
+        manualSessionGraceHours: 2,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       const port = (server.address() as AddressInfo).port;
@@ -633,7 +635,7 @@ class RecordingSink implements AuditSink {
       expect(running).to.include({ origin: 'manual', status: 'running', purgeAt: null });
       const done = mine.find((s) => s.id === ended);
       expect(done.endedAt).to.be.a('string');
-      expect(Date.parse(done.purgeAt) - Date.parse(done.endedAt)).to.equal(24 * 3_600_000);
+      expect(Date.parse(done.purgeAt) - Date.parse(done.endedAt)).to.equal(2 * 3_600_000);
       expect(await recent(colleague)).to.deep.equal([]);
       expect(await recent(admin)).to.deep.equal([]);
       // Nowhere in session history, the tester's own listing included.
