@@ -25,6 +25,7 @@ export default {
         'text-secondary': v('text-secondary'),
         'text-muted': v('text-muted'),
         'text-faint': v('text-faint'),
+        'text-placeholder': v('text-placeholder'),
         focus: v('focus'),
         brand: v('brand'),
         'brand-ink': v('brand-ink'),
@@ -46,6 +47,13 @@ export default {
         'state-warn': v('state-warn'),
         'state-error': v('state-error'),
         'state-off': v('state-off'),
+        // Words in a state color: a darker step in the light theme (tokens.css).
+        'state-ok-text': v('state-ok-text'),
+        'state-busy-text': v('state-busy-text'),
+        'state-held-text': v('state-held-text'),
+        'state-warn-text': v('state-warn-text'),
+        'state-error-text': v('state-error-text'),
+        'state-off-text': v('state-off-text'),
       },
       fontFamily: {
         sans: ['Geist', 'Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
