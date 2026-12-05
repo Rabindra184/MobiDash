@@ -556,8 +556,12 @@ fn video_options(max_size: u32, video_bit_rate: Option<u32>) -> Vec<String> {
         "max_fps=60".to_string(),
         "clipboard_autosync=false".to_string(),
     ];
-    if let Some(rate) = video_bit_rate {
-        options.push(format!("video_bit_rate={rate}"));
+    match video_bit_rate {
+        Some(rate) => options.push(format!("video_bit_rate={rate}")),
+        // A live view (no bit rate of its own): tell Android the user is active, so the screen
+        // does not dim or sleep under whoever is watching. No setting changes, and nothing to put
+        // back. Not for a recording, which must not change what a test sees.
+        None => options.push("keep_active=true".to_string()),
     }
     options
 }
@@ -788,6 +792,9 @@ mod tests {
         assert!(recording.contains(&"video_codec=h264".to_string()));
         let live = video_options(1280, None);
         assert!(!live.iter().any(|o| o.starts_with("video_bit_rate=")));
+        // Only a live view keeps the screen awake: a recording must not change what a test sees.
+        assert!(live.contains(&"keep_active=true".to_string()));
+        assert!(!recording.iter().any(|o| o.starts_with("keep_active")));
     }
 
     #[test]

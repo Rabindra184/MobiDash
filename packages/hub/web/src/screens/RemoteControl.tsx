@@ -839,7 +839,7 @@ function DeviceViewer({
             ? 'You are in control. Click and drag on the screen; type to send text.'
             : 'You hold this device. Its Node cannot send touches or keys to it.'
           : mayControl
-            ? 'View only. Watching never changes the device.'
+            ? 'View only. Nothing you do here reaches the device.'
             : 'View only. Your role can watch but not control devices.';
 
   const mode: 'view' | 'control' | 'inspect' = control
