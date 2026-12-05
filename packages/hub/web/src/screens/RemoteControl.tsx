@@ -962,8 +962,14 @@ function DeviceViewer({
         // row with less room narrows the stage (down to its minimum) before it narrows the tools.
         // Below 1280px the list, this minimum and the tools' basis are all smaller: together they
         // must fit the 742px a 1024px window leaves beside the sidebar, or the tools are cut off.
+        // Not while inspecting: the list folds away then, the read-only mode switch needs the
+        // 440px, and the inspector keeps its own basis.
         style={{ '--stage-w': `${stageWidth(picture, stageH)}px` } as React.CSSProperties}
-        className="flex min-h-[560px] lg:min-h-0 min-w-0 flex-1 flex-col lg:grow-0 lg:shrink-[999] lg:basis-[var(--stage-w)] lg:min-w-[min(300px,60%)] xl:min-w-[min(440px,60%)]"
+        className={`flex min-h-[560px] lg:min-h-0 min-w-0 flex-1 flex-col lg:grow-0 lg:shrink-[999] lg:basis-[var(--stage-w)] ${
+          inspecting
+            ? 'lg:min-w-[min(440px,60%)]'
+            : 'lg:min-w-[min(300px,60%)] xl:min-w-[min(440px,60%)]'
+        }`}
       >
         <div className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-4 py-2">
           <div className="min-w-0 flex-1 basis-40">
@@ -1255,8 +1261,8 @@ function DeviceViewer({
 
       <aside
         aria-label={inspecting ? 'Inspector' : 'Tools'}
-        className={`flex flex-none flex-col max-h-[60vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-line lg:min-w-0 lg:flex-1 lg:basis-[240px] ${
-          inspecting ? 'xl:basis-[480px]' : 'xl:basis-[288px]'
+        className={`flex flex-none flex-col max-h-[60vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-line lg:min-w-0 lg:flex-1 ${
+          inspecting ? 'lg:basis-[480px]' : 'lg:basis-[240px] xl:basis-[288px]'
         }`}
       >
         {inspecting ? (
