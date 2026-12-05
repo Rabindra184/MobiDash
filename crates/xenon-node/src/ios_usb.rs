@@ -219,6 +219,15 @@ impl UsbGate {
         }
     }
 
+    /// Whether anything holds the device now: a re-enumeration is expected or under way.
+    pub fn held(&self, udid: &str) -> bool {
+        self.holds
+            .lock()
+            .unwrap()
+            .get(udid)
+            .is_some_and(|count| *count.borrow() > 0)
+    }
+
     /// Wait until nothing holds the device, at most `limit`. False if it was still held then.
     pub async fn wait(&self, udid: &str, limit: Duration) -> bool {
         let mut count = match self.holds.lock().unwrap().get(udid) {

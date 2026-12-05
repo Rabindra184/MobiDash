@@ -295,7 +295,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (a recording, a viewer stream, the held capture) holds `ios_usb::GATE` across it, and anything
   new that talks to the phone waits on `ios_usb::wait_settled` first. So that nothing during a
   lease is first or last, the Node holds a small capture for every real-iPhone lease, from the
-  grant (before the session's WebDriverAgent) until cleanup (after Appium stops) (`ios_hold.rs`,
+  grant (before the session's WebDriverAgent) until the end of cleanup's work (`ios_hold.rs`,
   `XENON_IOS_HOLD_CAPTURE=0` off); viewers and recordings wait for it to be up, then join it. Simulators (ADR-0039) only when `XENON_IOS_SIMULATORS` names them: every
   simulator path asks `simulator::is_simulator(udid)` and goes through `xcrun simctl`; sessions
   let XCUITest build WebDriverAgent on Node-chosen ports; the live picture is the session's
