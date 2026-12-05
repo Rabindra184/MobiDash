@@ -27,7 +27,16 @@ import {
   useEscapeToClose,
 } from '../primitives';
 import type { StateTone } from '../primitives';
-import { blockDevice, fetchDevices, unblockDevice, useResource } from '../api';
+import {
+  blockDevice,
+  fetchDevices,
+  quarantineDevice,
+  unblockDevice,
+  unquarantineDevice,
+  useResource,
+} from '../api';
+import type { ApiError } from '../api';
+import { DeviceMetadata } from './DeviceMetadata';
 import { useMe } from '../LoginGate';
 import type { DashboardDevice } from '../types';
 import { THERMAL, warningLabel } from '../health';
@@ -479,6 +488,32 @@ export const DevicesScreen = ({
   const finish = (action: string, results: BulkResult[]) => {
     setBulk({ action, results });
     refetch();
+  };
+  // Quarantine one device with a reason, or return it; the Hub refuses (409) one in use.
+  const quarantine = async (id: string, name: string, on: boolean) => {
+    let reason = '';
+    if (on) {
+      reason = (
+        window.prompt(`Why quarantine ${name}? The reason is kept in its history.`) ?? ''
+      ).trim();
+      if (!reason) return;
+    }
+    setRunning(on ? 'Quarantine' : 'Unquarantine');
+    setBulk(null);
+    let result: BulkResult;
+    try {
+      await (on ? quarantineDevice(id, reason) : unquarantineDevice(id));
+      result = { label: name, ok: true };
+    } catch (err) {
+      const e = err as ApiError;
+      result = {
+        label: name,
+        ok: false,
+        message: e.status === 409 ? 'In use or reserved: try again once it is free' : e.message,
+      };
+    }
+    setRunning(null);
+    finish(on ? 'Quarantine' : 'Unquarantine', [result]);
   };
   const runAction = async (action: 'Block' | 'Unblock', ids: string[]) => {
     setRunning(action);
@@ -1117,6 +1152,18 @@ export const DevicesScreen = ({
                   </section>
                 )}
                 <DeviceDetailBody device={open} />
+                {(can('devices:maintain') || Object.keys(open.metadata ?? {}).length > 0) && (
+                  <section className="flex flex-col gap-2 border-t border-line pt-4">
+                    <h3 className="m-0 text-sm font-medium text-ink">Metadata</h3>
+                    <DeviceMetadata
+                      key={open.id}
+                      deviceId={open.id}
+                      metadata={open.metadata ?? {}}
+                      editable={can('devices:maintain')}
+                      onSaved={refetch}
+                    />
+                  </section>
+                )}
                 {(can('devices:maintain') || (open.tags ?? []).length > 0) && (
                   <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
                     {(open.tags ?? []).map((t) => (
@@ -1136,17 +1183,29 @@ export const DevicesScreen = ({
                         >
                           Edit tags
                         </Btn>
+                        {open.state !== 'QUARANTINED' && (
+                          <Btn
+                            variant="outline"
+                            size="sm"
+                            disabled={!!running}
+                            onClick={() =>
+                              void runAction(open.status === 'blocked' ? 'Unblock' : 'Block', [
+                                open.id,
+                              ])
+                            }
+                          >
+                            {open.status === 'blocked' ? 'Unblock' : 'Block for maintenance'}
+                          </Btn>
+                        )}
                         <Btn
                           variant="outline"
                           size="sm"
                           disabled={!!running}
                           onClick={() =>
-                            void runAction(open.status === 'blocked' ? 'Unblock' : 'Block', [
-                              open.id,
-                            ])
+                            void quarantine(open.id, open.name, open.state !== 'QUARANTINED')
                           }
                         >
-                          {open.status === 'blocked' ? 'Unblock' : 'Block for maintenance'}
+                          {open.state === 'QUARANTINED' ? 'Unquarantine' : 'Quarantine'}
                         </Btn>
                       </>
                     )}

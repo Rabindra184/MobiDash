@@ -9,6 +9,7 @@ import { AiSettingsScreen } from './screens/AiSettings';
 import { RetentionScreen } from './screens/Retention';
 import { SsoSettingsScreen } from './screens/SsoSettings';
 import { ReservationsScreen } from './screens/Reservations';
+import { TunnelsScreen } from './screens/Tunnels';
 import { AppsScreen } from './screens/Apps';
 import { RemoteControlScreen } from './screens/RemoteControl';
 import { AccountScreen } from './screens/Account';
@@ -55,6 +56,7 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   live: ['Xenon', 'Live devices'],
   nodes: ['Xenon', 'Nodes'],
   reservations: ['Xenon', 'Reservations'],
+  tunnels: ['Xenon', 'Tunnels'],
   apps: ['Xenon', 'Apps'],
   webhooks: ['Xenon', 'Webhooks'],
   ai: ['Xenon', 'AI settings'],
@@ -286,6 +288,7 @@ export function App() {
       sso: <SsoSettingsScreen />,
       retention: <RetentionScreen />,
       reservations: <ReservationsScreen />,
+      tunnels: <TunnelsScreen />,
       apps: <AppsScreen />,
       account: <AccountScreen />,
       organization: <OrganizationScreen />,

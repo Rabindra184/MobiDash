@@ -19,6 +19,7 @@ import {
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import { SignInRulesPanel } from './SignInRulesPanel';
+import { PoolsPanel } from './PoolsPanel';
 import {
   addTeamMember,
   changeMemberRole,
@@ -26,6 +27,7 @@ import {
   createTeam,
   deleteTeam,
   fetchTeams,
+  fetchPools,
   removeTeamMember,
   updateTeam,
   fetchApiKeys,
@@ -138,7 +140,7 @@ export const OrganizationScreen = () => {
   return (
     <Page
       title="Organisation"
-      subtitle={`Members, service accounts, teams and API keys of ${me.organization?.name ?? 'this organisation'}`}
+      subtitle={`Members, service accounts, teams, pools and API keys of ${me.organization?.name ?? 'this organisation'}`}
     >
       {can('security:manage') && <SignInRulesPanel />}
       <OrganizationTabs members={members} allKeys={allKeys} selfId={me.actor.id} />
@@ -146,7 +148,7 @@ export const OrganizationScreen = () => {
   );
 };
 
-type OrgTab = 'members' | 'service' | 'teams' | 'keys';
+type OrgTab = 'members' | 'service' | 'teams' | 'pools' | 'keys';
 
 /** One list at a time, with its count; each list keeps its own add form and actions. */
 function OrganizationTabs({
@@ -162,6 +164,9 @@ function OrganizationTabs({
   const accounts = useResource(fetchServiceAccounts, { enabled: members, pollMs: 0 });
   const teams = useResource(fetchTeams, { enabled: members, pollMs: 0 });
   const keys = useResource(fetchApiKeys, { enabled: allKeys, pollMs: 0 });
+  const { can } = useMe();
+  const poolsVisible = can('devices:read');
+  const pools = useResource(fetchPools, { enabled: poolsVisible, pollMs: 0 });
   const available: [OrgTab, string, number | null][] = [
     ...(members
       ? ([
@@ -169,6 +174,13 @@ function OrganizationTabs({
           ['service', 'Service accounts', accounts.loading ? null : accounts.data.length],
           ['teams', 'Teams', teams.loading ? null : teams.data.length],
         ] as [OrgTab, string, number | null][])
+      : []),
+    ...(poolsVisible
+      ? ([['pools', 'Pools', pools.loading ? null : pools.data.length]] as [
+          OrgTab,
+          string,
+          number | null,
+        ][])
       : []),
     ...(allKeys
       ? ([['keys', 'API keys', keys.loading ? null : keys.data.length]] as [
@@ -228,6 +240,7 @@ function OrganizationTabs({
       {tab === 'members' && members && <MembersPanel selfId={selfId} q={q} />}
       {tab === 'service' && members && <ServiceAccountsPanel canKeys={allKeys} q={q} />}
       {tab === 'teams' && members && <TeamsPanel q={q} />}
+      {tab === 'pools' && poolsVisible && <PoolsPanel q={q} onChanged={pools.refetch} />}
       {tab === 'keys' && allKeys && <AllKeysPanel q={q} />}
     </>
   );
@@ -662,7 +675,7 @@ function ServiceAccountsPanel({ canKeys, q }: { canKeys: boolean; q: string }) {
 // ───────── Teams (ADR-0038) ─────────
 /**
  * Teams own devices through pools: a pool that lists a team gives its devices to the team's
- * members and hides them from everyone else below org admin. Pools are edited over the API.
+ * members and hides them from everyone else below org admin. Pools are edited on the Pools tab.
  */
 function TeamsPanel({ q }: { q: string }) {
   const teams = useResource(fetchTeams, { pollMs: 0 });

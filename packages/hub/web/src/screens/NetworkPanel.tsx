@@ -14,7 +14,9 @@ import {
   fetchLiveNetwork,
   fetchLiveNetworkEntry,
   fetchSessionArtifacts,
+  downloadCaptureCa,
 } from '../api';
+import { toast } from '../toast';
 import type { SessionArtifact } from '../types';
 import {
   TIMING_PHASES,
@@ -254,7 +256,35 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
 
   // Nothing to say when the session captured nothing, or the viewer may not read captures.
   if (!allowed) return null;
-  if (!capture && live !== 'unsupported' && current === null) return null;
+  const caButton = (
+    <Btn
+      variant="secondary"
+      size="sm"
+      icon={<IconDownload size={14} />}
+      title="The Nodes' capture CA, to trust in a debug build's network_security_config"
+      onClick={() =>
+        void downloadCaptureCa().catch((e) =>
+          toast(`Could not download the CA certificate: ${(e as Error).message}`, 'error'),
+        )
+      }
+    >
+      CA certificate
+    </Btn>
+  );
+  // Nothing captured: say so, and offer the CA a debug build trusts before capturing.
+  if (!capture && live !== 'unsupported' && current === null) {
+    return (
+      <section aria-label="Network traffic">
+        {sectionHead(
+          'Network traffic',
+          running
+            ? 'No traffic captured yet.'
+            : 'This session captured none. Start a session with xenon:networkCapture to record it.',
+        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{caButton}</div>
+      </section>
+    );
+  }
   const failedCount = (current ?? []).filter(harFailed).length;
 
   return (
@@ -290,13 +320,14 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
             <Toggle checked={onlyFailed} onChange={setOnlyFailed} label="Failed only" />
           </>
         )}
-        {capture && (
-          <span style={{ marginLeft: 'auto' }}>
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 4 }}>
+          {caButton}
+          {capture && (
             <Btn variant="secondary" size="sm" icon={<IconDownload size={14} />} onClick={download}>
               Download HAR
             </Btn>
-          </span>
-        )}
+          )}
+        </span>
       </div>
       {live === 'unsupported' && !rows && (
         <p style={{ color: 'var(--text-muted)', margin: '8px 0 0' }}>
