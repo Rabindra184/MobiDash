@@ -156,6 +156,37 @@ pub struct Capture {
     /// `open -W`; the helper itself exits when its connection closes.
     _launcher: Child,
     _open: OpenCapture,
+    /// After `_open`, so the count is already down when the helper is told to stop.
+    _helper: HelperStop,
+}
+
+/// Stops the helper this Node launched, found by the token only that launch carries. Killing
+/// `open` does not reach it (LaunchServices started it, not `open`), and it used to find out
+/// that its stream was over only by failing to write a frame: one waiting for a device, for
+/// camera permission or for frames that never came stayed for good, holding the phone's capture
+/// device. The helper also watches its connection now; this covers one that never connected.
+struct HelperStop {
+    token: String,
+}
+
+/// What `pkill -f` matches: the helper's `serve` command line with this launch's token.
+fn helper_pattern(token: &str) -> String {
+    format!("xenon-ios-capture serve .*--token {token}( |$)")
+}
+
+impl Drop for HelperStop {
+    fn drop(&mut self) {
+        let pattern = helper_pattern(&self.token);
+        // Off the runtime: a drop must not block it, and the child has to be reaped.
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("pkill")
+                .args(["-TERM", "-f", &pattern])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
+    }
 }
 
 /// Captures running per iPhone, viewers' and recordings' alike. Only the first to open and the
@@ -275,6 +306,10 @@ pub async fn start_capture(
         .kill_on_drop(true)
         .spawn()
         .context("launching the capture helper")?;
+    // From here every way out, a failed start included, stops the helper.
+    let helper = HelperStop {
+        token: token.clone(),
+    };
 
     // Generous: the first run on a host waits for an operator to allow camera access.
     let (stream, _) = timeout(Duration::from_secs(45), listener.accept())
@@ -291,7 +326,16 @@ pub async fn start_capture(
     let mut meta = [0u8; 12];
     timeout(Duration::from_secs(20), reader.read_exact(&mut meta))
         .await
-        .map_err(|_| anyhow!("no frames from the capture helper; see {}", log.display()))??;
+        // The cause first, for whoever opened the stream: a locked iPhone with its screen off
+        // lets a capture start and then sends no picture (measured 2026-12-05). The helper's
+        // log is for the Node's operator.
+        .map_err(|_| {
+            anyhow!(
+                "the iPhone sent no picture: its screen is probably locked or off, so unlock it \
+                 and try again (capture helper log on the Node: {})",
+                log.display()
+            )
+        })??;
     if &meta[..4] != b"h264" {
         bail!("capture helper sent an unexpected header");
     }
@@ -306,6 +350,7 @@ pub async fn start_capture(
         height,
         _launcher: launcher,
         _open: OpenCapture::new(udid),
+        _helper: helper,
     })
 }
 
@@ -980,6 +1025,53 @@ async fn wda_session(port: u16) -> Result<(String, (f64, f64))> {
 
 #[cfg(test)]
 mod tests {
+    // The helper runs only on a Mac, and so does the `pkill` these lean on.
+    /// A stand-in with the helper's command line: the shell's argv0, which `pkill -f` reads. A
+    /// loop, since a shell given one command becomes it and loses that command line.
+    #[cfg(target_os = "macos")]
+    fn fake_helper(token: &str) -> std::process::Child {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", "while :; do sleep 1; done"])
+            .arg(format!(
+                "xenon-ios-capture serve --device-name iPhone --connect 127.0.0.1:1 --token {token} --max-size 320"
+            ))
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn exited_within(child: &mut std::process::Child, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dropping_a_capture_stops_its_own_helper_and_no_other() {
+        let id = format!("{:x}", std::process::id());
+        let (ours, other) = (format!("aa{id}"), format!("aa{id}b"));
+        let mut helper = fake_helper(&ours);
+        // A token ours is a prefix of: another launch's helper, which must be left alone.
+        let mut bystander = fake_helper(&other);
+        drop(HelperStop { token: ours });
+        assert!(
+            exited_within(&mut helper, Duration::from_secs(5)),
+            "the helper launched with the token is stopped"
+        );
+        assert!(
+            !exited_within(&mut bystander, Duration::from_millis(300)),
+            "a helper with another token keeps running"
+        );
+        bystander.kill().unwrap();
+        bystander.wait().unwrap();
+    }
+
     #[test]
     fn a_phone_expected_to_re_enumerate_stays_listed_until_its_hold_ends() {
         let before = vec!["AAA".to_string(), "BBB".to_string()];

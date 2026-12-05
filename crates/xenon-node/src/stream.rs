@@ -382,12 +382,20 @@ impl Streams {
         let stream_key = stream_id.to_string();
         let streams = self.clone();
         let mut control = control;
+        let mut stall = StallClock::new((platform == Platform::Ios).then_some(IOS_STALL));
         let task = tokio::spawn(async move {
             let _reader = AbortOnDrop(reader);
             let mut last_keyframe_request: Option<Instant> = None;
             let outcome: Result<()> = async {
                 loop {
                     tokio::select! {
+                        limit = stall.stalled() => {
+                            // Said, not acted on: a locked phone with its display off may send
+                            // nothing either (not measured), and ending its stream would have
+                            // viewers reopen it over and over, each open re-enumerating the phone.
+                            warn!(device = udid, seconds = limit.as_secs(), "no picture from the device; its capture has stopped or its screen is off");
+                            stall.silent();
+                        }
                         picture = frames.recv() => {
                             match picture.ok_or_else(|| anyhow!("video reader stopped"))?? {
                                 Picture::Size(width, height) => {
@@ -398,6 +406,11 @@ impl Streams {
                                 Picture::Frame(frame) => {
                                     let bytes = encode_media_frame(frame.config, frame.keyframe, frame.pts_us, &frame.data);
                                     sink.send(WsMessage::Binary(bytes)).await?;
+                                    // After the send: one held up by a slow Hub is not the capture's
+                                    // silence, and the frames waiting behind it prove there is none.
+                                    if stall.frame() {
+                                        info!(device = udid, "the device's picture is back");
+                                    }
                                 }
                             }
                         }
@@ -722,6 +735,55 @@ fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
     }
 }
 
+/// How long an iPhone's capture may send no frame before the Node says so: as long as a start
+/// waits for the first one. An awake phone's capture sends its 60 or so frames a second whether
+/// or not the screen changes, so a silence is macOS having stopped the capture without a
+/// disconnect (docs/adr/0006) or, perhaps, the phone's display being off. The stream is kept
+/// either way. Android has no such limit: scrcpy sends nothing while the screen is still.
+pub(crate) const IOS_STALL: Duration = Duration::from_secs(20);
+
+/// Times the silence since a stream's last frame. Kept apart from the frame channel so that
+/// something else waking the stream's loop (a viewer's input) does not start the wait again.
+pub(crate) struct StallClock {
+    limit: Option<Duration>,
+    last: tokio::time::Instant,
+    /// This silence has been reported; nothing more until a frame comes.
+    silent: bool,
+}
+
+impl StallClock {
+    /// `limit` None never stalls.
+    pub(crate) fn new(limit: Option<Duration>) -> Self {
+        StallClock {
+            limit,
+            last: tokio::time::Instant::now(),
+            silent: false,
+        }
+    }
+
+    /// A frame came; true when it ends a silence that was reported.
+    pub(crate) fn frame(&mut self) -> bool {
+        self.last = tokio::time::Instant::now();
+        std::mem::take(&mut self.silent)
+    }
+
+    /// The silence `stalled` resolved for has been reported.
+    pub(crate) fn silent(&mut self) {
+        self.silent = true;
+    }
+
+    /// Resolves, with the limit, once no frame has come for that long; once per silence.
+    pub(crate) async fn stalled(&self) -> Duration {
+        match self.limit {
+            Some(limit) if !self.silent => {
+                tokio::time::sleep_until(self.last + limit).await;
+                limit
+            }
+            _ => std::future::pending().await,
+        }
+    }
+}
+
 /// Stops a spawned task when its owner goes away, so an aborted stream also stops its reader.
 pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
 
@@ -742,6 +804,49 @@ fn object(value: Value) -> Map<String, Value> {
 mod tests {
     use super::*;
     use xenon_proto::CommandType;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_stalls_only_after_its_limit_of_silence_since_the_last_frame() {
+        let mut clock = StallClock::new(Some(Duration::from_secs(20)));
+        tokio::time::advance(Duration::from_secs(15)).await;
+        clock.frame();
+        // 19 s after that frame, 34 s after the start: something else waking the loop in
+        // between (the wait is asked for again each time) must not have moved the deadline.
+        for _ in 0..19 {
+            let waited = tokio::time::timeout(Duration::from_secs(1), clock.stalled()).await;
+            assert!(waited.is_err(), "not stalled within 20 s of a frame");
+        }
+        let waited = tokio::time::timeout(Duration::from_secs(2), clock.stalled()).await;
+        assert_eq!(waited.ok(), Some(Duration::from_secs(20)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silence_is_reported_once_and_its_end_is_noticed() {
+        let mut clock = StallClock::new(Some(Duration::from_secs(20)));
+        assert!(
+            !clock.frame(),
+            "a frame in a running stream ends no silence"
+        );
+        assert_eq!(clock.stalled().await, Duration::from_secs(20));
+        clock.silent();
+        let again = tokio::time::timeout(Duration::from_secs(3600), clock.stalled()).await;
+        assert!(again.is_err(), "the same silence is not reported twice");
+        assert!(
+            clock.frame(),
+            "the first frame after it says the picture is back"
+        );
+        assert_eq!(clock.stalled().await, Duration::from_secs(20));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_without_a_limit_never_stalls() {
+        let clock = StallClock::new(None);
+        let waited = tokio::time::timeout(Duration::from_secs(3600), clock.stalled()).await;
+        assert!(
+            waited.is_err(),
+            "a still Android screen sends nothing, and that is no fault"
+        );
+    }
 
     fn grant(token: u64) -> Command {
         Command {
