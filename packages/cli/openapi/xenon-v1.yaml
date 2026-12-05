@@ -6933,6 +6933,11 @@ components:
             `MAINTENANCE`, `QUARANTINED`
         stateReason: { type: [string, 'null'] }
         connectionState: { type: string, enum: [CONNECTED, NOT_READY, DISCONNECTED] }
+        notReadyReason:
+          type: [string, 'null']
+          description: >-
+            Why the Node cannot use the device (`unauthorized`, `offline`, `no_permissions`,
+            `recovery`, `starting`); only while `NOT_READY`, null from an older Node
         identityConflict:
           { type: boolean, description: Another row has a claim on the same phone; not granted }
         connectionChangedAt: { type: [string, 'null'], format: date-time }

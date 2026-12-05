@@ -254,6 +254,37 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       return res.body;
     }
 
+    it('lists why a device is not ready, only while it is not ready', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      const reportOnly = async (devices: object[]) => {
+        const stored = once(gateway, 'inventory');
+        node.inventory(devices);
+        await stored;
+        const [row] = await listBodyFor(ORG);
+        return { connectionState: row.connectionState, notReadyReason: row.notReadyReason };
+      };
+      const unready = { udid: 'a', ready: false, not_ready_reason: 'unauthorized' };
+
+      expect(await reportOnly([unready])).to.deep.equal({
+        connectionState: 'NOT_READY',
+        notReadyReason: 'unauthorized',
+      });
+      expect(await reportOnly([{ udid: 'a' }])).to.deep.equal({
+        connectionState: 'CONNECTED',
+        notReadyReason: null,
+      });
+      // An older Node says only that it is not ready.
+      expect(await reportOnly([{ udid: 'a', ready: false }])).to.deep.equal({
+        connectionState: 'NOT_READY',
+        notReadyReason: null,
+      });
+      await reportOnly([unready]);
+      expect(await reportOnly([])).to.deep.equal({
+        connectionState: 'DISCONNECTED',
+        notReadyReason: null,
+      });
+    });
+
     it('lists Nodes with live connection, version and device counts', async () => {
       const node = await enrolled('mac-1', ['pixel-1', 'pixel-2']);
       await leases.acquire({
