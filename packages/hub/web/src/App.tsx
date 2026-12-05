@@ -1,4 +1,4 @@
-import { useCallback, useState, useEffect } from 'react';
+import { useCallback, useState, useEffect, useRef } from 'react';
 import { AccountMenu, Sidebar, Topbar, TweaksPanel } from './shell';
 import { OverviewScreen } from './screens/Overview';
 import { SessionsPage, BuildsPage } from './screens/History';
@@ -23,26 +23,7 @@ import { useLabHealth, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
 import { Toaster } from './toast';
 import type { DashboardBuild, Density, V1Session } from './types';
-
-type RouteKey =
-  | 'overview'
-  | 'lab'
-  | 'sessions'
-  | 'builds'
-  | 'healing'
-  | 'devices'
-  | 'remote'
-  | 'live'
-  | 'nodes'
-  | 'reservations'
-  | 'apps'
-  | 'webhooks'
-  | 'ai'
-  | 'sso'
-  | 'retention'
-  | 'account'
-  | 'organization'
-  | 'audit';
+import { initialRoute, mayWriteRoute, pageHash, parseAppRoute, type RouteKey } from './routing';
 
 interface Tweaks {
   density: Density;
@@ -77,15 +58,12 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
 
 export function App() {
   const { can } = useMe();
-  const [route, setRoute] = useState<RouteKey>(() => {
-    // Runs was folded into Sessions (its recordings are a filter there).
-    const raw = localStorage.getItem('xenon.route');
-    const saved = (
-      raw === 'recordings' ? 'sessions' : raw === 'settings' ? 'account' : raw
-    ) as RouteKey | null;
-    if (saved && saved in BREADCRUMBS) return saved;
-    return 'overview';
-  });
+  // The page is the address bar's hash (`#/devices`), else the last one this browser showed.
+  const [route, setRoute] = useState<RouteKey>(() =>
+    initialRoute(window.location.hash, localStorage.getItem('xenon.route')),
+  );
+  const routeRef = useRef(route);
+  routeRef.current = route;
   // The build the Builds screen opens on, when another screen sends the user there.
   const [buildOpen, setBuildOpen] = useState<string | null>(null);
   const [buildsKey, setBuildsKey] = useState(0);
@@ -116,8 +94,14 @@ export function App() {
     window.location.hash = '#/wall';
   }, []);
   const closeWall = useCallback(() => {
-    // Drop the hash without a reload or an extra history entry.
-    history.replaceState(null, '', window.location.pathname + window.location.search);
+    // Back to the page's own hash, without a reload or an extra history entry.
+    history.replaceState(
+      null,
+      '',
+      window.location.pathname +
+        window.location.search +
+        pageHash(routeRef.current, window.location.hash),
+    );
     setWall(false);
   }, []);
   // The navigation drawer below 1024px.
@@ -156,6 +140,47 @@ export function App() {
   useEffect(() => {
     localStorage.setItem('xenon.route', route);
   }, [route]);
+  // The tab's title names the page, so history entries and bookmarks tell pages apart.
+  useEffect(() => {
+    document.title = `${wall ? 'Wall view' : BREADCRUMBS[route][1]} · Xenon Orchestrator`;
+  }, [route, wall]);
+  // The page goes into the address bar: each move is a history entry, and opening the dashboard
+  // replaces the entry it opened on. A hash route that is not a page (the wall view) is left alone.
+  const opened = useRef(false);
+  useEffect(() => {
+    const first = !opened.current;
+    opened.current = true;
+    const { hash, pathname, search } = window.location;
+    const target = pageHash(route, hash);
+    if (hash === target || !mayWriteRoute(hash)) return;
+    const url = pathname + search + target;
+    if (first) history.replaceState(null, '', url);
+    else history.pushState(null, '', url);
+  }, [route]);
+  // Back, forward, a typed or followed link: the hash names the page. pushState fires neither event,
+  // so a page the dashboard wrote is not read back.
+  useEffect(() => {
+    const onUrl = () => {
+      const { hash, pathname, search } = window.location;
+      const next = parseAppRoute(hash);
+      if (!next) {
+        // A hash that names nothing shows the page it was on; the wall view's is its own.
+        if (mayWriteRoute(hash)) {
+          history.replaceState(null, '', pathname + search + pageHash(routeRef.current, hash));
+        }
+        return;
+      }
+      if (next === routeRef.current) return;
+      setBuildOpen(null);
+      setRoute(next);
+    };
+    window.addEventListener('popstate', onUrl);
+    window.addEventListener('hashchange', onUrl);
+    return () => {
+      window.removeEventListener('popstate', onUrl);
+      window.removeEventListener('hashchange', onUrl);
+    };
+  }, []);
   useEffect(() => {
     localStorage.setItem('xenon.tweaks', JSON.stringify({ ...tweaks, v: 2 }));
   }, [tweaks]);
