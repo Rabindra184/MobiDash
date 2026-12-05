@@ -58,6 +58,8 @@ export interface FakeStream {
   socket: WebSocket;
   /** Input events the Hub forwarded. */
   inputs: nodeProtocol.MediaInput[];
+  /** How many times the Hub asked for a keyframe (`stream.keyframe`). */
+  keyframeRequests: number;
   /** Send one binary media frame: flags, pts, payload. */
   frame(flags: number, pts: number, payload: number[]): void;
 }
@@ -554,6 +556,7 @@ export class FakeNode {
       udid: command.device_udid,
       socket,
       inputs: [],
+      keyframeRequests: 0,
       frame(flags, pts, payload) {
         const buffer = Buffer.alloc(9 + payload.length);
         buffer[0] = flags;
@@ -562,7 +565,11 @@ export class FakeNode {
         socket.send(buffer);
       },
     };
-    socket.on('message', (data) => stream.inputs.push(JSON.parse(data.toString())));
+    socket.on('message', (data) => {
+      const message = JSON.parse(data.toString());
+      if (message.type === 'stream.keyframe') stream.keyframeRequests++;
+      else stream.inputs.push(message);
+    });
     this.streams.set(streamId, stream);
     socket.send(JSON.stringify({ type: 'stream.meta', codec: 'h264', width: 576, height: 1280 }));
     this.send('command.result', {

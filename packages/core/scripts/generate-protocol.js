@@ -23,6 +23,7 @@ async function main() {
   for (const name of [
     'MediaMeta',
     'MediaInput',
+    'MediaKeyframeRequest',
     'TunnelRequest',
     'TunnelResponse',
     'LogBatch',
