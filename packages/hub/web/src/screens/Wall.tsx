@@ -219,13 +219,19 @@ export function LiveScreen({ udid, name }: { udid: string; name: string }) {
     let screen: ReturnType<typeof decodeScreen> | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let stable: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
     const el = canvas.current;
     if (!el) return;
-    const fail = (why: string) => {
-      if (closed || retry) return;
+    // `again` is false for a stream this browser cannot decode: another try would fail the same way.
+    const fail = (why: string, again = true) => {
+      if (closed || retry || stopped) return;
       clearTimeout(stable);
-      setFailed(why);
+      setFailed(again ? `${why}. Trying again shortly.` : `${why}.`);
       setShown(false);
+      if (!again) {
+        stopped = true;
+        return;
+      }
       failures.current += 1;
       // Waits out the back-off, then any time the tab is hidden, before trying again.
       const wait = (ms: number) => {
@@ -249,7 +255,7 @@ export function LiveScreen({ udid, name }: { udid: string; name: string }) {
             }, STREAM_STABLE_MS);
             setShown(true);
             setFailed(null);
-          } else if (msg.type === 'error') fail(msg.message ?? 'Stream error');
+          } else if (msg.type === 'error') fail(msg.message ?? 'Stream error', !msg.unsupported);
           else if (msg.type === 'ended') fail(msg.reason ?? 'Stream ended');
         });
         socket.onclose = () => fail('Stream closed');
@@ -276,7 +282,7 @@ export function LiveScreen({ udid, name }: { udid: string; name: string }) {
       />
       {(!shown || failed) && (
         <span className="text-xs leading-4 text-text-muted px-4 text-center">
-          {failed ? `${failed}. Trying again shortly.` : 'Starting stream'}
+          {failed ?? 'Starting stream'}
         </span>
       )}
     </>

@@ -457,6 +457,8 @@ function DeviceViewer({
   // before the next one (null when none is waiting).
   const failures = useRef(0);
   const [retryIn, setRetryIn] = useState<number | null>(null);
+  // A stream this browser cannot decode is reopened only by hand.
+  const [unsupported, setUnsupported] = useState(false);
   const reconnectNow = () => {
     failures.current = 0;
     setAttempt((n) => n + 1);
@@ -523,6 +525,7 @@ function DeviceViewer({
     let screen: ScreenDecoder | null = null;
     setState('connecting');
     setMessage(null);
+    setUnsupported(false);
 
     const onMessage = (msg: ScreenMessage) => {
       if (msg.type === 'status') setState(msg.state === 'streaming' ? 'streaming' : 'starting');
@@ -538,6 +541,7 @@ function DeviceViewer({
           pressed.current = false;
           ws?.send(JSON.stringify({ t: 'touch', a: 1, ...lastSent.current }));
         }
+        if (msg.unsupported) setUnsupported(true);
         setMessage(msg.message ?? null);
       } else if (msg.type === 'ended') {
         setState('ended');
@@ -599,7 +603,7 @@ function DeviceViewer({
   // A stream that ended or failed is opened again after a back-off. The countdown stands still
   // while the tab is hidden: a forgotten tab does not keep restarting the device's capture.
   useEffect(() => {
-    if (state !== 'ended' && state !== 'error') {
+    if ((state !== 'ended' && state !== 'error') || unsupported) {
       setRetryIn(null);
       return;
     }
@@ -617,7 +621,7 @@ function DeviceViewer({
       setAttempt((n) => n + 1);
     }, 1000);
     return () => clearInterval(tick);
-  }, [state]);
+  }, [state, unsupported]);
 
   // Keep the lease alive while in control; give it back when leaving the screen.
   useEffect(() => {

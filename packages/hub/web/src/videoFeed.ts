@@ -11,11 +11,11 @@ export interface FeedDecoder<Chunk> {
 }
 
 export interface FeedParts<Chunk> {
-  /** A new decoder, which calls `onError` when it fails. */
-  decoder(onError: () => void): FeedDecoder<Chunk>;
+  /** A new decoder, which calls `onError` with the reason when it fails. */
+  decoder(onError: (error?: unknown) => void): FeedDecoder<Chunk>;
   chunk(key: boolean, pts: number, data: Uint8Array): Chunk;
   /** Tells the screen why its picture stopped, while the socket is still open. */
-  say(message: { type: 'error'; message: string }): void;
+  say(message: { type: 'error'; message: string; unsupported?: boolean }): void;
   socket: { close(code: number): void };
 }
 
@@ -43,7 +43,13 @@ export function videoFeed<Chunk>(parts: FeedParts<Chunk>) {
     if (done) return;
     if (error !== undefined) console.warn('decoder', error);
     close();
-    parts.say({ type: 'error', message: 'The video could not be decoded' });
+    // A browser that does not support the stream will not support it on the next try either.
+    const unsupported = (error as { name?: string } | undefined)?.name === 'NotSupportedError';
+    parts.say(
+      unsupported
+        ? { type: 'error', message: 'This browser cannot decode this video', unsupported }
+        : { type: 'error', message: 'The video could not be decoded' },
+    );
     parts.socket.close(DECODE_FAILED_CLOSE);
   };
 
@@ -54,7 +60,7 @@ export function videoFeed<Chunk>(parts: FeedParts<Chunk>) {
         if (flags & FLAG_CONFIG) {
           config = data.slice();
           if (decoder && decoder.state !== 'closed') decoder.close();
-          decoder = parts.decoder(() => fail());
+          decoder = parts.decoder(fail);
           decoder.configure(config);
           needKey = true;
           return;

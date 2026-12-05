@@ -9,6 +9,8 @@ import { videoFeed } from './videoFeed';
 
 export interface ScreenMessage {
   type: 'status' | 'meta' | 'error' | 'ended';
+  /** This browser can never decode the stream: a screen does not reopen it on its own. */
+  unsupported?: boolean;
   state?: string;
   control?: boolean;
   width?: number;
@@ -94,10 +96,7 @@ export function decodeScreen(
           frame.close();
           shown++;
         },
-        error: (e) => {
-          console.warn('decoder', e);
-          onError();
-        },
+        error: onError,
       });
       return {
         get state() {

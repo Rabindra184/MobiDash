@@ -50,8 +50,10 @@ export function WatchScreen({ token }: { token: string }) {
       else if (msg.type === 'meta') {
         refusedUpgrades.current = 0;
         setState('streaming');
-      } else if (msg.type === 'error') setMessage(msg.message ?? null);
-      else if (msg.type === 'ended') {
+      } else if (msg.type === 'error') {
+        if (msg.unsupported) setAuto(false);
+        setMessage(msg.message ?? null);
+      } else if (msg.type === 'ended') {
         setState('ended');
         setMessage(msg.reason ?? null);
       }

@@ -15,6 +15,10 @@ back-off, and the Hub hands a joining viewer the cached configuration and keyfra
 returns without a Hub or protocol change. Remote control lifts a finger still down when told, before
 the socket closes, or the phone would keep it down.
 
+A `NotSupportedError` is not a passing failure: the screen says "This browser cannot decode this
+video" and does not reopen the stream by itself. "Reconnect now" tries again; a Live devices tile
+tries again when it is removed and added.
+
 So that a picture that never decodes does not reopen every second, the share-link page and Live
 devices reset their back-off only once a stream has stayed up (`STREAM_STABLE_MS`), as Remote
 control does.
@@ -28,9 +32,6 @@ control does.
 ## Not covered
 
 - A decoder that stops giving frames without an error.
-- A browser that can never decode a device's stream: it retries with the back-off like any other
-  failed stream, saying why each time, and past 10 s each retry of a lone viewer reopens the device
-  stream.
 - A bad frame the Hub still caches. Nothing asks for a fresh frame, and the Hub keeps a stream for
   10 s after its last viewer leaves, so until the next keyframe (a still screen may send none) a
   reopened screen is given the same frame again. A lone viewer gets a new stream once the back-off

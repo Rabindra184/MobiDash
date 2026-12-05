@@ -286,7 +286,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`/xenon/#/watch/<token>`). Live screens need a secure page (HTTPS or `localhost`), since only
   those get WebCodecs; a plain-HTTP page says so (`web/src/liveVideo.ts`). A decoder that fails is
   not rebuilt in place: `decodeScreen` says so and closes the viewer socket, and the screen's own
-  back-off reopens it (reset only once a stream stayed up `STREAM_STABLE_MS`). Live devices (`web/src/screens/LiveGrid.tsx`) shows chosen devices'
+  back-off reopens it (reset only once a stream stayed up `STREAM_STABLE_MS`); a `NotSupportedError`
+  is not reopened by itself. Live devices (`web/src/screens/LiveGrid.tsx`) shows chosen devices'
   streams in a grid, view only; its Record composes the tiles, drawings (Annotate: draw, rectangle, circle,
   arrow) and marks (Mark
   error, M) into a video in the browser and never uploads it. Device list: `GET /xenon/api/v1/devices`, one device's state history
