@@ -426,7 +426,7 @@ export function SsoSettingsScreen() {
                     <div className="mt-2">
                       <Btn
                         type="button"
-                        variant="ghost"
+                        variant="secondary"
                         size="sm"
                         onClick={() => {
                           setReplacing(false);
@@ -443,7 +443,7 @@ export function SsoSettingsScreen() {
                   <div className="text-[14px] font-medium text-ink">Client secret</div>
                   <div
                     className="mt-1.5 flex flex-wrap items-center gap-3 rounded-control px-3.5 py-3"
-                    style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+                    style={{ boxShadow: 'inset 0 0 0 1px var(--line-control)' }}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="mono text-[13px] text-ink">
@@ -506,7 +506,7 @@ export function SsoSettingsScreen() {
           >
             <div
               className="flex items-start gap-4 rounded-control px-4 py-3.5"
-              style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+              style={{ boxShadow: 'inset 0 0 0 1px var(--line-control)' }}
             >
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium text-ink">Allow local passwords for people</div>
@@ -567,7 +567,7 @@ export function SsoSettingsScreen() {
           {view && dirty && (
             <Btn
               type="button"
-              variant="ghost"
+              variant="secondary"
               size="lg"
               onClick={() => {
                 setForm(formOfConfig(view, form.hasBreakGlassAdmin));

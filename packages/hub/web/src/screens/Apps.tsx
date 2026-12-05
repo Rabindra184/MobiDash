@@ -657,7 +657,7 @@ function AppDrawer({
             <span>{group.teamId ? teamName(group.teamId) : 'Everyone can install'}</span>
           </div>
         </div>
-        <Btn variant="ghost" size="sm" onClick={onClose}>
+        <Btn variant="secondary" size="sm" onClick={onClose}>
           Close
         </Btn>
       </header>
@@ -701,7 +701,7 @@ function AppDrawer({
                   </div>
                   {confirm === b.id ? (
                     <span className="inline-flex gap-1">
-                      <Btn variant="ghost" size="sm" onClick={() => setConfirm(null)}>
+                      <Btn variant="secondary" size="sm" onClick={() => setConfirm(null)}>
                         Keep
                       </Btn>
                       <Btn

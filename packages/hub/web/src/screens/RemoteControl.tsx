@@ -209,7 +209,7 @@ export const RemoteControlScreen = ({
                 onChange={(e) =>
                   setSelected(devices.find((d) => d.id === e.target.value)?.udid ?? null)
                 }
-                className="h-9 min-w-0 flex-1 rounded-control border border-line bg-raised px-2 text-sm text-ink"
+                className="h-9 min-w-0 flex-1 rounded-control border border-line-control bg-raised px-2 text-sm text-ink"
               >
                 {!device && <option value="">Pick a device</option>}
                 {devices.map((d) => (
@@ -1003,7 +1003,7 @@ function DeviceViewer({
                       }`}
                       style={
                         active && key !== 'control'
-                          ? { boxShadow: '0 0 0 1px var(--line)' }
+                          ? { boxShadow: '0 0 0 1px var(--line-control)' }
                           : undefined
                       }
                     >
@@ -1364,7 +1364,7 @@ function DeviceViewer({
                         }}
                       >
                         <label
-                          className={`flex h-8 min-w-0 flex-1 items-center gap-2 rounded-control border border-line bg-raised px-2.5 text-text-muted focus-within:border-line-strong ${
+                          className={`flex h-8 min-w-0 flex-1 items-center gap-2 rounded-control border border-line-control bg-raised px-2.5 text-text-muted focus-within:border-line-control-strong ${
                             inputSession ? '' : 'opacity-45'
                           }`}
                         >
@@ -1405,7 +1405,7 @@ function DeviceViewer({
                         Saved <span className="mono">{shot.name}</span> to this session
                       </span>
                       <Btn
-                        variant="ghost"
+                        variant="secondary"
                         size="sm"
                         icon={<IconDownload size={16} />}
                         onClick={downloadShot}
@@ -1421,14 +1421,14 @@ function DeviceViewer({
                         <span className="ml-auto flex gap-1">
                           {clip.text && (
                             <Btn
-                              variant="ghost"
+                              variant="secondary"
                               size="sm"
                               onClick={() => void navigator.clipboard?.writeText(clip.text)}
                             >
                               Copy
                             </Btn>
                           )}
-                          <Btn variant="ghost" size="sm" onClick={() => setClip(null)}>
+                          <Btn variant="secondary" size="sm" onClick={() => setClip(null)}>
                             Hide
                           </Btn>
                         </span>

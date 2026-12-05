@@ -342,7 +342,7 @@ export function AiSettingsScreen() {
                     style={{
                       boxShadow: on
                         ? '0 0 0 1.5px var(--text-primary)'
-                        : 'inset 0 0 0 1px var(--line)',
+                        : 'inset 0 0 0 1px var(--line-control)',
                     }}
                   >
                     <span
@@ -402,7 +402,7 @@ export function AiSettingsScreen() {
                           onClick={() => set({ model: m === info.defaultModel ? '' : m })}
                           className="mono inline-flex h-6 items-center gap-1 rounded px-2 text-xs transition-colors duration-150 hover:bg-inset"
                           style={{
-                            boxShadow: 'inset 0 0 0 1px var(--line)',
+                            boxShadow: 'inset 0 0 0 1px var(--line-control)',
                             background:
                               (form.model || info.defaultModel) === m
                                 ? 'var(--surface-inset)'
@@ -461,7 +461,7 @@ export function AiSettingsScreen() {
               ) : keyKept && !replacing && !form.apiKey && view.key.from === 'organisation' ? (
                 <div
                   className="flex flex-wrap items-center gap-3 rounded-control px-3.5 py-3"
-                  style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+                  style={{ boxShadow: 'inset 0 0 0 1px var(--line-control)' }}
                 >
                   <ShieldCheck
                     size={18}
@@ -498,7 +498,7 @@ export function AiSettingsScreen() {
                     {replacing && (
                       <Btn
                         type="button"
-                        variant="ghost"
+                        variant="secondary"
                         size="sm"
                         onClick={() => {
                           setReplacing(false);
@@ -526,7 +526,7 @@ export function AiSettingsScreen() {
           >
             <div
               className="divide-y divide-line rounded-control"
-              style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+              style={{ boxShadow: 'inset 0 0 0 1px var(--line-control)' }}
             >
               <Permission
                 on={form.diagnosis}
@@ -582,7 +582,7 @@ export function AiSettingsScreen() {
                   <span className="inline-flex gap-1">
                     <Btn
                       type="button"
-                      variant="ghost"
+                      variant="secondary"
                       size="sm"
                       onClick={() => setConfirmReset(false)}
                     >
@@ -637,7 +637,7 @@ export function AiSettingsScreen() {
             </div>
             <Btn
               type="button"
-              variant="ghost"
+              variant="secondary"
               size="sm"
               onClick={() => {
                 setForm(formOf(view));

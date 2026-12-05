@@ -317,7 +317,7 @@ export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; pla
           </span>
         )}
         <Btn
-          variant="ghost"
+          variant="secondary"
           size="md"
           icon={<IconDownload size={14} />}
           onClick={save}
@@ -327,7 +327,7 @@ export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; pla
           Save
         </Btn>
         <Btn
-          variant="ghost"
+          variant="secondary"
           size="md"
           onClick={() => {
             held.current = [];

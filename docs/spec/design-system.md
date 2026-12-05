@@ -33,29 +33,31 @@ components.
 
 ### Surfaces, text and lines
 
-| Token                | Light     | Dark      | Use                                                 |
-| -------------------- | --------- | --------- | --------------------------------------------------- |
-| `--surface-canvas`   | `#fafafa` | `#0a0a0a` | page background                                     |
-| `--surface-raised`   | `#ffffff` | `#111111` | cards, tables, inputs, menus                        |
-| `--surface-inset`    | `#f2f2f2` | `#1a1a1a` | wells, code blocks, selected rows, the device frame |
-| `--text-primary`     | `#171717` | `#ededed` | headings, values, primary button fill               |
-| `--text-secondary`   | `#4d4d4d` | `#a1a1a1` | body copy, nav links                                |
-| `--text-muted`       | `#6b6b6b` | `#878787` | captions, metadata, table headers, counts           |
-| `--text-faint`       | `#a1a1a1` | `#5c5c5c` | disabled text and decoration (chevrons, separators) |
-| `--text-placeholder` | `#737373` | `#878787` | input placeholders                                  |
-| `--line`             | `#ebebeb` | `#262626` | every 1px border and divider                        |
-| `--line-strong`      | `#d4d4d4` | `#3d3d3d` | focused or hovered borders                          |
-| `--on-primary`       | `#ffffff` | `#0a0a0a` | text on the ink button                              |
-| `--focus`            | `#0070f3` | `#3291ff` | focus ring and inline links only                    |
-| `--brand`            | `#171717` | `#ededed` | primary button fill, selected-nav marker, logo tile |
-| `--brand-ink`        | `#171717` | `#ededed` | primary button hover                                |
-| `--on-brand`         | `#ffffff` | `#0a0a0a` | text on the brand fill                              |
-| `--brand-soft`       | `#f2f2f2` | `#1f1f1f` | selected backgrounds (reserved)                     |
-| `--rail`             | `#0f1218` | `#0d0f14` | navigation rail background, both themes             |
-| `--rail-2`           | `#1b2029` | `#181b23` | rail hover and selected item                        |
-| `--rail-ink`         | `#d7dae3` | `#d7dae3` | rail text                                           |
-| `--rail-muted`       | `#8b92a3` | `#8b92a3` | rail group labels and counts                        |
-| `--rail-line`        | `#252b36` | `#232834` | rail borders                                        |
+| Token                   | Light     | Dark      | Use                                                 |
+| ----------------------- | --------- | --------- | --------------------------------------------------- |
+| `--surface-canvas`      | `#fafafa` | `#0a0a0a` | page background                                     |
+| `--surface-raised`      | `#ffffff` | `#111111` | cards, tables, inputs, menus                        |
+| `--surface-inset`       | `#f2f2f2` | `#1a1a1a` | wells, code blocks, selected rows, the device frame |
+| `--text-primary`        | `#171717` | `#ededed` | headings, values, primary button fill               |
+| `--text-secondary`      | `#4d4d4d` | `#a1a1a1` | body copy, nav links                                |
+| `--text-muted`          | `#6b6b6b` | `#878787` | captions, metadata, table headers, counts           |
+| `--text-faint`          | `#a1a1a1` | `#5c5c5c` | disabled text and decoration (chevrons, separators) |
+| `--text-placeholder`    | `#737373` | `#878787` | input placeholders                                  |
+| `--line`                | `#ebebeb` | `#262626` | every 1px border and divider of layout              |
+| `--line-strong`         | `#d4d4d4` | `#3d3d3d` | focused or hovered borders                          |
+| `--line-control`        | `#c9c9c9` | `#4a4a4a` | the border of buttons, inputs, selects, segments    |
+| `--line-control-strong` | `#a3a3a3` | `#5e5e5e` | a control's border on hover or focus                |
+| `--on-primary`          | `#ffffff` | `#0a0a0a` | text on the ink button                              |
+| `--focus`               | `#0070f3` | `#3291ff` | focus ring and inline links only                    |
+| `--brand`               | `#171717` | `#ededed` | primary button fill, selected-nav marker, logo tile |
+| `--brand-ink`           | `#171717` | `#ededed` | primary button hover                                |
+| `--on-brand`            | `#ffffff` | `#0a0a0a` | text on the brand fill                              |
+| `--brand-soft`          | `#f2f2f2` | `#1f1f1f` | selected backgrounds (reserved)                     |
+| `--rail`                | `#0f1218` | `#0d0f14` | navigation rail background, both themes             |
+| `--rail-2`              | `#1b2029` | `#181b23` | rail hover and selected item                        |
+| `--rail-ink`            | `#d7dae3` | `#d7dae3` | rail text                                           |
+| `--rail-muted`          | `#8b92a3` | `#8b92a3` | rail group labels and counts                        |
+| `--rail-line`           | `#252b36` | `#232834` | rail borders                                        |
 
 ### State (always paired with a word or icon)
 
@@ -120,12 +122,14 @@ Nothing is set below the caption's 12px, and sizes stay on the scale (no 11px or
 
 ## Components
 
-- **Buttons.** Primary: ink fill, `--on-primary` text. Secondary: `--surface-raised` with a `--line`
-  border. Destructive: `--state-error-text` text on a raised button; a filled red button only inside the
-  confirming dialog. Height 28px in tables and toolbars, 32px elsewhere, 36px in forms; 6px radius,
-  label weight 500.
-- **Inputs.** Raised surface, 1px line, 6px radius, visible label above, helper or error below in
-  caption size. Errors use `--state-error-text` text and an icon, and keep the entered value.
+- **Buttons.** Primary: ink fill, `--on-primary` text. Secondary: `--surface-raised` with a
+  `--line-control` border (a step darker than layout hairlines, so a button reads as one on a raised
+  card), `--line-control-strong` on hover. Destructive: `--state-error-text` text on a raised button;
+  a filled red button only inside the confirming dialog. Ghost (no border, no fill) only for icon
+  buttons: a button with a word in it always has a border or a fill, never a bare label. Height 28px
+  in tables and toolbars, 32px elsewhere, 36px in forms; 6px radius, label weight 500.
+- **Inputs.** Raised surface, 1px `--line-control` border, 6px radius, visible label above, helper
+  or error below in caption size. Errors use `--state-error-text` text and an icon, and keep the entered value.
 - **Status.** Dot (8px circle in the state color) followed by the state word. Never color alone.
 - **Tables.** Semantic `<table>`, full width of their section, row label column wide enough not to
   wrap, numeric columns and their headers right-aligned with tabular numerals, identifiers in mono,

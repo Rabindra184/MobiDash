@@ -185,7 +185,7 @@ export const DeviceHistoryBody = ({
                 borderRadius: 4,
                 color: kind === key ? 'var(--text-primary)' : 'var(--text-muted)',
                 background: kind === key ? 'var(--surface-raised)' : 'transparent',
-                boxShadow: kind === key ? '0 0 0 1px var(--line)' : 'none',
+                boxShadow: kind === key ? '0 0 0 1px var(--line-control)' : 'none',
               }}
             >
               {label}

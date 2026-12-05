@@ -305,7 +305,7 @@ export const ReservationsScreen = () => {
                               +1 hour
                             </Btn>
                             <Btn
-                              variant="ghost"
+                              variant="secondary"
                               size="sm"
                               disabled={busy === r.udid}
                               onClick={() => void release(r.udid)}
@@ -424,7 +424,9 @@ export const ReservationsScreen = () => {
                       className={`h-full whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
                         layout === k ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
                       }`}
-                      style={layout === k ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+                      style={
+                        layout === k ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined
+                      }
                     >
                       {label}
                     </button>
@@ -481,7 +483,7 @@ export const ReservationsScreen = () => {
                               <span
                                 aria-hidden="true"
                                 className="grid h-6 w-6 place-items-center rounded-full bg-inset text-xs font-semibold text-text-secondary"
-                                style={{ boxShadow: '0 0 0 1px var(--line)' }}
+                                style={{ boxShadow: '0 0 0 1px var(--line-control)' }}
                               >
                                 {initialsOf(who(r))}
                               </span>
@@ -536,7 +538,11 @@ export const ReservationsScreen = () => {
                             {mayRelease(r) &&
                               (confirm === r.udid ? (
                                 <span className="inline-flex items-center gap-1.5">
-                                  <Btn variant="ghost" size="sm" onClick={() => setConfirm(null)}>
+                                  <Btn
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => setConfirm(null)}
+                                  >
                                     Keep
                                   </Btn>
                                   <Btn
@@ -552,7 +558,7 @@ export const ReservationsScreen = () => {
                                 <span className="inline-flex items-center gap-1.5">
                                   {mineRow && (
                                     <Btn
-                                      variant="ghost"
+                                      variant="secondary"
                                       size="sm"
                                       disabled={busy === r.udid}
                                       onClick={() => void extend(r)}
@@ -729,7 +735,7 @@ function ReservationTimeline({
           <span className="flex items-center gap-1.5">
             <span
               className="h-2.5 w-4 rounded-sm bg-inset"
-              style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+              style={{ boxShadow: 'inset 0 0 0 1px var(--line-control)' }}
             />
             Others
           </span>

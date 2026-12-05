@@ -314,7 +314,9 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
                   className={`flex h-full items-center gap-2 whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
                     layout === l.key ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
                   }`}
-                  style={layout === l.key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+                  style={
+                    layout === l.key ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined
+                  }
                 >
                   <LayoutIcon cols={l.cols} rows={l.rows} on={layout === l.key} />
                   <span className="hidden xl:inline">{l.label}</span>
@@ -346,7 +348,7 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
                   className={`flex h-full items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
                     mode === m ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
                   }`}
-                  style={mode === m ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+                  style={mode === m ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined}
                 >
                   <Ic size={14} aria-hidden="true" />
                   {label}
@@ -984,7 +986,7 @@ function MarkList({ recorder }: { recorder: Recorder }) {
                 placeholder="What went wrong?"
                 aria-label={`Note for the mark at ${clock(m.t)}`}
                 maxLength={140}
-                className="mt-1.5 h-8 w-full rounded-control border border-line bg-raised px-2.5 text-[13px] text-ink placeholder:text-text-placeholder outline-none transition-colors duration-150 focus:border-brand focus:ring-2 focus:ring-brand/15"
+                className="mt-1.5 h-8 w-full rounded-control border border-line-control bg-raised px-2.5 text-[13px] text-ink placeholder:text-text-placeholder outline-none transition-colors duration-150 focus:border-brand focus:ring-2 focus:ring-brand/15"
               />
             </div>
           </li>
@@ -1071,7 +1073,7 @@ function RecordControls({ recorder, canRecord }: { recorder: Recorder; canRecord
           <button
             type="button"
             onClick={discard}
-            className={`${base} border border-line bg-raised text-text-secondary hover:bg-inset hover:text-ink`}
+            className={`${base} border border-line-control bg-raised text-text-secondary hover:bg-inset hover:border-line-control-strong hover:text-ink`}
           >
             <Trash2 size={14} aria-hidden="true" />
             Discard
@@ -1096,7 +1098,7 @@ function RecordControls({ recorder, canRecord }: { recorder: Recorder; canRecord
               ? 'Record every tile into one video, kept in this browser until you download it'
               : 'Put a device on the wall first'
           }
-          className={`${base} ${url ? 'border border-line bg-raised text-ink hover:bg-inset' : 'bg-ink text-on-primary hover:opacity-90'}`}
+          className={`${base} ${url ? 'border border-line-control bg-raised text-ink hover:bg-inset hover:border-line-control-strong' : 'bg-ink text-on-primary hover:opacity-90'}`}
         >
           <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full bg-state-error" />
           {url ? 'Record again' : 'Start recording'}

@@ -23,6 +23,10 @@
   --text-placeholder: #737373;
   --line: #ebebeb;
   --line-strong: #d4d4d4;
+  /* Buttons, inputs and selects: a step darker than the layout hairline, so a control reads as
+     one even on a raised card. */
+  --line-control: #c9c9c9;
+  --line-control-strong: #a3a3a3;
   --on-primary: #ffffff;
   --focus: #0070f3;
 
@@ -97,6 +101,8 @@
     --text-placeholder: #878787;
     --line: #262626;
     --line-strong: #3d3d3d;
+    --line-control: #4a4a4a;
+    --line-control-strong: #5e5e5e;
     --on-primary: #0a0a0a;
     --focus: #3291ff;
 
@@ -145,6 +151,8 @@
   --text-placeholder: #878787;
   --line: #262626;
   --line-strong: #3d3d3d;
+  --line-control: #4a4a4a;
+  --line-control-strong: #5e5e5e;
   --on-primary: #0a0a0a;
   --focus: #3291ff;
 
@@ -246,9 +254,11 @@ textarea {
   font: inherit;
   color: inherit;
 }
+/* Only the width: `border: 0` would also set `border-style: none`, which outranks preflight's
+   `solid`, so a button's `border` class drew nothing and secondary buttons read as text. */
 button {
   background: none;
-  border: 0;
+  border-width: 0;
   cursor: pointer;
   padding: 0;
 }

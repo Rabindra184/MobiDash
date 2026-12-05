@@ -802,7 +802,9 @@ function SelectorDrawer({
                           lang === l ? 'bg-raised text-ink' : 'text-text-muted hover:text-ink'
                         }`}
                         style={
-                          lang === l ? { boxShadow: 'inset 0 0 0 1px var(--line)' } : undefined
+                          lang === l
+                            ? { boxShadow: 'inset 0 0 0 1px var(--line-control)' }
+                            : undefined
                         }
                       >
                         {name}

@@ -19,6 +19,8 @@ export default {
         inset: v('surface-inset'),
         line: v('line'),
         'line-strong': v('line-strong'),
+        'line-control': v('line-control'),
+        'line-control-strong': v('line-control-strong'),
         'line-menu': v('line-menu'),
         ink: v('text-primary'),
         'on-primary': v('on-primary'),

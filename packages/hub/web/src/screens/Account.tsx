@@ -538,7 +538,7 @@ export const AccountScreen = () => {
                 key={p}
                 className="mono rounded px-1.5 text-xs text-text-secondary"
                 style={{
-                  boxShadow: 'inset 0 0 0 1px var(--line)',
+                  boxShadow: 'inset 0 0 0 1px var(--line-control)',
                   background: 'var(--surface-canvas)',
                 }}
               >

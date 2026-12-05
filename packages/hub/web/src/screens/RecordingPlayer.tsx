@@ -469,7 +469,7 @@ export function Player({ session }: { session: V1Session }) {
                 {b.source === 'test' ? 'from the test' : ''}
               </span>
               <Btn
-                variant="ghost"
+                variant="secondary"
                 size="sm"
                 disabled={busy}
                 onClick={() => act(() => removeRecordingItem(session.id, 'bookmarks', b.id))}

@@ -78,7 +78,7 @@ export const FilterPill = ({
           padding: '0 10px',
           borderRadius: 6,
           background: neutral ? 'var(--surface-raised)' : 'var(--surface-inset)',
-          border: `1px solid ${neutral ? 'var(--line)' : 'var(--line-strong)'}`,
+          border: `1px solid ${neutral ? 'var(--line-control)' : 'var(--line-control-strong)'}`,
           color: 'var(--text-secondary)',
           fontSize: 14,
         }}

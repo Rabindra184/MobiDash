@@ -427,7 +427,7 @@ const RecentSessionsPanel = ({
             ))}
           </div>
           <Btn
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={onViewAll}
             iconRight={<IconChevRight size={16} />}
@@ -1169,7 +1169,7 @@ const RecentBuildsPanel = ({
     right={
       <Btn
         type="button"
-        variant="ghost"
+        variant="secondary"
         size="sm"
         onClick={onViewAll}
         iconRight={<IconChevRight size={16} />}

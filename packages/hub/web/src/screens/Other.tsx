@@ -64,7 +64,7 @@ export const BulkResults = ({
           </FieldError>
         ))}
       </div>
-      <Btn variant="ghost" size="sm" onClick={onDismiss}>
+      <Btn variant="secondary" size="sm" onClick={onDismiss}>
         Dismiss
       </Btn>
     </div>

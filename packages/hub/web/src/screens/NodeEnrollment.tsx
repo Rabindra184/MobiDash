@@ -84,7 +84,12 @@ export function EnrollmentTokens({
       right={
         <>
           {spent > 0 && (
-            <Btn type="button" variant="ghost" size="sm" onClick={() => setShowSpent((s) => !s)}>
+            <Btn
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowSpent((s) => !s)}
+            >
               {showSpent ? 'Hide used and expired' : `Show used and expired (${spent})`}
             </Btn>
           )}

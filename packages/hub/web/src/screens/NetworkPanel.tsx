@@ -292,7 +292,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
         )}
         {capture && (
           <span style={{ marginLeft: 'auto' }}>
-            <Btn variant="ghost" size="sm" icon={<IconDownload size={14} />} onClick={download}>
+            <Btn variant="secondary" size="sm" icon={<IconDownload size={14} />} onClick={download}>
               Download HAR
             </Btn>
           </span>

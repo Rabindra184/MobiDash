@@ -654,7 +654,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
             />
           )}
           {filtersOn && (
-            <Btn variant="ghost" size="sm" onClick={clearFilters}>
+            <Btn variant="secondary" size="sm" onClick={clearFilters}>
               Clear filters
             </Btn>
           )}
@@ -691,7 +691,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                   style={{
                     color: view === key ? 'var(--text-primary)' : 'var(--text-muted)',
                     background: view === key ? 'var(--surface-raised)' : 'transparent',
-                    boxShadow: view === key ? '0 0 0 1px var(--line)' : 'none',
+                    boxShadow: view === key ? '0 0 0 1px var(--line-control)' : 'none',
                   }}
                 >
                   <Ic size={16} />
@@ -997,7 +997,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                   {open.udid}
                 </p>
               </div>
-              <Btn variant="ghost" size="sm" onClick={() => setOpenId(null)}>
+              <Btn variant="secondary" size="sm" onClick={() => setOpenId(null)}>
                 Close
               </Btn>
             </div>

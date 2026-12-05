@@ -672,7 +672,7 @@ export function SessionEvidence({
               Inspect (read only)
             </Btn>
           )}
-          <Btn variant="ghost" size="sm" onClick={onClose}>
+          <Btn variant="secondary" size="sm" onClick={onClose}>
             Close
           </Btn>
         </div>

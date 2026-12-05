@@ -332,7 +332,7 @@ function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
           <div style={{ fontSize: 14, color: 'var(--text-secondary)' }}>
             {link.title}: emailed to {link.link.to}. It works once and expires{' '}
             {fmtDate(link.link.expiresAt)}.{' '}
-            <Btn type="button" variant="ghost" size="sm" onClick={() => setLink(null)}>
+            <Btn type="button" variant="secondary" size="sm" onClick={() => setLink(null)}>
               Dismiss
             </Btn>
           </div>
@@ -543,7 +543,7 @@ function ServiceAccountsPanel({ canKeys, q }: { canKeys: boolean; q: string }) {
               <span style={{ flex: 1 }}>New key for {keyFor.name}</span>
               <Btn
                 type="button"
-                variant="ghost"
+                variant="secondary"
                 size="sm"
                 icon={<IconX size={14} />}
                 onClick={() => setKeyFor(null)}

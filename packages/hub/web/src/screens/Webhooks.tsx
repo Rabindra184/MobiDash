@@ -343,7 +343,7 @@ export const WebhooksScreen = () => {
               </button>
             ))}
           </div>
-          <label className="my-2 flex h-8 w-full items-center gap-2 rounded-control border border-line bg-raised px-2.5 text-text-faint focus-within:border-brand sm:w-72">
+          <label className="my-2 flex h-8 w-full items-center gap-2 rounded-control border border-line-control bg-raised px-2.5 text-text-faint focus-within:border-brand sm:w-72">
             <Search size={14} aria-hidden="true" />
             <input
               aria-label="Search webhooks"

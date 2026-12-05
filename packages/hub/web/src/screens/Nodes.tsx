@@ -388,7 +388,9 @@ export const NodesScreen = () => {
                     className={`h-full whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
                       platform === key ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
                     }`}
-                    style={platform === key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+                    style={
+                      platform === key ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined
+                    }
                   >
                     {label}
                   </button>
@@ -520,7 +522,7 @@ export const NodesScreen = () => {
                                     boxShadow:
                                       i < (n.devices_busy ?? 0)
                                         ? undefined
-                                        : 'inset 0 0 0 1px var(--line)',
+                                        : 'inset 0 0 0 1px var(--line-control)',
                                   }}
                                 />
                               ))}
@@ -664,7 +666,7 @@ function NodeDrawer({
             {node.platform && <span>{platformName(node.platform)}</span>}
           </div>
         </div>
-        <Btn variant="ghost" size="sm" onClick={onClose}>
+        <Btn variant="secondary" size="sm" onClick={onClose}>
           Close
         </Btn>
       </header>

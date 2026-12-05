@@ -657,7 +657,7 @@ function ExportButtons({
       >
         Export CSV
       </Btn>
-      <Btn variant="ghost" size="md" disabled={busy} onClick={() => run('json')}>
+      <Btn variant="secondary" size="md" disabled={busy} onClick={() => run('json')}>
         JSON
       </Btn>
     </span>
@@ -1512,7 +1512,7 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
       }
     >
       <div>
-        <Btn variant="ghost" size="sm" onClick={onBack}>
+        <Btn variant="secondary" size="sm" onClick={onBack}>
           ← All builds
         </Btn>
       </div>

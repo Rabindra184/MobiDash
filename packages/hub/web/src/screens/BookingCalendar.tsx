@@ -639,7 +639,7 @@ function BookingDetails({
         {mayCancel(b, me, can) &&
           (confirm ? (
             <>
-              <Btn variant="ghost" size="sm" onClick={() => setConfirm(false)} disabled={busy}>
+              <Btn variant="secondary" size="sm" onClick={() => setConfirm(false)} disabled={busy}>
                 Keep
               </Btn>
               <Btn variant="primary" size="sm" onClick={() => void cancel()} disabled={busy}>

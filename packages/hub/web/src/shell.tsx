@@ -470,7 +470,7 @@ export const Topbar = ({
         <button
           onClick={onOpenPalette}
           aria-label="Open command palette"
-          className="relative w-full h-8 flex items-center pl-9 pr-14 bg-canvas border border-line rounded-control text-left text-sm text-text-muted hover:border-line-strong transition-colors duration-150 ease-out"
+          className="relative w-full h-8 flex items-center pl-9 pr-14 bg-canvas border border-line-control rounded-control text-left text-sm text-text-muted hover:border-line-control-strong transition-colors duration-150 ease-out"
         >
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
           {/* The field is 160px below 1280px: the short label fits beside the shortcut. */}
@@ -838,7 +838,7 @@ const SegGroup = <T extends string>({ value, options, onChange }: SegGroupProps<
           fontWeight: 500,
           color: value === k ? 'var(--text-primary)' : 'var(--text-muted)',
           background: value === k ? 'var(--surface-raised)' : 'transparent',
-          boxShadow: value === k ? '0 0 0 1px var(--line)' : 'none',
+          boxShadow: value === k ? '0 0 0 1px var(--line-control)' : 'none',
           borderRadius: 4,
         }}
       >
@@ -1029,7 +1029,11 @@ export const AccountMenu = ({ route, onNav }: { route: string; onNav: (key: stri
                   className={`flex h-full flex-1 items-center justify-center gap-1.5 rounded text-xs font-medium transition-colors duration-150 ${
                     theme === value ? 'bg-raised text-ink' : 'text-text-muted hover:text-ink'
                   }`}
-                  style={theme === value ? { boxShadow: 'inset 0 0 0 1px var(--line)' } : undefined}
+                  style={
+                    theme === value
+                      ? { boxShadow: 'inset 0 0 0 1px var(--line-control)' }
+                      : undefined
+                  }
                 >
                   <Ic size={14} aria-hidden="true" />
                   {label}

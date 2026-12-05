@@ -869,7 +869,7 @@ function AlertRulesPanel() {
                   {busy ? 'Saving…' : 'Save rules'}
                 </Btn>
                 <Btn
-                  variant="ghost"
+                  variant="secondary"
                   disabled={busy || !dirty}
                   onClick={() => settings && setDraft(settings)}
                 >

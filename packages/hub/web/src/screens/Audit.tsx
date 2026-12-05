@@ -236,7 +236,7 @@ function ActionIcon({ r, size = 28 }: { r: AuditRecord; size?: number }) {
 }
 
 const FILTER_SELECT =
-  'h-8 appearance-none rounded-control border border-line bg-raised pl-2.5 pr-8 text-[13px] text-text-secondary outline-none transition-colors duration-150 hover:bg-inset focus:border-brand';
+  'h-8 appearance-none rounded-control border border-line-control bg-raised pl-2.5 pr-8 text-[13px] text-text-secondary outline-none transition-colors duration-150 hover:bg-inset hover:border-line-control-strong focus:border-brand';
 
 const Chip = ({ label, onRemove }: { label: string; onRemove: () => void }) => (
   <span className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-control border border-line bg-canvas pl-2 pr-1 text-xs font-medium text-text-secondary">
@@ -559,7 +559,7 @@ export const AuditScreen = () => {
           aria-label="Filter audit records"
           className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-3 sm:px-4"
         >
-          <label className="flex h-8 w-full items-center gap-2 rounded-control border border-line bg-raised px-2.5 text-text-faint focus-within:border-brand sm:w-80">
+          <label className="flex h-8 w-full items-center gap-2 rounded-control border border-line-control bg-raised px-2.5 text-text-faint focus-within:border-brand sm:w-80">
             <Search size={14} aria-hidden="true" />
             <input
               aria-label="Search loaded records"

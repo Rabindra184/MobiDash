@@ -124,7 +124,7 @@ export function DeviceLogViewer({
       className={`h-7 px-2.5 rounded text-[13px] whitespace-nowrap transition-colors duration-150 ease-out ${
         level === key ? 'bg-raised text-ink font-medium' : 'text-text-secondary hover:text-ink'
       }`}
-      style={level === key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+      style={level === key ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined}
     >
       {label}
     </button>
