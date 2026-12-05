@@ -84,6 +84,13 @@ export class SessionHistory {
        * trace id, so the trace is the same whichever Hub process ends the session.
        */
       traceParent?: string | null;
+      /**
+       * The dashboard's take control: the row is `origin = 'manual'` and announces nothing, kept
+       * or not (manual sessions are not test runs to integrations).
+       */
+      manual?: boolean;
+      /** A manual session kept from its start (`recording`: it asked to be recorded). */
+      keptReason?: 'recording' | null;
     } = {},
   ): Promise<void> {
     const { device } = granted;
@@ -128,10 +135,23 @@ export class SessionHistory {
             traceParent: options.traceParent,
             traceId: traceIdOfParent(options.traceParent),
           }),
+          ...(options.manual && { origin: 'manual' }),
         };
         // Written once: a repeated start neither rewrites the row nor announces it again.
         const { count } = await tx.session.createMany({ data: [row], skipDuplicates: true });
-        if (count === 1) {
+        if (count === 1 && options.manual && options.keptReason) {
+          // Kept by whoever asked for it: the request's creator, on the Hub's clock.
+          await tx.$executeRawUnsafe(
+            `UPDATE "Session" s
+                SET kept_at = ${NOW}, kept_by_type = q.created_by_type,
+                    kept_by_id = q.created_by_id, kept_reason = $2
+               FROM session_requests q
+              WHERE s.id = $1 AND q.id = s.id`,
+            sessionId,
+            options.keptReason,
+          );
+        }
+        if (count === 1 && !options.manual) {
           await enqueueWebhook(
             tx,
             organizationId,
@@ -171,14 +191,17 @@ export class SessionHistory {
           include: { build: { select: { name: true } } },
         });
 
-        const payload = sessionEventPayload(
-          { ...row, buildName: row.build?.name ?? null, tags: parseTags(row.tags) },
-          true,
-        );
-        if (result === 'failed') {
-          await enqueueWebhook(tx, row.organizationId, 'session_failed', payload);
+        // A manual session announces nothing, decided with the row in this transaction.
+        if (row.origin !== 'manual') {
+          const payload = sessionEventPayload(
+            { ...row, buildName: row.build?.name ?? null, tags: parseTags(row.tags) },
+            true,
+          );
+          if (result === 'failed') {
+            await enqueueWebhook(tx, row.organizationId, 'session_failed', payload);
+          }
+          await enqueueWebhook(tx, row.organizationId, 'session_stopped', payload);
         }
-        await enqueueWebhook(tx, row.organizationId, 'session_stopped', payload);
         // A lease-only session's request says the queue traces it; /wd/hub traces its own. Read
         // only for a lease-only session's row, which alone carries a trace parent.
         const traced = row.traceParent
@@ -194,7 +217,8 @@ export class SessionHistory {
     });
     // After commit, and only by the call that closed the row: the span is written once.
     if (closed) traceEnded(closed, result, reason);
-    if (closed && result === 'failed') this.onFailed?.(sessionId);
+    // A lapsed lease ending someone's take control is not a test failure: never analysed.
+    if (closed && result === 'failed' && closed.origin !== 'manual') this.onFailed?.(sessionId);
   }
 
   /**
@@ -206,7 +230,8 @@ export class SessionHistory {
    * pass closes it as `lease expired`. Legacy rows, which never had a lease, and
    * sessions whose lease ran out while the Hub was down are closed like any failed end: their
    * allocated request EXPIRED, their webhooks queued in the same transaction, then analysed
-   * (`onFailed`) and audited as the Hub's. Returns how many were failed.
+   * (`onFailed`) and audited as the Hub's. A manual session is closed, expired and audited the
+   * same way, but queues no webhooks and is never analysed. Returns how many were failed.
    */
   async recoverOrphans(): Promise<number> {
     const rows: any[] = await this.db.$transaction(async (tx: any) => {
@@ -227,7 +252,7 @@ export class SessionHistory {
                 f.device_name AS "deviceName", f.device_platform AS "devicePlatform",
                 f.device_version AS "deviceVersion", f.tags,
                 f.organization_id AS "organizationId", b.name AS "buildName",
-                f.trace_parent AS "traceParent",
+                f.trace_parent AS "traceParent", f.origin,
                 coalesce((SELECT q.traced FROM session_requests q WHERE q.id = f.id), false)
                   AS traced
            FROM failed f LEFT JOIN "Build" b ON b.id = f.build_id`,
@@ -243,6 +268,7 @@ export class SessionHistory {
         closed.map((row) => row.id),
       );
       for (const row of closed) {
+        if (row.origin === 'manual') continue; // announces nothing, like `ended`
         const payload = sessionEventPayload({ ...row, tags: parseTags(row.tags) }, true);
         await enqueueWebhook(tx, row.organizationId, 'session_failed', payload);
         await enqueueWebhook(tx, row.organizationId, 'session_stopped', payload);
@@ -263,6 +289,7 @@ export class SessionHistory {
       } catch (err) {
         log.warn(`Session ${row.id}: could not audit recovery (${(err as Error).message})`);
       }
+      if (row.origin === 'manual') continue;
       try {
         this.onFailed?.(row.id);
       } catch (err) {

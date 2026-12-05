@@ -3,6 +3,13 @@
  * against a real Postgres. Skipped unless XENON_TEST_DATABASE_URL is set.
  */
 import { expect } from 'chai';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import request from 'supertest';
+import { ApiKeyService } from '../../src/auth/ApiKeyService';
+import { UserService } from '../../src/auth/UserService';
+import { createHubServer } from '../../src/server';
+import { FakeNode } from '../support/FakeNode';
 import type { AuditEventInput, AuditSink } from '../../src/audit/AuditService';
 import { DEFAULT_ORG_ID, type Principal } from '../../src/auth/principal';
 import {
@@ -16,6 +23,11 @@ import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
 const ORG = DEFAULT_ORG_ID;
+const V1 = '/xenon/api/v1';
+const BOOTSTRAP = 'bootstrap-manual-sessions';
+const PASSWORD = 'manual sessions password';
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+type Headers = Record<string, string>;
 const OTHER_ORG = 'org_manual_other';
 
 function principal(id: string, extra: Partial<Principal> = {}): Principal {
@@ -269,5 +281,160 @@ class RecordingSink implements AuditSink {
     await db.$executeRawUnsafe(BACKFILL_SQL);
 
     expect(await row('wd')).to.include({ origin: 'test', kept_at: null, kept_reason: null });
+  });
+  describe('POST /sessions with manual (real Hub)', () => {
+    let server: http.Server;
+    let node: FakeNode;
+    let tester: Headers;
+    let testerId: string;
+    let serviceKey: Headers;
+    const bootstrap: Headers = { 'X-Xenon-API-Key': BOOTSTRAP };
+
+    const call = (method: string, path: string, headers: Headers, body?: object) => {
+      const r = (request(server) as any)[method](path).set(headers);
+      return body === undefined ? r : r.send(body);
+    };
+
+    before(async () => {
+      server = await createHubServer({
+        port: 0,
+        dbProvider: 'postgresql',
+        databaseUrl: process.env.DATABASE_URL!,
+        nodeToken: 'enroll-manual',
+        apiKey: BOOTSTRAP,
+        allowedOrigins: [],
+        devMode: false,
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as AddressInfo).port;
+      node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+      await node.connect({ name: 'mac-manual', enrollmentToken: 'enroll-manual' });
+      node.inventory([{ udid: 'm1' }, { udid: 'm2' }]);
+      for (let i = 0; i < 200; i++) {
+        if ((await db.device.count({ where: { organizationId: ORG } })) === 2) break;
+        await sleep(25);
+      }
+
+      const users = new UserService(db);
+      const u = await users.createUser({
+        email: 'tester@example.com',
+        name: 'Tester',
+        password: PASSWORD,
+      });
+      await users.addMembership(u.id, ORG, 'engineer');
+      testerId = u.id;
+      const login = await call(
+        'post',
+        `${V1}/auth/login`,
+        {},
+        { email: u.email, password: PASSWORD },
+      );
+      expect(login.status, JSON.stringify(login.body)).to.equal(200);
+      tester = {
+        Cookie: String(login.headers['set-cookie'][0]).split(';')[0],
+        'X-Xenon-CSRF': login.body.csrfToken,
+      };
+
+      const sa = await db.serviceAccount.create({
+        data: { organizationId: ORG, name: 'ci', role: 'engineer', createdBy: 'test' },
+      });
+      const { key } = await new ApiKeyService(db).create({
+        orgId: ORG,
+        owner: { type: 'service_account', id: sa.id },
+        name: 'ci-key',
+        scopes: 'all',
+      });
+      serviceKey = { 'X-Xenon-API-Key': key };
+    });
+
+    after(async () => {
+      await node?.crash();
+      // Let the gateway record the Node offline before the database is dropped under it.
+      for (let i = 0; i < 80; i++) {
+        if ((await db.node.count({ where: { status: 'ONLINE' } })) === 0) break;
+        await sleep(25);
+      }
+      if (server) await new Promise((resolve) => server.close(resolve));
+    });
+
+    async function storedRow(id: string): Promise<any> {
+      const [r] = await db.$queryRawUnsafe(
+        `SELECT s.origin, s.kept_at, s.kept_by_type, s.kept_by_id, s.kept_reason, q.manual
+           FROM "Session" s JOIN session_requests q ON q.id = s.id
+          WHERE s.id = $1`,
+        id,
+      );
+      return r;
+    }
+
+    it("POST /sessions with manual true from a person's cookie is stored manual on the request and the row", async () => {
+      const res = await call('post', `${V1}/sessions`, tester, {
+        capabilities: { 'appium:udid': 'm1', 'xenon:name': 'Manual control' },
+        manual: true,
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      expect(res.body.status).to.equal('ALLOCATED');
+      expect(await storedRow(res.body.sessionId)).to.include({
+        manual: true,
+        origin: 'manual',
+        kept_at: null,
+        kept_reason: null,
+      });
+      await call('delete', `${V1}/sessions/${res.body.sessionId}`, tester).expect(204);
+    });
+
+    it('manual true with xenon:record true starts kept with reason recording', async () => {
+      const res = await call('post', `${V1}/sessions`, tester, {
+        capabilities: { 'appium:udid': 'm2', 'xenon:record': true },
+        manual: true,
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      const stored = await storedRow(res.body.sessionId);
+      expect(stored).to.include({
+        manual: true,
+        origin: 'manual',
+        kept_by_type: 'user',
+        kept_by_id: testerId,
+        kept_reason: 'recording',
+      });
+      expect(stored.kept_at).to.be.instanceOf(Date);
+      await call('delete', `${V1}/sessions/${res.body.sessionId}`, tester).expect(204);
+    });
+
+    // An OAuth agent's token is a credential on /xenon/mcp only (401 here, ADR-0045); its
+    // refusal is the service's, covered in session-history.pg.spec.ts.
+    it('manual true is refused 400 manual_not_allowed from a service account key and the bootstrap key', async () => {
+      for (const headers of [serviceKey, bootstrap]) {
+        const res = await call('post', `${V1}/sessions`, headers, {
+          capabilities: { platformName: 'Android' },
+          manual: true,
+        });
+        expect(res.status, JSON.stringify(res.body)).to.equal(400);
+        expect(res.body.error).to.equal('manual_not_allowed');
+      }
+      expect(await db.sessionRequest.count()).to.equal(0);
+    });
+
+    it('the session-group and SDK-lease routes refuse a body with manual true, 400 manual_not_allowed', async () => {
+      const group = await call('post', `${V1}/session-groups`, tester, {
+        devices: [
+          { role: 'a', capabilities: { platformName: 'Android' } },
+          { role: 'b', capabilities: { platformName: 'Android' } },
+        ],
+        manual: true,
+      });
+      expect(group.status, JSON.stringify(group.body)).to.equal(400);
+      expect(group.body.error).to.equal('manual_not_allowed');
+      for (const prefix of [`${V1}/sdk`, '/xenon/api/sdk']) {
+        const lease = await call('post', `${prefix}/leases`, tester, {
+          filters: { platform: 'android' },
+          manual: true,
+        });
+        expect(lease.status, `${prefix} ${JSON.stringify(lease.body)}`).to.equal(400);
+        expect(lease.body.error).to.equal('manual_not_allowed');
+      }
+      expect(await db.sessionRequest.count()).to.equal(0);
+      expect(await db.sdkLease.count()).to.equal(0);
+    });
   });
 });

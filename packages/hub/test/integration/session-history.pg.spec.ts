@@ -5,16 +5,21 @@
 import { expect } from 'chai';
 import { DeviceState } from '@xenon/core';
 import { LeaseService } from '../../src/lease/LeaseService';
-import { LeasedSessionService } from '../../src/session/LeasedSessionService';
+import {
+  LeasedSessionService,
+  ManualNotAllowedError,
+} from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
-import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+import { DEFAULT_ORG_ID, type Principal } from '../../src/auth/principal';
 
 const ORG = DEFAULT_ORG_ID;
 /** Who creates the sessions in this suite. */
 const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
+/** The same person signed in on the dashboard: the one kind of caller that may take control. */
+const ME_BY_COOKIE = { ...ME, via: 'cookie' as const };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -25,6 +30,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   let db: any;
   let sessions: LeasedSessionService;
   let grant: () => Promise<Record<string, unknown>>;
+  let history: SessionHistory;
+  let failed: string[];
 
   before(() => {
     testDb = createTestDb('history_test');
@@ -36,6 +43,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   });
 
   beforeEach(async () => {
+    await db.webhookEndpoint.deleteMany();
     await db.session.deleteMany();
     await db.build.deleteMany();
     await db.sessionRequest.deleteMany();
@@ -54,10 +62,13 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       },
     });
     grant = async () => ({});
+    failed = [];
+    history = new SessionHistory(db);
+    history.onFailed = (id) => failed.push(id);
     sessions = new LeasedSessionService({
       leases: new LeaseService(db),
       queue: new SessionQueue(db),
-      history: new SessionHistory(db),
+      history,
       maxGrantAttempts: 1,
       gateway: { sendCommand: () => grant() },
     });
@@ -175,5 +186,170 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect((await sessions.get(created.sessionId, ORG))!.status).to.equal('EXPIRED');
     const row = await db.session.findUnique({ where: { id: created.sessionId } });
     expect(row).to.include({ status: 'failed', failureReason: 'lease expired' });
+  });
+  describe('manual sessions', () => {
+    beforeEach(async () => {
+      // Without a subscribed endpoint nothing is ever queued, and silence would prove nothing.
+      await db.webhookEndpoint.create({
+        data: {
+          organizationId: ORG,
+          name: 'ci',
+          url: 'https://hooks.example.test/x',
+          secret: 'not-a-real-secret',
+          events: ['session_started', 'session_failed', 'session_stopped'],
+          createdByType: 'user',
+          createdById: 'admin',
+        },
+      });
+    });
+
+    const deliveriesFor = async (sessionId: string): Promise<string[]> =>
+      (
+        await db.$queryRawUnsafe(
+          `SELECT event FROM webhook_deliveries WHERE payload->>'sessionId' = $1
+            ORDER BY created_at, event`,
+          sessionId,
+        )
+      ).map((r: { event: string }) => r.event);
+
+    /** A Hub that has just restarted: a fresh history over the same database. */
+    const restartedHub = (): SessionHistory => {
+      const fresh = new SessionHistory(db);
+      fresh.onFailed = (id) => failed.push(id);
+      return fresh;
+    };
+
+    it('an unkept manual session queues no webhook on start or end', async () => {
+      const created = await sessions.create(
+        ME_BY_COOKIE,
+        { platformName: 'Android', 'xenon:name': 'Manual control' },
+        { ttlMs: 150, manual: true },
+      );
+      expect(created.status).to.equal('ALLOCATED');
+      const row = await db.session.findUnique({ where: { id: created.sessionId } });
+      expect(row).to.include({ status: 'running', origin: 'manual', keptAt: null });
+      expect(await deliveriesFor(created.sessionId)).to.deep.equal([]);
+
+      // A closed tab: renewals stop and the lease lapses, ended failed / lease expired.
+      await sleep(350);
+      expect((await sessions.get(created.sessionId, ORG))!.status).to.equal('EXPIRED');
+      const ended = await db.session.findUnique({ where: { id: created.sessionId } });
+      expect(ended).to.include({ status: 'failed', failureReason: 'lease expired' });
+      expect(await deliveriesFor(created.sessionId)).to.deep.equal([]);
+    });
+
+    it('an unkept manual session queues no webhook on orphan recovery', async () => {
+      const created = await sessions.create(
+        ME_BY_COOKIE,
+        { platformName: 'Android' },
+        { ttlMs: 150, manual: true },
+      );
+      // Overdue but not swept: the lease row is still ACTIVE, as after a Hub that was down.
+      await sleep(350);
+      const audited: any[] = [];
+      const fresh = restartedHub();
+      fresh.audit = { record: async (event: any) => void audited.push(event) };
+      expect(await fresh.recoverOrphans()).to.equal(1);
+
+      // Closed and its request over, so it never stays running; the access record stands.
+      const row = await db.session.findUnique({ where: { id: created.sessionId } });
+      expect(row).to.include({ status: 'failed', failureReason: 'hub_restart', origin: 'manual' });
+      const request = await db.sessionRequest.findUnique({ where: { id: created.sessionId } });
+      expect(request).to.include({ state: 'EXPIRED', failureReason: 'hub_restart' });
+      expect(audited.map((e) => e.action)).to.deep.equal(['session.end']);
+      expect(await deliveriesFor(created.sessionId)).to.deep.equal([]);
+    });
+
+    it('a test session still queues session_started and session_stopped', async () => {
+      const created = await sessions.create(ME, { platformName: 'Android' });
+      const row = await db.session.findUnique({ where: { id: created.sessionId } });
+      expect(row).to.include({ origin: 'test' });
+      await sessions.end(created.sessionId, ORG);
+      expect(await deliveriesFor(created.sessionId)).to.deep.equal([
+        'session_started',
+        'session_stopped',
+      ]);
+    });
+
+    it('a manual session never calls onFailed, from ended or recoverOrphans', async () => {
+      const ended = await sessions.create(
+        ME_BY_COOKIE,
+        { platformName: 'Android' },
+        { manual: true },
+      );
+      await sessions.end(ended.sessionId, ORG, 'lease expired', 'failed');
+      expect(await db.session.findUnique({ where: { id: ended.sessionId } })).to.include({
+        status: 'failed',
+      });
+
+      const orphan = await sessions.create(
+        ME_BY_COOKIE,
+        { platformName: 'Android' },
+        { ttlMs: 150, manual: true },
+      );
+      await sleep(350);
+      expect(await restartedHub().recoverOrphans()).to.equal(1);
+      expect(failed).to.deep.equal([]);
+
+      // A failed test session is still analysed.
+      const test = await sessions.create(ME, { platformName: 'Android' });
+      await sessions.end(test.sessionId, ORG, 'assertion failed', 'failed');
+      expect(failed).to.deep.equal([test.sessionId]);
+      expect(orphan.sessionId).to.not.equal(test.sessionId);
+    });
+
+    it('manual true with xenon:record true starts kept with reason recording', async () => {
+      const created = await sessions.create(
+        ME_BY_COOKIE,
+        { platformName: 'Android', 'xenon:record': true },
+        { manual: true },
+      );
+      const row = await db.session.findUnique({ where: { id: created.sessionId } });
+      expect(row).to.include({
+        origin: 'manual',
+        keptByType: 'user',
+        keptById: 'tester',
+        keptReason: 'recording',
+      });
+      expect(row.keptAt).to.be.instanceOf(Date);
+      expect(Math.abs(row.keptAt.getTime() - Date.now())).to.be.below(60_000);
+      expect(await deliveriesFor(created.sessionId)).to.deep.equal([]);
+    });
+
+    it('a test session asking to be recorded is never marked kept', async () => {
+      const created = await sessions.create(ME, { platformName: 'Android', 'xenon:record': true });
+      const row = await db.session.findUnique({ where: { id: created.sessionId } });
+      expect(row).to.include({ origin: 'test', keptAt: null, keptReason: null });
+    });
+
+    it('manual true is refused for a service account, an OAuth agent and the bootstrap key', async () => {
+      const callers: Pick<Principal, 'orgId' | 'actor' | 'via'>[] = [
+        { orgId: ORG, actor: { type: 'service_account', id: 'ci' }, via: 'key' },
+        { orgId: ORG, actor: { type: 'user', id: 'tester' }, via: 'oauth' },
+        { orgId: ORG, actor: { type: 'bootstrap', id: 'bootstrap' }, via: 'bootstrap' },
+        // Nothing says how it signed in: refused, never assumed to be a person.
+        { orgId: ORG, actor: { type: 'user', id: 'tester' } } as any,
+      ];
+      for (const caller of callers) {
+        let thrown: unknown;
+        await sessions
+          .create(caller, { platformName: 'Android' }, { manual: true })
+          .catch((err) => (thrown = err));
+        expect(thrown, JSON.stringify(caller)).to.be.instanceOf(ManualNotAllowedError);
+        expect((thrown as ManualNotAllowedError).code).to.equal('manual_not_allowed');
+      }
+      expect(await db.sessionRequest.count()).to.equal(0);
+      expect(await db.session.count()).to.equal(0);
+    });
+
+    it("a person's own key may take control", async () => {
+      const created = await sessions.create(
+        { ...ME, via: 'key' },
+        { platformName: 'Android' },
+        { manual: true },
+      );
+      const request = await db.sessionRequest.findUnique({ where: { id: created.sessionId } });
+      expect(request.manual).to.equal(true);
+    });
   });
 });

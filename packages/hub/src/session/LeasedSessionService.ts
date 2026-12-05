@@ -132,6 +132,24 @@ export class GroupRequestError extends Error {
 
 const ROLE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
+/**
+ * A manual session asked for by something other than a person signed in on the dashboard or
+ * with their own key, or on a request that could run a test (a group, an SDK lease). A tester's
+ * take control is a person's; machines run tests, and their sessions stay test sessions.
+ */
+export class ManualNotAllowedError extends Error {
+  readonly code = 'manual_not_allowed';
+  constructor(message = 'Only a person taking control of one device may start a manual session') {
+    super(message);
+    this.name = 'ManualNotAllowedError';
+  }
+}
+
+/** Only a user, signed in by cookie or by a key they own; an unknown `via` is refused. */
+function mayStartManual(principal: Pick<Principal, 'actor'> & Partial<Pick<Principal, 'via'>>) {
+  return principal.actor.type === 'user' && (principal.via === 'cookie' || principal.via === 'key');
+}
+
 export interface CreateSessionOptions {
   /** Lease length once a device is granted; the client renews before it runs out. */
   ttlMs?: number;
@@ -152,6 +170,11 @@ export interface CreateSessionOptions {
    * Hub process can tell it from a lease-only session (`originOf`).
    */
   webdriver?: boolean;
+  /**
+   * The dashboard's take control: a single-device lease-only session whose history row starts
+   * unkept, sends no webhooks and is never analysed. Only a person may ask for it.
+   */
+  manual?: boolean;
 }
 
 /** The stored form of a request's trace context, or undefined when the queue does not trace it. */
@@ -248,7 +271,8 @@ export class LeasedSessionService {
    * served.
    */
   async create(
-    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'keyId' | 'teamId'>>,
+    principal: Pick<Principal, 'orgId' | 'actor'> &
+      Partial<Pick<Principal, 'keyId' | 'teamId' | 'via'>>,
     capabilities: Record<string, unknown>,
     options: CreateSessionOptions = {},
   ): Promise<SessionOutcome> {
@@ -274,10 +298,13 @@ export class LeasedSessionService {
 
   private async createSession(
     sessionId: string,
-    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'teamId'>>,
+    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'teamId' | 'via'>>,
     requested: Record<string, unknown>,
     options: CreateSessionOptions,
   ): Promise<SessionOutcome> {
+    if (options.manual && (options.webdriver || !mayStartManual(principal))) {
+      throw new ManualNotAllowedError();
+    }
     const orgId = principal.orgId;
     const capabilities = withoutOptionSecrets(requested);
     await this.checkRequest(principal, capabilities);
@@ -291,6 +318,7 @@ export class LeasedSessionService {
       priority: options.priority,
       trace: traceOf(options),
       webdriver: options.webdriver,
+      manual: options.manual === true,
     });
     await this.dispatch();
     let outcome = (await this.get(sessionId, orgId))!;
@@ -973,6 +1001,9 @@ export class LeasedSessionService {
     await this.history?.started(request.id, capabilities, acquired, request.organizationId, {
       recording: recording === 'on',
       traceParent,
+      manual: request.manual,
+      // Asking for a recording is asking to keep evidence, whether or not one can be made.
+      keptReason: request.manual && capabilities['xenon:record'] === true ? 'recording' : null,
     });
     log.info(`Session ${request.id} allocated device ${device.udid} (token ${lease.fencingToken})`);
     this.settled.emit(request.id);

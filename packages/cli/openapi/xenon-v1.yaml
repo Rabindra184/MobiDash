@@ -7083,6 +7083,13 @@ components:
           type: number
           maximum: 120000
           description: Hold this call open up to this long for a device; larger values are read as 120000
+        manual:
+          type: boolean
+          description: |
+            The dashboard's take control: a manual session, whose history is kept only if the
+            tester keeps it, and which sends no webhooks. Only `true` asks for it. Only a person
+            may: a user signed in by cookie or with a key they own; anyone else is refused 400
+            `manual_not_allowed`.
     SessionOutcome:
       description: Where a session request stands; `status` tells the three shapes apart
       oneOf:

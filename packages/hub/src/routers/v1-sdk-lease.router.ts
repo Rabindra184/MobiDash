@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
 import { SdkLeaseError, type SdkLeaseService } from '../lease/SdkLeaseService';
+import { ManualNotAllowedError } from '../session/LeasedSessionService';
 
 const log = createLogger('SdkLeaseRouter');
 
@@ -60,6 +61,11 @@ export function makeSdkLeaseRouter(leases: SdkLeaseService, hubVersion: string):
   });
 
   router.post('/leases', canLease, async (req, res) => {
+    // An SDK lease can run tests: refused, never silently created as a test lease.
+    if (req.body?.manual === true) {
+      const err = new ManualNotAllowedError('An SDK lease cannot be a manual session');
+      return res.status(400).json({ error: err.code, message: err.message });
+    }
     try {
       // Never an agent's lease from here: only /xenon/mcp takes heartbeat-free leases.
       const answer = await leases.create(req.principal!, req.body ?? {});

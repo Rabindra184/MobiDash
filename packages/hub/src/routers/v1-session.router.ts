@@ -5,7 +5,11 @@ import { SESSION_OWNED_BY_ANOTHER, mayActOnSession } from '../auth/sessionOwners
 import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { PoolAccessError, SelectorError, TeamRequiredError } from '../device/selection';
 import { SdkLeaseError } from '../lease/SdkLeaseService';
-import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
+import {
+  ManualNotAllowedError,
+  type LeasedSessionService,
+  type SessionOutcome,
+} from '../session/LeasedSessionService';
 import { ScreenshotError, type ScreenshotService } from '../session/ScreenshotService';
 import { DeviceConfigError, type DeviceConfigService } from '../session/DeviceConfigService';
 import { NetworkControlError, type NetworkControlService } from '../session/NetworkControlService';
@@ -327,9 +331,14 @@ export function makeV1SessionRouter(
         waitMs: waitMs === undefined ? undefined : Math.min(waitMs, MAX_WAIT_MS),
         // Unreadable trace context is no context, never a refusal (ADR-0040).
         trace: { traceparent: req.headers.traceparent, tracestate: req.headers.tracestate },
+        // The dashboard's take control; only `true` asks, so a stray value is a test session.
+        manual: body.manual === true,
       });
       res.status(HTTP_STATUS[outcome.status]).json(outcome);
     } catch (err: any) {
+      if (err instanceof ManualNotAllowedError) {
+        return res.status(400).json({ error: err.code, message: err.message });
+      }
       if (err instanceof ReservationOwnerError || err instanceof PoolAccessError) {
         return res.status(403).json({ error: err.message });
       }
