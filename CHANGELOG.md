@@ -149,6 +149,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Run reports for agents over MCP** (INT-018, ADR-0030): `xenon_build_report` (`devices:read`)
+  answers how a suite run went, by its exact `xenon:build` name, and `xenon_session_report`
+  (`artifacts:read`) answers one session's failure, last commands, crashes and ANRs, heals and
+  artifact ids. Both read as the caller (team pools included), are bounded and give no URL or
+  capabilities. Agents signing in with OAuth may now be granted `artifacts:read` (ADR-0045
+  amended), still only what their person's role holds, and a client that asks for no scope is
+  offered it with the others. Existing grants do not gain it: the agent signs in again.
 - **App crashes and ANRs of an Appium session** (XEN-137, DBG-007, DBG-008, ADR-0058): the Node
   reads Android's logcat live for Java and native crashes and ANRs, and an iPhone's new crash
   reports (`bug_type` 309 and 109; a watchdog kill is an ANR) at the session's end, and reports
