@@ -3,11 +3,14 @@ import {
   authHeaders,
   classifyFailure,
   errorMessage,
+  gateRouteFromHash,
   mediaQuery,
   modeFromMe,
   needsStreamToken,
   parseLinkRoute,
   parseWatchRoute,
+  readGatePhase,
+  stripGateHash,
   withMediaQuery,
   type AuthState,
 } from '../../web/src/auth';
@@ -99,6 +102,69 @@ describe('dashboard sign-in helpers (web/src/auth)', () => {
     expect(parseLinkRoute('#/other/tok')).to.equal(null);
     expect(parseLinkRoute('#/invite/a/b')).to.equal(null);
     expect(parseLinkRoute('')).to.equal(null);
+  });
+
+  describe('gateRouteFromHash', () => {
+    it('opens the invitation or reset page for a one-time link', () => {
+      expect(gateRouteFromHash('#/invite/abc_DEF-123')).to.deep.equal({
+        kind: 'link',
+        link: { kind: 'invite', token: 'abc_DEF-123' },
+      });
+      expect(gateRouteFromHash('#/reset/tok')).to.deep.equal({
+        kind: 'link',
+        link: { kind: 'reset', token: 'tok' },
+      });
+    });
+
+    it("opens the SSO result page for the Hub's SSO redirects", () => {
+      expect(gateRouteFromHash('#/sso-denied?reason=no_role')).to.deep.equal({
+        kind: 'sso',
+        route: { kind: 'denied', reason: 'no_role' },
+      });
+      expect(gateRouteFromHash('#/sso-test?role=engineer&claims=a,b')).to.deep.equal({
+        kind: 'sso',
+        route: { kind: 'test', role: 'engineer', claims: ['a', 'b'], email: 'ok' },
+      });
+    });
+
+    it('answers null for a page, a share link or no hash, so the gate probes the sign-in', () => {
+      for (const hash of ['', '#', '#/', '#/devices', '#/watch/tok', '#/oauth/consent/x']) {
+        expect(gateRouteFromHash(hash), hash).to.equal(null);
+      }
+    });
+  });
+
+  describe('readGatePhase and stripGateHash', () => {
+    const fakeWindow = (hash: string) => {
+      const win = {
+        location: { hash, pathname: '/xenon/', search: '?a=1' },
+        replaced: [] as string[],
+        history: {
+          replaceState(_data: unknown, _unused: string, url: string) {
+            win.replaced.push(url);
+            win.location.hash = '';
+          },
+        },
+      };
+      return win;
+    };
+
+    // React StrictMode runs a state initializer twice and keeps the second result; a read that
+    // stripped the hash left the second run with nothing (an invitation opened as sign-in).
+    it('reads a link twice without stripping it', () => {
+      const win = fakeWindow('#/invite/abc');
+      const link = { kind: 'link', link: { kind: 'invite', token: 'abc' } };
+      expect(readGatePhase(win)).to.deep.equal(link);
+      expect(readGatePhase(win)).to.deep.equal(link);
+      expect(win.replaced).to.deep.equal([]);
+    });
+
+    it('strips the hash only when asked, keeping the path and query', () => {
+      const win = fakeWindow('#/reset/tok');
+      stripGateHash(win);
+      expect(win.replaced).to.deep.equal(['/xenon/?a=1']);
+      expect(readGatePhase(win)).to.deep.equal({ kind: 'probing' });
+    });
   });
 
   it('modeFromMe: a CSRF token means the cookie session won', () => {

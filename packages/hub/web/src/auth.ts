@@ -1,3 +1,5 @@
+import { parseSsoRoute, type SsoRoute } from './ssoModel';
+
 /* Pure sign-in helpers for the dashboard: which credential headers a request carries, how a
    failed response is classified, the stream query string and the one-time-link hash routes.
    No React and no DOM globals, so the Hub's mocha suite can test it directly
@@ -164,6 +166,36 @@ export function pendingConsent(store: ConsentStore | null, hash: string): string
 export function parseLinkRoute(hash: string): LinkRoute | null {
   const m = /^#\/(invite|reset)\/([A-Za-z0-9_-]+)\/?$/.exec(hash ?? '');
   return m ? { kind: m[1] as LinkRoute['kind'], token: m[2] } : null;
+}
+
+/**
+ * The page a one-time link or an SSO redirect in the hash opens before any sign-in: an invitation
+ * or reset (`#/invite/…`, `#/reset/…`), or the Hub's SSO result (`#/sso-denied`, `#/sso-test`).
+ * Pure: stripping is a separate step (stripGateHash), so a render React repeats reads the same.
+ */
+export function gateRouteFromHash(
+  hash: string,
+): { kind: 'link'; link: LinkRoute } | { kind: 'sso'; route: SsoRoute } | null {
+  const link = parseLinkRoute(hash);
+  if (link) return { kind: 'link', link };
+  const route = parseSsoRoute(hash);
+  return route ? { kind: 'sso', route } : null;
+}
+
+/** What the gate needs of `window`, passed in so this module touches no DOM global. */
+export interface GateWindow {
+  location: { hash: string; pathname: string; search: string };
+  history: { replaceState(data: unknown, unused: string, url: string): void };
+}
+
+/** The gate's first phase. Changes nothing, so asking again gives the same answer. */
+export function readGatePhase(win: GateWindow) {
+  return gateRouteFromHash(win.location.hash) ?? ({ kind: 'probing' } as const);
+}
+
+/** Drops the hash from the address bar and this history entry, so a link's token does not stay. */
+export function stripGateHash(win: GateWindow): void {
+  win.history.replaceState(null, '', win.location.pathname + win.location.search);
 }
 
 /**
