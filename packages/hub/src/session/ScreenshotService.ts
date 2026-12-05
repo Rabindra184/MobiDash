@@ -87,15 +87,6 @@ export class ScreenshotService {
       await audit?.record({ ...event, outcome: 'failure', reason: error.message });
       throw error;
     };
-    // After who may and the lease, before the Node is asked: the Hub refuses the Node's upload
-    // for an unkept manual session, so the tester's screenshot keeps it first.
-    try {
-      await manual?.beforeStore(p, sessionId, 'screenshot');
-    } catch (err) {
-      if (!(err instanceof ManualNotKeptError)) throw err;
-      return refuse(new ScreenshotError(409, err.code, MANUAL_NOT_KEPT_MESSAGE));
-    }
-
     const nodeId = device.nodeId;
     if (!nodeId || !gateway.isConnected(nodeId)) {
       return refuse(new ScreenshotError(503, 'node_offline', "the device's Node is not connected"));
@@ -114,6 +105,16 @@ export class ScreenshotService {
       return refuse(
         new ScreenshotError(501, 'unsupported', 'this device does not support screenshots'),
       );
+    }
+
+    // After every refusal the Hub can give itself (those keep nothing), before the Node is asked:
+    // the Hub refuses the Node's upload for an unkept manual session, so the tester's screenshot
+    // keeps it first.
+    try {
+      await manual?.beforeStore(p, sessionId, 'screenshot');
+    } catch (err) {
+      if (!(err instanceof ManualNotKeptError)) throw err;
+      return refuse(new ScreenshotError(409, err.code, MANUAL_NOT_KEPT_MESSAGE));
     }
 
     let result: Record<string, unknown>;

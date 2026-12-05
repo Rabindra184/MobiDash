@@ -224,17 +224,6 @@ export class RecordingControl {
         ),
       );
     }
-    // After who may, the lease and storage, before the Node is asked: the Hub refuses the Node's
-    // upload for an unkept manual session, so the tester's start keeps it first. A stop stores
-    // nothing new.
-    if (what === 'start') {
-      try {
-        await manual?.beforeStore(p, sessionId, 'recording');
-      } catch (err) {
-        if (!(err instanceof ManualNotKeptError)) throw err;
-        return refuse(new RecordingControlError(409, err.code, MANUAL_NOT_KEPT_MESSAGE));
-      }
-    }
     const command = what === 'start' ? RECORDING_START_COMMAND : RECORDING_STOP_COMMAND;
     const nodeId = device.nodeId;
     if (!nodeId || !gateway.isConnected(nodeId)) {
@@ -298,6 +287,15 @@ export class RecordingControl {
         );
       }
       take = { maxSeconds: seconds, maxBytes: bytes };
+      // After every refusal the Hub can give itself (those keep nothing), before the Node is
+      // asked: the Hub refuses the Node's upload for an unkept manual session, so the tester's
+      // start keeps it first. A stop stores nothing new.
+      try {
+        await manual?.beforeStore(p, sessionId, 'recording');
+      } catch (err) {
+        if (!(err instanceof ManualNotKeptError)) throw err;
+        return refuse(new RecordingControlError(409, err.code, MANUAL_NOT_KEPT_MESSAGE));
+      }
       if (ledger.runningSince === null) ledger.lastStartAt = this.now();
     }
     let result: Record<string, unknown>;

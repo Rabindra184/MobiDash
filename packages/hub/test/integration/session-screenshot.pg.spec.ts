@@ -265,6 +265,20 @@ const ME = principal('tester');
     expect(await keptOf(id)).to.equal('screenshot');
   });
 
+  it('a screenshot the Hub refuses before asking the Node keeps nothing', async () => {
+    const id = await manualSession();
+    supports = false;
+    expect((await failure(shots.take(TESTER, id))).code).to.equal('not_supported_by_node');
+    supports = true;
+    await db.device.updateMany({
+      where: { udid: 'pixel-9' },
+      data: { reportedCapabilities: JSON.stringify(['device.cleanup']) },
+    });
+    expect((await failure(shots.take(TESTER, id))).code).to.equal('unsupported');
+    expect(asked()).to.equal(0);
+    expect(await keptOf(id)).to.equal(null);
+  });
+
   it("an admin's screenshot on someone's unkept session is 409 manual_not_kept, sends nothing and keeps nothing", async () => {
     const id = await manualSession();
     const admin = principal('admin', 'org_admin');

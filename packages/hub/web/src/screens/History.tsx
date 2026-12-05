@@ -883,6 +883,8 @@ function RecentManual({ onKept }: { onKept: (s: RecentManualSession) => void }) 
   const [keeping, setKeeping] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  /** Kept here: a list answer already on its way when Keep succeeded must not bring one back. */
+  const keptIds = useRef(new Set<string>());
 
   const load = useCallback(
     () =>
@@ -901,14 +903,17 @@ function RecentManual({ onKept }: { onKept: (s: RecentManualSession) => void }) 
     return () => clearInterval(timer);
   }, [load]);
 
-  if (!recent || recent.sessions.length === 0) return null;
+  const unkept = recent?.sessions.filter((s) => !keptIds.current.has(s.id)) ?? [];
+  if (!recent || unkept.length === 0) return null;
 
   const keep = async (s: RecentManualSession) => {
     setKeeping(s.id);
     setError(null);
     try {
       await keepSession(s.id);
-      setRecent((r) => r && { ...r, sessions: r.sessions.filter((x) => x.id !== s.id) });
+      keptIds.current.add(s.id);
+      // A new object, so the row goes at once.
+      setRecent((r) => r && { ...r });
       onKept(s);
     } catch (err) {
       setError(failureWords(err, 'The session could not be kept'));
@@ -930,7 +935,7 @@ function RecentManual({ onKept }: { onKept: (s: RecentManualSession) => void }) 
         </div>
       )}
       <ul className="m-0 list-none p-0">
-        {recent.sessions.map((s) => (
+        {unkept.map((s) => (
           <li
             key={s.id}
             className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-2.5 last:border-b-0"

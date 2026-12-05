@@ -101,7 +101,8 @@ tester keeps it.
   kept, and a refused screenshot or recording start is audited as a failed one. Marks and
   bookmarks keep in their insert's transaction (a refused insert keeps nothing). Screenshots and
   recordings keep before the command goes to the Node, outside any transaction, since the Node
-  stores them: a capture that then fails leaves the session kept.
+  stores them: a capture the Node then fails leaves the session kept. A request the Hub refuses
+  itself (Node offline, not supported, a recording limit) keeps nothing.
 - **Upload guard.** The Hub refuses `artifact.upload_request` for an unkept manual session, and
   for a purged one (its request says manual, its row is gone; the lease outlives it), with
   `manual_not_kept`. The Rust Node drops a refused screenshot, device log or capture, but its

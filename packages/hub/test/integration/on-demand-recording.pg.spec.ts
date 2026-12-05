@@ -544,6 +544,17 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
     await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC);
   });
 
+  it('a recording start the Hub refuses before asking the Node keeps nothing', async () => {
+    await start(COMMANDS);
+    const { appiumId, sessionId } = await open();
+    await manualOf(sessionId);
+    const error = await refusal(control.start({ principal: user('u-me') }, sessionId, 'api'));
+    expect(error.code).to.equal('unsupported');
+    expect(node.recordingCommands).to.have.length(0);
+    expect(await keptOf(sessionId)).to.equal(null);
+    await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC);
+  });
+
   it("an admin's recording start on someone's unkept session is 409 manual_not_kept, sends nothing and keeps nothing; stop is unchanged", async () => {
     await start([...COMMANDS, ...RECORDING]);
     const { appiumId, sessionId } = await open();
