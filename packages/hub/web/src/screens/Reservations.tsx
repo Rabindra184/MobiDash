@@ -397,13 +397,13 @@ export const ReservationsScreen = () => {
                   </button>
                 ))}
               </div>
-              <div className="flex w-full flex-wrap items-center gap-2 pb-2 md:w-auto md:pb-0">
+              <div className="flex w-full flex-wrap items-center gap-2 pb-2 md:w-auto md:flex-nowrap md:pb-0">
                 <Input
                   placeholder="Search device, person or reason"
                   icon={<IconSearch size={14} style={{ color: 'var(--text-muted)' }} />}
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
-                  style={{ flex: '1 1 260px', minWidth: 160, maxWidth: 300 }}
+                  style={{ flex: '1 1 256px', minWidth: 256, maxWidth: 320 }}
                 />
                 <div
                   role="group"

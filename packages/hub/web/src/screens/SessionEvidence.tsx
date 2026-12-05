@@ -240,6 +240,19 @@ function SummaryTiles({
 function ScreenshotGallery({ shots }: { shots: SessionArtifact[] }) {
   const [open, setOpen] = useState<string | null>(null);
   const opened = shots.find((s) => s.id === open);
+  // Escape folds an open screenshot first; the next one closes the panel (useEscapeToClose
+  // skips a handled key). Capture runs before the panel's own listener on window.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      setOpen(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open]);
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

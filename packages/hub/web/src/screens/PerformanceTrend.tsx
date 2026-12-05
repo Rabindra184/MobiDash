@@ -20,7 +20,7 @@ const fmt = (v: number | null, unit: '%' | 'MB') =>
   v === null ? '—' : unit === '%' ? `${v.toFixed(1)}%` : `${Math.round(v)} MB`;
 
 // The chart takes its panel's width (never narrower than MIN_W) and a fixed height.
-const MIN_W = 320;
+const MIN_W = 240;
 const H = 160;
 const PAD = { top: 12, right: 44, bottom: 22, left: 44 };
 
@@ -119,6 +119,12 @@ function Chart({
     upper.y = mid - 7;
     lower.y = mid + 7;
   }
+  // A name never drops into the axis labels' row: the lowest sits on the plot's bottom edge and
+  // the other keeps its 14px above it.
+  const floor = H - PAD.bottom;
+  const named = ends.filter((e): e is { x: number; y: number } => e !== null);
+  const sink = Math.max(0, ...named.map((e) => e.y - floor));
+  named.forEach((e) => (e.y -= sink));
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
@@ -314,7 +320,7 @@ export function PerformanceTrend({
           : undefined
       }
       right={
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, minWidth: 0, maxWidth: '100%' }}>
           {options.length > 0 && (
             <FilterPill label="app" value={app} setValue={setApp} options={options} />
           )}

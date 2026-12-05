@@ -61,12 +61,14 @@ export const FilterPill = ({
   // The first option is the unfiltered one; anything else is drawn as an active filter.
   const neutral = value === options[0]?.[0];
   return (
-    <div style={{ position: 'relative' }} title={title}>
+    <div style={{ position: 'relative', maxWidth: '100%', minWidth: 0 }} title={title}>
       <button
         type="button"
         onClick={() => setOpen(!open)}
         disabled={disabled}
         style={{
+          maxWidth: '100%',
+          whiteSpace: 'nowrap',
           opacity: disabled ? 0.4 : undefined,
           cursor: disabled ? 'not-allowed' : undefined,
           display: 'inline-flex',
@@ -83,11 +85,22 @@ export const FilterPill = ({
         aria-haspopup="listbox"
         aria-expanded={open}
       >
-        <span style={{ color: 'var(--text-muted)' }}>
+        <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>
           {label.charAt(0).toUpperCase() + label.slice(1)}
         </span>
-        <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{current?.[1]}</span>
-        <IconChevDown size={14} style={{ color: 'var(--text-muted)' }} />
+        <span
+          title={current?.[1]}
+          style={{
+            color: 'var(--text-primary)',
+            fontWeight: 500,
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {current?.[1]}
+        </span>
+        <IconChevDown size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
       </button>
       {open && setValue && !disabled && (
         <div

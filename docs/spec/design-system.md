@@ -121,11 +121,11 @@ Nothing is set below the caption's 12px, and sizes stay on the scale (no 11px or
 ## Components
 
 - **Buttons.** Primary: ink fill, `--on-primary` text. Secondary: `--surface-raised` with a `--line`
-  border. Destructive: `--state-error` text on a raised button; a filled red button only inside the
+  border. Destructive: `--state-error-text` text on a raised button; a filled red button only inside the
   confirming dialog. Height 28px in tables and toolbars, 32px elsewhere, 36px in forms; 6px radius,
   label weight 500.
 - **Inputs.** Raised surface, 1px line, 6px radius, visible label above, helper or error below in
-  caption size. Errors use `--state-error` text and an icon, and keep the entered value.
+  caption size. Errors use `--state-error-text` text and an icon, and keep the entered value.
 - **Status.** Dot (8px circle in the state color) followed by the state word. Never color alone.
 - **Tables.** Semantic `<table>`, full width of their section, row label column wide enough not to
   wrap, numeric columns and their headers right-aligned with tabular numerals, identifiers in mono,
