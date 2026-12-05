@@ -596,7 +596,7 @@ bearer_methods_supported: ["header"], resource_name }`.
 "refresh_token"]`, `code_challenge_methods_supported: ["S256"]`,
   `token_endpoint_auth_methods_supported: ["none"]`, `client_id_metadata_document_supported: false`.
 
-`scopes_supported` is `devices:read`, `reservations:own`, `sessions:create`. Errors of the public
+`scopes_supported` is `devices:read`, `reservations:own`, `sessions:create`, `artifacts:read`. Errors of the public
 routes are OAuth's `{ error, error_description }`: `400`, `401` (`invalid_client`), `429`
 (`Retry-After`).
 

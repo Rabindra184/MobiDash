@@ -569,7 +569,9 @@ interface SignedIn {
       });
       expect(refused.isError).to.equal(true);
       const full = await refreshWith(agent.clientId, narrow.body.refresh_token).expect(200);
-      expect(full.body.scope).to.equal('devices:read reservations:own sessions:create');
+      expect(full.body.scope).to.equal(
+        'devices:read reservations:own sessions:create artifacts:read',
+      );
       expect(await toolsOf(full.body.access_token)).to.include('xenon_acquire_device');
     });
 
