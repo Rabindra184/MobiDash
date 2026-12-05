@@ -231,7 +231,10 @@ export class RecordingMarks {
     if (!manual || !caller) return insert(this.db);
     try {
       return await this.db.$transaction(async (tx: any) => {
-        await manual.beforeStore(caller, sessionId, reason, tx);
+        // Gone since the lookup: the purge sweep deleted it. Nothing is filed under its id.
+        if (!(await manual.beforeStore(caller, sessionId, reason, tx))) {
+          throw new MarkError(404, 'not_found', 'unknown session');
+        }
         return insert(tx);
       });
     } catch (err) {

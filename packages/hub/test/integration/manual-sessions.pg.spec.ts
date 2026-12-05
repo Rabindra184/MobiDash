@@ -7,6 +7,8 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { ArtifactService } from '../../src/artifacts/ArtifactService';
+import { MarkError, RecordingMarks } from '../../src/recordings/RecordingMarks';
+import { ManualSessionSweeper } from '../../src/retention/ManualSessionSweeper';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { UserService } from '../../src/auth/UserService';
 import { createHubServer } from '../../src/server';
@@ -241,6 +243,57 @@ class RecordingSink implements AuditSink {
     expect((await row('kept')).kept_reason).to.equal('keep');
     expect(await row('test')).to.include({ origin: 'test', kept_at: null });
     expect(audit.events).to.have.length(0);
+  });
+
+  it('a mark or bookmark whose session is purged inside the storing transaction is 404 and stores nothing', async () => {
+    await seed('raced-m', { origin: 'manual' });
+    await seed('raced-b', { origin: 'manual' });
+    // The sweep purges the row after the route has looked the session up, before the insert.
+    let purging = '';
+    const racing: any = new Proxy(db, {
+      get: (target, prop) =>
+        prop === '$transaction'
+          ? (fn: (tx: any) => Promise<unknown>, opts?: unknown) =>
+              target.$transaction(async (tx: any) => {
+                await tx.$executeRawUnsafe(`DELETE FROM "Session" WHERE id = $1`, purging);
+                return fn(tx);
+              }, opts)
+          : target[prop],
+    });
+    const marks = new RecordingMarks({ db: racing, audit, manual: new ManualSessions(racing) });
+    const actor = { type: 'user', id: 'tester' };
+    const refusal = (attempt: Promise<unknown>) =>
+      attempt.then(
+        () => null,
+        (e) => e,
+      );
+
+    purging = 'raced-m';
+    const markErr: any = await refusal(
+      marks.addMark(
+        ORG,
+        actor,
+        'raced-m',
+        {
+          at: Date.now(),
+          shape: 'rect',
+          geometry: { x: 0, y: 0, w: 0.5, h: 0.5 },
+          color: '#ff0000',
+        },
+        TESTER,
+      ),
+    );
+    purging = 'raced-b';
+    const bookmarkErr: any = await refusal(
+      marks.addBookmark(ORG, actor, 'raced-b', { label: 'here' }, 'user', TESTER),
+    );
+
+    for (const err of [markErr, bookmarkErr]) {
+      expect(err).to.be.instanceOf(MarkError);
+      expect(err).to.include({ status: 404, code: 'not_found' });
+    }
+    expect(await db.recordingMark.count({ where: { sessionId: 'raced-m' } })).to.equal(0);
+    expect(await db.recordingBookmark.count({ where: { sessionId: 'raced-b' } })).to.equal(0);
   });
 
   it('backfill marks old Manual control lease-only rows without commands as manual and kept with reason backfill', async () => {
@@ -595,6 +648,53 @@ class RecordingSink implements AuditSink {
 
       await call('post', `${V1}/sessions/${id}/keep`, tester, {}).expect(200);
       expect((await ask()).status).to.equal('ok');
+    });
+
+    it('an upload request for a purged manual session is refused; a test session whose row is gone is not', async () => {
+      const { id: nodeId } = await db.node.findFirstOrThrow({ where: { organizationId: ORG } });
+      const store = {
+        presignUpload: async () => ({
+          url: 'http://store.test/put',
+          headers: {},
+          expiresAt: new Date(Date.now() + 60_000),
+        }),
+      };
+      const artifacts = new ArtifactService(
+        db,
+        store as any,
+        { maxBytes: 1 << 20, sse: 'AES256' },
+        null,
+        new ManualSessions(db),
+      );
+      let n = 0;
+      const ask = (sessionId: string) =>
+        artifacts.requestUpload(nodeId, {
+          request_id: `purged-upload-${++n}`,
+          device_udid: 'm2',
+          session_id: sessionId,
+          kind: 'device_log',
+          content_type: 'text/plain',
+          size_bytes: 4,
+          sha256: 'ab'.repeat(32),
+        });
+
+      const purged = await sessionOf('m2');
+      await end(purged);
+      expect(await new ManualSessionSweeper({ db, graceMs: 0 }).sweep()).to.deep.equal({
+        purged: 1,
+      });
+      expect(await db.session.count({ where: { id: purged } })).to.equal(0);
+      expect((await ask(purged)).error).to.deep.equal({
+        code: 'manual_not_kept',
+        message: 'the tester has not kept this session',
+      });
+      expect(await db.artifact.count({ where: { sessionId: purged } })).to.equal(0);
+
+      // The rule is the manual request's, not a missing row's.
+      const test = await sessionOf('m2', false);
+      await end(test);
+      await db.session.deleteMany({ where: { id: test } });
+      expect((await ask(test)).status).to.equal('ok');
     });
 
     it("recent-manual lists only the caller's unkept rows with purgeAt; another engineer's and admins' calls do not see them", async () => {

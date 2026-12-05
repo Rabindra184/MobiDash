@@ -10,6 +10,8 @@ import type { AuditEventInput, AuditSink } from '../../src/audit/AuditService';
 import { SYSTEM_ACTOR } from '../../src/audit/context';
 import { DEFAULT_ORG_ID, type Principal } from '../../src/auth/principal';
 import { ManualSessionSweeper } from '../../src/retention/ManualSessionSweeper';
+import { RetentionSettingsService } from '../../src/retention/RetentionSettings';
+import { parseArtifactRetention } from '../../src/retention/policy';
 import { ManualSessions } from '../../src/session/manualSessions';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -143,15 +145,22 @@ const TESTER: Principal = {
       );
     }
 
-    /** One row in every child table, filed under the session. */
-    async function children(id: string, org = ORG): Promise<void> {
+    /**
+     * One row in every child table, filed under the session. `seq` and `performance` let a
+     * second organisation's rows share a session id (commands and performance are unique by it).
+     */
+    async function children(
+      id: string,
+      org = ORG,
+      o: { seq?: number; performance?: boolean } = {},
+    ): Promise<void> {
       const base = { organizationId: org, sessionId: id };
       const at = new Date();
       await db.sessionCommand.create({
         data: {
           ...base,
           id: randomUUID(),
-          seq: 1,
+          seq: o.seq ?? 1,
           kind: 'webdriver',
           name: 'click',
           startedAt: at,
@@ -164,7 +173,7 @@ const TESTER: Principal = {
       await db.sessionMetricBatch.create({
         data: { ...base, deviceId: deviceIds[org], firstAt: at, lastAt: at, samples: [] },
       });
-      await db.sessionPerformance.create({ data: base });
+      if (o.performance !== false) await db.sessionPerformance.create({ data: base });
       await db.recordingMark.create({
         data: {
           ...base,
@@ -228,12 +237,14 @@ const TESTER: Principal = {
       return id;
     }
 
-    async function childCounts(id: string): Promise<Record<string, number>> {
+    async function childCounts(id: string, org?: string): Promise<Record<string, number>> {
       const out: Record<string, number> = {};
       for (const t of CHILD_TABLES) {
         const [r] = await db.$queryRawUnsafe(
-          `SELECT count(*)::int AS n FROM "${t}" WHERE session_id = $1`,
+          `SELECT count(*)::int AS n FROM "${t}"
+            WHERE session_id = $1 AND ($2::text IS NULL OR organization_id = $2)`,
           id,
+          org ?? null,
         );
         out[t] = r.n;
       }
@@ -433,6 +444,67 @@ const TESTER: Principal = {
         0,
       );
       expect(audited).to.equal(n);
+    });
+
+    it('takes only rows filed under the purged session in its own organisation', async () => {
+      await seed('gone', { endedAgo: GRACE + HOUR });
+      await children('gone');
+      await artifact('gone');
+      // Another organisation's rows that carry the same session id are not the session's.
+      await children('gone', OTHER_ORG, { seq: 2, performance: false });
+      const theirs = await artifact('gone', { org: OTHER_ORG });
+
+      expect(await sweeper.sweep()).to.deep.equal({ purged: 1 });
+
+      expect(await childCounts('gone', ORG)).to.deep.equal(all(0));
+      expect(await childCounts('gone', OTHER_ORG)).to.deep.equal({
+        ...all(1),
+        session_performance: 0,
+      });
+      expect((await db.artifact.findUnique({ where: { id: theirs } })).expiresAt).to.equal(null);
+    });
+
+    it('stop ends a run in flight after the batch it is in', async () => {
+      await db.$executeRawUnsafe(
+        `INSERT INTO "Session" (id, name, status, desired_capabilities, session_capabilities,
+                node_id, has_live_video, device_udid, device_platform, device_version,
+                organization_id, origin, "endTime", "updatedAt")
+         SELECT 'bulk-' || g, 'Manual control', 'failed', '{}', '{}', 'node-1', false,
+                'pixel-9', 'android', '17', $1, 'manual',
+                ${NOW} - interval '2 days' - g * interval '1 second', ${NOW}
+           FROM generate_series(1, 230) g`,
+        ORG,
+      );
+      const run = sweeper.sweep();
+      await sweeper.stop();
+      expect(await run).to.deep.equal({ purged: 100 });
+      expect(await db.session.count()).to.equal(130);
+      // The rows it ran out of are not lost: the audit names what it did purge.
+      expect(audit.events.map((e) => (e.detail as any).sessions)).to.deep.equal([100]);
+    });
+
+    it("an artifact-retention change does not revive a purged session's artifacts", async () => {
+      await seed('gone', { endedAgo: GRACE + HOUR });
+      const shot = await artifact('gone');
+      await seed('test', { origin: 'test', endedAgo: GRACE + HOUR });
+      const testShot = await artifact('test');
+      await db.artifact.updateMany({ data: { completedAt: new Date('2026-12-01T00:00:00Z') } });
+      await sweeper.sweep();
+      const expired = (await db.artifact.findUnique({ where: { id: shot } })).expiresAt;
+
+      const retention = new RetentionSettingsService({
+        db,
+        artifactDefaults: parseArtifactRetention({}),
+        auditDays: 365,
+      });
+      await retention.update({ ...TESTER, role: 'org_admin' }, { artifacts: { screenshot: 30 } });
+
+      expect((await db.artifact.findUnique({ where: { id: shot } })).expiresAt).to.deep.equal(
+        expired,
+      );
+      expect(
+        (await db.artifact.findUnique({ where: { id: testShot } })).expiresAt.toISOString(),
+      ).to.equal('2026-12-31T00:00:00.000Z');
     });
 
     it('writes one session.manual_purge audit per organisation per run with counts only', async () => {

@@ -5,11 +5,14 @@
  *
  * Per batch, in one transaction under the legal-hold lock (shared, as the artifact sweep takes
  * it): claim ended, unkept manual rows past the grace of organisations not on hold; delete the
- * `Session` rows, re-checking that they are still unkept (a keep holds the same row lock, so
- * whichever commits first wins); then, for the rows actually deleted, everything filed under
- * them, and expire their artifacts so the artifact sweep deletes object then row. The access
- * record (the session request, the lease, device events, audit) is never touched. One
- * `session.manual_purge` audit record per organisation per run, with counts only.
+ * `Session` rows, re-checking that they are still unkept; then, for the rows actually deleted,
+ * everything filed under them in their organisation, and expire their artifacts so the artifact
+ * sweep deletes object then row. A keep locks the same row: a row a keep holds is skipped (and
+ * kept once it commits), and a keep that waits on a claimed row finds it gone. The access
+ * record (the session request, the lease, device events, audit) is never touched; the request
+ * outliving the row is what refuses a late upload or a retention restamp for a purged session
+ * (`PURGED_MANUAL_SQL`). One `session.manual_purge` audit record per organisation per run, with
+ * counts only.
  */
 import { createLogger } from '@xenon/core';
 import type { AuditSink } from '../audit/AuditService';
@@ -61,6 +64,8 @@ export class ManualSessionSweeper {
   private readonly now: (() => Date) | undefined;
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<{ purged: number }> | null = null;
+  /** Set by `stop`: a run in flight ends after the batch it is in. */
+  private stopped = false;
 
   constructor(opts: {
     db: any;
@@ -78,6 +83,7 @@ export class ManualSessionSweeper {
 
   start(): void {
     if (this.timer) return;
+    this.stopped = false;
     const tick = () => {
       this.sweep().catch((err) => log.error(`Manual session sweep failed: ${err?.message}`));
     };
@@ -89,8 +95,13 @@ export class ManualSessionSweeper {
     this.timer.unref();
   }
 
-  /** Stops the timer and waits for a run in flight, so nothing queries after a close. */
+  /**
+   * Stops the timer, ends a run in flight after the batch it is in (each batch commits or rolls
+   * back whole; the rest wait for a later run), and resolves once that run has finished and
+   * audited what it purged.
+   */
   async stop(): Promise<void> {
+    this.stopped = true;
     if (this.timer) {
       clearTimeout(this.timer);
       clearInterval(this.timer);
@@ -113,7 +124,7 @@ export class ManualSessionSweeper {
     const tallies = new Map<string, Tally>();
     let purged = 0;
     try {
-      for (let i = 0; i < MAX_BATCHES; i++) {
+      for (let i = 0; i < MAX_BATCHES && !this.stopped; i++) {
         const batch = await this.batch();
         purged += batch.purged;
         // Counted only once its transaction committed.
@@ -176,7 +187,11 @@ export class ManualSessionSweeper {
           claimed.map((r) => r.id),
         );
         if (!gone.length) return { claimed: claimed.length, purged: 0, counts };
-        const ids = gone.map((r) => r.id);
+        // (organization, session) pairs, so the lookups use the indexes that lead with the
+        // organisation, and another organisation's row that happens to share an id is not taken.
+        const pairs = [gone.map((r) => r.organization_id), gone.map((r) => r.id)];
+        const OF_GONE = `("organization_id", "session_id") IN
+                           (SELECT o, s FROM unnest($1::text[], $2::text[]) AS g(o, s))`;
         const orgOf = new Map(gone.map((r) => [r.id, r.organization_id]));
         const tally = (org: string): Tally => {
           let t = counts.get(org);
@@ -193,10 +208,9 @@ export class ManualSessionSweeper {
         for (const [table, key] of CHILDREN) {
           add(
             await tx.$queryRawUnsafe(
-              `WITH d AS (DELETE FROM "${table}" WHERE session_id = ANY($1::text[])
-                          RETURNING session_id)
+              `WITH d AS (DELETE FROM "${table}" WHERE ${OF_GONE} RETURNING session_id)
                SELECT session_id, count(*)::int AS n FROM d GROUP BY session_id`,
-              ids,
+              ...pairs,
             ),
             key,
           );
@@ -206,9 +220,9 @@ export class ManualSessionSweeper {
         add(
           await tx.$queryRawUnsafe(
             `WITH u AS (UPDATE "artifacts" SET "expires_at" = ${NOW}
-                         WHERE session_id = ANY($1::text[]) RETURNING session_id)
+                         WHERE ${OF_GONE} RETURNING session_id)
              SELECT session_id, count(*)::int AS n FROM u GROUP BY session_id`,
-            ids,
+            ...pairs,
           ),
           'artifactsExpired',
         );

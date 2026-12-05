@@ -14,6 +14,16 @@ const DEFAULT_GRACE_MS = 24 * 3_600_000;
 export const UNKEPT_MANUAL_SQL = (alias: string): string =>
   `(${alias}.origin = 'manual' AND ${alias}.kept_at IS NULL)`;
 
+/**
+ * A manual session already purged: its request (which outlives it) says manual and its history
+ * row is gone. Nothing may land under it again, nor be kept back from deletion. `sessionId` and
+ * `orgId` are SQL expressions in the caller's query.
+ */
+export const PURGED_MANUAL_SQL = (sessionId: string, orgId: string): string =>
+  `(EXISTS (SELECT 1 FROM session_requests pq
+             WHERE pq.id = ${sessionId} AND pq.organization_id = ${orgId} AND pq.manual)
+    AND NOT EXISTS (SELECT 1 FROM "Session" ps WHERE ps.id = ${sessionId}))`;
+
 /** Why a manual session was kept: the tester's Keep, evidence they stored, or the migration. */
 export type KeptReason = 'keep' | 'recording' | 'screenshot' | 'mark' | 'bookmark' | 'backfill';
 
@@ -89,23 +99,44 @@ export class ManualSessions {
   /**
    * Call before storing anything under a session (a screenshot, a recording, a mark, a
    * bookmark): nothing is stored under an unkept manual session. Its creator's action keeps it;
-   * anyone else is refused. A test session or a kept one passes untouched, as does a session
-   * not in `p`'s organisation (the caller's own lookup answers that).
+   * anyone else is refused. A test session or a kept one passes untouched.
+   *
+   * False when there is no session row in `p`'s organisation: another organisation's (the
+   * caller's own lookup answers that) or one the purge sweep deleted since that lookup. A caller
+   * storing in `tx` must then store nothing, or it would file rows under a purged id.
    */
   async beforeStore(
     p: Principal,
     sessionId: string,
     reason: Exclude<KeptReason, 'keep' | 'backfill'>,
     tx?: any,
-  ): Promise<void> {
-    const run = async (t: any): Promise<boolean> => {
+  ): Promise<boolean> {
+    const run = async (t: any): Promise<{ found: boolean; kept: boolean }> => {
       const row = await this.lock(t, p.orgId, sessionId);
-      if (!row || row.origin !== 'manual' || row.kept_at !== null) return false;
+      if (!row) return { found: false, kept: false };
+      if (row.origin !== 'manual' || row.kept_at !== null) return { found: true, kept: false };
       if (!isCreator(p, row)) throw new ManualNotKeptError();
-      return (await this.keepTx(t, p, sessionId, reason)) === 'kept';
+      return { found: true, kept: (await this.keepTx(t, p, sessionId, reason)) === 'kept' };
     };
-    const kept = tx ? await run(tx) : await this.db.$transaction(run);
+    const { found, kept } = tx ? await run(tx) : await this.db.$transaction(run);
     if (kept) await this.recordKeep(p, sessionId, reason);
+    return found;
+  }
+
+  /**
+   * True when nothing may be uploaded under the session: it is manual and unkept, or manual and
+   * already purged (a Node's late upload names an id whose row the sweep deleted).
+   */
+  async refusesUploads(sessionId: string, orgId: string): Promise<boolean> {
+    const rows: unknown[] = await this.db.$queryRawUnsafe(
+      `SELECT 1
+        WHERE EXISTS (SELECT 1 FROM "Session" s
+                       WHERE s.id = $1 AND s.organization_id = $2 AND ${UNKEPT_MANUAL_SQL('s')})
+           OR ${PURGED_MANUAL_SQL('$1', '$2')}`,
+      sessionId,
+      orgId,
+    );
+    return rows.length > 0;
   }
 
   /** True when the session is in `orgId`, manual and not kept. */
