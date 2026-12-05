@@ -58,6 +58,8 @@ import {
   gateRouteFromHash,
   hasPermission,
   modeFromMe,
+  readGatePhase,
+  stripGateHash,
   type AuthMode,
   type LinkRoute,
 } from './auth';
@@ -109,20 +111,14 @@ type Phase =
   | { kind: 'unreachable'; message: string }
   | { kind: 'authed'; value: MeContextValue };
 
-/** Drops the hash from the address bar and this history entry, so a link's token does not stay. */
-function stripHash(): void {
-  window.history.replaceState(null, '', window.location.pathname + window.location.search);
-}
-
 export function LoginGate({ children }: { children: ReactNode }) {
   // Pure: React StrictMode runs this twice and keeps the second, so the hash is stripped just
   // below, after mount, not here (stripping here left the second run nothing to read).
-  const [phase, setPhase] = useState<Phase>(
-    () => gateRouteFromHash(window.location.hash) ?? { kind: 'probing' },
-  );
-  // Before the first paint, so the token is never shown; running twice is harmless.
+  const [phase, setPhase] = useState<Phase>(() => readGatePhase(window));
+  // A layout effect, so the hash is gone before the gate's first frame and is not left in this
+  // history entry. The address bar does show the loaded URL until this runs. Twice is harmless.
   useLayoutEffect(() => {
-    if (phase.kind === 'link' || phase.kind === 'sso') stripHash();
+    if (phase.kind === 'link' || phase.kind === 'sso') stripGateHash(window);
     // Mount only: the phase the hash gave at load.
   }, []);
 
@@ -180,7 +176,7 @@ export function LoginGate({ children }: { children: ReactNode }) {
     const onHash = () => {
       const next = gateRouteFromHash(window.location.hash);
       if (!next) return;
-      stripHash();
+      stripGateHash(window);
       setPhase(next);
     };
     window.addEventListener(UNAUTH_EVENT, onUnauth);

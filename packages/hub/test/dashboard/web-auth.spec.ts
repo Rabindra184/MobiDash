@@ -9,6 +9,8 @@ import {
   needsStreamToken,
   parseLinkRoute,
   parseWatchRoute,
+  readGatePhase,
+  stripGateHash,
   withMediaQuery,
   type AuthState,
 } from '../../web/src/auth';
@@ -119,8 +121,9 @@ describe('dashboard sign-in helpers (web/src/auth)', () => {
         kind: 'sso',
         route: { kind: 'denied', reason: 'no_role' },
       });
-      expect(gateRouteFromHash('#/sso-test?role=engineer&claims=a,b')).to.deep.include({
+      expect(gateRouteFromHash('#/sso-test?role=engineer&claims=a,b')).to.deep.equal({
         kind: 'sso',
+        route: { kind: 'test', role: 'engineer', claims: ['a', 'b'], email: 'ok' },
       });
     });
 
@@ -129,12 +132,38 @@ describe('dashboard sign-in helpers (web/src/auth)', () => {
         expect(gateRouteFromHash(hash), hash).to.equal(null);
       }
     });
+  });
 
-    // React StrictMode runs a state initializer twice and keeps the second result; a reader that
+  describe('readGatePhase and stripGateHash', () => {
+    const fakeWindow = (hash: string) => {
+      const win = {
+        location: { hash, pathname: '/xenon/', search: '?a=1' },
+        replaced: [] as string[],
+        history: {
+          replaceState(_data: unknown, _unused: string, url: string) {
+            win.replaced.push(url);
+            win.location.hash = '';
+          },
+        },
+      };
+      return win;
+    };
+
+    // React StrictMode runs a state initializer twice and keeps the second result; a read that
     // stripped the hash left the second run with nothing (an invitation opened as sign-in).
-    it('reads the same route every time it is asked (it changes nothing; no window here)', () => {
-      const hash = '#/invite/abc';
-      expect(gateRouteFromHash(hash)).to.deep.equal(gateRouteFromHash(hash));
+    it('reads a link twice without stripping it', () => {
+      const win = fakeWindow('#/invite/abc');
+      const link = { kind: 'link', link: { kind: 'invite', token: 'abc' } };
+      expect(readGatePhase(win)).to.deep.equal(link);
+      expect(readGatePhase(win)).to.deep.equal(link);
+      expect(win.replaced).to.deep.equal([]);
+    });
+
+    it('strips the hash only when asked, keeping the path and query', () => {
+      const win = fakeWindow('#/reset/tok');
+      stripGateHash(win);
+      expect(win.replaced).to.deep.equal(['/xenon/?a=1']);
+      expect(readGatePhase(win)).to.deep.equal({ kind: 'probing' });
     });
   });
 
