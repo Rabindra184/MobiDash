@@ -58,6 +58,7 @@ import {
 } from '../screenStream';
 import { reconnectDelayMs, STREAM_STABLE_MS } from '../reconnect';
 import { canvasMaxHeight, stageWidth } from '../stageFit';
+import { deviceKey } from '../inputKeys';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import { DeviceAppsDialog } from './DeviceAppsDialog';
@@ -76,8 +77,6 @@ const KEY_VOLUME_UP = 24;
 const KEY_VOLUME_DOWN = 25;
 // Power: locks the screen, or wakes it when it is off.
 const KEY_POWER = 26;
-const KEY_DEL = 67;
-const KEY_ENTER = 66;
 
 /** Lifecycle state → design-system state color and the word shown beside it. */
 export const DEVICE_STATE: Record<string, { tone: StateTone; label: string }> = {
@@ -804,9 +803,9 @@ function DeviceViewer({
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!inputSession || selecting || e.metaKey || e.ctrlKey) return;
-    if (e.key.length === 1) send({ t: 'text', s: e.key });
-    else if (e.key === 'Backspace') send({ t: 'key', code: KEY_DEL });
-    else if (e.key === 'Enter') send({ t: 'key', code: KEY_ENTER });
+    const code = deviceKey(e, device.platform !== 'ios');
+    if (code !== null) send({ t: 'key', code });
+    else if (e.key.length === 1) send({ t: 'text', s: e.key });
     else return;
     e.preventDefault();
   };
