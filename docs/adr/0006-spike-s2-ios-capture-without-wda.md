@@ -204,7 +204,9 @@ none for that lease.
 Through the cleanup (2026-12-05). The held capture first closed right after Appium stopped, before
 the cleanup's work, so a viewer that stayed through the cleanup and closed during it was the last
 capture and re-enumerated the phone under that work. The capture now stays held through the work
-(network restore, settings, apps) and closes after it, once the session's crash reports are read;
-the phone settles before the cleanup is answered (`Holder::clean_while_held`). A viewer closing
-meanwhile is not the last capture and changes nothing. The phone still re-enumerates once per
-cleanup, at that close, and the cleanup takes no longer, since the close moved rather than grew.
+(network restore, settings, apps) and closes after it; the session's crash reports are still read
+before the work, which terminates and uninstalls apps. The phone settles before the cleanup is
+answered (`Holder::clean_while_held`). A viewer closing meanwhile is not the last capture and
+changes nothing. The phone still re-enumerates once per cleanup, at that close. The cleanup takes
+about as long as before: the same read, work, close and settle, in a different order (measured on
+one short cleanup only, whose work took about 1 s).

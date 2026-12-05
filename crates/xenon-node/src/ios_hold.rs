@@ -396,10 +396,12 @@ impl Holder {
         self.close(udid, None, reason).await;
     }
 
-    /// Runs a cleanup's device work with the lease's capture still held, then closes it once the
-    /// session's crash reports are read (see [`Holder::close_after_reads`]). While the capture is
-    /// held no other capture of the phone is the last, so a viewer that closes during the work
-    /// re-enumerates nothing under it; the phone re-enumerates once, at this close, after the work.
+    /// Runs a cleanup's device work with the lease's capture still held, and closes it after. The
+    /// session's crash reports are read first, as before the capture was held through cleanup:
+    /// the work terminates and uninstalls apps, which must not mix into the session's reports.
+    /// While the capture is held no other capture of the phone is the last, so a viewer that
+    /// closes during the work re-enumerates nothing under it; the phone re-enumerates once, at
+    /// this close, after the work.
     pub async fn clean_while_held<T>(
         &self,
         udid: &str,
@@ -407,8 +409,14 @@ impl Holder {
         limit: Duration,
         work: impl std::future::Future<Output = T>,
     ) -> T {
+        if !reads.wait(udid, limit).await {
+            warn!(
+                device = udid,
+                "the session's crash reports are still being read; cleaning the phone anyway"
+            );
+        }
         let out = work.await;
-        self.close_after_reads(udid, reads, limit, "cleanup").await;
+        self.close(udid, None, "cleanup").await;
         out
     }
 
@@ -595,6 +603,70 @@ mod tests {
             "the capture was closed before the cleanup's work"
         );
         assert!(!present(PHONE), "the capture outlived the cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_viewer_closing_during_the_cleanup_is_not_the_phones_last_capture() {
+        const PHONE: &str = "00008150-HOLD-VIEWER-IN-CLEANUP";
+        // The held capture counts as a running capture, as the real one does.
+        let open: Open = Arc::new(|_, udid: String, _| {
+            Box::pin(async move {
+                // The far end lives with the capture, so its frames never end on their own.
+                let (ours, theirs) = tokio::io::duplex(64);
+                let keep = (ios::capture_open_for_test(&udid), theirs);
+                Ok((Box::new(keep) as Box<dyn Send + Sync>, Box::new(ours) as _))
+            })
+        });
+        let holder = Arc::new(Holder::for_test(iphone(PHONE), None, open));
+        holder.open(PHONE, "lease-1").await;
+        assert!(up_within(PHONE).await);
+        let viewer = ios::capture_open_for_test(PHONE);
+        assert_eq!(ios::captures_open(PHONE), 2);
+        let reads: Arc<ios_usb::UsbGate> = Arc::default();
+        let left_after_viewer = holder
+            .clean_while_held(PHONE, &reads, Duration::from_secs(5), async {
+                drop(viewer);
+                ios::captures_open(PHONE)
+            })
+            .await;
+        assert_eq!(
+            left_after_viewer, 1,
+            "the viewer was the phone's last capture"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_cleanup_waits_for_the_sessions_crash_reports_before_its_work() {
+        const PHONE: &str = "00008150-HOLD-READS-FIRST";
+        let (_fakes, open) = fakes();
+        let holder = Arc::new(Holder::for_test(iphone(PHONE), None, open));
+        holder.open(PHONE, "lease-1").await;
+        assert!(up_within(PHONE).await);
+        let reads: Arc<ios_usb::UsbGate> = Arc::default();
+        let reading = reads.hold(PHONE);
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cleaning = {
+            let (holder, reads, started) = (holder.clone(), reads.clone(), started.clone());
+            tokio::spawn(async move {
+                holder
+                    .clean_while_held(PHONE, &reads, Duration::from_secs(5), async {
+                        started.store(true, Ordering::SeqCst);
+                    })
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !started.load(Ordering::SeqCst),
+            "the work began under a crash read"
+        );
+        drop(reading);
+        timeout(Duration::from_secs(2), cleaning)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(started.load(Ordering::SeqCst));
+        assert!(!present(PHONE));
     }
 
     #[tokio::test]
