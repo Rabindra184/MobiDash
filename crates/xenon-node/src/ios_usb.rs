@@ -177,6 +177,10 @@ pub struct UsbGate {
 /// The Node's one gate: the re-enumeration belongs to the host's USB, not to any one module.
 pub static GATE: LazyLock<Arc<UsbGate>> = LazyLock::new(Arc::default);
 
+/// Held only while a re-enumeration is under way, unlike [`GATE`], which a capture also takes
+/// before it opens: whoever already holds that one can still wait out the previous re-enumeration.
+pub static SETTLING: LazyLock<Arc<UsbGate>> = LazyLock::new(Arc::default);
+
 /// While alive, waits on the device are held up. Taken without waiting, so it is in place before
 /// the caller answers anything.
 pub struct Hold {
@@ -257,6 +261,7 @@ pub fn settle_then_release(
     expect: Expect,
     hold: Hold,
 ) {
+    let settling = SETTLING.hold(udid);
     let udid = udid.to_string();
     tokio::spawn(async move {
         match settle(&*probe, &udid, before, expect).await {
@@ -274,6 +279,7 @@ pub fn settle_then_release(
             ),
         }
         drop(hold);
+        drop(settling);
     });
 }
 
@@ -285,11 +291,14 @@ pub fn guard_after_last_capture(udid: &str) {
     if tokio::runtime::Handle::try_current().is_err() {
         return;
     }
+    // Marked at once: the re-enumeration is coming, whenever the task below first runs.
+    let settling = SETTLING.hold(udid);
     let udid = udid.to_string();
     tokio::spawn(async move {
         let probe: Arc<dyn UsbProbe> = Arc::new(Usbmuxd);
         let before = probe.device_id(&udid).await;
         settle_then_release(probe, &udid, before, AFTER_STOP, hold);
+        drop(settling);
     });
 }
 
