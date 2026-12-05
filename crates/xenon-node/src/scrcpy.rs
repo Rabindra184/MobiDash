@@ -277,17 +277,15 @@ async fn first_socket(port: u16, server: &mut ProcessTree) -> Result<TcpStream> 
     }
 }
 
-/// Start scrcpy-server on the device and connect to its video and control sockets.
-pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Session> {
-    let options = [
-        "audio=false".to_string(),
-        "control=true".to_string(),
-        // Said outright: the Node reads and the Hub relays H.264 only.
-        "video_codec=h264".to_string(),
-        format!("max_size={max_size}"),
-        "max_fps=60".to_string(),
-        "clipboard_autosync=false".to_string(),
-    ];
+/// Start scrcpy-server on the device and connect to its video and control sockets. With no
+/// `video_bit_rate` the encoder runs at scrcpy's default (8 Mbps).
+pub async fn start(
+    adb_path: &str,
+    serial: &str,
+    max_size: u32,
+    video_bit_rate: Option<u32>,
+) -> Result<Session> {
+    let options = video_options(max_size, video_bit_rate);
     let (mut server, port, forward) = launch(adb_path, serial, &options).await?;
     // From here an early return drops the server and the forward guard, which clean up.
     let mut video = first_socket(port, &mut server).await?;
@@ -329,6 +327,23 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
         height,
         _cleanup: Box::new((server, forward)),
     })
+}
+
+/// The server options of a video session (live view or a recording).
+fn video_options(max_size: u32, video_bit_rate: Option<u32>) -> Vec<String> {
+    let mut options = vec![
+        "audio=false".to_string(),
+        "control=true".to_string(),
+        // Said outright: the Node reads and the Hub relays H.264 only.
+        "video_codec=h264".to_string(),
+        format!("max_size={max_size}"),
+        "max_fps=60".to_string(),
+        "clipboard_autosync=false".to_string(),
+    ];
+    if let Some(rate) = video_bit_rate {
+        options.push(format!("video_bit_rate={rate}"));
+    }
+    options
 }
 
 /// An audio-only scrcpy session (no video, no control): raw PCM packets from one source.
@@ -547,6 +562,16 @@ mod tests {
         assert_eq!(text("hi"), vec![1, 0, 0, 0, 2, b'h', b'i']);
         // TYPE_RESET_VIDEO in scrcpy 5.0.1's ControlMessage, read with no payload.
         assert_eq!(reset_video(), vec![17]);
+    }
+
+    #[test]
+    fn a_recording_names_its_bit_rate_and_live_view_keeps_the_default() {
+        let recording = video_options(1280, Some(2_000_000));
+        assert!(recording.contains(&"video_bit_rate=2000000".to_string()));
+        assert!(recording.contains(&"max_size=1280".to_string()));
+        assert!(recording.contains(&"video_codec=h264".to_string()));
+        let live = video_options(1280, None);
+        assert!(!live.iter().any(|o| o.starts_with("video_bit_rate=")));
     }
 
     #[test]

@@ -298,6 +298,7 @@ export class RecordingControl {
                   max_size: limits.maxSize,
                   max_bytes: take.maxBytes,
                   max_seconds: take.maxSeconds,
+                  bit_rate: limits.bitRate,
                 },
               }
             : {}),

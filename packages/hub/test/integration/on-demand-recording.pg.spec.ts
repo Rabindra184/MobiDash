@@ -37,7 +37,7 @@ const BASIC = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
 const ORG = 'org_default';
 const RECORDING = ['recording.start', 'recording.stop'];
 const COMMANDS = ['lease.grant', 'lease.end', 'automation.start', 'automation.stop'];
-const LIMITS = { maxSize: 1280, maxBytes: 1 << 30, maxSeconds: 3600 };
+const LIMITS = { maxSize: 1280, maxBytes: 1 << 30, maxSeconds: 3600, bitRate: 2_000_000 };
 const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
   orgId: ORG,
   actor: { type: 'user', id },
@@ -212,7 +212,7 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
     expect(first!.params).to.deep.equal({
       lease_id: lease.id,
       owner_id: sessionId,
-      recording: { max_size: 1280, max_bytes: 1 << 30, max_seconds: 3600 },
+      recording: { max_size: 1280, max_bytes: 1 << 30, max_seconds: 3600, bit_rate: 2_000_000 },
     });
     expect(node.recordingCommands.at(-1)!.params).to.deep.equal({ lease_id: lease.id });
     // A recorded session from now: the dashboard's player and filter see it.
