@@ -35,7 +35,8 @@ const DELTA = 0;
 
 function open(throwOn: 'configure' | 'decode' | null = null) {
   const decoders: FakeDecoder[] = [];
-  let broken = 0;
+  /** What was said and how the socket was closed, in order. */
+  const did: (string | number)[] = [];
   const feed = videoFeed({
     decoder: (onError) => {
       const decoder = new FakeDecoder(onError, throwOn);
@@ -43,11 +44,14 @@ function open(throwOn: 'configure' | 'decode' | null = null) {
       return decoder;
     },
     chunk: (key, _pts, data) => ({ type: key ? 'key' : 'delta', length: data.length }),
-    broken: () => broken++,
+    say: (m) => did.push(m.message),
+    socket: { close: (code) => did.push(code) },
   });
   const send = (flags: number) => feed.push(flags, 0, new Uint8Array([0, 0, 0, 1]));
-  return { feed, send, decoders, broken: () => broken };
+  return { feed, send, decoders, did };
 }
+
+const GAVE_UP = ['The video could not be decoded', 4000];
 
 describe('dashboard: the video fed to a live screen decoder', () => {
   it('starts at a keyframe, which carries the configuration', () => {
@@ -62,7 +66,7 @@ describe('dashboard: the video fed to a live screen decoder', () => {
     ]);
   });
 
-  it('reports a decoder that fails once, and takes no more frames, a new configuration included', () => {
+  it('says a decoder failed and then closes the socket, once, and takes no more frames', () => {
     const s = open();
     s.send(CONFIG);
     s.send(KEY);
@@ -72,7 +76,7 @@ describe('dashboard: the video fed to a live screen decoder', () => {
     s.send(CONFIG);
     s.send(KEY);
     expect(s.decoders).to.have.length(1);
-    expect(s.broken()).to.equal(1);
+    expect(s.did).to.deep.equal(GAVE_UP);
   });
 
   for (const step of ['configure', 'decode'] as const) {
@@ -81,7 +85,7 @@ describe('dashboard: the video fed to a live screen decoder', () => {
       s.send(CONFIG);
       expect(() => s.send(KEY)).not.to.throw();
       s.send(KEY);
-      expect(s.broken()).to.equal(1);
+      expect(s.did).to.deep.equal(GAVE_UP);
     });
   }
 
@@ -91,6 +95,6 @@ describe('dashboard: the video fed to a live screen decoder', () => {
     s.feed.close();
     s.decoders[0].error();
     expect(s.decoders[0].state).to.equal('closed');
-    expect(s.broken()).to.equal(0);
+    expect(s.did).to.deep.equal([]);
   });
 });

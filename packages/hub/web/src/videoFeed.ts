@@ -14,9 +14,13 @@ export interface FeedParts<Chunk> {
   /** A new decoder, which calls `onError` when it fails. */
   decoder(onError: () => void): FeedDecoder<Chunk>;
   chunk(key: boolean, pts: number, data: Uint8Array): Chunk;
-  /** The decoder failed: said once, after which the feed takes nothing more. */
-  broken(): void;
+  /** Tells the screen why its picture stopped, while the socket is still open. */
+  say(message: { type: 'error'; message: string }): void;
+  socket: { close(code: number): void };
 }
+
+/** The close code of a viewer socket given up because its picture could not be decoded. */
+export const DECODE_FAILED_CLOSE = 4000;
 
 const FLAG_CONFIG = 1;
 const FLAG_KEYFRAME = 2;
@@ -32,12 +36,15 @@ export function videoFeed<Chunk>(parts: FeedParts<Chunk>) {
     if (decoder && decoder.state !== 'closed') decoder.close();
   };
   // A WebCodecs decoder that has failed is closed for good, and a picture that has stopped looks
-  // like a still screen, so the failure is said instead of logged.
+  // like a still screen, so the failure is said instead of logged. Closing the socket is the
+  // recovery: each screen reopens a closed one after a back-off, and the Hub hands a joining
+  // viewer the configuration and keyframe it holds. Done once; the feed then takes nothing more.
   const fail = (error?: unknown) => {
     if (done) return;
     if (error !== undefined) console.warn('decoder', error);
     close();
-    parts.broken();
+    parts.say({ type: 'error', message: 'The video could not be decoded' });
+    parts.socket.close(DECODE_FAILED_CLOSE);
   };
 
   return {

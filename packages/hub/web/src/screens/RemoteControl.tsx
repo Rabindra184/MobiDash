@@ -531,8 +531,15 @@ function DeviceViewer({
         // An error from the attempt before is over once a picture is back.
         setMessage(null);
         setSize({ w: msg.width!, h: msg.height! });
-      } else if (msg.type === 'error') setMessage(msg.message ?? null);
-      else if (msg.type === 'ended') {
+      } else if (msg.type === 'error') {
+        // A decoder that failed closes the socket next, and a release made after that is lost: a
+        // finger still down is lifted now, or the phone keeps it down.
+        if (pressed.current && lastSent.current) {
+          pressed.current = false;
+          ws?.send(JSON.stringify({ t: 'touch', a: 1, ...lastSent.current }));
+        }
+        setMessage(msg.message ?? null);
+      } else if (msg.type === 'ended') {
         setState('ended');
         setMessage(msg.reason ?? null);
       }

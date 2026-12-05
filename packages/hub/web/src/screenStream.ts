@@ -39,9 +39,6 @@ export function liveVideoUnavailableHere(): string | null {
   });
 }
 
-/** The close code of a viewer socket given up because its picture could not be decoded. */
-const DECODE_FAILED_CLOSE = 4000;
-
 function codecFromSps(u8: Uint8Array): string {
   const hex = (b: number) => b.toString(16).padStart(2, '0');
   for (let i = 0; i + 7 < u8.length; i++) {
@@ -114,12 +111,8 @@ export function decodeScreen(
     },
     chunk: (key, pts, data) =>
       new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: pts, data }),
-    // Closing the socket is the recovery: each screen reopens a closed one after a back-off, and
-    // the Hub hands a joining viewer the configuration and keyframe it holds.
-    broken: () => {
-      onMessage({ type: 'error', message: 'The video could not be decoded' });
-      ws.close(DECODE_FAILED_CLOSE);
-    },
+    say: onMessage,
+    socket: ws,
   });
 
   ws.binaryType = 'arraybuffer';
