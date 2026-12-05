@@ -862,15 +862,20 @@ export class NodeGateway extends EventEmitter {
     // Only while no other Hub has heard from the Node since this one last did: a close noticed
     // late, after the Node already said hello to another Hub, must not mark it (and its devices)
     // down there. Not marked here, the silent-Node sweep still catches one that really left.
-    const devices = await this.registry.markNodeClosed(nodeId, connection.beatWritten);
-    if (devices === null) {
-      log.info(`Node ${connection.name} (${nodeId}) left this Hub; another Hub has it now`);
-    } else {
-      log.warn(
-        `Node ${connection.name} (${nodeId}) disconnected; ${devices} device(s) unreachable`,
-      );
+    let devices: number | null = null;
+    try {
+      devices = await this.registry.markNodeClosed(nodeId, connection.beatWritten);
+      if (devices === null) {
+        log.info(`Node ${connection.name} (${nodeId}) left this Hub; another Hub has it now`);
+      } else {
+        log.warn(
+          `Node ${connection.name} (${nodeId}) disconnected; ${devices} device(s) unreachable`,
+        );
+      }
+    } finally {
+      // The connection is gone whether or not that could be written; live screens must hear it.
+      this.emit('node:down', { nodeId, name: connection.name, devices: devices ?? 0 });
     }
-    this.emit('node:down', { nodeId, name: connection.name, devices: devices ?? 0 });
   }
 
   private dropSilentNodes(): void {

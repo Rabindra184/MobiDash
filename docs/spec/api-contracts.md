@@ -874,7 +874,9 @@ a signed-in person, their membership and password (signing out does not end it).
   in scope, being the
   creator of `session`.
 - Refused at upgrade: `401` bad credential, `403` no `streams:view` or bad `Origin`, `404` unknown
-  device or another organisation's, `409` Node offline, `503` credentials cannot be checked.
+  device or another organisation's, `409` Node offline, `503` credentials cannot be checked. A
+  stream token is not refused for an offline Node: its viewer opens and is closed at once with
+  `4409`, since a browser cannot read a refused upgrade's status.
 - Closed later with `4401` when the credential is revoked or expires (a share link at its expiry),
   `4403` when it no longer allows watching (re-checked every 2 s).
 - Client → server `{type:"auth", key}` (ADR-0015): on a viewer opened with an own stream token, the

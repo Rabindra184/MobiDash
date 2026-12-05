@@ -41,10 +41,12 @@ const KEYFRAME_REQUEST_INTERVAL_MS = 3_000;
 /** Close codes for a viewer whose credential stopped resolving, or that lost access. */
 export const VIEWER_CLOSE_UNAUTHORIZED = 4401;
 export const VIEWER_CLOSE_FORBIDDEN = 4403;
+/** A token viewer's device is on a Node that is not connected: worth trying again. */
+export const VIEWER_CLOSE_NODE_OFFLINE = 4409;
 
 export interface StreamRelayOptions {
   db: any;
-  gateway: Pick<NodeGateway, 'sendCommand' | 'isConnected' | 'supports'>;
+  gateway: Pick<NodeGateway, 'sendCommand' | 'isConnected' | 'supports' | 'on' | 'off'>;
   leases: Pick<LeaseService, 'findActiveByOwner'>;
   /** Authenticates viewers: header, cookie or a stream token (browsers cannot set WebSocket headers). */
   resolver: PrincipalResolver;
@@ -217,6 +219,30 @@ export class StreamRelay {
     this.health = options.health ?? new StreamHealth();
     this.leaseCheckTtlMs = options.leaseCheckTtlMs ?? LEASE_CHECK_TTL_MS;
     this.audit = options.audit;
+    this.gateway.on('node:up', this.onNodeUp);
+    this.gateway.on('node:down', this.onNodeDown);
+  }
+
+  // A Node closes its streams when it loses its Hub, but over a cut network the media channel's
+  // close never arrives, and its viewers would keep the last frame for a live one.
+  //
+  // A Node saying hello has already closed every stream of its connection before, whether or not
+  // that one was seen to go.
+  private readonly onNodeUp = ({ nodeId }: { nodeId: string }) => this.endNodeStreams(nodeId);
+  // The gateway records a disconnect before telling of it: by then the Node may be back, with
+  // new streams that are none of this.
+  private readonly onNodeDown = ({ nodeId }: { nodeId: string }) => {
+    if (!this.gateway.isConnected(nodeId)) this.endNodeStreams(nodeId);
+  };
+
+  private endNodeStreams(nodeId: string): void {
+    for (const stream of [...this.streams.values()]) {
+      if (stream.nodeId !== nodeId) continue;
+      const reason = 'the Node disconnected';
+      // Before its first picture, this is a start that failed, and health counts it as one.
+      if (stream.meta) this.end(stream, reason, 'node_lost');
+      else this.fail(stream, reason, 'node_refused');
+    }
   }
 
   private readonly audit?: AuditSink;
@@ -257,6 +283,8 @@ export class StreamRelay {
   }
 
   async close(): Promise<void> {
+    this.gateway.off('node:up', this.onNodeUp);
+    this.gateway.off('node:down', this.onNodeDown);
     for (const [server, handler] of this.listeners.splice(0)) server.off('upgrade', handler);
     for (const stream of [...this.streams.values()]) {
       this.end(stream, 'hub shutting down', 'hub_shutdown');
@@ -333,7 +361,15 @@ export class StreamRelay {
       if (!device || (await this.visibility?.deviceHidden(principal, device.udid))) {
         return this.refuse(socket, 404, 'Unknown device');
       }
-      if (!this.gateway.isConnected(device.nodeId)) return this.refuse(socket, 409, 'Node offline');
+      if (!this.gateway.isConnected(device.nodeId)) {
+        // A browser cannot read a refused upgrade's status, so a share link could not tell this
+        // from a dead link. A token that got this far is good: accept it and say why.
+        if (principal.via !== 'stream_token') return this.refuse(socket, 409, 'Node offline');
+        return this.wss.handleUpgrade(req, socket, head, (ws) => {
+          ws.on('error', () => undefined);
+          ws.close(VIEWER_CLOSE_NODE_OFFLINE, 'Node offline');
+        });
+      }
 
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         const viewer: Viewer = {
@@ -769,7 +805,9 @@ export class StreamRelay {
     this.streams.delete(stream.deviceId);
     // Counted here, after the guard: fail() and the media channel's close both come through.
     const dropped =
-      cause === 'device_stream_stopped' && stream.meta !== null && stream.viewers.size > 0;
+      (cause === 'device_stream_stopped' || cause === 'node_lost') &&
+      stream.meta !== null &&
+      stream.viewers.size > 0;
     this.health.ended(stream.id, cause, stream.viewers.size);
     if (dropped) recordStreamDropped();
     if (stream.idleTimer) clearTimeout(stream.idleTimer);
@@ -783,7 +821,9 @@ export class StreamRelay {
         params: { stream_id: stream.id },
       })
       .catch(() => undefined);
-    stream.media?.close(1000, 'stream closed');
+    // A lost Node's channel may never answer a close.
+    if (cause === 'node_lost') stream.media?.terminate();
+    else stream.media?.close(1000, 'stream closed');
     for (const viewer of stream.viewers) {
       if (viewer.ws.readyState === WebSocket.OPEN) {
         viewer.ws.send(JSON.stringify({ type: 'ended', reason }));

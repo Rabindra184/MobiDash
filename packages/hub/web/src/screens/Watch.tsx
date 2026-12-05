@@ -65,11 +65,14 @@ export function WatchScreen({ token }: { token: string }) {
     ws.onclose = (e) => {
       if (closed) return;
       setState((s) => (s === 'ended' ? s : 'error'));
-      // 4401: the link expired or was revoked. 1006: the upgrade was refused (the same, or the
-      // device is offline right now).
+      // 4401: the link expired or was revoked. 4409: the link is good but the device is offline.
+      // 1006: the upgrade was refused (the link, or the Hub is not answering).
       if (e.code === 4401) {
         setRefused(true);
         setMessage('This link has expired or is no longer valid. Ask for a new one.');
+      } else if (e.code === 4409) {
+        refusedUpgrades.current = 0;
+        setMessage('The device is offline right now. This page keeps trying.');
       } else if (e.code === 1006) {
         refusedUpgrades.current += 1;
         if (refusedUpgrades.current >= 3) setAuto(false);
