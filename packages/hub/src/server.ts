@@ -172,7 +172,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   audit.startRetentionSweep();
   closers.push(() => audit.stopRetentionSweep());
   // One keep rule for take-control sessions: the routes that store evidence and the Node uploads.
-  const manualSessions = new ManualSessions(lazyDb, audit);
+  const manualSessions = new ManualSessions(lazyDb, audit, 24 * 3_600_000);
   // One instance for verification and the key management API (it keeps the last-used throttle).
   const apiKeys = new ApiKeyService(lazyDb, {
     onRevoke: (keyId) => revocationRef.current?.forKey(keyId),

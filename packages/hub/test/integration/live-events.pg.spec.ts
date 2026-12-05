@@ -164,6 +164,66 @@ const who = (orgId: string, id = 'u1'): Principal => ({
     }
   });
 
+  it("an unkept session's events reach only its creator's live stream; after keep they reach everyone allowed", async () => {
+    const live = new LiveEvents(db);
+    const tester = viewer(who(ORG, 'tester'));
+    const colleague = viewer(who(ORG, 'colleague'));
+    const admin = viewer({ ...who(ORG, 'admin'), role: 'org_admin' });
+    for (const v of [tester, colleague, admin]) await live.subscribe(v.viewer);
+    try {
+      await db.sessionRequest.create({
+        data: {
+          id: 's-manual',
+          capabilities: {},
+          leaseTtlMs: 120_000,
+          organizationId: ORG,
+          createdByType: 'user',
+          createdById: 'tester',
+          deadlineAt: new Date(Date.now() + 60_000),
+          manual: true,
+        },
+      });
+      await db.session.create({
+        data: {
+          id: 's-manual',
+          name: 'Manual control',
+          desiredCapabilities: '{}',
+          sessionCapabilities: '{}',
+          nodeId: 'node-1',
+          hasLiveVideo: false,
+          deviceUdid: 'manual-pixel',
+          devicePlatform: 'android',
+          deviceVersion: '15',
+          organizationId: ORG,
+          origin: 'manual',
+        },
+      });
+      await live.poll(ORG);
+      // Kept as the tester's Keep does it (a raw update, so no event of its own), then ended.
+      await db.$executeRawUnsafe(
+        `UPDATE "Session" SET kept_at = now(), kept_by_type = 'user', kept_by_id = 'tester',
+                kept_reason = 'keep' WHERE id = 's-manual'`,
+      );
+      await db.session.update({
+        where: { id: 's-manual' },
+        data: { status: 'success', endTime: new Date() },
+      });
+      await live.poll(ORG);
+      const said = (got: LiveEvent[]) =>
+        got
+          .filter((e) => (e as any).sessionId === 's-manual')
+          .map((e) => e.type)
+          .sort();
+      expect(said(tester.got)).to.deep.equal(['session.ended', 'session.started']);
+      expect(said(colleague.got)).to.deep.equal(['session.ended']);
+      expect(said(admin.got)).to.deep.equal(['session.ended']);
+      // The flag that withheld it is the stream's own, never sent.
+      for (const e of tester.got) expect(e).to.not.have.property('private');
+    } finally {
+      live.close();
+    }
+  });
+
   async function node(name: string, orgId = ORG, heartbeatAgoMs = 0, status = 'ONLINE') {
     return db.node.create({
       data: {

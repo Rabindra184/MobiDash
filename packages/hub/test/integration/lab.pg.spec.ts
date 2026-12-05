@@ -178,6 +178,92 @@ const ago = (ms: number) => new Date(Date.now() - ms);
     expect(byNode.items[0].shares.inUse).to.equal(row.shares.inUse);
   });
 
+  /** A lease-only session on `deviceId`, with its request and lease, as the v1 path leaves it. */
+  async function leasedSession(
+    id: string,
+    deviceId: string,
+    o: { status: string; start: Date; manual?: { kept: boolean } },
+  ) {
+    const lease = await db.deviceLease.create({
+      data: {
+        deviceId,
+        ownerType: 'session',
+        ownerId: id,
+        organizationId: ORG,
+        expiresAt: new Date(Date.now() + H),
+        state: o.status === 'running' ? 'ACTIVE' : 'RELEASED',
+      },
+    });
+    await db.sessionRequest.create({
+      data: {
+        id,
+        state: o.status === 'running' ? 'ALLOCATED' : 'ENDED',
+        capabilities: {},
+        leaseTtlMs: 120_000,
+        organizationId: ORG,
+        createdByType: 'user',
+        createdById: 'tester',
+        deadlineAt: new Date(Date.now() + 60_000),
+        leaseId: lease.id,
+      },
+    });
+    await db.session.create({
+      data: {
+        id,
+        organizationId: ORG,
+        status: o.status,
+        desiredCapabilities: '{}',
+        sessionCapabilities: '{}',
+        nodeId: 'mac-up',
+        hasLiveVideo: false,
+        startTime: o.start,
+        endTime: o.status === 'running' ? null : new Date(o.start.getTime() + 60_000),
+        deviceUdid: 'pixel',
+        devicePlatform: 'android',
+        deviceVersion: '14',
+        origin: o.manual ? 'manual' : 'test',
+        keptAt: o.manual?.kept ? new Date() : null,
+      },
+    });
+  }
+
+  it('lab session status counts and running count leave out manual rows; device utilisation still counts the held device', async () => {
+    await node('mac-up', 'ONLINE', new Date());
+    const id = await device('pixel', 'mac-up', DeviceState.LEASED);
+    await event(id, 'lifecycle', 'AVAILABLE', ago(48 * H));
+    await event(id, 'connection', 'CONNECTED', ago(48 * H));
+    // A test ran 6 h to 5 h ago; a manual session has held the device for the last 2 h.
+    await event(id, 'lifecycle', 'LEASED', ago(6 * H));
+    await event(id, 'lifecycle', 'AVAILABLE', ago(5 * H));
+    await event(id, 'lifecycle', 'LEASED', ago(2 * H));
+    await leasedSession('t-pass', id, { status: 'success', start: ago(6 * H) });
+    await leasedSession('m-kept', id, {
+      status: 'failed',
+      start: ago(4 * H),
+      manual: { kept: true },
+    });
+    await leasedSession('m-unkept', id, {
+      status: 'running',
+      start: ago(2 * H),
+      manual: { kept: false },
+    });
+
+    const health = (await api().get('/lab/health').expect(200)).body;
+    expect(health.last24h).to.include({ sessions: 1, passed: 1, failed: 0, running: 0 });
+
+    const metrics = (await api().get('/metrics').expect(200)).text;
+    expect(metrics).to.contain('xenon_sessions_running 0');
+    expect(metrics).to.contain('xenon_sessions_last_24h{result="passed"} 1');
+    expect(metrics).to.contain('xenon_sessions_last_24h{result="failed"} 0');
+    expect(metrics).to.contain('xenon_sessions_last_24h{result="other"} 0');
+
+    const [row] = (await api().get('/lab/utilisation?days=1').expect(200)).body.items;
+    expect(row).to.include({ sessions: 1, passed: 1, failed: 0 });
+    // The manual session's hold is in use all the same: time comes from the device's events.
+    const hours = (ms: number) => Math.round(ms / 60_000) / 60;
+    expect(hours(row.shares.inUse)).to.be.closeTo(3, 0.02);
+  });
+
   it('serves Prometheus text that parses, with no udid or name in a label', async () => {
     await node('mac-up', 'ONLINE', new Date());
     await device('secret-udid-123', 'mac-up', DeviceState.AVAILABLE);

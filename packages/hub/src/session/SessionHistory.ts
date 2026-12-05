@@ -58,6 +58,8 @@ export interface SessionSummary {
    * `breached`, `no_data`, or `none` without limits; null before its figures are rolled up.
    */
   performance?: string | null;
+  /** `manual` for the dashboard's take control (only ever listed once kept), else `test`. */
+  origin: 'test' | 'manual';
 }
 
 export class SessionHistory {
@@ -356,6 +358,8 @@ export class SessionHistory {
     const rows: any[] = await this.db.session.findMany({
       where: {
         organizationId,
+        // Test runs only, as `RunHistory`'s default: never a manual session, kept or not.
+        origin: 'test',
         ...(options.before && { startTime: { lt: options.before } }),
       },
       orderBy: [{ startTime: 'desc' }, { id: 'desc' }],
@@ -380,6 +384,7 @@ export class SessionHistory {
         },
         recording: row.videoRecordingEnabled,
         tags: parseTags(row.tags),
+        origin: 'test' as const,
       })),
       nextBefore: rows.length > limit ? page[page.length - 1].startTime.toISOString() : null,
     };

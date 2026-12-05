@@ -594,5 +594,62 @@ class RecordingSink implements AuditSink {
       await call('post', `${V1}/sessions/${id}/keep`, tester, {}).expect(200);
       expect((await ask()).status).to.equal('ok');
     });
+
+    it("recent-manual lists only the caller's unkept rows with purgeAt; another engineer's and admins' calls do not see them", async () => {
+      const users = new UserService(db);
+      const c = await users.createUser({
+        email: 'colleague@example.com',
+        name: 'Colleague',
+        password: PASSWORD,
+      });
+      await users.addMembership(c.id, ORG, 'engineer');
+      const login = await call(
+        'post',
+        `${V1}/auth/login`,
+        {},
+        { email: c.email, password: PASSWORD },
+      );
+      expect(login.status, JSON.stringify(login.body)).to.equal(200);
+      const colleague = {
+        Cookie: String(login.headers['set-cookie'][0]).split(';')[0],
+        'X-Xenon-CSRF': login.body.csrfToken,
+      };
+      const recent = async (headers: Headers) => {
+        const res = await call('get', `${V1}/sessions/recent-manual`, headers);
+        expect(res.status, JSON.stringify(res.body)).to.equal(200);
+        return res.body.sessions as any[];
+      };
+
+      const live = await sessionOf('m1');
+      const ended = await sessionOf('m2');
+      await end(ended);
+      const test = await sessionOf('m2', false);
+      await end(test);
+
+      const mine = await recent(tester);
+      expect(mine.map((s) => s.id)).to.have.members([live, ended]);
+      expect(mine).to.have.length(2);
+      const running = mine.find((s) => s.id === live);
+      expect(running).to.include({ origin: 'manual', status: 'running', purgeAt: null });
+      const done = mine.find((s) => s.id === ended);
+      expect(done.endedAt).to.be.a('string');
+      expect(Date.parse(done.purgeAt) - Date.parse(done.endedAt)).to.equal(24 * 3_600_000);
+      expect(await recent(colleague)).to.deep.equal([]);
+      expect(await recent(admin)).to.deep.equal([]);
+      // Nowhere in session history, the tester's own listing included.
+      for (const headers of [tester, admin]) {
+        const listed = await call('get', `${V1}/sessions?origin=all`, headers).expect(200);
+        expect(listed.body.sessions.map((s: any) => s.id)).to.deep.equal([test]);
+      }
+
+      // Once kept it is history, not a recent manual session.
+      await call('post', `${V1}/sessions/${ended}/keep`, tester, {}).expect(200);
+      expect((await recent(tester)).map((s) => s.id)).to.deep.equal([live]);
+      const manual = await call('get', `${V1}/sessions?origin=manual`, admin).expect(200);
+      expect(manual.body.sessions.map((s: any) => [s.id, s.origin])).to.deep.equal([
+        [ended, 'manual'],
+      ]);
+      await end(live);
+    });
   });
 });

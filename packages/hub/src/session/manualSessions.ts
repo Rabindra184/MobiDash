@@ -3,6 +3,8 @@ import { actorOf } from '../audit/context';
 import type { Principal } from '../auth/principal';
 
 const NOW = `(now() AT TIME ZONE 'utc')`;
+/** 24 hours: what the Hub uses until the grace is configurable. */
+const DEFAULT_GRACE_MS = 24 * 3_600_000;
 
 /**
  * The one test for an unkept manual session (the dashboard's take control, not yet kept): every
@@ -55,7 +57,16 @@ export class ManualSessions {
   constructor(
     private readonly db: any,
     private readonly audit?: AuditSink,
+    /** How long an ended, unkept manual session stays before it is purged. */
+    readonly graceMs: number = DEFAULT_GRACE_MS,
   ) {}
+
+  /** When an unkept session that ended at `endedAt` is purged; null while it runs. */
+  purgeAt(endedAt: string | Date | null): string | null {
+    return endedAt === null
+      ? null
+      : new Date(new Date(endedAt).getTime() + this.graceMs).toISOString();
+  }
 
   /**
    * Keep a manual session. `null` when the session is not in `p`'s organisation. With a caller's

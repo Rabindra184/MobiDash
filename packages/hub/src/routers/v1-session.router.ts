@@ -79,6 +79,8 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /summary          totals for the filters: pass rate, failed, running now, median length
  *   GET    /export           the filtered sessions as CSV or JSON (?format=csv|json), at most 5000
  *                            Filters: ?status=passed|failed|running|other&build=&tag=&q=&since=&until=
+ *                            &origin=test|manual|all (default test; unkept manual sessions never)
+ *   GET    /recent-manual    the caller's own unkept manual sessions, each with when it is purged
  *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }; a W3C
  *                            `traceparent` header puts its spans in the caller's trace (ADR-0040)
  *   GET    /:sessionId       poll a queued request, or read an allocated one
@@ -146,7 +148,7 @@ export function makeV1SessionRouter(
     /** The live inspector attached to a running test, read only (ADR-0042). */
     inspector?: SessionInspector;
     /** Manual sessions (take control) become history only when their tester keeps them. */
-    manual?: Pick<ManualSessions, 'keep' | 'keptOf'>;
+    manual?: Pick<ManualSessions, 'keep' | 'keptOf' | 'purgeAt'>;
   },
 ): Router {
   const router = Router();
@@ -320,6 +322,23 @@ export function makeV1SessionRouter(
       }
     } catch (err: any) {
       if (err instanceof RunFilterError) return res.status(400).json({ error: err.message });
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  // Only the caller's own: an unkept manual session is listed nowhere else, to no one else. A
+  // fixed path, so team visibility's `sessionId` check does not apply; nothing hidden is shown.
+  router.get('/recent-manual', async (req, res) => {
+    const runs = live?.runs;
+    const manual = live?.manual;
+    if (!runs || !manual) return res.status(503).json({ error: 'not configured' });
+    try {
+      const p = req.principal!;
+      const rows = await runs.recentManual(p.orgId, p.actor);
+      res.set('Cache-Control', 'no-store').json({
+        sessions: rows.map((s) => ({ ...s, purgeAt: manual.purgeAt(s.endedAt) })),
+      });
+    } catch {
       res.status(500).json({ error: 'internal error' });
     }
   });
