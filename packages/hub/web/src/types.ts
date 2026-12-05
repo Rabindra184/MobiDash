@@ -84,6 +84,8 @@ export interface DashboardDevice {
   state?: string | null;
   /** Whether the Node can reach and use the device: CONNECTED, NOT_READY or DISCONNECTED. */
   connection?: string | null;
+  /** The Node's code for why it cannot use the device; only while NOT_READY. */
+  not_ready_reason?: string | null;
   /** Another row of the same udid has a claim on the phone, so it is not granted (XEN-104). */
   identity_conflict?: boolean;
   model?: string | null;
