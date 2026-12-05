@@ -7,6 +7,8 @@ import {
   parseAppLocation,
   parseAppRoute,
   rememberLinkedPage,
+  forgetLinkedItem,
+  keptLinkedItem,
   routeHash,
   routeKey,
 } from '../../web/src/routing';
@@ -201,6 +203,47 @@ describe('dashboard page routes (web/src/routing)', () => {
       expect(pageHash('nodes', '', id)).to.equal('#/nodes');
       expect(pageHash('devices', '', 'a/b')).to.equal('#/devices');
       expect(pageHash('devices', '', null)).to.equal('#/devices');
+    });
+  });
+
+  describe('an item kept through a sign-in that leaves the page', () => {
+    const id = '6f1c2b8e-4c1a-4a52-9d0e-3b5f7a2c9e10';
+    const memory = () => {
+      const m = new Map<string, string>();
+      return {
+        m,
+        setItem: (k: string, v: string) => void m.set(k, v),
+        getItem: (k: string) => m.get(k) ?? null,
+        removeItem: (k: string) => void m.delete(k),
+      };
+    };
+
+    it('remembers the page in the browser and the item in this tab until it is forgotten', () => {
+      const local = memory();
+      const tab = memory();
+      rememberLinkedPage(`#/sessions/${id}`, local, tab);
+      expect(local.m.get('xenon.route')).to.equal('sessions');
+      // Read twice, as a React initializer may be, and still there.
+      expect(keptLinkedItem('sessions', tab)).to.equal(id);
+      expect(keptLinkedItem('sessions', tab)).to.equal(id);
+      forgetLinkedItem(tab);
+      expect(keptLinkedItem('sessions', tab)).to.equal(null);
+    });
+
+    it('opens no item that belongs to another page', () => {
+      const tab = memory();
+      rememberLinkedPage(`#/devices/${id}`, memory(), tab);
+      expect(keptLinkedItem('sessions', tab)).to.equal(null);
+      expect(keptLinkedItem('devices', tab)).to.equal(id);
+    });
+
+    it('keeps no item for a link to a page alone, and copes with no tab storage', () => {
+      const tab = memory();
+      rememberLinkedPage('#/devices', memory(), tab);
+      expect(tab.m.size).to.equal(0);
+      expect(() => rememberLinkedPage(`#/devices/${id}`, memory(), null)).to.not.throw();
+      expect(keptLinkedItem('devices', null)).to.equal(null);
+      expect(() => forgetLinkedItem(null)).to.not.throw();
     });
   });
 });

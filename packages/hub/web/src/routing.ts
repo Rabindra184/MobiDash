@@ -116,19 +116,55 @@ export function pageHash(
   return org ? `${path}?org=${org[1]}` : path;
 }
 
+type StoreWrite = { setItem(key: string, value: string): void };
+type StoreTake = { getItem(key: string): string | null; removeItem(key: string): void };
+
+// Per tab (sessionStorage): the device or session a link had open when a sign-in left the page.
+const LINKED_ITEM = 'xenon.linkedItem';
+
 /**
  * Before a sign-in that leaves the page (Microsoft or another OpenID provider comes back to a bare
- * `/xenon/`), the page a link named becomes the remembered one, so the dashboard opens on it.
+ * `/xenon/`), the page a link named becomes the remembered one, so the dashboard opens on it; the
+ * device or session it had open is kept for this tab only.
  */
 export function rememberLinkedPage(
   hash: string | null | undefined,
-  store: { setItem(key: string, value: string): void },
+  store: StoreWrite,
+  tab?: StoreWrite | null,
 ) {
-  const linked = parseAppRoute(hash);
+  const linked = parseAppLocation(hash);
   if (!linked) return;
   try {
-    store.setItem('xenon.route', linked);
+    store.setItem('xenon.route', linked.route);
+    if (linked.item) tab?.setItem(LINKED_ITEM, `${linked.route}/${linked.item}`);
   } catch {
     /* storage off: the dashboard opens on its default page */
+  }
+}
+
+/**
+ * The item a sign-in kept for this tab, if it belongs to the page the dashboard opens on. Only
+ * reads: forgetLinkedItem drops it once the dashboard has opened (a React initializer may run
+ * twice).
+ */
+export function keptLinkedItem(
+  route: RouteKey,
+  tab: Pick<StoreTake, 'getItem'> | null,
+): string | null {
+  try {
+    const kept = tab?.getItem(LINKED_ITEM) ?? null;
+    const at = kept === null ? null : parseAppLocation(`#/${kept}`);
+    return at?.route === route ? at.item : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Drops the item a sign-in kept for this tab, used or not. */
+export function forgetLinkedItem(tab: Pick<StoreTake, 'removeItem'> | null): void {
+  try {
+    tab?.removeItem(LINKED_ITEM);
+  } catch {
+    /* nothing kept */
   }
 }

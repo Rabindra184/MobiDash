@@ -50,6 +50,7 @@ import {
 import { hasPermission, modeFromMe, parseLinkRoute, type AuthMode, type LinkRoute } from './auth';
 import { deniedMessage, orgSlugFrom, parseSsoRoute, type SsoRoute } from './ssoModel';
 import { rememberLinkedPage } from './routing';
+import { tabStore } from './consentReturn';
 import { SecondStepForm } from './MfaStep';
 
 // ───────── Who is signed in ─────────
@@ -390,7 +391,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
           <SecondaryButton
             onClick={() => {
               // The provider comes back to a bare /xenon/: keep the page a link named.
-              rememberLinkedPage(window.location.hash, localStorage);
+              rememberLinkedPage(window.location.hash, localStorage, tabStore());
               window.location.assign(
                 `/xenon/api/v1/auth/sso/start?org=${encodeURIComponent(orgSlug)}`,
               );

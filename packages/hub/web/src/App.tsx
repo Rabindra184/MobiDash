@@ -23,7 +23,16 @@ import { useLabHealth, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
 import { Toaster } from './toast';
 import type { DashboardBuild, Density, V1Session } from './types';
-import { initialRoute, mayWriteRoute, pageHash, parseAppLocation, type RouteKey } from './routing';
+import {
+  initialRoute,
+  mayWriteRoute,
+  pageHash,
+  parseAppLocation,
+  keptLinkedItem,
+  forgetLinkedItem,
+  type RouteKey,
+} from './routing';
+import { tabStore } from './consentReturn';
 
 interface Tweaks {
   density: Density;
@@ -67,10 +76,13 @@ export function App() {
   // The one device or session the page has open (`#/devices/<id>`, `#/sessions/<id>`), or null.
   const [item, setItem] = useState<string | null>(() => {
     const at = parseAppLocation(window.location.hash);
-    return at && at.route === route ? at.item : null;
+    if (at?.route === route && at.item) return at.item;
+    // An item a Microsoft or OpenID sign-in carried for this tab (it came back to a bare /xenon/).
+    return at ? null : keptLinkedItem(route, tabStore());
   });
   const itemRef = useRef(item);
   itemRef.current = item;
+  useEffect(() => forgetLinkedItem(tabStore()), []);
   // Set when the next address change replaces its entry instead of adding one (an id that turned
   // out to name nothing the viewer can see).
   const replaceNext = useRef(false);

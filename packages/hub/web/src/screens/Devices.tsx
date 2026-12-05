@@ -364,6 +364,8 @@ export const DevicesScreen = ({
   const openId = linked ? (linkedId ?? null) : ownOpenId;
   const setOpenId = (id: string | null) => (linked ? onOpenChange(id) : setOwnOpenId(id));
   const [tab, setTab] = useState<'overview' | 'history'>('overview');
+  // Another device's drawer opens on Overview, however it was opened (a row, Back or a link).
+  useEffect(() => setTab('overview'), [openId]);
   const [dialog, setDialog] = useState<{ kind: 'reserve' | 'tag'; ids: string[] } | null>(null);
   const [bulk, setBulk] = useState<{ action: string; results: BulkResult[] } | null>(null);
   const [running, setRunning] = useState<string | null>(null);
