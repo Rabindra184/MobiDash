@@ -12,7 +12,9 @@ version, set from the release tag (`.github/workflows/release.yml`).
   after Appium stopped, before the cleanup's work, so a viewer still watching then became the
   phone's last capture and its close cut that work. The held capture now stays open through the
   cleanup's work and closes after it; the session's crash reports are still read before that work,
-  and the phone settles before the cleanup is answered.
+  and the phone settles before the cleanup is answered. Discovery no longer reports an iPhone as
+  unplugged while the Node expects it to re-enumerate (a capture closing or opening), which had
+  let a cleanup succeed on a phone the Hub showed as disconnected.
 
 - **Live screens blamed the browser over plain HTTP** (`packages/hub/web/src/liveVideo.ts`):
   browsers offer WebCodecs only on HTTPS or `localhost`, so Remote control, Live devices and share

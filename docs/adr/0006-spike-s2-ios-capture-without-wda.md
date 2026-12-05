@@ -210,3 +210,10 @@ answered (`Holder::clean_while_held`). A viewer closing meanwhile is not the las
 changes nothing. The phone still re-enumerates once per cleanup, at that close. The cleanup takes
 about as long as before: the same read, work, close and settle, in a different order (measured on
 one short cleanup only, whose work took about 1 s).
+
+Moving the close to the end exposed discovery to it: its 3 s `idevice_id` poll could catch the
+phone mid re-enumeration and report it unplugged, and the cleanup was then answered while the Hub
+still showed it disconnected (iPhone run, 2026-12-05: 4 of 11 cleanups, and a booking posted in
+that moment was refused `busy`; before the change this happened in 1 of 4 runs). Discovery now
+keeps a phone listed while its USB gate is held (`ios::listed`), so a re-enumeration the Node
+expects is not reported; a phone really unplugged is dropped once the hold ends.

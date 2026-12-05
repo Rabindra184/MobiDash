@@ -90,15 +90,35 @@ fn to_reported(udid: &str, facts: Option<&Facts>) -> ReportedDevice {
     }
 }
 
+/// What discovery should list: the phones `idevice_id` sees, and those listed last time that it
+/// does not see while their USB gate is held. A capture closing or opening re-enumerates a phone
+/// on purpose (`ios_usb.rs`), so it vanishes from usbmuxd for a moment; reporting that told the
+/// Hub the phone was unplugged, and a cleanup could succeed on a phone shown as disconnected. A
+/// phone really unplugged is dropped once the hold ends.
+pub fn listed(seen: Vec<String>, before: &[String], held: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut udids = seen;
+    for udid in before {
+        if !udids.contains(udid) && held(udid) {
+            udids.push(udid.clone());
+        }
+    }
+    udids.sort();
+    udids
+}
+
 /// Keep `inventory` equal to the USB-connected iOS devices, for as long as the Node runs.
 pub async fn discover(inventory: watch::Sender<Vec<ReportedDevice>>) {
     let mut known: std::collections::HashMap<String, Facts> = std::collections::HashMap::new();
     let mut warned = false;
+    let mut before: Vec<String> = Vec::new();
     loop {
         match run("idevice_id", &["-l"]).await {
             Some(output) => {
                 warned = false;
-                let udids = parse_udids(&output);
+                let udids = listed(parse_udids(&output), &before, |udid| {
+                    crate::ios_usb::GATE.held(udid)
+                });
+                before = udids.clone();
                 known.retain(|udid, _| udids.contains(udid));
                 for udid in &udids {
                     if !known.contains_key(udid) {
@@ -960,6 +980,32 @@ async fn wda_session(port: u16) -> Result<(String, (f64, f64))> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_phone_expected_to_re_enumerate_stays_listed_until_its_hold_ends() {
+        let before = vec!["AAA".to_string(), "BBB".to_string()];
+        let held = |udid: &str| udid == "BBB";
+        assert_eq!(
+            listed(vec!["AAA".to_string()], &before, held),
+            before,
+            "a held phone is not reported unplugged"
+        );
+        assert_eq!(
+            listed(vec!["AAA".to_string()], &before, |_| false),
+            vec!["AAA".to_string()],
+            "once nothing holds it, a missing phone is dropped"
+        );
+        assert_eq!(
+            listed(vec![], &[], |_| true),
+            Vec::<String>::new(),
+            "a hold never makes up a phone that was not listed"
+        );
+        assert_eq!(
+            listed(vec!["BBB".to_string(), "AAA".to_string()], &before, held),
+            before,
+            "a phone seen again is listed once"
+        );
+    }
+
     use super::*;
 
     #[test]
