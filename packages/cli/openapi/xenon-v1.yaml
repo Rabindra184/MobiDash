@@ -10430,6 +10430,7 @@ components:
         - session.recording_start
         - session.recording_stop
         - session.recording_burn
+        - session.keep
 
     AuditRecord:
       type: object
