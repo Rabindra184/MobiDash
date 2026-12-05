@@ -1,0 +1,281 @@
+/**
+ * The two reports an agent reads after it ran a suite on its own machine: one build, one session.
+ * Pure over the readers the Hub already has; every list is bounded and every free-text field is
+ * cut, so a report is always small enough to put in a model's context.
+ */
+import { can, type Principal } from '../auth/principal';
+import { bucketOf, type BuildSummary, type RunHistory } from '../session/RunHistory';
+import type { CommandTimeline } from '../automation/CommandTimeline';
+import type { SessionCrashService } from '../session/SessionCrashService';
+import { hiddenKindsFor, type ArtifactService } from '../artifacts/ArtifactService';
+import type { TeamVisibility } from '../teams/TeamVisibility';
+import { ToolRefusal } from './refusal';
+
+export const TEXT_MAX = 1_000;
+export const SESSIONS_MAX = 200;
+export const FAILURE_DETAIL_MAX = 20;
+export const RECENT_COMMANDS = 30;
+const TIMELINE_PAGE = 1000;
+const ARTIFACTS_MAX = 50;
+
+export interface ReportReaders {
+  runs: Pick<RunHistory, 'build' | 'list'>;
+  visibility: Pick<TeamVisibility, 'runScope' | 'sessionHidden'>;
+  sessions: {
+    find(
+      orgId: string,
+      id: string,
+    ): Promise<{
+      status: string;
+      failureReason: string | null;
+      failureCategory: string | null;
+      aiAnalysis: string | null;
+      startTime: Date;
+      endTime: Date | null;
+      build: string | null;
+    } | null>;
+  };
+  timeline: Pick<CommandTimeline, 'list'>;
+  crashes: Pick<SessionCrashService, 'list'>;
+  artifacts: Pick<ArtifactService, 'list'>;
+  /** Absent where self-healing is not wired: a report then lists no heals. */
+  healing?: {
+    events(orgId: string, o: { sessionId: string; limit: number }): Promise<{ events: any[] }>;
+  } | null;
+}
+
+export interface Failure {
+  reason: string | null;
+  category: string | null;
+  likelyCause: string | null;
+  /** Only for a caller holding `artifacts:read`: crashes are evidence like artifacts. */
+  crashes?: { crash: number; anr: number };
+}
+
+export interface BuildReport {
+  build: string;
+  totals: {
+    total: number;
+    passed: number;
+    failed: number;
+    running: number;
+    other: number;
+    overLimit: number;
+    started: string;
+    lastActivity: string;
+  };
+  running: number;
+  complete: boolean;
+  devices: { name: string; platform: string; total: number; passed: number; failed: number }[];
+  sessions: {
+    id: string;
+    name: string | null;
+    device: { name: string | null; platform: string };
+    status: string;
+    startedAt: string;
+    durationMs: number | null;
+    failure?: Failure;
+  }[];
+  truncated: boolean;
+  failuresTruncated: boolean;
+}
+
+export interface Command {
+  seq: number;
+  at: string;
+  name: string;
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  durationMs: number;
+  error: string | null;
+  message: string | null;
+}
+
+export interface SessionReport {
+  id: string;
+  build: string | null;
+  status: string;
+  startedAt: string;
+  endedAt: string | null;
+  failure: { reason: string | null; category: string | null; likelyCause: string | null };
+  firstFailure: Command | null;
+  recent: Command[];
+  crashes: { kind: string; process: string; app: boolean | null; at: string; summary: string }[];
+  heals: { selector: string; strategy: string; tier: number | string; healedSelector: string }[];
+  artifacts: {
+    id: string;
+    kind: string;
+    name: string | null;
+    sizeBytes: number;
+    createdAt: string;
+  }[];
+}
+
+/** The one place text is cut: reasons and summaries come from tests and the device. */
+const cut = (s: string | null | undefined): string | null =>
+  s == null ? null : s.length > TEXT_MAX ? s.slice(0, TEXT_MAX) : s;
+
+const notFound = (what: string, id: string) =>
+  new ToolRefusal('not_found', `${what} with id ${id} not found`);
+
+export async function buildReport(
+  r: ReportReaders,
+  p: Principal,
+  build: string,
+): Promise<BuildReport> {
+  const scope = await r.visibility.runScope(p);
+  const summary: BuildSummary | null = await r.runs.build(p.orgId, build, scope);
+  // A build hidden by team pools has no visible session, so it reads as missing too.
+  if (!summary) throw new ToolRefusal('not_found', `Build ${build} not found`);
+  const { sessions, nextBefore } = await r.runs.list(p.orgId, {
+    build,
+    scope,
+    limit: SESSIONS_MAX,
+  });
+  const failedIds = sessions.filter((s) => bucketOf(s.status) === 'failed').map((s) => s.id);
+  const detailed = new Set(failedIds.slice(0, FAILURE_DETAIL_MAX));
+  const wantsCrashes = can(p, 'artifacts:read');
+
+  const out: BuildReport['sessions'] = [];
+  for (const s of sessions) {
+    const endedMs = s.endedAt ? Date.parse(s.endedAt) : null;
+    const entry: BuildReport['sessions'][number] = {
+      id: s.id,
+      name: s.name,
+      device: { name: s.device.name, platform: s.device.platform },
+      status: s.status,
+      startedAt: s.startedAt,
+      durationMs: endedMs === null ? null : Math.max(0, endedMs - Date.parse(s.startedAt)),
+    };
+    if (detailed.has(s.id)) {
+      const row = await r.sessions.find(p.orgId, s.id);
+      const failure: Failure = {
+        reason: cut(row?.failureReason ?? s.failureReason),
+        category: row?.failureCategory ?? s.failureCategory ?? null,
+        likelyCause: cut(row?.aiAnalysis),
+      };
+      if (wantsCrashes) {
+        const rows = await r.crashes.list(p.orgId, s.id);
+        failure.crashes = {
+          crash: rows.filter((c) => c.kind === 'crash').length,
+          anr: rows.filter((c) => c.kind === 'anr').length,
+        };
+      }
+      entry.failure = failure;
+    }
+    out.push(entry);
+  }
+
+  return {
+    build: summary.name,
+    totals: {
+      total: summary.total,
+      passed: summary.passed,
+      failed: summary.failed,
+      running: summary.running,
+      other: summary.other,
+      overLimit: summary.overLimit,
+      started: summary.startedAt,
+      lastActivity: summary.lastActivityAt,
+    },
+    running: summary.running,
+    complete: summary.running === 0,
+    devices: (summary.devices ?? []).map((d) => ({
+      name: d.name,
+      platform: d.platform,
+      total: d.total,
+      passed: d.passed,
+      failed: d.failed,
+    })),
+    sessions: out,
+    truncated: nextBefore !== null,
+    failuresTruncated: failedIds.length > FAILURE_DETAIL_MAX,
+  };
+}
+
+const failed = (e: { error: string | null; status: number | null }) =>
+  e.error !== null || (e.status !== null && e.status >= 400);
+
+const commandOf = (e: any): Command => ({
+  seq: e.seq,
+  at: e.at,
+  name: e.name,
+  method: e.method,
+  path: e.path,
+  status: e.status,
+  durationMs: e.durationMs,
+  error: cut(e.error),
+  message: cut(e.message),
+});
+
+export async function sessionReport(
+  r: ReportReaders,
+  p: Principal,
+  sessionId: string,
+): Promise<SessionReport> {
+  const row = await r.sessions.find(p.orgId, sessionId);
+  if (!row || (await r.visibility.sessionHidden(p, sessionId))) {
+    throw notFound('Session', sessionId);
+  }
+
+  // Page the whole timeline once: only the first failure and the tail are kept.
+  let firstFailure: Command | null = null;
+  let recent: Command[] = [];
+  let after: number | undefined;
+  for (;;) {
+    const page = await r.timeline.list(p.orgId, sessionId, { after, limit: TIMELINE_PAGE });
+    if (!page) break;
+    for (const e of page.items) {
+      if (!firstFailure && failed(e)) firstFailure = commandOf(e);
+    }
+    recent = recent.concat(page.items.map(commandOf)).slice(-RECENT_COMMANDS);
+    if (page.next === null) break;
+    after = page.next;
+  }
+
+  const crashRows = await r.crashes.list(p.orgId, sessionId);
+  const events = r.healing
+    ? (await r.healing.events(p.orgId, { sessionId, limit: 200 })).events
+    : [];
+  const artifacts = await r.artifacts.list(p.orgId, {
+    sessionId,
+    hidden: hiddenKindsFor(p),
+    limit: ARTIFACTS_MAX,
+  });
+
+  return {
+    id: sessionId,
+    build: row.build,
+    status: row.status,
+    startedAt: row.startTime.toISOString(),
+    endedAt: row.endTime ? row.endTime.toISOString() : null,
+    failure: {
+      reason: cut(row.failureReason),
+      category: row.failureCategory,
+      likelyCause: cut(row.aiAnalysis),
+    },
+    firstFailure,
+    recent,
+    crashes: crashRows.map((c) => ({
+      kind: c.kind,
+      process: c.process,
+      app: c.app,
+      at: new Date(c.at).toISOString(),
+      summary: cut(c.summary) ?? '',
+    })),
+    heals: events.map((e: any) => ({
+      selector: e.originalSelector,
+      strategy: e.originalStrategy,
+      tier: e.tier,
+      healedSelector: e.healedSelector,
+    })),
+    artifacts: artifacts.map((a) => ({
+      id: a.id,
+      kind: a.kind,
+      name: a.name,
+      sizeBytes: a.sizeBytes,
+      createdAt: a.createdAt,
+    })),
+  };
+}

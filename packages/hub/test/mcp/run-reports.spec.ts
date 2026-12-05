@@ -1,0 +1,366 @@
+import { expect } from 'chai';
+import type { Principal } from '../../src/auth/principal';
+import { ToolRefusal } from '../../src/mcp/tools';
+import { buildReport, sessionReport, type ReportReaders } from '../../src/mcp/runReports';
+
+const principal = (scopes: 'all' | string[], role = 'engineer') =>
+  ({
+    orgId: 'org_a',
+    actor: { type: 'user', id: 'u1' },
+    role,
+    platformAdmin: false,
+    scopes,
+    via: 'oauth',
+  }) as unknown as Principal;
+
+const FULL = principal('all');
+const NO_ARTIFACTS = principal(['devices:read']);
+
+const summary = (i: number, status = 'failed') => ({
+  id: `s${i}`,
+  name: `test ${i}`,
+  status,
+  build: 'b1',
+  startedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 1000 - i)).toISOString(),
+  endedAt:
+    status === 'running' ? null : new Date(Date.UTC(2026, 0, 1, 0, 0, 1000 - i + 5)).toISOString(),
+  failureReason: status === 'failed' ? `reason ${i}` : null,
+  failureCategory: null,
+  device: { udid: 'u', name: 'Pixel', platform: 'android', version: '14' },
+  recording: false,
+  tags: [],
+});
+
+interface Calls {
+  buildScope?: unknown;
+  listScope?: unknown;
+  artifactHidden?: unknown;
+}
+
+function readers(
+  o: {
+    sessions?: any[];
+    nextBefore?: string | null;
+    build?: any;
+    found?: any;
+    hidden?: boolean;
+    timeline?: any[];
+    crashes?: any[];
+    artifacts?: any[];
+    healing?: any[] | null;
+  } = {},
+  calls: Calls = {},
+): ReportReaders {
+  const sessions = o.sessions ?? [];
+  const failed = sessions.filter((s) => s.status === 'failed').length;
+  const running = sessions.filter((s) => s.status === 'running').length;
+  return {
+    runs: {
+      async build(_org, name, scope) {
+        calls.buildScope = scope;
+        if (o.build === null) return null;
+        return {
+          name,
+          status: 'failed',
+          startedAt: 'a',
+          lastActivityAt: 'b',
+          total: sessions.length,
+          passed: sessions.length - failed - running,
+          failed,
+          running,
+          other: 0,
+          overLimit: 0,
+          devices: [
+            {
+              udid: 'u',
+              name: 'Pixel',
+              platform: 'android',
+              total: 1,
+              passed: 0,
+              failed: 1,
+              running: 0,
+              other: 0,
+              overLimit: 0,
+            },
+          ],
+          ...o.build,
+        } as any;
+      },
+      async list(_org, f) {
+        calls.listScope = f?.scope;
+        return { sessions, nextBefore: o.nextBefore ?? null, nextBeforeId: null } as any;
+      },
+    },
+    visibility: {
+      async runScope() {
+        return { hidden: ['x'], actorType: 'user', actorId: 'u1' };
+      },
+      async sessionHidden() {
+        return o.hidden ?? false;
+      },
+    },
+    sessions: {
+      async find(_org, id) {
+        if (o.found === null) return null;
+        const s = sessions.find((x) => x.id === id);
+        return {
+          status: s?.status ?? 'failed',
+          failureReason: s?.failureReason ?? 'boom',
+          failureCategory: null,
+          aiAnalysis: null,
+          startTime: new Date('2026-01-01T00:00:00Z'),
+          endTime: new Date('2026-01-01T00:00:10Z'),
+          build: 'b1',
+          ...o.found,
+        };
+      },
+    },
+    timeline: {
+      async list(_org, _id, page) {
+        const all = o.timeline ?? [];
+        const after = page?.after ?? 0;
+        const limit = page?.limit ?? 1000;
+        const items = all.filter((e) => e.seq > after).slice(0, limit);
+        const next = items.length === limit ? items[items.length - 1].seq : null;
+        return { sessionId: _id, items, next } as any;
+      },
+    },
+    crashes: {
+      async list() {
+        return o.crashes ?? [];
+      },
+    },
+    artifacts: {
+      async list(_org, f) {
+        calls.artifactHidden = f?.hidden;
+        return (o.artifacts ?? []) as any;
+      },
+    },
+    healing:
+      o.healing === null
+        ? null
+        : o.healing === undefined
+          ? undefined
+          : {
+              async events() {
+                return { events: o.healing as any[] };
+              },
+            },
+  };
+}
+
+const entry = (seq: number, extra: object = {}) => ({
+  id: `c${seq}`,
+  seq,
+  kind: 'command',
+  at: '2026-01-01T00:00:00Z',
+  durationMs: 5,
+  method: 'POST',
+  path: '/element',
+  name: 'click',
+  detail: null,
+  status: 200,
+  error: null,
+  message: null,
+  screenshotArtifactId: null,
+  correlation: {},
+  ...extra,
+});
+
+async function refusal(p: Promise<unknown>): Promise<ToolRefusal> {
+  try {
+    await p;
+  } catch (e) {
+    return e as ToolRefusal;
+  }
+  throw new Error('expected a refusal');
+}
+
+function keys(v: unknown, out = new Set<string>()): Set<string> {
+  if (Array.isArray(v)) v.forEach((x) => keys(x, out));
+  else if (v && typeof v === 'object') {
+    for (const [k, x] of Object.entries(v)) {
+      out.add(k);
+      keys(x, out);
+    }
+  }
+  return out;
+}
+
+describe('buildReport', () => {
+  it('refuses an unknown build as not_found', async () => {
+    const e = await refusal(buildReport(readers({ build: null }), FULL, 'nope'));
+    expect(e).to.be.instanceOf(ToolRefusal);
+    expect(e.error).to.equal('not_found');
+  });
+
+  it('gives failure detail to the 20 newest failed sessions only and says so', async () => {
+    const sessions = Array.from({ length: 25 }, (_, i) => summary(i));
+    const r = await buildReport(readers({ sessions }), FULL, 'b1');
+    expect(r.sessions.filter((s) => s.failure).length).to.equal(20);
+    expect(r.sessions[19].failure).to.exist;
+    expect(r.sessions[20].failure).to.equal(undefined);
+    expect(r.failuresTruncated).to.equal(true);
+    expect(r.truncated).to.equal(false);
+  });
+
+  it('marks the report truncated when the list has more', async () => {
+    const r = await buildReport(
+      readers({ sessions: [summary(0, 'success')], nextBefore: 'x' }),
+      FULL,
+      'b1',
+    );
+    expect(r.truncated).to.equal(true);
+    expect(r.failuresTruncated).to.equal(false);
+  });
+
+  it('cuts a long likely cause at 1000 characters', async () => {
+    const r = await buildReport(
+      readers({ sessions: [summary(0)], found: { aiAnalysis: 'x'.repeat(1500) } }),
+      FULL,
+      'b1',
+    );
+    expect(r.sessions[0].failure!.likelyCause!.length).to.equal(1000);
+  });
+
+  it('counts crashes and ANRs only for a caller who holds artifacts:read', async () => {
+    const crashes = [{ kind: 'crash' }, { kind: 'crash' }, { kind: 'anr' }] as any[];
+    const without = await buildReport(
+      readers({ sessions: [summary(0)], crashes }),
+      NO_ARTIFACTS,
+      'b1',
+    );
+    expect(without.sessions[0].failure).to.not.have.property('crashes');
+    const withIt = await buildReport(readers({ sessions: [summary(0)], crashes }), FULL, 'b1');
+    expect(withIt.sessions[0].failure!.crashes).to.deep.equal({ crash: 2, anr: 1 });
+  });
+
+  it('reports a running build as not complete and keeps null causes present', async () => {
+    const r = await buildReport(
+      readers({ sessions: [summary(0, 'running'), summary(1)] }),
+      FULL,
+      'b1',
+    );
+    expect(r.running).to.equal(1);
+    expect(r.complete).to.equal(false);
+    expect(r.sessions[0].durationMs).to.equal(null);
+    const f = r.sessions[1].failure!;
+    expect(f).to.have.property('category', null);
+    expect(f).to.have.property('likelyCause', null);
+  });
+
+  it('passes the team scope to both the build and the list reads', async () => {
+    const calls: Calls = {};
+    await buildReport(readers({ sessions: [summary(0)] }, calls), FULL, 'b1');
+    expect(calls.buildScope).to.deep.equal({ hidden: ['x'], actorType: 'user', actorId: 'u1' });
+    expect(calls.listScope).to.deep.equal(calls.buildScope);
+  });
+
+  it('carries no capabilities or URL keys', async () => {
+    const r = await buildReport(
+      readers({ sessions: [summary(0), summary(1, 'success')] }),
+      FULL,
+      'b1',
+    );
+    const k = keys(JSON.parse(JSON.stringify(r)));
+    for (const bad of ['capabilities', 'url', 'desiredCapabilities'])
+      expect(k.has(bad)).to.equal(false);
+  });
+});
+
+describe('sessionReport', () => {
+  it('answers not_found for a missing session', async () => {
+    const e = await refusal(sessionReport(readers({ found: null }), FULL, 's1'));
+    expect(e.error).to.equal('not_found');
+  });
+
+  it('answers not_found for a session hidden by team pools', async () => {
+    const e = await refusal(sessionReport(readers({ hidden: true }), FULL, 's1'));
+    expect(e.error).to.equal('not_found');
+  });
+
+  it('names the first failure even when older than the last 30 entries', async () => {
+    const timeline = Array.from({ length: 40 }, (_, i) =>
+      entry(i + 1, i + 1 === 3 ? { error: 'no such element' } : {}),
+    );
+    const r = await sessionReport(readers({ timeline }), FULL, 's1');
+    expect(r.firstFailure!.seq).to.equal(3);
+    expect(r.recent.length).to.equal(30);
+    expect(r.recent[0].seq).to.equal(11);
+  });
+
+  it('treats a status of 400 or more as a failed command', async () => {
+    const r = await sessionReport(
+      readers({ timeline: [entry(1), entry(2, { status: 404 })] }),
+      FULL,
+      's1',
+    );
+    expect(r.firstFailure!.seq).to.equal(2);
+  });
+
+  it('asks for artifacts without the kinds the caller may not read, and returns only safe keys', async () => {
+    const calls: Calls = {};
+    const artifacts = [
+      {
+        id: 'a1',
+        kind: 'SCREENSHOT',
+        name: 'x.png',
+        sizeBytes: 3,
+        createdAt: 't',
+        sha256: 'h',
+        contentType: 'image/png',
+        sessionId: 's1',
+      },
+    ];
+    const r = await sessionReport(readers({ artifacts }, calls), NO_ARTIFACTS, 's1');
+    expect(calls.artifactHidden).to.deep.equal(['network_capture']);
+    expect(Object.keys(r.artifacts[0]).sort()).to.deep.equal([
+      'createdAt',
+      'id',
+      'kind',
+      'name',
+      'sizeBytes',
+    ]);
+  });
+
+  it('has no heals when no healing reader is wired, and maps them when it is', async () => {
+    expect((await sessionReport(readers(), FULL, 's1')).heals).to.deep.equal([]);
+    const heals = await sessionReport(
+      readers({
+        healing: [
+          {
+            originalSelector: '#a',
+            originalStrategy: 'id',
+            tier: 2,
+            healedSelector: '#b',
+            confidence: 1,
+          },
+        ],
+      }),
+      FULL,
+      's1',
+    );
+    expect(heals.heals).to.deep.equal([
+      { selector: '#a', strategy: 'id', tier: 2, healedSelector: '#b' },
+    ]);
+  });
+
+  it('cuts crash and error text at 1000 characters and carries no capabilities or URL keys', async () => {
+    const r = await sessionReport(
+      readers({
+        timeline: [entry(1, { error: 'e'.repeat(2000), message: 'm'.repeat(2000) })],
+        crashes: [
+          { kind: 'crash', process: 'p', app: true, at: 0, summary: 's'.repeat(2000) },
+        ] as any,
+      }),
+      FULL,
+      's1',
+    );
+    expect(r.firstFailure!.error!.length).to.equal(1000);
+    expect(r.firstFailure!.message!.length).to.equal(1000);
+    expect(r.crashes[0].summary.length).to.equal(1000);
+    const k = keys(JSON.parse(JSON.stringify(r)));
+    for (const bad of ['capabilities', 'url', 'desiredCapabilities'])
+      expect(k.has(bad)).to.equal(false);
+  });
+});

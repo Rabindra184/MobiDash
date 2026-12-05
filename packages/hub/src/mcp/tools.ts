@@ -8,6 +8,7 @@ import type { AutomationService } from '../automation/AutomationService';
 import { XENON_SCRIPT_KINDS, xenonScriptKind } from '../automation/pluginCompat';
 import { SESSION_OWNED_BY_ANOTHER } from '../auth/sessionOwnership';
 import { TeamVisibility } from '../teams/TeamVisibility';
+import { ToolRefusal } from './refusal';
 import { RecordingControlError, type RecordingControl } from '../recordings/RecordingControl';
 
 /**
@@ -66,15 +67,7 @@ export interface McpTool {
 }
 
 /** A tool's refusal: `error` and message go to the agent as a tool error. */
-export class ToolRefusal extends Error {
-  constructor(
-    readonly error: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'ToolRefusal';
-  }
-}
+export { ToolRefusal } from './refusal';
 
 /** Accepted and ignored, as in the plugin: the caller is the one `/xenon/mcp` signed in. */
 const AUTH_TOKEN = z
