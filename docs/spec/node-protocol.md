@@ -235,7 +235,8 @@ straight to the object store, never through the Hub.
 
 A repeated `request_id` returns the same artifact (and a fresh URL while pending); reusing it for
 different content is `invalid_request`. Completion is idempotent. Errors (`error.code`):
-`storage_unavailable` (no storage configured), `unknown_device`, `unknown_session`, `too_large`
+`storage_unavailable` (no storage configured), `unknown_device`, `unknown_session`,
+`manual_not_kept` (an unkept or purged manual session, ADR-0059; not retried), `too_large`
 (above `XENON_ARTIFACT_MAX_BYTES`, 2 GiB by default), `invalid_request`, `unknown_artifact`,
 `not_uploaded` (complete before the object exists; PUT and complete again),
 `verification_failed` (the object was deleted; start over with a new `request_id`), `busy` (more

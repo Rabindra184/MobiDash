@@ -1,6 +1,6 @@
 # ADR-0014: Organisation-scoped audit log
 
-Status: accepted, 2026-11-22
+Status: accepted, 2026-11-22; amended 2026-12-05 (manual sessions, ADR-0059)
 
 ## Context
 
@@ -30,6 +30,8 @@ One record per action, `success` or `failure`:
 | `pool.create`, `pool.update`, `pool.delete`, `group.create`, `group.update`, `group.delete` (XEN-103)                     | `DeviceSetService`                                                                         |
 | `device.metadata_update` (XEN-103)                                                                                        | `routers/v1-device.router.ts`                                                              |
 | `control.take`, `control.release`                                                                                         | `StreamRelay`                                                                              |
+| `session.keep` (a manual session kept by its tester, ADR-0059)                                                            | `ManualSessions`                                                                           |
+| `session.manual_purge` (`system` actor, counts only, ADR-0059)                                                            | `ManualSessionSweeper`                                                                     |
 | `stream.share` (a share link minted, ADR-0015; never the token)                                                           | `routers/stream-token.router.ts`                                                           |
 | `app.upload`, `app.delete`, `app.install`, `app.uninstall`, `app.launch`, `app.terminate` (XEN-111; never the signed URL) | `AppLibraryService`                                                                        |
 | `legacy.access`                                                                                                           | `auth/legacyGuard.ts`                                                                      |
@@ -146,3 +148,16 @@ tracing (XEN-073).
   and `/wd/hub` WebDriver commands other than opening and ending a session.
 - Control auditing is verified against the fake Node in tests; a run on a real device was not part
   of this change.
+
+## Amendment, 2026-12-05: manual sessions (ADR-0059)
+
+- The record of who held a device during manual control is the audit log and the lease, not
+  session history. A manual session (the dashboard's take control) leaves history only when its
+  tester keeps it, and is purged a grace period after it ends otherwise; its `session.create`
+  (actor, address, device), `session.end` (the `system` actor with `lease expired` when the lease
+  lapses), `control.take` / `control.release` and `session.keep` records stay, under audit
+  retention, as do its `device_leases` row, `device_events` and `session_requests` row.
+- New actions: `session.keep` (with `detail.reason`; written when it sets the row, also when a
+  screenshot, recording start, mark or bookmark keeps it) and `session.manual_purge` (one per
+  organisation per sweep run that purged something, `system` actor, target the organisation,
+  counts only). The purge never deletes audit records.

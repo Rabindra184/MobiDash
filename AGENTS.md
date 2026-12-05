@@ -81,7 +81,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   interleave), then arrival; every "ahead of me" query uses that one order, so waiting
   requests survive a Hub restart. Clients poll `GET /xenon/api/v1/sessions/:id` or pass `waitMs`.
   `SessionHistory` records runs in the dashboard's `Session` table; end one as failed with
-  `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`.
+  `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`. A person's take control is a
+  manual session (`manual: true`, ADR-0059, `session/manualSessions.ts`): no session webhooks or
+  `onFailed`, listed nowhere until its creator keeps it (`POST .../keep`, or a screenshot,
+  recording, mark or bookmark of theirs; anyone else's is `409 manual_not_kept`), and purged by
+  `ManualSessionSweeper` a grace after it ends. Listing or counting `"Session"` splices
+  `UNKEPT_MANUAL_SQL` and treats `origin = 'manual'` as no verdict; storing under a session calls
+  `beforeStore` after the route's own checks.
 - **Session groups** (ADR-0022): `POST /xenon/api/v1/session-groups` asks for several devices,
   all or none. Each member is its own `session_requests` row and session (shared `group_id`); the
   queue moves members together, and `LeaseService.acquireGroup` grants all leases in one
@@ -480,6 +486,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `/sessions/export` and `/xenon/api/v1/builds` (a build by `?name=`, never in the path). Counts
   are SQL over the whole range; statuses go through `STATUS_BUCKETS`, since older rows written by the
   retired legacy path carry other statuses. Exports never carry capabilities; CSV cells are formula-neutralised.
+  `origin` (`test` default, `manual`, `all`) brings in kept manual sessions; builds are test runs only.
 - **Live device logs and clipboard** (ADR-0029): `GET /xenon/api/v1/sessions/:id/device-log/live`
   (`DeviceLogService`) is a streamed NDJSON response, not a WebSocket, so it goes through the normal
   auth; `GET .../clipboard` (`ClipboardService`). Both need `devices:control`, the session's creator
@@ -639,6 +646,8 @@ organisation's own value wins).
 `XENON_BOOKING_QUIET_MINUTES` (minutes before a booking's start that its device is granted to no
 one else, default 15, 0 to 120, ADR-0057; every Hub must use the same value).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
+`XENON_MANUAL_SESSION_GRACE_HOURS` (how long an ended manual session its tester has not kept stays
+before it is purged, whole hours 0 to 168, default 24, ADR-0059; every Hub should use the same value).
 `XENON_SSO_ALLOW_PRIVATE` (a generic OpenID Connect provider may be at a loopback or private
 address, ADR-0054; off). `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
 `XENON_WEBHOOK_RETENTION_DAYS` (finished webhook deliveries kept, default 7).
