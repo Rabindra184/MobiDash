@@ -587,7 +587,9 @@ function reportTools(readers: ReportReaders): McpTool[] {
     description:
       'How one build (a suite run, named by its xenon:build capability, matched exactly) went. ' +
       'Returns {build,totals,running,complete,devices,sessions,truncated,failuresTruncated}. ' +
-      'complete is false while a session is still running. sessions are newest first, at most ' +
+      'complete is false while a session is still running. A session that never got a device (such ' +
+      "as one that timed out in the queue) is not counted, so compare with the test runner's own " +
+      'result. Each session status is passed, failed, running or other. sessions are newest first, at most ' +
       `${SESSIONS_MAX} (truncated when there are more); failure {reason,category,likelyCause} is ` +
       `given for the ${FAILURE_DETAIL_MAX} newest failed ones (failuresTruncated when there are ` +
       'more), with crash and ANR counts when you hold artifacts:read. Errors: not_found.',
@@ -604,7 +606,9 @@ function reportTools(readers: ReportReaders): McpTool[] {
     // The only gate on the report's crashes: the builder returns them to whoever it is asked by.
     permission: 'artifacts:read',
     description:
-      "One session's detail: status, why it failed, firstFailure (the first failed command), " +
+      "One session's detail: status, why it failed, firstFailure (the first failed command or " +
+      "the test's failed verdict, which may be an expected miss such as a client polling for an " +
+      'element, so check recent and failure too), ' +
       `the last ${RECENT_COMMANDS} commands, app crashes and ANRs, healed locators (the newest ` +
       `${HEALS_MAX}; healsTruncated when there are more) and the ids of its artifacts (the ` +
       `newest ${ARTIFACTS_MAX}, artifactsTruncated when there are more; open them on the ` +
@@ -1013,10 +1017,11 @@ export function instructionsFor(tools: readonly McpTool[]): string {
     // Tools are filtered per caller: the session report is named only to who is served it.
     lines.push(
       'To run a suite: choose a unique build name, run the suite with `XENON_BUILD=<name>` (the suite must put it in `xenon:build`), then call `xenon_build_report`; when `complete` is false, wait and call again.' +
+        " A session that never got a device (such as one that timed out in the queue) is not counted, so compare with the test runner's own result." +
         (has('xenon_session_report')
-          ? ' For each failed session call `xenon_session_report` and summarise for the person: what failed, the likely cause, crashes, and the session and artifact ids to open on the dashboard.'
+          ? ' For each failed session call `xenon_session_report` and summarise for the person: what failed, the likely cause when there is one, crashes, and the session and artifact ids to open on the dashboard.'
           : '') +
-        " A failed session's category or likely cause can still be null after `complete` is true: both are worked out after the session ends.",
+        " A failed session's category or likely cause can still be null after `complete` is true: both are worked out after the session ends. A likely cause is only given when the organisation has an AI provider, so a null one may stay null.",
     );
   }
   if (has('xenon_execute_script')) {

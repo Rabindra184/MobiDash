@@ -282,7 +282,11 @@ of the session's organisation may read it; `404` unknown or another organisation
 screenshotArtifactId, correlation: { appiumSessionId, tunnelId, tunnelRequestId, clientRequestId } }`.
 `kind` is `command` (a WebDriver command: `path` below `/session/:id`, `name` such as
 `find element`, `detail` the locator), `step` (`xenon: step`), `note` (a line the test wrote with
-`xenon: debug`, in `message`) or `status` (a test verdict or why the session ended). No body, typed text, script, URL or stacktrace is ever stored. A failed command's
+`xenon: debug`, in `message`) or `status` (a test verdict or why the session ended). A step or note
+carries `status` and `error` only when it failed the test's command: a breached
+`xenon: assertPerformance` (`500`, `unknown error`) and a refused `xenon: startRecording` /
+`stopRecording` (its reply's status and error). No body, typed text, script, URL or stacktrace is
+ever stored. A failed command's
 `screenshotArtifactId` is the screenshot the Node took before answering, once it has been stored.
 
 ### `GET /:sessionId/crashes` (DBG-007, DBG-008, ADR-0058)
@@ -621,19 +625,24 @@ does not have) and `xenon_selector_health` (`{ appId?, selector?, limit? }` → 
 
 Run reports add two read-only tools for an agent that ran a suite itself. Both read as the caller
 (team pools included; hidden and unknown are the same `not_found`), give no URL or capabilities,
-and cut failure reasons, likely causes, command errors and locators, heal selectors and crash
-summaries at 1,000 characters.
+and cut failure reasons, likely causes, command names, paths, errors and locators, heal selectors,
+crash processes and crash summaries at 1,000 characters.
 
 - `xenon_build_report` (`devices:read`): `{ build }`, 1 to 200 characters, the exact `xenon:build`
   → `{ build, totals, running, complete, devices, sessions, truncated, failuresTruncated }`. At
-  most 200 sessions, newest first; failure detail for the 20 newest failed ones, with crash and
-  ANR counts only to a caller holding `artifacts:read`.
+  most 200 sessions, newest first, each `status` a bucket (`passed`, `failed`, `running`,
+  `other`); failure detail for the 20 newest failed ones (`failuresTruncated` when the build has
+  more failures than were detailed), with crash and ANR counts only to a caller holding
+  `artifacts:read`. A session that never got a device (such as one that timed out in the queue) is
+  not counted. `likelyCause` needs the organisation's AI provider.
 - `xenon_session_report` (`artifacts:read`): `{ sessionId }` → the session's `id`, `build`,
   `status`, `startedAt`, `endedAt`, `failure`, `firstFailure`, `recent` (the last 30 commands),
   `crashes`, `heals` (the newest 100, `healsTruncated` when there are more) and `artifacts` (the
   newest 50, `artifactsTruncated` when there are more; by id, kind, name, size and `createdAt`; a
   network capture only with `devices:control`). `firstFailure` and each `recent` command carry
-  `detail` (the locator, script or step name) and `screenshotArtifactId`, as `/commands` does.
+  `kind`, `detail` (the locator, script or step name) and `screenshotArtifactId`, as `/commands`
+  does. `firstFailure` is the first entry that failed or is the test's failed verdict; it may be an
+  expected miss, such as a client polling for an element.
 
 ## Self-healing — `/xenon/api/v1/healing` and `/xenon/api/healing` (Built, XEN-186)
 

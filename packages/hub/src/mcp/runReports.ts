@@ -73,6 +73,7 @@ export interface BuildReport {
     id: string;
     name: string | null;
     device: { name: string | null; platform: string };
+    /** The bucket: `passed`, `failed`, `running` or `other`. */
     status: string;
     startedAt: string;
     durationMs: number | null;
@@ -84,6 +85,8 @@ export interface BuildReport {
 
 export interface Command {
   seq: number;
+  /** `command`, `step`, `note`, `heal` or `status` (a verdict, or why the session ended). */
+  kind: string;
   at: string;
   name: string;
   detail: string | null;
@@ -171,7 +174,7 @@ export async function buildReport(
       id: s.id,
       name: s.name,
       device: { name: s.device.name, platform: s.device.platform },
-      status: s.status,
+      status: bucketOf(s.status),
       startedAt: s.startedAt,
       durationMs: endedMs === null ? null : Math.max(0, endedMs - Date.parse(s.startedAt)),
     };
@@ -217,20 +220,25 @@ export async function buildReport(
     })),
     sessions: out,
     truncated: nextBefore !== null,
-    failuresTruncated: failedIds.length > FAILURE_DETAIL_MAX,
+    // Also true when failed sessions lie beyond the listed ones.
+    failuresTruncated: summary.failed > detailed.size,
   };
 }
 
-const failed = (e: { error: string | null; status: number | null }) =>
-  e.error !== null || (e.status !== null && e.status >= 400);
+/** A command that failed, or the test's own `xenon: status failed`. */
+const failed = (e: { kind: string; name: string; error: string | null; status: number | null }) =>
+  e.error !== null ||
+  (e.status !== null && e.status >= 400) ||
+  (e.kind === 'status' && e.name === 'failed');
 
 const commandOf = (e: any): Command => ({
   seq: e.seq,
+  kind: e.kind,
   at: e.at,
-  name: e.name,
+  name: cut(e.name) ?? '',
   detail: cut(e.detail),
   method: e.method,
-  path: e.path,
+  path: cut(e.path),
   status: e.status,
   durationMs: e.durationMs,
   error: cut(e.error),
@@ -288,7 +296,7 @@ export async function sessionReport(
     recent,
     crashes: crashRows.map((c) => ({
       kind: c.kind,
-      process: c.process,
+      process: cut(c.process) ?? '',
       app: c.app,
       at: new Date(c.at).toISOString(),
       summary: cut(c.summary) ?? '',

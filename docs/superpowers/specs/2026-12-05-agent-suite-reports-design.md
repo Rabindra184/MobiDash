@@ -38,10 +38,13 @@ artifacts all live behind REST routes it does not use. This adds the reading sid
    - For each failed or errored session: `failureReason`, `failureCategory`, `aiAnalysis` (the
      likely cause, when the organisation has a provider), and its crash and ANR counts.
    - Unknown build (or none the caller may see): a tool error saying so, not an empty report.
+   - A session that never got a device (such as one that timed out in the queue) is not counted;
+     the guidance says to compare with the test runner's own result.
 2. **`xenon_session_report { sessionId }`**: one session's detail.
    - Status, end reason, category, likely cause; capabilities never.
-   - The last 30 timeline entries (command, path, status, duration, error text as the timeline
-     stores it), with the first failed command named separately even if older.
+   - The last 30 timeline entries (kind, command, path, status, duration, error text as the
+     timeline stores it), with the first failure (a failed command, or the test's failed verdict)
+     named separately even if older.
    - Crashes and ANRs (`session_crashes`: kind, package, time, the first lines of the trace as
      stored).
    - Heals in the session (tier, locator, healed locator).
@@ -108,7 +111,8 @@ artifacts all live behind REST routes it does not use. This adds the reading sid
   is left out, never zero.
 - **Size.** Sessions: exact build name, newest first, at most 200, `truncated` when cut. Failure
   detail (reason, category, cause, counts) on at most the 20 newest failed or errored sessions;
-  the rest are listed with status only, and `failuresTruncated` says so. Every free-text field is
+  the rest are listed with status only, and `failuresTruncated` says so whenever the build has
+  more failures than were detailed. Every free-text field is
   cut at 1,000 characters.
 - **A run still going.** The report carries `running` and `complete` (no session running) and
   returns what is stored; a failed session's category and cause can be null until filing and

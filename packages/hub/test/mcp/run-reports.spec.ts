@@ -458,3 +458,63 @@ describe('sessionReport', () => {
     expect(report.recent[1]).to.include({ detail: null, screenshotArtifactId: null });
   });
 });
+
+describe('run reports after review', () => {
+  it("counts the test's failed verdict as a failure, not the session ending", async () => {
+    const report = await sessionReport(
+      readers({
+        timeline: [
+          entry(1, { kind: 'status', name: 'session ended', status: null }),
+          entry(2, { kind: 'status', name: 'passed', status: null }),
+          entry(3, { kind: 'status', name: 'failed', status: null }),
+        ],
+      }),
+      FULL,
+      's1',
+    );
+    expect(report.firstFailure).to.include({ seq: 3, kind: 'status', name: 'failed' });
+    expect(report.recent.map((c) => c.kind)).to.deep.equal(['status', 'status', 'status']);
+  });
+
+  it("cuts a command's name and path and a crash's process at 1000 characters", async () => {
+    const report = await sessionReport(
+      readers({
+        timeline: [entry(1, { name: 'n'.repeat(2000), path: 'p'.repeat(2000) })],
+        crashes: [
+          { kind: 'crash', process: 'q'.repeat(2000), app: true, at: 0, summary: '' },
+        ] as any,
+      }),
+      FULL,
+      's1',
+    );
+    expect(report.recent[0].name.length).to.equal(1000);
+    expect(report.recent[0].path!.length).to.equal(1000);
+    expect(report.crashes[0].process.length).to.equal(1000);
+  });
+
+  it("gives each build session's status bucket", async () => {
+    const sessions = ['success', 'ended', 'error', 'timeout', 'running', 'odd'].map((st, i) =>
+      summary(i, st),
+    );
+    const report = await buildReport(readers({ sessions }), FULL, 'b1');
+    expect(report.sessions.map((s) => s.status)).to.deep.equal([
+      'passed',
+      'passed',
+      'failed',
+      'failed',
+      'running',
+      'other',
+    ]);
+  });
+
+  it('says failure detail was cut when the build has more failures than were detailed', async () => {
+    const cutByList = await buildReport(
+      readers({ sessions: [summary(0)], nextBefore: 'x', build: { failed: 3 } }),
+      FULL,
+      'b1',
+    );
+    expect(cutByList.failuresTruncated).to.equal(true);
+    const whole = await buildReport(readers({ sessions: [summary(0)] }), FULL, 'b1');
+    expect(whole.failuresTruncated).to.equal(false);
+  });
+});

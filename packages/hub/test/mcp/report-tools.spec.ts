@@ -100,6 +100,23 @@ describe('MCP report tools', () => {
     expect(instructionsFor(withoutSession)).to.include('can still be null');
   });
 
+  it('warns an agent what a report does not say', () => {
+    const list = tools(empty);
+    const text = instructionsFor(list);
+    const build = named(list, 'xenon_build_report').description;
+    const session = named(list, 'xenon_session_report').description;
+
+    for (const t of [text, build]) {
+      expect(t).to.match(/never got a device[^.]*is not counted/);
+      expect(t).to.include("test runner's own result");
+    }
+    expect(text).to.match(/only given when the organisation has an AI provider/);
+    expect(text).to.include('may stay null');
+    expect(text).to.include('the likely cause when there is one');
+    expect(session).to.match(/firstFailure[^.]*expected miss/);
+    expect(session).to.include('check recent and failure too');
+  });
+
   it('does not name the session report to a caller who is not served it', () => {
     const text = instructionsFor(tools(empty).filter((t) => t.name !== 'xenon_session_report'));
 
