@@ -20,7 +20,12 @@ import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 
 const ORG = DEFAULT_ORG_ID;
 const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
-const LIMITS: RecordingLimits = { maxSize: 1280, maxBytes: 64 * 1024 * 1024, maxSeconds: 900 };
+const LIMITS: RecordingLimits = {
+  maxSize: 1280,
+  maxBytes: 64 * 1024 * 1024,
+  maxSeconds: 900,
+  bitRate: 3_000_000,
+};
 
 (TEST_DATABASE_URL ? describe : describe.skip)('Session recording (real Postgres)', function () {
   this.timeout(120_000);
@@ -99,6 +104,7 @@ const LIMITS: RecordingLimits = { maxSize: 1280, maxBytes: 64 * 1024 * 1024, max
       max_size: 1280,
       max_bytes: 64 * 1024 * 1024,
       max_seconds: 900,
+      bit_rate: 3_000_000,
     });
     expect(grants[0].owner_id).to.equal(created.sessionId);
     expect((await historyRow(created.sessionId)).videoRecordingEnabled).to.equal(true);

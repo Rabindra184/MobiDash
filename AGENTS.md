@@ -666,7 +666,9 @@ true or false over both) and
 `XENON_CLEANUP_REINSTALL=0` stops the Hub offering app-library builds to reinstall iPhone apps
 during cleanup (on by default when artifact storage is configured).
 Session recording (ADR-0018), limits sent to the Node: `XENON_RECORDING_MAX_BYTES` (1 GiB, never
-above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDING_MAX_SIZE` (1280).
+above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDING_MAX_SIZE` (1280), `XENON_RECORDING_BIT_RATE`
+(an Android recording's encoder, bits per second, default 2000000, 250000 to 20000000; raise it
+with a larger `XENON_RECORDING_MAX_SIZE`).
 `XENON_FFMPEG` (absolute path of the ffmpeg that burns marks into recordings, ADR-0048; else
 `ffmpeg` on PATH; without one with overlay, concat, png and H.264, burn-in answers 501).
 
