@@ -47,8 +47,14 @@ import {
   type MfaChallenge,
   type TokenInfo,
 } from './api';
-import { hasPermission, modeFromMe, parseLinkRoute, type AuthMode, type LinkRoute } from './auth';
-import { deniedMessage, orgSlugFrom, parseSsoRoute, type SsoRoute } from './ssoModel';
+import {
+  gateRouteFromHash,
+  hasPermission,
+  modeFromMe,
+  type AuthMode,
+  type LinkRoute,
+} from './auth';
+import { deniedMessage, orgSlugFrom, type SsoRoute } from './ssoModel';
 import { SecondStepForm } from './MfaStep';
 
 // ───────── Who is signed in ─────────
@@ -96,31 +102,17 @@ type Phase =
   | { kind: 'unreachable'; message: string }
   | { kind: 'authed'; value: MeContextValue };
 
-/** Reads a one-time link from the hash and strips it from the address bar and history entry. */
-function takeLinkFromHash(): LinkRoute | null {
-  const link = parseLinkRoute(window.location.hash);
-  if (link) {
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-  }
-  return link;
-}
-
-/** `#/sso-denied` and `#/sso-test`: where the Hub's Microsoft callback sends the browser. */
-function takeSsoFromHash(): SsoRoute | null {
-  const route = parseSsoRoute(window.location.hash);
-  if (route) {
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-  }
-  return route;
+/** Drops the hash from the address bar and this history entry, so a link's token does not stay. */
+function stripHash(): void {
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
 }
 
 export function LoginGate({ children }: { children: ReactNode }) {
-  const [phase, setPhase] = useState<Phase>(() => {
-    const link = takeLinkFromHash();
-    if (link) return { kind: 'link', link };
-    const sso = takeSsoFromHash();
-    return sso ? { kind: 'sso', route: sso } : { kind: 'probing' };
-  });
+  // Pure: React StrictMode runs this twice and keeps the second, so the hash is stripped below,
+  // after mount, not here (stripping here left the second run nothing to read).
+  const [phase, setPhase] = useState<Phase>(
+    () => gateRouteFromHash(window.location.hash) ?? { kind: 'probing' },
+  );
 
   const toLogin = useCallback((notice: string | null = null, method?: 'password' | 'key') => {
     setPhase({ kind: 'login', method: method ?? 'password', notice });
@@ -169,15 +161,16 @@ export function LoginGate({ children }: { children: ReactNode }) {
   }, [toLogin]);
 
   useEffect(() => {
+    if (phase.kind === 'link' || phase.kind === 'sso') stripHash();
     if (phase.kind === 'probing') void probe();
     const onUnauth = () => toLogin('Your sign-in has ended. Sign in again.');
     const onAccessChanged = () => void refreshMe();
     const onSignIn = () => toLogin(null);
     const onHash = () => {
-      const link = takeLinkFromHash();
-      if (link) return setPhase({ kind: 'link', link });
-      const sso = takeSsoFromHash();
-      if (sso) setPhase({ kind: 'sso', route: sso });
+      const next = gateRouteFromHash(window.location.hash);
+      if (!next) return;
+      stripHash();
+      setPhase(next);
     };
     window.addEventListener(UNAUTH_EVENT, onUnauth);
     window.addEventListener(SIGN_IN_EVENT, onSignIn);
