@@ -15,6 +15,7 @@ const SCOPE_TEXT: Record<string, string> = {
   'devices:read': 'See the devices of this organisation and whether they are free',
   'reservations:own': 'Lease and release devices in your name',
   'sessions:create': 'Start Appium sessions and run commands on the devices it leases',
+  'artifacts:read': 'Read results of runs: failures, crashes, logs and screenshots',
 };
 
 type View =

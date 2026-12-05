@@ -109,7 +109,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `xoa_` access tokens (an hour, hashed, checked every request) are a credential only as Bearer on
   `/xenon/mcp` (`credentials.ts`: anywhere else an invalid credential, never open dev mode);
   `xor_` refresh tokens rotate, and reuse revokes the grant. A grant is the person's membership:
-  role read every use ∩ scopes (`devices:read`, `reservations:own`, `sessions:create`), no team,
+  role read every use ∩ scopes (`devices:read`, `reservations:own`, `sessions:create`, `artifacts:read`), no team,
   never platform admin. Revoking it ends its WebDriver tokens (`g:<id>`) and agent leases
   (`sdk_leases.grant_id`, `grant_revoked`); a person who leaves an organisation or is disabled
   loses their grants and agent leases there (`OAuthService.reconcileUser`). Public routes
