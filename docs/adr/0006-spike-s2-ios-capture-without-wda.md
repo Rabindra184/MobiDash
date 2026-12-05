@@ -199,5 +199,12 @@ recording at the grant begins before the session as before.
 
 Still open: a held capture that dies mid-lease leaves the lease as it was before this change (it
 is not reopened, even for a grant of the same lease sent again); a Node restarted mid-lease holds
-none for that lease; a viewer that stays through a cleanup and closes during it still
-re-enumerates the phone under the cleanup's work.
+none for that lease.
+
+Through the cleanup (2026-12-05). The held capture first closed right after Appium stopped, before
+the cleanup's work, so a viewer that stayed through the cleanup and closed during it was the last
+capture and re-enumerated the phone under that work. The capture now stays held through the work
+(network restore, settings, apps) and closes after it, once the session's crash reports are read;
+the phone settles before the cleanup is answered (`Holder::clean_while_held`). A viewer closing
+meanwhile is not the last capture and changes nothing. The phone still re-enumerates once per
+cleanup, at that close, and the cleanup takes no longer, since the close moved rather than grew.

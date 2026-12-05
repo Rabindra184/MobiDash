@@ -396,6 +396,22 @@ impl Holder {
         self.close(udid, None, reason).await;
     }
 
+    /// Runs a cleanup's device work with the lease's capture still held, then closes it once the
+    /// session's crash reports are read (see [`Holder::close_after_reads`]). While the capture is
+    /// held no other capture of the phone is the last, so a viewer that closes during the work
+    /// re-enumerates nothing under it; the phone re-enumerates once, at this close, after the work.
+    pub async fn clean_while_held<T>(
+        &self,
+        udid: &str,
+        reads: &ios_usb::UsbGate,
+        limit: Duration,
+        work: impl std::future::Future<Output = T>,
+    ) -> T {
+        let out = work.await;
+        self.close_after_reads(udid, reads, limit, "cleanup").await;
+        out
+    }
+
     /// Whether a capture is held for this lease of the phone now.
     pub fn holds(&self, udid: &str, lease_id: &str) -> bool {
         self.held
@@ -557,6 +573,28 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!present(PHONE));
+    }
+
+    #[tokio::test]
+    async fn cleanup_work_runs_with_the_capture_held_and_it_closes_only_after() {
+        // A viewer that closes during the work is then never the phone's last capture.
+        const PHONE: &str = "00008150-HOLD-THROUGH-CLEANUP";
+        let (_fakes, open) = fakes();
+        let holder = Arc::new(Holder::for_test(iphone(PHONE), None, open));
+        holder.open(PHONE, "lease-1").await;
+        assert!(up_within(PHONE).await);
+        let reads: Arc<ios_usb::UsbGate> = Arc::default();
+        let held_during_work = holder
+            .clean_while_held(PHONE, &reads, Duration::from_secs(5), async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                holder.holds(PHONE, "lease-1") && present(PHONE)
+            })
+            .await;
+        assert!(
+            held_during_work,
+            "the capture was closed before the cleanup's work"
+        );
+        assert!(!present(PHONE), "the capture outlived the cleanup");
     }
 
     #[tokio::test]

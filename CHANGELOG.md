@@ -7,6 +7,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **A viewer closing during an iPhone's cleanup re-enumerated the phone under it**
+  (`crates/xenon-node/src/ios_hold.rs`, `hub.rs`, ADR-0006): the lease's held capture closed right
+  after Appium stopped, before the cleanup's work, so a viewer still watching then became the
+  phone's last capture and its close cut that work. The held capture now stays open through the
+  cleanup's work and closes after it, once the session's crash reports are read; the phone settles
+  before the cleanup is answered.
+
 - **Live screens blamed the browser over plain HTTP** (`packages/hub/web/src/liveVideo.ts`):
   browsers offer WebCodecs only on HTTPS or `localhost`, so Remote control, Live devices and share
   links opened at the Hub's network address over HTTP showed "use a current Chrome, Edge or
