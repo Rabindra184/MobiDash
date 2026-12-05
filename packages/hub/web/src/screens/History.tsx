@@ -26,7 +26,7 @@ import {
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import { Page, sectionStyle } from './Account';
-import { FilterPill } from './Sessions';
+import { FilterPill, stickyTh } from './Sessions';
 import { SessionEvidence } from './SessionEvidence';
 import { Player } from './RecordingPlayer';
 import { PerformanceTrend } from './PerformanceTrend';
@@ -506,19 +506,35 @@ function SessionTable({
       )}
       {!loading && !error && sessions.length === 0 && empty}
       {sessions.length > 0 && (
-        <div style={{ overflowX: 'auto' }}>
+        // No scroll container of its own: the header sticks to the page's scroll at desktop
+        // width, and below 1280px tokens.css lets the table scroll sideways instead.
+        <div>
           <table className="ds-table">
             <thead>
               <tr>
-                <th scope="col">Session</th>
-                <th scope="col">Status</th>
-                {!hideBuild && <th scope="col">Build</th>}
-                <th scope="col">Device</th>
-                <th scope="col">Started</th>
-                <th scope="col" className="num">
+                <th scope="col" style={stickyTh}>
+                  Session
+                </th>
+                <th scope="col" style={stickyTh}>
+                  Status
+                </th>
+                {!hideBuild && (
+                  <th scope="col" style={stickyTh}>
+                    Build
+                  </th>
+                )}
+                <th scope="col" style={stickyTh}>
+                  Device
+                </th>
+                <th scope="col" style={stickyTh}>
+                  Started
+                </th>
+                <th scope="col" className="num" style={stickyTh}>
                   Length
                 </th>
-                <th scope="col">Tags</th>
+                <th scope="col" style={stickyTh}>
+                  Tags
+                </th>
               </tr>
             </thead>
             <tbody>
