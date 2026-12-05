@@ -724,12 +724,19 @@ impl Streams {
             );
             return None;
         }
+        // The protocol's bound, checked again here: scrcpy allocates whatever length it is told.
+        // Refused whole, like the Hub: half a pasted token is worse than none. Never logged.
+        if let InputEvent::Paste { text } = &input.event {
+            if text.chars().count() > PASTE_MAX_CHARS {
+                warn!(device = udid, "refusing a paste that is too long");
+                return None;
+            }
+        }
         Some(input.event)
     }
 }
 
-/// The protocol's bound on a paste, checked again here: scrcpy allocates whatever length it is
-/// told.
+/// The protocol's bound on one paste.
 const PASTE_MAX_CHARS: usize = 5000;
 
 /// scrcpy control bytes for one input event, with touches clamped to the screen.
@@ -752,10 +759,7 @@ fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
         }
         InputEvent::Key { keycode } => scrcpy::key_press(keycode),
         InputEvent::Text { text } => scrcpy::text(&text.chars().take(300).collect::<String>()),
-        InputEvent::Paste { text } => {
-            let text: String = text.chars().take(PASTE_MAX_CHARS).collect();
-            scrcpy::set_clipboard(0, &text, true)
-        }
+        InputEvent::Paste { text } => scrcpy::set_clipboard(0, &text, true),
         InputEvent::Scroll { x, y, dx, dy } => scrcpy::scroll(
             clamp(x, width),
             clamp(y, height),
@@ -956,6 +960,16 @@ mod tests {
         assert!(streams.authorized_event("pixel", &touch(5)).is_none());
         assert!(streams.authorized_event("pixel", &touch(6)).is_some());
         assert!(streams.authorized_event("pixel", "not json").is_none());
+
+        // A paste over the bound is refused whole, never cut.
+        let paste = |chars: usize| {
+            format!(
+                r#"{{"type":"input","fencing_token":"6","event":{{"kind":"paste","text":"{}"}}}}"#,
+                "é".repeat(chars)
+            )
+        };
+        assert!(streams.authorized_event("pixel", &paste(5000)).is_some());
+        assert!(streams.authorized_event("pixel", &paste(5001)).is_none());
     }
 
     #[test]

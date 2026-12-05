@@ -498,10 +498,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`crates/xenon-node/src/live_logs.rs`, `clipboard.rs`). Filters run on the Node. Lines and
   clipboard text are never stored, logged or audited. iOS clipboard: unsupported.
   Remote control also pastes (Android, a stream input event): the Node writes the device to
-  `<state>.pasted.json` before sending, and cleanup overwrites its clipboard and reads that back or fails (a keyboard's own
-  history is not cleared)
-  (`crates/xenon-node/src/pasted.rs`). Anything new that puts text on a clipboard must do the
-  same.
+  `<state>.pasted.json` before sending, and cleanup overwrites
+  its clipboard and reads that back or fails (`crates/xenon-node/src/pasted.rs`; a keyboard's own
+  history is not cleared). Anything new that puts text on a clipboard must do the same.
 - **Webhooks** (ADR-0028, `packages/hub/src/webhooks/v1/`): `/xenon/api/v1/webhooks`
   (`webhooks:manage`). Events go into the `webhook_deliveries` outbox through
   `xenon_webhook_enqueue`, in the transaction of the change: the `device_events_webhooks` trigger

@@ -643,7 +643,7 @@ export interface TextEvent {
   [k: string]: unknown;
 }
 /**
- * Put the text on the device's clipboard and paste it. Sent only to a device that lists screen.paste; the Node clears the clipboard when the lease is cleaned up.
+ * Put the text on the device's clipboard and paste it. Sent only to a device that lists screen.paste; the Node overwrites the clipboard when the lease is cleaned up.
  */
 export interface PasteEvent {
   kind: 'paste';
@@ -1669,7 +1669,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
             },
             {
               "title": "PasteEvent",
-              "description": "Put the text on the device's clipboard and paste it. Sent only to a device that lists screen.paste; the Node clears the clipboard when the lease is cleaned up.",
+              "description": "Put the text on the device's clipboard and paste it. Sent only to a device that lists screen.paste; the Node overwrites the clipboard when the lease is cleaned up.",
               "type": "object",
               "required": [
                 "kind",

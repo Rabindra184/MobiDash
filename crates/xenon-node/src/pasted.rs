@@ -16,10 +16,15 @@ pub struct Pastes {
 impl Pastes {
     /// Read from `path` if it exists.
     pub fn open(path: PathBuf) -> Pastes {
-        let devices = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let devices = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).map_err(anyhow::Error::from),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+            Err(e) => Err(e.into()),
+        }
+        .unwrap_or_else(|e: anyhow::Error| {
+            warn!(error = %e, path = %path.display(), "cannot read which devices were pasted into; their clipboards will not be overwritten");
+            BTreeSet::new()
+        });
         Pastes {
             path: Some(path),
             devices: Mutex::new(devices),

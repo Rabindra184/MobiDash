@@ -736,7 +736,7 @@
             },
             {
               "title": "PasteEvent",
-              "description": "Put the text on the device's clipboard and paste it. Sent only to a device that lists screen.paste; the Node clears the clipboard when the lease is cleaned up.",
+              "description": "Put the text on the device's clipboard and paste it. Sent only to a device that lists screen.paste; the Node overwrites the clipboard when the lease is cleaned up.",
               "type": "object",
               "required": ["kind", "text"],
               "properties": {

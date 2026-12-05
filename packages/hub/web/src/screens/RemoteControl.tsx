@@ -873,6 +873,8 @@ function DeviceViewer({
   // Only Nodes that report these offer them (ADR-0029).
   const canClipboard = deviceCan(device, 'device.clipboard', false);
   const canLogs = deviceCan(device, 'device.logs.open', false);
+  // Said wherever Tab goes to the phone, so a keyboard user knows the way out.
+  const leave = device.platform === 'ios' ? '' : ' Shift+Tab leaves the screen.';
   const hint = inspector.starting
     ? attaching
       ? 'Attaching to the running test.'
@@ -882,12 +884,12 @@ function DeviceViewer({
       : inspecting
         ? selecting
           ? 'Inspecting. Click the screen to pick an element.'
-          : 'Inspecting. Clicks and keys go to the device.'
+          : `Inspecting. Clicks and keys go to the device.${leave}`
         : control
           ? canInput
             ? deviceCan(device, 'screen.paste', false)
-              ? 'You are in control. Click, drag or scroll on the screen; type or paste text. Shift+Tab leaves the screen.'
-              : 'You are in control. Click and drag on the screen; type to send text.'
+              ? `You are in control. Click, drag or scroll on the screen; type or paste text.${leave}`
+              : `You are in control. Click and drag on the screen; type to send text.${leave}`
             : 'You hold this device. Its Node cannot send touches or keys to it.'
           : mayControl
             ? 'View only. Nothing you do here reaches the device.'

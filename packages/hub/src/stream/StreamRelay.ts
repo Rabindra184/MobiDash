@@ -946,7 +946,8 @@ export function toInputEvent(message: any): nodeProtocol.InputEvent | null {
     return { kind: 'text', text: message.s.slice(0, 300) };
   }
   // Too long is refused, not cut: half a pasted token is worse than none. Never logged.
-  if (message?.t === 'paste' && typeof message.s === 'string') {
+  // The first bound is on UTF-16 units, so a huge string is never expanded just to count it.
+  if (message?.t === 'paste' && typeof message.s === 'string' && message.s.length <= 10000) {
     const length = [...message.s].length;
     return length > 0 && length <= 5000 ? { kind: 'paste', text: message.s } : null;
   }
