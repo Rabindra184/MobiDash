@@ -106,7 +106,7 @@
           "$ref": "#/definitions/AudioCapability"
         },
         "capabilities": {
-          "description": "What this Node will attempt on the device, from its platform and the Node's configuration (docs/adr/0019): command names such as device.screenshot or app.launch, session.recording, and screen.input for input on a stream. Absent from older Nodes, which the Hub treats as unknown.",
+          "description": "What this Node will attempt on the device, from its platform and the Node's configuration (docs/adr/0019): command names such as device.screenshot or app.launch, session.recording, screen.input for input on a stream, screen.scroll for wheel scrolling on it and screen.paste for pasting into it. Absent from older Nodes, which the Hub treats as unknown.",
           "type": "array",
           "items": {
             "type": "string",
@@ -731,6 +731,51 @@
                 "text": {
                   "type": "string",
                   "maxLength": 300
+                }
+              }
+            },
+            {
+              "title": "PasteEvent",
+              "description": "Put the text on the device's clipboard and paste it. Sent only to a device that lists screen.paste; the Node overwrites the clipboard when the lease is cleaned up.",
+              "type": "object",
+              "required": ["kind", "text"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "paste"
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 5000
+                }
+              }
+            },
+            {
+              "title": "ScrollEvent",
+              "description": "A wheel scroll at a point (stream pixels), in wheel notches: dx positive to the right, dy positive up. Sent only to a device that lists screen.scroll.",
+              "type": "object",
+              "required": ["kind", "x", "y", "dx", "dy"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "scroll"
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "dx": {
+                  "type": "number",
+                  "minimum": -16,
+                  "maximum": 16
+                },
+                "dy": {
+                  "type": "number",
+                  "minimum": -16,
+                  "maximum": 16
                 }
               }
             }

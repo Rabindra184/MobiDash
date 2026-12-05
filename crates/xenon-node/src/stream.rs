@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::ios::{self, InputRunner};
 use crate::leases::LeaseBook;
 use crate::mp4::{sps_dimensions, ParameterSets};
+use crate::pasted::Pastes;
 use crate::scrcpy::{self, ACTION_DOWN, ACTION_MOVE, ACTION_UP};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -76,6 +77,7 @@ pub struct Streams {
     ios_runner_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     book: Arc<Mutex<LeaseBook>>,
     inventory: watch::Receiver<Vec<ReportedDevice>>,
+    pastes: Arc<Pastes>,
 }
 
 /// The media channel prefix on the same Hub as the Node endpoint.
@@ -129,7 +131,14 @@ impl Streams {
             ios_runners: Mutex::new(HashMap::new()),
             book,
             inventory,
+            pastes: Arc::new(Pastes::in_memory()),
         }
+    }
+
+    /// Where pasted-into devices are recorded for cleanup.
+    pub fn with_pastes(mut self, pastes: Arc<Pastes>) -> Self {
+        self.pastes = pastes;
+        self
     }
 
     /// The credential the media channel authenticates with; set once the Hub welcomes the Node.
@@ -432,6 +441,14 @@ impl Streams {
                                 let Some(event) = streams.authorized_event(&udid, &text) else { continue };
                                 match &mut control {
                                     Control::Android { socket } => {
+                                        // Written down first, so cleanup clears the clipboard
+                                        // even if the Node restarts before the lease ends.
+                                        if matches!(event, InputEvent::Paste { .. }) {
+                                            if let Err(e) = streams.pastes.record(&udid) {
+                                                warn!(device = udid, error = %e, "not pasting: it could not be recorded for cleanup");
+                                                continue;
+                                            }
+                                        }
                                         let (width, height) = *size.lock().unwrap();
                                         write_control(socket, &android_bytes(event, width, height)).await?;
                                     }
@@ -707,12 +724,24 @@ impl Streams {
             );
             return None;
         }
+        // The protocol's bound, checked again here: scrcpy allocates whatever length it is told.
+        // Refused whole, like the Hub: half a pasted token is worse than none. Never logged.
+        if let InputEvent::Paste { text } = &input.event {
+            if text.chars().count() > PASTE_MAX_CHARS {
+                warn!(device = udid, "refusing a paste that is too long");
+                return None;
+            }
+        }
         Some(input.event)
     }
 }
 
+/// The protocol's bound on one paste.
+const PASTE_MAX_CHARS: usize = 5000;
+
 /// scrcpy control bytes for one input event, with touches clamped to the screen.
 fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
+    let clamp = |v: f64, max: u32| v.round().clamp(0.0, max.saturating_sub(1) as f64) as i32;
     match event {
         InputEvent::Touch { action, x, y } => {
             let action = match action {
@@ -720,8 +749,6 @@ fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
                 TouchAction::Move => ACTION_MOVE,
                 TouchAction::Up => ACTION_UP,
             };
-            let clamp =
-                |v: f64, max: u32| v.round().clamp(0.0, max.saturating_sub(1) as f64) as i32;
             scrcpy::touch(
                 action,
                 clamp(x, width),
@@ -732,6 +759,15 @@ fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
         }
         InputEvent::Key { keycode } => scrcpy::key_press(keycode),
         InputEvent::Text { text } => scrcpy::text(&text.chars().take(300).collect::<String>()),
+        InputEvent::Paste { text } => scrcpy::set_clipboard(0, &text, true),
+        InputEvent::Scroll { x, y, dx, dy } => scrcpy::scroll(
+            clamp(x, width),
+            clamp(y, height),
+            width as u16,
+            height as u16,
+            dx,
+            dy,
+        ),
     }
 }
 
@@ -924,6 +960,16 @@ mod tests {
         assert!(streams.authorized_event("pixel", &touch(5)).is_none());
         assert!(streams.authorized_event("pixel", &touch(6)).is_some());
         assert!(streams.authorized_event("pixel", "not json").is_none());
+
+        // A paste over the bound is refused whole, never cut.
+        let paste = |chars: usize| {
+            format!(
+                r#"{{"type":"input","fencing_token":"6","event":{{"kind":"paste","text":"{}"}}}}"#,
+                "é".repeat(chars)
+            )
+        };
+        assert!(streams.authorized_event("pixel", &paste(5000)).is_some());
+        assert!(streams.authorized_event("pixel", &paste(5001)).is_none());
     }
 
     #[test]

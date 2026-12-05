@@ -38,11 +38,11 @@ error: do not mark Pass on a guess.
 
 ## B. Using the lab
 
-| #   | Step                                                                                                                                                                    | Result / notes |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| B1  | Ask the agent to list devices, acquire the phone and start an Appium session through appium-mcp with `xenon_session_capabilities`. The session runs; the phone is held. |                |
-| B2  | Leave the client running past an hour: it refreshes by itself and keeps working (access tokens last an hour). The Appium session is not cut at the hour.                |                |
-| B3  | Account, Agent sign-ins: the client is listed with its scopes, signed-in and last-refreshed times. No token is shown.                                                   |                |
+| #   | Step                                                                                                                                                                                                                                                                                     | Result / notes |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| B1  | Ask the agent to list devices, acquire the phone and start an Appium session through appium-mcp with `xenon_session_capabilities`. The session runs and the phone is held; a find, a screenshot and the session delete through appium-mcp all succeed (the create alone proves nothing). |                |
+| B2  | Leave the client running past an hour: it refreshes by itself and keeps working (access tokens last an hour). The Appium session is not cut at the hour.                                                                                                                                 |                |
+| B3  | Account, Agent sign-ins: the client is listed with its scopes, signed-in and last-refreshed times. No token is shown.                                                                                                                                                                    |                |
 
 ## C. Ending a sign-in
 

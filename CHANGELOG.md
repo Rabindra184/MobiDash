@@ -32,7 +32,28 @@ version, set from the release tag (`.github/workflows/release.yml`).
   `xenon.sessions.ended` (OTLP): it never passed or failed. Its `xenon.session.create` span and
   start count stay, since they record how the request settled.
 
+### Added
+
+- **More of the keyboard, the wheel and paste in Remote control** (Android): arrows, Tab, Escape,
+  forward Delete, Home, End and paging keys are sent to the phone (Shift+Tab still leaves the
+  screen); the mouse wheel and trackpad scroll it; Ctrl or Cmd+V pastes text of up to 5,000
+  characters, emoji and other scripts included. Scrolling and pasting need a Node that lists
+  `screen.scroll` and `screen.paste`. A phone that was pasted into has its clipboard overwritten at
+  cleanup; an overwrite that fails quarantines it (ADR-0029, amended). A keyboard's own clipboard
+  history (Samsung's) is not cleared and still lists what was pasted. Cleanup's new step is
+  `clear_pasted_clipboard`.
+- **A watched Android screen stays awake**: live views start scrcpy with `keep_active`, which
+  changes no phone setting. Recordings do not.
+
+
 ### Fixed
+
+- **An AI agent could start a phone session but not drive it** (ADR-0030): appium-mcp's WebDriver
+  library sends the URL's credential with the create only, so finds, screenshots and the session
+  delete were refused 401. A create made with `xenon_session_capabilities`' token now answers
+  `appium:directConnect*`, an address of that session's own that later commands use. A proxy that
+  logs request paths will log it; it works for that one session while it runs. Behind a proxy, set
+  `XENON_PUBLIC_URL` to the address agents connect to.
 
 - **Remote control's tools were cut off on a 1024 px window**: with the device list open, the
   Tools column was 38 px wide. Below 1280 px the list is now 200 px, the screen's area may narrow

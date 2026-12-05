@@ -1,7 +1,9 @@
 import { createLogger } from '@xenon/core';
 import express, { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
-import type { PrincipalResolver } from '../auth/PrincipalResolver';
+import type { PrincipalResolver, ResolveOutcome } from '../auth/PrincipalResolver';
+import { extractCredential } from '../auth/credentials';
+import { clientAddressOf } from '../auth/ipAllowlist';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
 import {
   csrfGuard,
@@ -25,11 +27,16 @@ const log = createLogger('WebDriverRouter');
  * The caller is resolved again on every request, never cached per WebDriver session, so a revoked
  * key gets 401 on its next command. Opening a session and sending commands to one both need
  * `sessions:create`; a session of another organisation answers 404 (AutomationService.command).
+ *
+ * A session created with a WebDriver token is also answered an address of its own,
+ * `/wd/hub/direct/<secret>/session/<id>`, since the agent's client sends the token with the create
+ * only (`automation/commandAddress.ts`). `publicUrl` is the origin that address is built on.
  */
 export function makeWebDriverRouter(
   automation: AutomationService,
   resolver: PrincipalResolver,
   csrfTokens?: CsrfTokenSource,
+  publicUrl?: string | null,
 ): Router {
   const router = Router();
   const csrf = csrfTokens
@@ -40,9 +47,39 @@ export function makeWebDriverRouter(
     : undefined;
   router.use(express.json({ limit: '64mb', type: () => true }));
 
+  // A command address is taken apart before anything reads the path: the routes below, and every
+  // log line, see `/session/<id>/...` and never the secret.
   router.use((req: Request, res: Response, next: NextFunction) => {
-    resolver
-      .resolveRequestOutcome(req)
+    if (!/^\/direct(\/|$)/i.test(req.path)) return next();
+    const parts = /^\/direct\/([^/]+)(\/.*)$/.exec(req.path);
+    if (!parts) return send(res, noSuchAddress());
+    const [, secret, path] = parts;
+    req.url = path + req.url.slice(req.path.length);
+    // A caller who sends a credential is judged by it, as anywhere else; a cookie is not one here.
+    const sent = extractCredential(req);
+    if (sent && sent.kind !== 'cookie') return next();
+    // The secret alone opens commands on its session: never a create, never anything else.
+    const named = /^\/session\/([^/]+)/.exec(path)?.[1];
+    const appiumId = named ? safeDecode(named) : null;
+    const token = appiumId === null ? null : automation.commandToken(secret, appiumId);
+    if (!token) return send(res, noSuchAddress());
+    res.locals.commandToken = token;
+    next();
+  });
+
+  const resolve = (req: Request, res: Response): Promise<ResolveOutcome> => {
+    const token: string | undefined = res.locals.commandToken;
+    if (!token) return resolver.resolveRequestOutcome(req);
+    const address = clientAddressOf(req);
+    return resolver.resolveOutcome({
+      kind: 'webdriver_token',
+      token,
+      ...(address ? { address } : {}),
+    });
+  };
+
+  router.use((req: Request, res: Response, next: NextFunction) => {
+    resolve(req, res)
       .then((outcome) => {
         if (outcome.denied) {
           recordAddressDenied(req, outcome.orgId, '/wd/hub');
@@ -86,14 +123,12 @@ export function makeWebDriverRouter(
 
   router.post('/session', canDrive, async (req, res) => {
     try {
-      send(
-        res,
-        await automation.newSession(req.principal!, req.body, {
-          clientRequestId: clientRequestIdOf(req.headers),
-          traceparent: req.headers.traceparent,
-          tracestate: req.headers.tracestate,
-        }),
-      );
+      const reply = await automation.newSession(req.principal!, req.body, {
+        clientRequestId: clientRequestIdOf(req.headers),
+        traceparent: req.headers.traceparent,
+        tracestate: req.headers.tracestate,
+      });
+      send(res, withCommandAddress(req, reply));
     } catch (err: any) {
       send(res, webdriverError(500, 'session not created', err.message));
     }
@@ -126,8 +161,50 @@ export function makeWebDriverRouter(
     }
   });
 
+  /**
+   * Adds the command address to a create made with a WebDriver token. On the answer only: nothing
+   * the Hub stores holds the secret.
+   */
+  function withCommandAddress(req: Request, reply: WebDriverReply): WebDriverReply {
+    const credential = extractCredential(req);
+    if (reply.status !== 200 || credential?.kind !== 'webdriver_token') return reply;
+    const parsed = JSON.parse(reply.body);
+    const { sessionId, capabilities } = parsed?.value ?? {};
+    if (typeof sessionId !== 'string' || !capabilities) return reply;
+    const origin = originOf(publicUrl) ?? originOf(`${req.protocol}://${req.get('host') ?? ''}`);
+    const secret = origin ? automation.commandAddress(sessionId, credential.token) : null;
+    if (!origin || !secret) return reply;
+    Object.assign(capabilities, {
+      'appium:directConnectProtocol': origin.protocol.slice(0, -1),
+      'appium:directConnectHost': origin.hostname,
+      'appium:directConnectPort': Number(origin.port || (origin.protocol === 'https:' ? 443 : 80)),
+      'appium:directConnectPath': `${req.baseUrl}/direct/${secret}`,
+    });
+    return { ...reply, body: JSON.stringify(parsed) };
+  }
+
   return router;
 }
+
+function originOf(url: string | null | undefined): URL | null {
+  try {
+    return url ? new URL(new URL(url).origin) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeDecode(part: string): string | null {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return null;
+  }
+}
+
+/** The same answer for a wrong secret, another session's and an ended one. */
+const noSuchAddress = () =>
+  webdriverError(404, 'invalid session id', 'No active session at this address');
 
 function send(res: Response, reply: WebDriverReply): void {
   // X-Xenon-Command-Id and X-Xenon-Session-Id: what to quote when reporting a failure.
