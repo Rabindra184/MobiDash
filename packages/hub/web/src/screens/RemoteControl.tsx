@@ -72,6 +72,7 @@ import {
   failureWords,
   keptLine,
   keptStateOf,
+  mayStartManual,
   unkeptLine,
   withKeepNotice,
 } from '../manualSessionModel';
@@ -472,7 +473,7 @@ function DeviceViewer({
   };
   const supported = decoderSupported();
   // Control leases a session and sends input: hidden without both permissions (the Hub enforces).
-  const { can } = useMe();
+  const { can, me, mode: signIn } = useMe();
   const mayControl = can('devices:control') && can('sessions:create');
   // The live inspector's own Appium session (docs/adr/0042); input goes under it while it runs.
   const inspector = useInspector(device.udid, device.platform === 'ios' ? 'ios' : 'android');
@@ -646,9 +647,11 @@ function DeviceViewer({
       if (control) {
         setControl(null);
       } else {
-        const outcome = await takeControl(device.udid);
-        if (outcome.ok) setControl(outcome.sessionId);
-        else setMessage(outcome.reason);
+        const outcome = await takeControl(device.udid, { manual: mayStartManual(me, signIn) });
+        if (outcome.ok) {
+          setControlManual(outcome.manual);
+          setControl(outcome.sessionId);
+        } else setMessage(outcome.reason);
       }
     } finally {
       setBusy(false);
@@ -674,6 +677,8 @@ function DeviceViewer({
   // took starts unkept; it is kept by Keep or by storing evidence here (a screenshot). The Hub is
   // asked only for its grace period, never the keep route just to ask (that would keep it).
   const [kept, setKept] = useState<{ reason: string | null } | null>(null);
+  /** The held session is manual: only then is there anything to keep, or a line about it. */
+  const [controlManual, setControlManual] = useState(false);
   const [graceHours, setGraceHours] = useState<number | null>(null);
   const [keeping, setKeeping] = useState(false);
   const [keepError, setKeepError] = useState<string | null>(null);
@@ -683,7 +688,7 @@ function DeviceViewer({
   useEffect(() => {
     setKept(null);
     setKeepError(null);
-    if (!control) return;
+    if (!control || !controlManual) return;
     let live = true;
     fetchRecentManualSessions()
       .then((r) => live && setGraceHours(r.graceHours))
@@ -691,7 +696,7 @@ function DeviceViewer({
     return () => {
       live = false;
     };
-  }, [control]);
+  }, [control, controlManual]);
   /** The tester's own storing action succeeded: the Hub kept the session for that reason. */
   const keptBy = (reason: string) => setKept((k) => k ?? { reason });
   const keepNow = async () => {
@@ -738,13 +743,15 @@ function DeviceViewer({
       // The Hub keeps the session before the Node captures, so a failed capture may still have
       // kept it: no longer among the caller's unkept sessions means kept.
       const sessionId = control;
-      fetchRecentManualSessions()
-        .then((r) => {
-          if (controlRef.current === sessionId && keptStateOf(sessionId, r.sessions).kept) {
-            setKept((k) => k ?? { reason: null });
-          }
-        })
-        .catch(() => undefined);
+      if (controlManual) {
+        fetchRecentManualSessions()
+          .then((r) => {
+            if (controlRef.current === sessionId && keptStateOf(sessionId, r.sessions).kept) {
+              setKept((k) => k ?? { reason: null });
+            }
+          })
+          .catch(() => undefined);
+      }
     } finally {
       setShooting(false);
     }
@@ -1360,7 +1367,7 @@ function DeviceViewer({
                         </div>
                       ))}
                     </dl>
-                    {control && (
+                    {control && controlManual && (
                       <div
                         role="status"
                         className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-line px-3 py-2"
@@ -1403,7 +1410,7 @@ function DeviceViewer({
                           !control || shooting,
                           withKeepNotice(
                             'Save a still of the screen to this session',
-                            !!control && !kept,
+                            !!control && controlManual && !kept,
                           ),
                         ),
                       control &&

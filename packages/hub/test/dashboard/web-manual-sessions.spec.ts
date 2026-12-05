@@ -5,6 +5,7 @@ import {
   keptLine,
   keptStateOf,
   manualStatus,
+  mayStartManual,
   sessionEndActivity,
   timeLeft,
   unkeptLine,
@@ -15,6 +16,19 @@ import { runSessionOf, type RawRunSession } from '../../web/src/runModel';
 const NOW = Date.parse('2026-12-05T12:00:00.000Z');
 
 describe('Manual sessions as the dashboard words them (manualSessionModel.ts)', () => {
+  it('asks for a manual session only for a person, as the Hub allows it', () => {
+    const user = { actor: { type: 'user' } };
+    expect(mayStartManual(user, 'cookie')).to.equal(true);
+    expect(mayStartManual(user, 'key')).to.equal(true);
+    // The bootstrap key, open development mode and a service account's key take control as
+    // before: the Hub would refuse `manual` for them.
+    expect(mayStartManual({ actor: { type: 'bootstrap' } }, 'key')).to.equal(false);
+    expect(mayStartManual({ actor: { type: 'bootstrap' } }, 'open')).to.equal(false);
+    expect(mayStartManual({ actor: { type: 'service_account' } }, 'key')).to.equal(false);
+    expect(mayStartManual(user, 'open')).to.equal(false);
+    expect(mayStartManual(null, 'cookie')).to.equal(false);
+  });
+
   it('says when an unkept session is deleted, with the Hub’s own grace', () => {
     expect(unkeptLine(24)).to.equal('Not kept. Deleted 24 hours after you finish.');
     expect(unkeptLine(1)).to.equal('Not kept. Deleted 1 hour after you finish.');

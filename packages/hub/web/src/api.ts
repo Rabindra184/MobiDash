@@ -1765,14 +1765,18 @@ export const changeSessionNetwork = (
   apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/network`, jsonBody('POST', body));
 
 export type ControlOutcome =
-  | { ok: true; sessionId: string; expiresAt: string }
+  | { ok: true; sessionId: string; expiresAt: string; manual: boolean }
   | { ok: false; reason: string };
 
 /**
- * Lease one device for manual control. Gives up at once if it is in use. A manual session: no
- * history unless the tester keeps it (`keepSession`), deleted a grace period after it ends.
+ * Lease one device for manual control. Gives up at once if it is in use. With `manual` (a person
+ * signed in, `mayStartManual`) it is a manual session: no history unless the tester keeps it
+ * (`keepSession`), deleted a grace period after it ends. Without, an ordinary session as before.
  */
-export async function takeControl(udid: string): Promise<ControlOutcome> {
+export async function takeControl(
+  udid: string,
+  options: { manual: boolean },
+): Promise<ControlOutcome> {
   const outcome = await apiFetch<any>('/v1/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1780,12 +1784,18 @@ export async function takeControl(udid: string): Promise<ControlOutcome> {
       capabilities: { 'appium:udid': udid, 'xenon:name': 'Manual control' },
       ttlMs: 120_000,
       queueTimeoutMs: 1_000,
-      manual: true,
+      // Only asked for when the Hub would allow it: anyone else takes control as before.
+      ...(options.manual ? { manual: true } : {}),
     }),
     // The Hub's sentence, not its code (`manual_not_allowed` for a key that is not a person's).
   }).catch((err: ApiError) => ({ status: 'FAILED', reason: err.detail ?? err.message }));
   if (outcome.status === 'ALLOCATED') {
-    return { ok: true, sessionId: outcome.sessionId, expiresAt: outcome.expiresAt };
+    return {
+      ok: true,
+      sessionId: outcome.sessionId,
+      expiresAt: outcome.expiresAt,
+      manual: options.manual,
+    };
   }
   if (outcome.status === 'QUEUED') await releaseControl(outcome.sessionId);
   return {

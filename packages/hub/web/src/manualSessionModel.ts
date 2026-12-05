@@ -3,6 +3,17 @@
 // No React and no network here, so the wording can be tested on its own
 // (test/dashboard/web-manual-sessions.spec.ts).
 
+/**
+ * Whether this sign-in may ask for a manual session, as the Hub decides it (`mayStartManual`): a
+ * person, by cookie or by a key they own. The bootstrap key, a service account's key and open
+ * development mode take control as before, as an ordinary session (the Hub would refuse
+ * `manual`), with nothing to keep.
+ */
+export const mayStartManual = (
+  me: { actor?: { type?: string } } | null | undefined,
+  mode: 'cookie' | 'key' | 'open',
+): boolean => me?.actor?.type === 'user' && (mode === 'cookie' || mode === 'key');
+
 /** Why the Hub says a manual session was kept (`kept_reason`). */
 export type KeptReason = 'keep' | 'recording' | 'screenshot' | 'mark' | 'bookmark' | 'backfill';
 
