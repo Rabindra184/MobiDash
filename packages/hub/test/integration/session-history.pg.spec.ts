@@ -342,6 +342,15 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(await db.session.count()).to.equal(0);
     });
 
+    it('manual true is refused on a /wd/hub session, even from a person', async () => {
+      let thrown: unknown;
+      await sessions
+        .create(ME_BY_COOKIE, { platformName: 'Android' }, { manual: true, webdriver: true })
+        .catch((err) => (thrown = err));
+      expect(thrown).to.be.instanceOf(ManualNotAllowedError);
+      expect(await db.sessionRequest.count()).to.equal(0);
+    });
+
     it("a person's own key may take control", async () => {
       const created = await sessions.create(
         { ...ME, via: 'key' },
