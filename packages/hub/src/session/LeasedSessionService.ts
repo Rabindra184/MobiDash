@@ -145,6 +145,11 @@ export interface CreateSessionOptions {
    * never a refusal.
    */
   trace?: { traceparent?: unknown; tracestate?: unknown };
+  /**
+   * An Appium session (ADR-0032): /wd/hub says so, and it is stored with the request, so every
+   * Hub process can tell it from a lease-only session (`originOf`).
+   */
+  webdriver?: boolean;
 }
 
 /** The stored form of a request's trace context, or undefined when the queue does not trace it. */
@@ -283,6 +288,7 @@ export class LeasedSessionService {
       queueTimeoutMs: options.queueTimeoutMs ?? this.defaultQueueTimeoutMs,
       priority: options.priority,
       trace: traceOf(options),
+      webdriver: options.webdriver,
     });
     await this.dispatch();
     let outcome = (await this.get(sessionId, orgId))!;
@@ -680,6 +686,24 @@ export class LeasedSessionService {
     const request = await this.queue.get(sessionId, orgId);
     return request
       ? { createdByType: request.createdByType, createdById: request.createdById }
+      : null;
+  }
+
+  /**
+   * Who created the session and whether it is an Appium session of /wd/hub (ADR-0032), in one
+   * read; null when unknown or of another organisation.
+   */
+  async originOf(
+    sessionId: string,
+    orgId: string,
+  ): Promise<(SessionCreator & { webdriver: boolean }) | null> {
+    const request = await this.queue.get(sessionId, orgId);
+    return request
+      ? {
+          createdByType: request.createdByType,
+          createdById: request.createdById,
+          webdriver: request.webdriver === true,
+        }
       : null;
   }
 

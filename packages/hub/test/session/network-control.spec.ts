@@ -78,6 +78,8 @@ describe('network control: the service', () => {
       reply?: any;
       error?: Error;
       appium?: string[];
+      /** Sessions /wd/hub stored as Appium sessions (`session_requests.webdriver`). */
+      webdriver?: string[];
       supports?: string[];
       creator?: string;
     } = {},
@@ -86,8 +88,14 @@ describe('network control: the service', () => {
     audited.length = 0;
     return new NetworkControlService({
       sessions: {
-        creatorOf: async (id) =>
-          id === 'missing' ? null : { createdByType: 'user', createdById: over.creator ?? 'u1' },
+        originOf: async (id) =>
+          id === 'missing'
+            ? null
+            : {
+                createdByType: 'user',
+                createdById: over.creator ?? 'u1',
+                webdriver: (over.webdriver ?? []).includes(id),
+              },
       },
       leases: {
         findActiveByOwner: async () =>
@@ -176,6 +184,12 @@ describe('network control: the service', () => {
   it('refuses an Appium session, whose network is its own', async () => {
     const err = await reject(service({ appium: ['s1'] }).change(ME, 's1', { profile: 'Offline' }));
     expect([err.status, err.code]).to.deep.equal([409, 'appium_session']);
+  });
+
+  it('refuses a session stored as Appium that this Hub does not hold, as after a restart', async () => {
+    const err = await reject(service({ webdriver: ['s1'] }).change(ME, 's1', { profile: '3G' }));
+    expect([err.status, err.code]).to.deep.equal([409, 'appium_session']);
+    expect(sent).to.deep.equal([]);
   });
 
   it('refuses packet loss to a Node that adds none', async () => {
