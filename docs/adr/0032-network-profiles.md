@@ -232,4 +232,6 @@ Airplane mode is Xenon's own; the plugin has none.
   there are no forwarded commands. The Hub keeps no state; the answer is what the Node read back.
 - An Appium session this Hub holds is refused (`409 appium_session`): its profile, airplane mode
   and command delay live with it and change only through `xenon: setNetworkProfile` /
-  `setAirplaneMode`. The check is in-process, like the Appium sessions themselves.
+  `setAirplaneMode`. It counts from the device's grant, while Appium and WebDriverAgent still
+  start, not only once Appium answers. The check is in-process, like the Appium sessions
+  themselves: an Appium session running on another Hub is not seen.

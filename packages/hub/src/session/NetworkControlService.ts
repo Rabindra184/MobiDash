@@ -48,6 +48,8 @@ export class NetworkControlError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Sent with the error, e.g. `outcomeUnknown` when the Node may have acted. */
+    readonly extra: Record<string, unknown> = {},
   ) {
     super(message);
     this.name = 'NetworkControlError';
@@ -100,8 +102,11 @@ export interface NetworkControlServiceOptions {
   leases: Pick<LeaseService, 'findActiveByOwner'>;
   gateway: Pick<NodeGateway, 'sendCommand' | 'supports' | 'isConnected'>;
   capabilitiesOf?: CapabilitiesOf;
-  /** Appium sessions this Hub holds; their network is theirs to change (in-process). */
-  automation?: { activeSessions(): { sessionId: string }[] };
+  /**
+   * Appium sessions this Hub holds, started or still starting; their network is theirs to change
+   * (in-process: another Hub's are not seen, docs/adr/0032).
+   */
+  automation?: { isAppiumSession(sessionId: string): boolean };
   audit?: AuditSink;
 }
 
@@ -116,7 +121,7 @@ export class NetworkControlService {
       throw new NetworkControlError(403, 'forbidden', SESSION_OWNED_BY_ANOTHER);
     }
     const change = parseNetworkChange(body);
-    if (automation?.activeSessions().some((s) => s.sessionId === sessionId)) {
+    if (automation?.isAppiumSession(sessionId)) {
       throw new NetworkControlError(
         409,
         'appium_session',
@@ -154,7 +159,8 @@ export class NetworkControlService {
         : change.profile === 'Offline'
           ? offlineRefusal(platform, undefined)
           : null;
-    if (why) return refuse(new NetworkControlError(400, 'unsupported', why));
+    // 501 like the device's own capability and the Node's `unsupported`: one status per code.
+    if (why) return refuse(new NetworkControlError(501, 'unsupported', why));
 
     const nodeId = device.nodeId;
     if (!nodeId || !gateway.isConnected(nodeId)) {
@@ -253,6 +259,9 @@ function commandError(err: unknown): NetworkControlError {
     case 'node_offline':
       return new NetworkControlError(503, 'node_offline', err.message);
     default:
-      return new NetworkControlError(504, err.code, err.message);
+      // A timeout may come after the Node switched the radios: say the state is unknown.
+      return new NetworkControlError(504, err.code, err.message, {
+        outcomeUnknown: err.outcomeUnknown,
+      });
   }
 }
