@@ -125,7 +125,7 @@ export class NetworkControlService {
     if (!mayActOnSession(p, creator)) {
       throw new NetworkControlError(403, 'forbidden', SESSION_OWNED_BY_ANOTHER);
     }
-    const change = parseNetworkChange(body);
+    // Before the body is read: an Appium session is refused whatever was sent.
     if (creator.webdriver || automation?.isAppiumSession(sessionId)) {
       throw new NetworkControlError(
         409,
@@ -133,6 +133,7 @@ export class NetworkControlService {
         'an Appium session changes its network with xenon: setNetworkProfile or setAirplaneMode',
       );
     }
+    const change = parseNetworkChange(body);
     const held = await leases.findActiveByOwner(p.orgId, { type: 'session', id: sessionId });
     if (!held) throw new NetworkControlError(409, 'lease_not_held', 'the session holds no device');
     const { lease, device } = held;

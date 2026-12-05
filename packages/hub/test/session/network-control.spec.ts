@@ -192,6 +192,11 @@ describe('network control: the service', () => {
     expect(sent).to.deep.equal([]);
   });
 
+  it('refuses an Appium session before reading the body', async () => {
+    const err = await reject(service({ webdriver: ['s1'] }).change(ME, 's1', {}));
+    expect([err.status, err.code]).to.deep.equal([409, 'appium_session']);
+  });
+
   it('refuses packet loss to a Node that adds none', async () => {
     const err = await reject(
       service({ supports: ['device.network'] }).change(ME, 's1', { profile: '3G', packetLoss: 5 }),
