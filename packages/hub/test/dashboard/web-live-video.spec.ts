@@ -22,14 +22,14 @@ describe('dashboard: why live screens are unavailable', () => {
     expect(why).not.to.contain('Chrome');
   });
 
-  it('leaves the port out of the localhost address when the page has none', () => {
+  it("behind a proxy with no port, suggests the Hub's own default port, not the proxy's", () => {
     const why = liveVideoUnavailable({
       isSecureContext: false,
       hasDecoder: false,
       host: 'lab.example',
       port: '',
     });
-    expect(why).to.contain('http://localhost on');
+    expect(why).to.contain('http://localhost:4723');
   });
 
   it('points at the browser only when the page is secure and still has no decoder', () => {

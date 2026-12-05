@@ -15,10 +15,12 @@ export interface PageContext {
 export function liveVideoUnavailable(page: PageContext): string | null {
   if (page.hasDecoder) return null;
   if (!page.isSecureContext) {
-    const local = `http://localhost${page.port ? `:${page.port}` : ''}`;
+    // The page's port is the Hub's own only without a proxy; behind one (port 80 or 443) the
+    // Hub still listens on its own port, 4723 by default.
+    const local = `http://localhost:${page.port || '4723'}`;
     return (
       `Live screens need HTTPS or localhost, and this page is plain HTTP at ${page.host}. ` +
-      `Open it over HTTPS, or at ${local} on the Hub's own machine.`
+      `Open it over HTTPS, or at the Hub's own address on its machine, such as ${local}.`
     );
   }
   return 'This browser cannot decode the stream (WebCodecs is missing). Use a current Chrome, Edge or Safari.';
