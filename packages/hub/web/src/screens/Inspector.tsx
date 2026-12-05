@@ -629,7 +629,7 @@ export function InspectorPanel({
               className={`flex h-full items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
                 mode === key ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
               }`}
-              style={mode === key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+              style={mode === key ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined}
             >
               <Ic size={14} aria-hidden="true" />
               {label}
@@ -642,7 +642,7 @@ export function InspectorPanel({
           title="Read the screen again"
           disabled={inspector.loading}
           onClick={() => void inspector.refresh()}
-          className="grid h-9 w-9 place-items-center rounded-control border border-line bg-raised text-text-secondary transition-colors duration-150 ease-out hover:bg-inset hover:text-ink disabled:opacity-50"
+          className="grid h-9 w-9 place-items-center rounded-control border border-line-control bg-raised text-text-secondary transition-colors duration-150 ease-out hover:bg-inset hover:border-line-control-strong hover:text-ink disabled:opacity-50"
         >
           <RefreshCw
             size={16}
@@ -656,7 +656,7 @@ export function InspectorPanel({
             aria-label="Language for copied and recorded code"
             value={inspector.language}
             onChange={(e) => inspector.setLanguage(e.target.value as CodeLanguage)}
-            className="h-9 rounded-control border border-line bg-raised px-2 text-xs text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            className="h-9 rounded-control border border-line-control bg-raised px-2 text-xs text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
           >
             {CODE_LANGUAGES.map(([l, name]) => (
               <option key={l} value={l}>
@@ -964,7 +964,7 @@ export function InspectorPanel({
                         <input
                           value={text}
                           onChange={(e) => setText(e.target.value)}
-                          className="h-8 rounded-control border border-line bg-raised px-2.5 text-sm text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                          className="h-8 rounded-control border border-line-control bg-raised px-2.5 text-sm text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
                         />
                       </label>
                       <Btn
@@ -1030,7 +1030,7 @@ function FindOnScreen({ inspector }: { inspector: Inspector }) {
   const find = inspector.visionFind;
   const finding = find?.state === 'finding';
   const field =
-    'h-8 rounded-control border border-line bg-raised px-2 text-xs text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus';
+    'h-8 rounded-control border border-line-control bg-raised px-2 text-xs text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus';
   const hint = FIND_STRATEGIES.find(([s]) => s === strategy)?.[2];
   return (
     <div className="flex-none border-b border-line px-4 pb-3 pt-2">
@@ -1096,7 +1096,7 @@ function FindOnScreen({ inspector }: { inspector: Inspector }) {
                   setQuery(w.text);
                   void inspector.findOnScreen('-custom:ai-text', w.text);
                 }}
-                className="h-6 max-w-[12rem] truncate rounded-control border border-line px-1.5 text-xs text-text-secondary hover:bg-inset hover:text-ink disabled:opacity-50"
+                className="h-6 max-w-[12rem] truncate rounded-control border border-line-control px-1.5 text-xs text-text-secondary hover:bg-inset hover:border-line-control-strong hover:text-ink disabled:opacity-50"
               >
                 {w.text}
               </button>
@@ -1326,7 +1326,7 @@ export function InspectorOverlay({
               borderRadius: 4,
               background: 'var(--text-primary)',
               color: 'var(--on-primary)',
-              fontSize: 11,
+              fontSize: 12,
               lineHeight: '16px',
               fontWeight: 600,
               textAlign: 'center',
@@ -1404,7 +1404,12 @@ function Recorder({ inspector }: { inspector: Inspector }) {
         >
           {copied ? 'Copied' : `Copy ${langName}`}
         </Btn>
-        <Btn variant="ghost" size="md" disabled={steps.length === 0} onClick={inspector.clearSteps}>
+        <Btn
+          variant="secondary"
+          size="md"
+          disabled={steps.length === 0}
+          onClick={inspector.clearSteps}
+        >
           Clear
         </Btn>
       </div>

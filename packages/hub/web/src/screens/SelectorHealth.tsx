@@ -97,7 +97,7 @@ function StateWord({ state }: { state: SelectorStateView | null }) {
 
 function StrategyChip({ s }: { s: string }) {
   return (
-    <span className="flex-none whitespace-nowrap rounded border border-line bg-inset px-1.5 text-[11px] font-medium text-text-secondary">
+    <span className="flex-none whitespace-nowrap rounded border border-line bg-inset px-1.5 text-xs font-medium text-text-secondary">
       {s || 'unknown'}
     </span>
   );
@@ -173,7 +173,7 @@ function HealingDefault() {
       style={sectionStyle}
     >
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-medium text-ink">
+        <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
           Self-healing for new sessions
           {view && (
             <Status tone={view.effective ? 'ok' : 'off'} size="sm">
@@ -181,7 +181,7 @@ function HealingDefault() {
             </Status>
           )}
         </div>
-        <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-text-muted">
+        <p className="m-0 mt-0.5 text-[13px] leading-relaxed text-text-muted">
           {view && (
             <>
               Applies to sessions that do not send <span className="mono">xenon:selfHealing</span>:{' '}
@@ -378,11 +378,11 @@ export const SelectorHealthScreen = () => {
                   onClick={() => setOpen(x)}
                   className="group flex w-full items-center gap-3 rounded-control px-3 py-2.5 text-left transition-colors duration-150 hover:bg-raised"
                 >
-                  <span className="tabnum grid h-6 w-6 flex-none place-items-center rounded border border-line bg-raised text-[11px] font-semibold text-text-secondary">
+                  <span className="tabnum grid h-6 w-6 flex-none place-items-center rounded border border-line bg-raised text-xs font-semibold text-text-secondary">
                     {i + 1}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="mono block truncate text-[12.5px] font-medium text-ink">
+                    <span className="mono block truncate text-[13px] font-medium text-ink">
                       {x.selector}
                     </span>
                     <span className="mt-1.5 flex items-center gap-2">
@@ -474,7 +474,7 @@ export const SelectorHealthScreen = () => {
                 setQ(e.target.value);
                 setPage(1);
               }}
-              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-text-faint"
+              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-text-placeholder"
               style={{ height: 'auto', padding: 0 }}
             />
           </label>
@@ -528,7 +528,7 @@ export const SelectorHealthScreen = () => {
                       <div className="flex min-w-0 items-center gap-2">
                         <StrategyChip s={item.strategy} />
                         <span
-                          className="mono truncate text-[12.5px] font-medium"
+                          className="mono truncate text-[13px] font-medium"
                           title={item.selector}
                         >
                           {item.selector}
@@ -536,7 +536,7 @@ export const SelectorHealthScreen = () => {
                       </div>
                       {item.suggestion && (
                         <div className="mt-1 flex min-w-0 items-center gap-1.5 text-text-secondary">
-                          <span aria-hidden="true" style={{ color: 'var(--state-ok)' }}>
+                          <span aria-hidden="true" style={{ color: 'var(--state-ok-text)' }}>
                             →
                           </span>
                           <span className="mono truncate text-xs" title={item.suggestion.selector}>
@@ -649,7 +649,7 @@ function DailyBars({ trend, days }: { trend: { t: string; heals: number }[]; day
           />
         ))}
       </div>
-      <div className="mt-1.5 flex justify-between text-[11px] text-text-faint tabnum">
+      <div className="mt-1.5 flex justify-between text-xs text-text-muted tabnum">
         <span>{label(bars[0].day)}</span>
         <span>Days in UTC</span>
         <span>Today</span>
@@ -802,7 +802,9 @@ function SelectorDrawer({
                           lang === l ? 'bg-raised text-ink' : 'text-text-muted hover:text-ink'
                         }`}
                         style={
-                          lang === l ? { boxShadow: 'inset 0 0 0 1px var(--line)' } : undefined
+                          lang === l
+                            ? { boxShadow: 'inset 0 0 0 1px var(--line-control)' }
+                            : undefined
                         }
                       >
                         {name}

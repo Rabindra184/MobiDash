@@ -211,7 +211,7 @@ export const RemoteControlScreen = ({
                 onChange={(e) =>
                   setSelected(devices.find((d) => d.id === e.target.value)?.udid ?? null)
                 }
-                className="h-9 min-w-0 flex-1 rounded-control border border-line bg-raised px-2 text-sm text-ink"
+                className="h-9 min-w-0 flex-1 rounded-control border border-line-control bg-raised px-2 text-sm text-ink"
               >
                 {!device && <option value="">Pick a device</option>}
                 {devices.map((d) => (
@@ -315,7 +315,7 @@ export const RemoteControlScreen = ({
                         <section key={g.os} className="mb-3">
                           <h3 className="m-0 flex justify-between px-2 pb-1 text-xs leading-4 font-medium text-text-muted">
                             <span>{g.os === 'ios' ? 'iOS' : 'Android'}</span>
-                            <span className="tabnum text-text-faint">{g.items.length}</span>
+                            <span className="tabnum text-text-muted">{g.items.length}</span>
                           </h3>
                           <ul
                             aria-label={g.os === 'ios' ? 'iOS devices' : 'Android devices'}
@@ -364,7 +364,7 @@ export const RemoteControlScreen = ({
                                         {d.nodeName ? (
                                           <>
                                             {' · '}
-                                            <span className="mono text-[11px]">{d.nodeName}</span>
+                                            <span className="mono text-xs">{d.nodeName}</span>
                                           </>
                                         ) : null}
                                       </span>
@@ -959,7 +959,7 @@ function DeviceViewer({
               )}
             </div>
             <div className="truncate text-xs leading-4 text-text-muted">
-              {osLabel} {device.osVersion} · <span className="mono text-[11px]">{device.udid}</span>
+              {osLabel} {device.osVersion} · <span className="mono text-xs">{device.udid}</span>
             </div>
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -1005,7 +1005,7 @@ function DeviceViewer({
                       }`}
                       style={
                         active && key !== 'control'
-                          ? { boxShadow: '0 0 0 1px var(--line)' }
+                          ? { boxShadow: '0 0 0 1px var(--line-control)' }
                           : undefined
                       }
                     >
@@ -1038,7 +1038,7 @@ function DeviceViewer({
             }}
           >
             {ended || banner ? (
-              <IconAlert size={14} style={{ color: 'var(--state-warn)' }} />
+              <IconAlert size={14} style={{ color: 'var(--state-warn-text)' }} />
             ) : control ? (
               <CircleDot size={14} aria-hidden="true" />
             ) : (
@@ -1206,7 +1206,7 @@ function DeviceViewer({
         )}
 
         {/* Stream health */}
-        <div className="flex flex-none flex-wrap items-center gap-x-5 gap-y-1 border-t border-rail-line bg-rail px-4 py-2 mono text-[11px] tabnum text-rail-muted">
+        <div className="flex flex-none flex-wrap items-center gap-x-5 gap-y-1 border-t border-rail-line bg-rail px-4 py-2 mono text-xs tabnum text-rail-muted">
           <span className="inline-flex items-center gap-1.5">
             <span
               aria-hidden="true"
@@ -1384,7 +1384,7 @@ function DeviceViewer({
                         }}
                       >
                         <label
-                          className={`flex h-8 min-w-0 flex-1 items-center gap-2 rounded-control border border-line bg-raised px-2.5 text-text-muted focus-within:border-line-strong ${
+                          className={`flex h-8 min-w-0 flex-1 items-center gap-2 rounded-control border border-line-control bg-raised px-2.5 text-text-muted focus-within:border-line-control-strong ${
                             inputSession ? '' : 'opacity-45'
                           }`}
                         >
@@ -1395,7 +1395,7 @@ function DeviceViewer({
                             value={text}
                             disabled={!inputSession}
                             onChange={(e) => setText(e.target.value)}
-                            className="min-w-0 flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-text-faint disabled:cursor-not-allowed"
+                            className="min-w-0 flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-text-placeholder disabled:cursor-not-allowed"
                           />
                         </label>
                         <Btn
@@ -1425,7 +1425,7 @@ function DeviceViewer({
                         Saved <span className="mono">{shot.name}</span> to this session
                       </span>
                       <Btn
-                        variant="ghost"
+                        variant="secondary"
                         size="sm"
                         icon={<IconDownload size={16} />}
                         onClick={downloadShot}
@@ -1441,14 +1441,14 @@ function DeviceViewer({
                         <span className="ml-auto flex gap-1">
                           {clip.text && (
                             <Btn
-                              variant="ghost"
+                              variant="secondary"
                               size="sm"
                               onClick={() => void navigator.clipboard?.writeText(clip.text)}
                             >
                               Copy
                             </Btn>
                           )}
-                          <Btn variant="ghost" size="sm" onClick={() => setClip(null)}>
+                          <Btn variant="secondary" size="sm" onClick={() => setClip(null)}>
                             Hide
                           </Btn>
                         </span>

@@ -186,7 +186,7 @@ export const ReservationsScreen = () => {
             </span>
           )}
         </span>
-        <span className="mono block truncate text-[11px] text-text-faint">{r.udid}</span>
+        <span className="mono block truncate text-xs text-text-muted">{r.udid}</span>
       </span>
     </div>
   );
@@ -275,7 +275,7 @@ export const ReservationsScreen = () => {
                           <div className="flex items-baseline justify-between">
                             <span
                               className="tabnum text-xl leading-none font-semibold tracking-[-0.4px]"
-                              style={low ? { color: 'var(--state-warn)' } : undefined}
+                              style={low ? { color: 'var(--state-warn-text)' } : undefined}
                             >
                               {formatRemaining(r.left)}
                             </span>
@@ -309,7 +309,7 @@ export const ReservationsScreen = () => {
                               +1 hour
                             </Btn>
                             <Btn
-                              variant="ghost"
+                              variant="secondary"
                               size="sm"
                               disabled={busy === r.udid}
                               onClick={() => void release(r.udid)}
@@ -370,7 +370,7 @@ export const ReservationsScreen = () => {
           </section>
 
           <Panel noPad style={{ ...sectionStyle, minWidth: 0 }}>
-            <div className="flex flex-col gap-2 border-b border-line px-3 md:flex-row md:items-center md:justify-between">
+            <div className="flex flex-col gap-2 border-b border-line px-3 xl:flex-row xl:items-center xl:justify-between">
               <div role="tablist" aria-label="Whose" className="flex gap-1 overflow-x-auto">
                 {(
                   [
@@ -391,7 +391,7 @@ export const ReservationsScreen = () => {
                   >
                     {label}
                     <span
-                      className={`tabnum text-xs ${tab === k ? 'text-text-secondary' : 'text-text-faint'}`}
+                      className={`tabnum text-xs ${tab === k ? 'text-text-secondary' : 'text-text-muted'}`}
                     >
                       {counts[k]}
                     </span>
@@ -401,13 +401,13 @@ export const ReservationsScreen = () => {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-2 pb-2 md:pb-0">
+              <div className="flex w-full flex-wrap items-center gap-2 pb-2 xl:w-auto xl:flex-nowrap xl:pb-0">
                 <Input
                   placeholder="Search device, person or reason"
                   icon={<IconSearch size={14} style={{ color: 'var(--text-muted)' }} />}
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
-                  style={{ flex: '1 1 160px', minWidth: 160, maxWidth: 260 }}
+                  style={{ flex: '1 1 256px', minWidth: 256, maxWidth: 320 }}
                 />
                 <div
                   role="group"
@@ -428,7 +428,9 @@ export const ReservationsScreen = () => {
                       className={`h-full whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
                         layout === k ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
                       }`}
-                      style={layout === k ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+                      style={
+                        layout === k ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined
+                      }
                     >
                       {label}
                     </button>
@@ -484,8 +486,8 @@ export const ReservationsScreen = () => {
                             <span className="inline-flex items-center gap-2">
                               <span
                                 aria-hidden="true"
-                                className="grid h-6 w-6 place-items-center rounded-full bg-inset text-[10px] font-semibold text-text-secondary"
-                                style={{ boxShadow: '0 0 0 1px var(--line)' }}
+                                className="grid h-6 w-6 place-items-center rounded-full bg-inset text-xs font-semibold text-text-secondary"
+                                style={{ boxShadow: '0 0 0 1px var(--line-control)' }}
                               >
                                 {initialsOf(who(r))}
                               </span>
@@ -509,7 +511,9 @@ export const ReservationsScreen = () => {
                               <StatusDot color={STATE_COLOR[low ? 'warn' : 'held']} size={8} />
                               <span
                                 style={
-                                  low ? { color: 'var(--state-warn)', fontWeight: 500 } : undefined
+                                  low
+                                    ? { color: 'var(--state-warn-text)', fontWeight: 500 }
+                                    : undefined
                                 }
                               >
                                 {formatRemaining(r.left)}
@@ -538,7 +542,11 @@ export const ReservationsScreen = () => {
                             {mayRelease(r) &&
                               (confirm === r.udid ? (
                                 <span className="inline-flex items-center gap-1.5">
-                                  <Btn variant="ghost" size="sm" onClick={() => setConfirm(null)}>
+                                  <Btn
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => setConfirm(null)}
+                                  >
                                     Keep
                                   </Btn>
                                   <Btn
@@ -554,7 +562,7 @@ export const ReservationsScreen = () => {
                                 <span className="inline-flex items-center gap-1.5">
                                   {mineRow && (
                                     <Btn
-                                      variant="ghost"
+                                      variant="secondary"
                                       size="sm"
                                       disabled={busy === r.udid}
                                       onClick={() => void extend(r)}
@@ -641,12 +649,12 @@ function ReservationTimeline({
     <div className="overflow-x-auto">
       <div className="min-w-[760px] px-5 py-4">
         <div className="grid grid-cols-[220px_minmax(0,1fr)] items-end gap-4 pb-2">
-          <span className="text-[11.5px] font-medium text-text-muted">Device</span>
+          <span className="text-xs font-medium text-text-muted">Device</span>
           <div className="relative h-4">
             {ticks.map((t) => (
               <span
                 key={t}
-                className="tabnum absolute -translate-x-1/2 text-[11px] text-text-faint"
+                className="tabnum absolute -translate-x-1/2 text-xs text-text-muted"
                 style={{ left: pos(t) }}
               >
                 {clock(t)}
@@ -664,8 +672,9 @@ function ReservationTimeline({
               style={{ left: pos(now), background: 'var(--state-error)' }}
             >
               <span
-                className="tabnum absolute -top-1 left-1/2 -translate-x-1/2 rounded px-1 py-px text-[10px] font-semibold text-white"
-                style={{ background: 'var(--state-error)' }}
+                className="tabnum absolute -top-1 left-1/2 -translate-x-1/2 rounded px-1 py-px text-xs font-semibold"
+                // The text token is dark enough for white in light and light enough for dark in dark (AA).
+                style={{ background: 'var(--state-error-text)', color: 'var(--surface-raised)' }}
               >
                 {clock(now)}
               </span>
@@ -730,7 +739,7 @@ function ReservationTimeline({
           <span className="flex items-center gap-1.5">
             <span
               className="h-2.5 w-4 rounded-sm bg-inset"
-              style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+              style={{ boxShadow: 'inset 0 0 0 1px var(--line-control)' }}
             />
             Others
           </span>

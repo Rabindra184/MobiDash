@@ -18,10 +18,15 @@
   --surface-inset: #f2f2f2;
   --text-primary: #171717;
   --text-secondary: #4d4d4d;
-  --text-muted: #8f8f8f;
+  --text-muted: #6b6b6b;
   --text-faint: #a1a1a1;
+  --text-placeholder: #737373;
   --line: #ebebeb;
   --line-strong: #d4d4d4;
+  /* Buttons, inputs and selects: a step darker than the layout hairline, so a control reads as
+     one even on a raised card. */
+  --line-control: #c9c9c9;
+  --line-control-strong: #a3a3a3;
   --on-primary: #ffffff;
   --focus: #0070f3;
 
@@ -53,6 +58,16 @@
   --state-error: #ef4444;
   --state-off: #8f8f8f;
 
+  /* State as text: the light theme's state colors are too pale for words (WCAG AA, 4.5:1 on
+     every surface, the inset one included), so words take a darker step. Dots, bars and fills
+     keep the colors above. */
+  --state-ok-text: #047857;
+  --state-busy-text: #0f766e;
+  --state-held-text: #9333ea;
+  --state-warn-text: #a35200;
+  --state-error-text: #c81e1e;
+  --state-off-text: #6b6b6b;
+
   /* ---------- Data series ---------- */
   --chart-1: #0d9488;
   --chart-2: #9333ea;
@@ -83,8 +98,11 @@
     --text-secondary: #a1a1a1;
     --text-muted: #878787;
     --text-faint: #5c5c5c;
+    --text-placeholder: #878787;
     --line: #262626;
     --line-strong: #3d3d3d;
+    --line-control: #4a4a4a;
+    --line-control-strong: #5e5e5e;
     --on-primary: #0a0a0a;
     --focus: #3291ff;
 
@@ -103,6 +121,13 @@
     --state-warn: #fbbf24;
     --state-error: #f87171;
     --state-off: #5c5c5c;
+
+    --state-ok-text: #34d399;
+    --state-busy-text: #2dd4bf;
+    --state-held-text: #c084fc;
+    --state-warn-text: #fbbf24;
+    --state-error-text: #f87171;
+    --state-off-text: #878787;
 
     --chart-1: #2dd4bf;
     --chart-2: #c084fc;
@@ -123,8 +148,11 @@
   --text-secondary: #a1a1a1;
   --text-muted: #878787;
   --text-faint: #5c5c5c;
+  --text-placeholder: #878787;
   --line: #262626;
   --line-strong: #3d3d3d;
+  --line-control: #4a4a4a;
+  --line-control-strong: #5e5e5e;
   --on-primary: #0a0a0a;
   --focus: #3291ff;
 
@@ -143,6 +171,13 @@
   --state-warn: #fbbf24;
   --state-error: #f87171;
   --state-off: #5c5c5c;
+
+  --state-ok-text: #34d399;
+  --state-busy-text: #2dd4bf;
+  --state-held-text: #c084fc;
+  --state-warn-text: #fbbf24;
+  --state-error-text: #f87171;
+  --state-off-text: #878787;
 
   --chart-1: #2dd4bf;
   --chart-2: #c084fc;
@@ -181,6 +216,15 @@ table {
   position: relative;
 }
 
+/* A tab bar that scrolls sideways on a phone would otherwise grow a vertical scrollbar: its
+   tabs' underline sits one pixel past it (-mb-px) and overflow-x: auto makes the other axis
+   scroll too. The bar only ever scrolls sideways; its thin scrollbar stays, the one cue for a
+   mouse that a cut-off tab can be reached. */
+:where([role='tablist'][class*='overflow-x-auto']) {
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
 /* ---------- Reset ---------- */
 *,
 *::before,
@@ -210,15 +254,23 @@ textarea {
   font: inherit;
   color: inherit;
 }
+/* Only the width: `border: 0` would also set `border-style: none`, which outranks preflight's
+   `solid`, so a button's `border` class drew nothing and secondary buttons read as text. */
 button {
   background: none;
-  border: 0;
+  border-width: 0;
   cursor: pointer;
   padding: 0;
 }
 a {
   color: inherit;
   text-decoration: none;
+}
+/* Placeholders are example text, so they must still be readable (4.5:1). */
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
 }
 ::selection {
   background: color-mix(in srgb, var(--focus) 25%, transparent);

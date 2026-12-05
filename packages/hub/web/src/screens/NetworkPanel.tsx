@@ -258,7 +258,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
   if (!allowed) return null;
   const caButton = (
     <Btn
-      variant="ghost"
+      variant="secondary"
       size="sm"
       icon={<IconDownload size={14} />}
       title="The Nodes' capture CA, to trust in a debug build's network_security_config"
@@ -323,7 +323,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
         <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 4 }}>
           {caButton}
           {capture && (
-            <Btn variant="ghost" size="sm" icon={<IconDownload size={14} />} onClick={download}>
+            <Btn variant="secondary" size="sm" icon={<IconDownload size={14} />} onClick={download}>
               Download HAR
             </Btn>
           )}

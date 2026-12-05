@@ -301,7 +301,7 @@ export function BookingCalendar({ devices, onBook, refreshKey = 0 }: BookingCale
               style={{ height: 28 }}
             >
               <div
-                className="sticky left-0 z-10 flex-none border-r border-line bg-raised px-3 text-[11.5px] font-medium leading-7 text-text-muted"
+                className="sticky left-0 z-10 flex-none border-r border-line bg-raised px-3 text-xs font-medium leading-7 text-text-muted"
                 style={{ width: LABEL_W }}
               >
                 Device
@@ -311,7 +311,7 @@ export function BookingCalendar({ devices, onBook, refreshKey = 0 }: BookingCale
                   span === 'day' ? (
                     <span
                       key={t}
-                      className="tabnum absolute top-0 pl-1.5 text-[11px] leading-7 text-text-faint"
+                      className="tabnum absolute top-0 pl-1.5 text-xs leading-7 text-text-muted"
                       style={{ left: `${pct(t)}%` }}
                     >
                       {hourOnly(t)}
@@ -324,7 +324,7 @@ export function BookingCalendar({ devices, onBook, refreshKey = 0 }: BookingCale
                         setDay(t);
                         setSpan('day');
                       }}
-                      className="tabnum absolute top-0 h-full truncate pl-1.5 text-left text-[11px] font-medium text-text-secondary hover:text-ink"
+                      className="tabnum absolute top-0 h-full truncate pl-1.5 text-left text-xs font-medium text-text-secondary hover:text-ink"
                       style={{ left: `${pct(t)}%`, width: DAY_W }}
                       title="Show this day"
                     >
@@ -612,7 +612,7 @@ function BookingDetails({
       >
         <dt className="text-text-muted">Device</dt>
         <dd className="m-0 truncate font-medium text-ink">
-          {b.deviceName ?? b.udid} <span className="mono text-xs text-text-faint">{b.udid}</span>
+          {b.deviceName ?? b.udid} <span className="mono text-xs text-text-muted">{b.udid}</span>
         </dd>
         <dt className="text-text-muted">Booked by</dt>
         <dd className="m-0 truncate">
@@ -639,7 +639,7 @@ function BookingDetails({
         {mayCancel(b, me, can) &&
           (confirm ? (
             <>
-              <Btn variant="ghost" size="sm" onClick={() => setConfirm(false)} disabled={busy}>
+              <Btn variant="secondary" size="sm" onClick={() => setConfirm(false)} disabled={busy}>
                 Keep
               </Btn>
               <Btn variant="primary" size="sm" onClick={() => void cancel()} disabled={busy}>

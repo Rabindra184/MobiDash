@@ -9,7 +9,14 @@
 //   in a POST body.
 // Only a 401 returns here (the `xenon:unauthorized` event); a 403 is shown inline by the screens.
 
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from 'react';
 import { ArrowLeft, Eye, EyeOff, KeyRound, Link2Off, Lock, MailCheck } from 'lucide-react';
 import type { FormEvent, ReactNode } from 'react';
 import {
@@ -47,9 +54,18 @@ import {
   type MfaChallenge,
   type TokenInfo,
 } from './api';
-import { hasPermission, modeFromMe, parseLinkRoute, type AuthMode, type LinkRoute } from './auth';
-import { deniedMessage, orgSlugFrom, parseSsoRoute, type SsoRoute } from './ssoModel';
+import {
+  gateRouteFromHash,
+  hasPermission,
+  modeFromMe,
+  readGatePhase,
+  stripGateHash,
+  type AuthMode,
+  type LinkRoute,
+} from './auth';
+import { deniedMessage, orgSlugFrom, type SsoRoute } from './ssoModel';
 import { rememberLinkedPage } from './routing';
+import { tabStore } from './consentReturn';
 import { SecondStepForm } from './MfaStep';
 
 // ───────── Who is signed in ─────────
@@ -97,31 +113,16 @@ type Phase =
   | { kind: 'unreachable'; message: string }
   | { kind: 'authed'; value: MeContextValue };
 
-/** Reads a one-time link from the hash and strips it from the address bar and history entry. */
-function takeLinkFromHash(): LinkRoute | null {
-  const link = parseLinkRoute(window.location.hash);
-  if (link) {
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-  }
-  return link;
-}
-
-/** `#/sso-denied` and `#/sso-test`: where the Hub's Microsoft callback sends the browser. */
-function takeSsoFromHash(): SsoRoute | null {
-  const route = parseSsoRoute(window.location.hash);
-  if (route) {
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-  }
-  return route;
-}
-
 export function LoginGate({ children }: { children: ReactNode }) {
-  const [phase, setPhase] = useState<Phase>(() => {
-    const link = takeLinkFromHash();
-    if (link) return { kind: 'link', link };
-    const sso = takeSsoFromHash();
-    return sso ? { kind: 'sso', route: sso } : { kind: 'probing' };
-  });
+  // Pure: React StrictMode runs this twice and keeps the second, so the hash is stripped just
+  // below, after mount, not here (stripping here left the second run nothing to read).
+  const [phase, setPhase] = useState<Phase>(() => readGatePhase(window));
+  // A layout effect, so the hash is gone before the gate's first frame and is not left in this
+  // history entry. The address bar does show the loaded URL until this runs. Twice is harmless.
+  useLayoutEffect(() => {
+    if (phase.kind === 'link' || phase.kind === 'sso') stripGateHash(window);
+    // Mount only: the phase the hash gave at load.
+  }, []);
 
   const toLogin = useCallback((notice: string | null = null, method?: 'password' | 'key') => {
     setPhase({ kind: 'login', method: method ?? 'password', notice });
@@ -175,10 +176,10 @@ export function LoginGate({ children }: { children: ReactNode }) {
     const onAccessChanged = () => void refreshMe();
     const onSignIn = () => toLogin(null);
     const onHash = () => {
-      const link = takeLinkFromHash();
-      if (link) return setPhase({ kind: 'link', link });
-      const sso = takeSsoFromHash();
-      if (sso) setPhase({ kind: 'sso', route: sso });
+      const next = gateRouteFromHash(window.location.hash);
+      if (!next) return;
+      stripGateHash(window);
+      setPhase(next);
     };
     window.addEventListener(UNAUTH_EVENT, onUnauth);
     window.addEventListener(SIGN_IN_EVENT, onSignIn);
@@ -307,7 +308,7 @@ function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () 
         </div>
         <div className="px-3.5 py-3">
           <dt className="text-text-muted">Claims Microsoft sent</dt>
-          <dd className="mono m-0 mt-1 break-words text-[12.5px] text-ink">
+          <dd className="mono m-0 mt-1 break-words text-[13px] text-ink">
             {route.claims.length ? route.claims.join(', ') : 'None'}
           </dd>
         </div>
@@ -390,7 +391,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
           <SecondaryButton
             onClick={() => {
               // The provider comes back to a bare /xenon/: keep the page a link named.
-              rememberLinkedPage(window.location.hash, localStorage);
+              rememberLinkedPage(window.location.hash, localStorage, tabStore());
               window.location.assign(
                 `/xenon/api/v1/auth/sso/start?org=${encodeURIComponent(orgSlug)}`,
               );
@@ -421,7 +422,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
               <button
                 type="button"
                 onClick={() => setForgot(true)}
-                className="text-[12.5px] font-medium text-text-secondary transition-colors duration-150 hover:text-ink"
+                className="text-[13px] font-medium text-text-secondary transition-colors duration-150 hover:text-ink"
               >
                 Forgot password?
               </button>

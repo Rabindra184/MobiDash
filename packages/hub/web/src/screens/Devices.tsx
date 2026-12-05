@@ -2,7 +2,7 @@
 // inventory as a list or a grid, a bar of actions for what is selected, and a drawer for one
 // device. Every figure is the Hub's; "Busy" keeps the word the rest of the product uses.
 
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Btn,
@@ -24,6 +24,7 @@ import {
   Skeleton,
   Status,
   StatusDot,
+  useEscapeToClose,
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import {
@@ -70,7 +71,7 @@ const BookedNote = ({ d }: { d: DashboardDevice }) => {
   const until = new Date(b.endsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   return (
     <span
-      className="tabnum text-[11px] text-text-muted"
+      className="tabnum text-xs text-text-muted"
       title={`Booked by ${b.bookedBy}, ${shortWhen(b.startsAt)} to ${until}`}
     >
       Booked {shortWhen(b.startsAt)}
@@ -203,7 +204,7 @@ function Glyph({ d, small }: { d: DashboardDevice; small?: boolean }) {
 
 const Battery = ({ value }: { value: number | null }) => {
   if (value == null)
-    return <span style={{ ...caption, color: 'var(--text-faint)' }}>No battery data</span>;
+    return <span style={{ ...caption, color: 'var(--text-muted)' }}>No battery data</span>;
   const low = value < 25;
   return (
     <span className="inline-flex items-center gap-2" title={`Battery ${value}%`}>
@@ -223,7 +224,7 @@ const Battery = ({ value }: { value: number | null }) => {
       <span
         className="tabnum w-8 text-xs"
         style={{
-          color: low ? 'var(--state-error)' : 'var(--text-secondary)',
+          color: low ? 'var(--state-error-text)' : 'var(--text-secondary)',
           fontWeight: low ? 500 : 400,
         }}
       >
@@ -241,7 +242,7 @@ const Thermal = ({ t }: { t: string | null }) => {
     <span
       className="whitespace-nowrap text-xs"
       style={{
-        color: hot ? 'var(--state-warn)' : 'var(--text-muted)',
+        color: hot ? 'var(--state-warn-text)' : 'var(--text-muted)',
         fontWeight: hot ? 500 : 400,
       }}
       title={`Thermal state ${x?.label ?? t}`}
@@ -275,7 +276,7 @@ const Activity = ({ d }: { d: DashboardDevice }) => {
       </span>
     );
   if (d.status === 'offline') return <span className="text-text-muted">Disconnected</span>;
-  return <span className="text-text-faint">Idle</span>;
+  return <span className="text-text-muted">Idle</span>;
 };
 
 /** Opens the device on Remote control; only a device its Node can reach can be watched. */
@@ -334,7 +335,16 @@ function SortHead({
   );
 }
 
-export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) => void }) => {
+export const DevicesScreen = ({
+  onOpenDevice,
+  openId: linkedId,
+  onOpenChange,
+}: {
+  onOpenDevice?: (udid: string) => void;
+  /** The device whose drawer is open, when the address bar holds it (`#/devices/<Device.id>`). */
+  openId?: string | null;
+  onOpenChange?: (id: string | null, opts?: { replace?: boolean }) => void;
+}) => {
   const { data: devices, loading, error, refetch } = useResource(fetchDevices);
   const { can } = useMe();
 
@@ -359,8 +369,21 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
     }
   });
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [ownOpenId, setOwnOpenId] = useState<string | null>(null);
+  const linked = onOpenChange !== undefined;
+  const openId = linked ? (linkedId ?? null) : ownOpenId;
+  const setOpenId = (id: string | null) => (linked ? onOpenChange(id) : setOwnOpenId(id));
+  // The details drawer closes on Escape, like every side panel (useEscapeToClose); only when one
+  // is open, so a stray Escape adds no history entry to the linked address.
+  const closeDrawer = useCallback(() => {
+    if (!openId) return;
+    if (linked) onOpenChange(null);
+    else setOwnOpenId(null);
+  }, [openId, linked, onOpenChange]);
+  useEscapeToClose(closeDrawer);
   const [tab, setTab] = useState<'overview' | 'history'>('overview');
+  // Another device's drawer opens on Overview, however it was opened (a row, Back or a link).
+  useEffect(() => setTab('overview'), [openId]);
   const [dialog, setDialog] = useState<{ kind: 'reserve' | 'tag'; ids: string[] } | null>(null);
   const [bulk, setBulk] = useState<{ action: string; results: BulkResult[] } | null>(null);
   const [running, setRunning] = useState<string | null>(null);
@@ -433,6 +456,13 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
   };
 
   const open = devices.find((d) => d.id === openId) ?? null;
+  // A linked device this viewer cannot see (another team's pool, removed, or never there) shows
+  // the page without a drawer, and the address drops the id in place.
+  useEffect(() => {
+    if (linked && openId && !loading && !error && !devices.some((d) => d.id === openId)) {
+      onOpenChange(null, { replace: true });
+    }
+  }, [linked, openId, loading, error, devices, onOpenChange]);
   const allPicked = rows.length > 0 && rows.every((r) => selected.has(r.id));
   const toggle = (id: string) =>
     setSelected((s) => {
@@ -578,7 +608,10 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
           <div className="flex items-center gap-2 px-5 pt-5 pb-2">
             <span className="font-semibold text-ink">Needs attention</span>
             {attention.length > 0 && (
-              <span className="tabnum text-xs font-medium" style={{ color: 'var(--state-warn)' }}>
+              <span
+                className="tabnum text-xs font-medium"
+                style={{ color: 'var(--state-warn-text)' }}
+              >
                 {attention.length}
               </span>
             )}
@@ -636,7 +669,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
               >
                 {k === 'all' ? 'All devices' : statusTone(k).label}
                 <span
-                  className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-faint'}`}
+                  className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-muted'}`}
                 >
                   {count(k)}
                 </span>
@@ -682,7 +715,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
             />
           )}
           {filtersOn && (
-            <Btn variant="ghost" size="sm" onClick={clearFilters}>
+            <Btn variant="secondary" size="sm" onClick={clearFilters}>
               Clear filters
             </Btn>
           )}
@@ -719,7 +752,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                   style={{
                     color: view === key ? 'var(--text-primary)' : 'var(--text-muted)',
                     background: view === key ? 'var(--surface-raised)' : 'transparent',
-                    boxShadow: view === key ? '0 0 0 1px var(--line)' : 'none',
+                    boxShadow: view === key ? '0 0 0 1px var(--line-control)' : 'none',
                   }}
                 >
                   <Ic size={16} />
@@ -824,8 +857,8 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                               </span>
                             </div>
                             <div
-                              className="mono truncate text-[11px]"
-                              style={{ color: 'var(--text-faint)' }}
+                              className="mono truncate text-xs"
+                              style={{ color: 'var(--text-muted)' }}
                               title={d.udid}
                             >
                               {d.udid}
@@ -841,12 +874,12 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                           <BookedNote d={d} />
                         </span>
                         {note && (
-                          <div className="text-[11px]" style={{ color: 'var(--state-warn)' }}>
+                          <div className="text-xs" style={{ color: 'var(--state-warn-text)' }}>
                             {note.label}
                           </div>
                         )}
                         {d.identity_conflict && (
-                          <div className="text-[11px]" style={{ color: 'var(--state-warn)' }}>
+                          <div className="text-xs" style={{ color: 'var(--state-warn-text)' }}>
                             Same UDID on another Node
                           </div>
                         )}
@@ -855,7 +888,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                         {d.node_host ? (
                           d.node_host.split('.')[0]
                         ) : (
-                          <span className="text-text-faint">—</span>
+                          <span className="text-text-muted">—</span>
                         )}
                       </td>
                       <td>
@@ -918,8 +951,8 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                       .map((i) => (
                         <span
                           key={i}
-                          className="text-[11px] font-medium"
-                          style={{ color: 'var(--state-warn)' }}
+                          className="text-xs font-medium"
+                          style={{ color: 'var(--state-warn-text)' }}
                         >
                           {i}
                         </span>
@@ -1019,13 +1052,13 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
                   {open.name}
                 </h2>
                 <p
-                  className="mono m-0 mt-0.5 truncate text-[11px]"
-                  style={{ color: 'var(--text-faint)' }}
+                  className="mono m-0 mt-0.5 truncate text-xs"
+                  style={{ color: 'var(--text-muted)' }}
                 >
                   {open.udid}
                 </p>
               </div>
-              <Btn variant="ghost" size="sm" onClick={() => setOpenId(null)}>
+              <Btn variant="secondary" size="sm" onClick={() => setOpenId(null)}>
                 Close
               </Btn>
             </div>

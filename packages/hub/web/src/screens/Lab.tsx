@@ -115,7 +115,7 @@ function Cell({
         <div
           className="text-xs leading-4"
           style={{
-            color: warn ? 'var(--state-warn)' : 'var(--text-muted)',
+            color: warn ? 'var(--state-warn-text)' : 'var(--text-muted)',
             fontWeight: warn ? 500 : 400,
           }}
         >
@@ -275,8 +275,8 @@ export const LabScreen = () => {
               Needs action
               {actionable > 0 && (
                 <span
-                  className="tabnum text-[11px] font-medium"
-                  style={{ color: 'var(--state-error)' }}
+                  className="tabnum text-xs font-medium"
+                  style={{ color: 'var(--state-error-text)' }}
                 >
                   {actionable}
                 </span>
@@ -329,7 +329,7 @@ export const LabScreen = () => {
                       <td className="num" style={{ whiteSpace: 'nowrap' }}>
                         {a.since ? ago(Date.now() - Date.parse(a.since)) : '—'}
                         {a.since && (
-                          <div style={{ ...caption, fontSize: 11 }}>since {fmtDate(a.since)}</div>
+                          <div style={{ ...caption, fontSize: 12 }}>since {fmtDate(a.since)}</div>
                         )}
                       </td>
                     </tr>
@@ -386,7 +386,7 @@ export const LabScreen = () => {
           )}
           {health && openAlerts > 0 && (
             <div className="px-4 py-2 border-t border-line" style={caption}>
-              Delivered to webhooks as <span className="mono text-[11px]">lab_alert</span>
+              Delivered to webhooks as <span className="mono text-xs">lab_alert</span>
             </div>
           )}
         </Panel>
@@ -717,7 +717,9 @@ function UtilisationPanel() {
                     <td className="num">{r.sessions}</td>
                     <td
                       className="num"
-                      style={high ? { color: 'var(--state-error)', fontWeight: 500 } : undefined}
+                      style={
+                        high ? { color: 'var(--state-error-text)', fontWeight: 500 } : undefined
+                      }
                       title={r.failureRate === null ? undefined : `${r.failed} failed`}
                     >
                       {pct1(r.failureRate)}
@@ -867,7 +869,7 @@ function AlertRulesPanel() {
                   {busy ? 'Saving…' : 'Save rules'}
                 </Btn>
                 <Btn
-                  variant="ghost"
+                  variant="secondary"
                   disabled={busy || !dirty}
                   onClick={() => settings && setDraft(settings)}
                 >

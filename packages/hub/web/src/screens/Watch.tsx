@@ -193,7 +193,7 @@ export function WatchScreen({ token }: { token: string }) {
                 maxWidth: 520,
               }}
             >
-              <IconAlert size={16} style={{ color: 'var(--state-warn)' }} />
+              <IconAlert size={16} style={{ color: 'var(--state-warn-text)' }} />
               <span style={{ flex: '1 1 220px', minWidth: 0 }}>{message}</span>
               {(state === 'ended' || state === 'error') && !refused && (
                 <>

@@ -364,7 +364,7 @@ export const CountChips = ({
           className={`h-7 px-2.5 rounded inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 ease-out ${
             on ? 'bg-raised text-ink font-medium' : 'text-text-secondary hover:text-ink'
           }`}
-          style={on ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+          style={on ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined}
         >
           {o.tone && <StatusDot color={STATE_COLOR[o.tone]} size={6} />}
           {o.label}
@@ -434,6 +434,8 @@ export interface BtnProps {
   /**
    * `outline` is the same as `secondary`; `danger` is error-colored text on a raised button;
    * `destructive` is the filled red button, only for the confirm inside a confirming dialog.
+   * `ghost` (no border, no fill) is for icon buttons; a button with a label left unset is
+   * `secondary`, since a bare label reads as text, not as something to press.
    */
   variant?: 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger' | 'destructive';
   size?: 'sm' | 'md' | 'lg';
@@ -460,11 +462,14 @@ export interface BtnProps {
 
 const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
   primary: 'bg-brand text-on-brand border border-brand hover:bg-brand-ink hover:border-brand-ink',
-  secondary: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
-  outline: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
+  secondary:
+    'bg-raised text-ink border border-line-control hover:bg-inset hover:border-line-control-strong',
+  outline:
+    'bg-raised text-ink border border-line-control hover:bg-inset hover:border-line-control-strong',
   ghost:
     'bg-transparent text-text-secondary border border-transparent hover:bg-inset hover:text-ink',
-  danger: 'bg-raised text-state-error border border-line hover:bg-inset hover:border-line-strong',
+  danger:
+    'bg-raised text-state-error-text border border-line-control hover:bg-inset hover:border-line-control-strong',
   destructive: 'bg-state-error text-on-primary border border-state-error hover:bg-state-error/85',
 };
 
@@ -477,7 +482,7 @@ const BTN_SIZE: Record<NonNullable<BtnProps['size']>, string> = {
 
 export const Btn = ({
   children,
-  variant = 'ghost',
+  variant,
   size = 'md',
   icon,
   iconRight,
@@ -500,7 +505,7 @@ export const Btn = ({
     aria-pressed={ariaPressed}
     aria-expanded={ariaExpanded}
     disabled={disabled}
-    className={`inline-flex items-center justify-center gap-1.5 rounded-control font-medium whitespace-nowrap transition-colors duration-150 ease-out disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${BTN_SIZE[size]} ${BTN_VARIANT[variant]} ${active ? '!bg-inset' : ''} ${className}`}
+    className={`inline-flex items-center justify-center gap-1.5 rounded-control font-medium whitespace-nowrap transition-colors duration-150 ease-out disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${BTN_SIZE[size]} ${BTN_VARIANT[variant ?? (children ? 'secondary' : 'ghost')]} ${active ? '!bg-inset' : ''} ${className}`}
     style={style}
   >
     {icon}
@@ -515,7 +520,7 @@ export const controlStyle: CSSProperties = {
   height: 36,
   padding: '0 12px',
   background: 'var(--surface-raised)',
-  border: '1px solid var(--line)',
+  border: '1px solid var(--line-control)',
   borderRadius: 6,
   color: 'var(--text-primary)',
   fontSize: 14,
@@ -560,7 +565,7 @@ export function Segmented<K extends string>({
           className={`h-full whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
             value === k ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
           }`}
-          style={value === k ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+          style={value === k ? { boxShadow: '0 0 0 1px var(--line-control)' } : undefined}
         >
           {text}
         </button>
@@ -602,7 +607,7 @@ export const FieldError = ({ children, style }: { children: ReactNode; style?: C
       gap: 6,
       fontSize: 12,
       lineHeight: '16px',
-      color: 'var(--state-error)',
+      color: 'var(--state-error-text)',
       ...style,
     }}
   >
@@ -623,7 +628,7 @@ export interface InputProps {
 /** A compact (32px) text input for toolbars such as search. */
 export const Input = ({ icon, placeholder, value, onChange, style, kbd }: InputProps) => (
   <label
-    className="inline-flex items-center gap-2 h-8 px-2.5 bg-raised border border-line rounded-control text-text-muted focus-within:border-line-strong has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-focus"
+    className="inline-flex items-center gap-2 h-8 px-2.5 bg-raised border border-line-control rounded-control text-text-muted focus-within:border-line-control-strong has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-focus"
     style={style}
   >
     {icon}
@@ -633,7 +638,7 @@ export const Input = ({ icon, placeholder, value, onChange, style, kbd }: InputP
       aria-label={placeholder}
       value={value}
       onChange={onChange}
-      className="bg-transparent border-0 text-ink placeholder:text-text-faint w-full text-sm min-w-0 focus-visible:outline-none"
+      className="bg-transparent border-0 text-ink placeholder:text-text-placeholder w-full text-sm min-w-0 focus-visible:outline-none"
     />
     {kbd && <Kbd>{kbd}</Kbd>}
   </label>
@@ -647,7 +652,7 @@ export const Kbd = ({ children }: KbdProps) => (
   <kbd
     style={{
       padding: '0 5px',
-      fontSize: 11,
+      fontSize: 12,
       lineHeight: '18px',
       fontFamily: 'inherit',
       color: 'var(--text-muted)',
@@ -996,7 +1001,7 @@ export const ErrorBanner = ({ title = 'Failed to load', error, onRetry }: ErrorB
           display: 'inline-flex',
           alignItems: 'center',
           gap: 6,
-          color: 'var(--state-error)',
+          color: 'var(--state-error-text)',
           fontWeight: 500,
         }}
       >
@@ -1289,7 +1294,7 @@ export const Menu = ({
                 it.onSelect();
               }}
               className={`w-full text-left h-8 px-3 text-sm hover:bg-inset focus-visible:bg-inset disabled:opacity-40 ${
-                it.danger ? 'text-state-error' : 'text-ink'
+                it.danger ? 'text-state-error-text' : 'text-ink'
               }`}
             >
               {it.label}

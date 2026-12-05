@@ -227,7 +227,7 @@ function ActionIcon({ r, size = 28 }: { r: AuditRecord; size?: number }) {
         background: bad
           ? 'color-mix(in srgb, var(--state-error) 8%, var(--surface-raised))'
           : 'var(--surface-inset)',
-        color: bad ? 'var(--state-error)' : 'var(--text-secondary)',
+        color: bad ? 'var(--state-error-text)' : 'var(--text-secondary)',
       }}
     >
       <A size={size > 30 ? 16 : 14} strokeWidth={1.75} aria-hidden="true" />
@@ -236,7 +236,7 @@ function ActionIcon({ r, size = 28 }: { r: AuditRecord; size?: number }) {
 }
 
 const FILTER_SELECT =
-  'h-8 appearance-none rounded-control border border-line bg-raised pl-2.5 pr-8 text-[13px] text-text-secondary outline-none transition-colors duration-150 hover:bg-inset focus:border-brand';
+  'h-8 appearance-none rounded-control border border-line-control bg-raised pl-2.5 pr-8 text-[13px] text-text-secondary outline-none transition-colors duration-150 hover:bg-inset hover:border-line-control-strong focus:border-brand';
 
 const Chip = ({ label, onRemove }: { label: string; onRemove: () => void }) => (
   <span className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-control border border-line bg-canvas pl-2 pr-1 text-xs font-medium text-text-secondary">
@@ -497,7 +497,7 @@ export const AuditScreen = () => {
                 <span className="flex items-baseline gap-2">
                   <span
                     className="tabnum text-[22px] font-semibold leading-none tracking-[-0.02em]"
-                    style={{ color: s.bad ? 'var(--state-error)' : 'var(--text-primary)' }}
+                    style={{ color: s.bad ? 'var(--state-error-text)' : 'var(--text-primary)' }}
                   >
                     {s.count}
                   </span>
@@ -559,14 +559,14 @@ export const AuditScreen = () => {
           aria-label="Filter audit records"
           className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-3 sm:px-4"
         >
-          <label className="flex h-8 w-full items-center gap-2 rounded-control border border-line bg-raised px-2.5 text-text-faint focus-within:border-brand sm:w-80">
+          <label className="flex h-8 w-full items-center gap-2 rounded-control border border-line-control bg-raised px-2.5 text-text-faint focus-within:border-brand sm:w-80">
             <Search size={14} aria-hidden="true" />
             <input
               aria-label="Search loaded records"
               placeholder="Search loaded records"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-text-faint"
+              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-text-placeholder"
               style={{ height: 'auto', padding: 0 }}
             />
           </label>
@@ -702,7 +702,7 @@ export const AuditScreen = () => {
                             >
                               {clock(r.occurredAt)}
                             </div>
-                            <div className="text-[11px] text-text-muted">{ago(r.occurredAt)}</div>
+                            <div className="text-xs text-text-muted">{ago(r.occurredAt)}</div>
                           </td>
                           <td style={{ maxWidth: 340 }}>
                             <div className="flex min-w-0 items-center gap-2.5">
@@ -728,7 +728,7 @@ export const AuditScreen = () => {
                           <td style={{ whiteSpace: 'nowrap' }}>
                             <div className="text-ink">{a.label}</div>
                             {a.showId && (
-                              <div className="mono text-[11px] text-text-muted" title={r.actor.id}>
+                              <div className="mono text-xs text-text-muted" title={r.actor.id}>
                                 {r.actor.id.slice(0, 8)}…
                               </div>
                             )}
@@ -749,7 +749,7 @@ export const AuditScreen = () => {
                                 </div>
                               </>
                             ) : (
-                              <span className="text-text-faint">—</span>
+                              <span className="text-text-muted">—</span>
                             )}
                           </td>
                           <td style={{ whiteSpace: 'nowrap' }}>
@@ -866,7 +866,7 @@ function RecordDrawer({
             <ShieldAlert
               size={16}
               className="mt-0.5 flex-none"
-              style={{ color: 'var(--state-error)' }}
+              style={{ color: 'var(--state-error-text)' }}
               aria-hidden="true"
             />
             {r.reason}

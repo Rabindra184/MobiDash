@@ -205,6 +205,7 @@ export function AiSettingsScreen() {
           <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center">
             <div className="flex min-w-0 flex-1 items-center gap-4">
               <span
+                aria-hidden="true"
                 className="grid h-12 w-12 flex-none place-items-center rounded-card text-[15px] font-semibold"
                 style={
                   live
@@ -251,7 +252,7 @@ export function AiSettingsScreen() {
                 </div>
                 <p className="m-0 mt-1 text-[13px] text-text-secondary">
                   {live && view.effective ? (
-                    <span className="mono text-[12.5px]">{view.effective.model}</span>
+                    <span className="mono text-[13px]">{view.effective.model}</span>
                   ) : (
                     (view.off ??
                     'Choose a provider and add its key below to turn on failure explanations and visual checks.')
@@ -341,7 +342,7 @@ export function AiSettingsScreen() {
                     style={{
                       boxShadow: on
                         ? '0 0 0 1.5px var(--text-primary)'
-                        : 'inset 0 0 0 1px var(--line)',
+                        : 'inset 0 0 0 1px var(--line-control)',
                     }}
                   >
                     <span
@@ -355,7 +356,7 @@ export function AiSettingsScreen() {
                       {p.name[0]}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[13.5px] font-medium text-ink">{p.name}</span>
+                      <span className="block text-sm font-medium text-ink">{p.name}</span>
                       <span className="mt-0.5 block text-xs leading-snug text-text-muted">
                         {p.note}
                       </span>
@@ -365,7 +366,7 @@ export function AiSettingsScreen() {
               })}
             </div>
             {providerChanged && view.key.from === 'organisation' && !form.apiKey && (
-              <p className="m-0 mt-3 text-[12.5px] text-ink">
+              <p className="m-0 mt-3 text-[13px] text-ink">
                 Saving a different provider removes the stored key. Add the new provider’s key
                 below.
               </p>
@@ -399,9 +400,9 @@ export function AiSettingsScreen() {
                           key={m}
                           type="button"
                           onClick={() => set({ model: m === info.defaultModel ? '' : m })}
-                          className="mono inline-flex h-6 items-center gap-1 rounded px-2 text-[11.5px] transition-colors duration-150 hover:bg-inset"
+                          className="mono inline-flex h-6 items-center gap-1 rounded px-2 text-xs transition-colors duration-150 hover:bg-inset"
                           style={{
-                            boxShadow: 'inset 0 0 0 1px var(--line)',
+                            boxShadow: 'inset 0 0 0 1px var(--line-control)',
                             background:
                               (form.model || info.defaultModel) === m
                                 ? 'var(--surface-inset)'
@@ -410,7 +411,7 @@ export function AiSettingsScreen() {
                         >
                           {m}
                           {m === info.defaultModel && (
-                            <span className="font-sans text-[10.5px] text-text-muted">default</span>
+                            <span className="font-sans text-xs text-text-muted">default</span>
                           )}
                         </button>
                       ))}
@@ -460,9 +461,13 @@ export function AiSettingsScreen() {
               ) : keyKept && !replacing && !form.apiKey && view.key.from === 'organisation' ? (
                 <div
                   className="flex flex-wrap items-center gap-3 rounded-control px-3.5 py-3"
-                  style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+                  style={{ boxShadow: 'inset 0 0 0 1px var(--line-control)' }}
                 >
-                  <ShieldCheck size={18} aria-hidden="true" style={{ color: 'var(--state-ok)' }} />
+                  <ShieldCheck
+                    size={18}
+                    aria-hidden="true"
+                    style={{ color: 'var(--state-ok-text)' }}
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="mono text-[13px] text-ink">
                       ···· ···· {view.key.hint ?? '····'}
@@ -493,7 +498,7 @@ export function AiSettingsScreen() {
                     {replacing && (
                       <Btn
                         type="button"
-                        variant="ghost"
+                        variant="secondary"
                         size="sm"
                         onClick={() => {
                           setReplacing(false);
@@ -521,7 +526,7 @@ export function AiSettingsScreen() {
           >
             <div
               className="divide-y divide-line rounded-control"
-              style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+              style={{ boxShadow: 'inset 0 0 0 1px var(--line-control)' }}
             >
               <Permission
                 on={form.diagnosis}
@@ -577,7 +582,7 @@ export function AiSettingsScreen() {
                   <span className="inline-flex gap-1">
                     <Btn
                       type="button"
-                      variant="ghost"
+                      variant="secondary"
                       size="sm"
                       onClick={() => setConfirmReset(false)}
                     >
@@ -625,14 +630,14 @@ export function AiSettingsScreen() {
             }}
           >
             <div className="min-w-0 flex-1">
-              <div className="text-[13.5px] font-medium">Unsaved changes</div>
+              <div className="text-sm font-medium">Unsaved changes</div>
               <div className="truncate text-xs" style={{ opacity: 0.65 }}>
                 {dirtyParts.join(' · ')}
               </div>
             </div>
             <Btn
               type="button"
-              variant="ghost"
+              variant="secondary"
               size="sm"
               onClick={() => {
                 setForm(formOf(view));
@@ -667,7 +672,7 @@ function Block({
     <div className="grid gap-x-12 gap-y-4 border-t border-line px-5 py-6 first:border-t-0 lg:grid-cols-[240px_minmax(0,1fr)]">
       <div className="min-w-0">
         <h3 className="m-0 text-sm font-semibold text-ink">{title}</h3>
-        <p className="m-0 mt-1 text-[12.5px] leading-relaxed text-text-muted">{description}</p>
+        <p className="m-0 mt-1 text-[13px] leading-relaxed text-text-muted">{description}</p>
       </div>
       <div className="min-w-0">{children}</div>
     </div>
@@ -694,8 +699,8 @@ function Permission({
     <div className="px-4 py-3.5">
       <div className="flex items-start gap-4">
         <div className="min-w-0 flex-1">
-          <div className="text-[13.5px] font-medium text-ink">{label}</div>
-          <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-text-muted">{note}</p>
+          <div className="text-sm font-medium text-ink">{label}</div>
+          <p className="m-0 mt-0.5 text-[13px] leading-relaxed text-text-muted">{note}</p>
           <button
             type="button"
             onClick={() => setOpen(!open)}
