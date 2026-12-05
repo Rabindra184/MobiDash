@@ -5,9 +5,12 @@
  */
 
 import { liveVideoUnavailable } from './liveVideo';
+import { videoFeed } from './videoFeed';
 
 export interface ScreenMessage {
   type: 'status' | 'meta' | 'error' | 'ended';
+  /** This browser can never decode the stream: a screen does not reopen it on its own. */
+  unsupported?: boolean;
   state?: string;
   control?: boolean;
   width?: number;
@@ -61,9 +64,6 @@ export function decodeScreen(
   onMessage: (msg: ScreenMessage) => void,
 ): ScreenDecoder {
   const ctx = canvas.getContext('2d')!;
-  let decoder: VideoDecoder | null = null;
-  let config: Uint8Array | null = null;
-  let needKey = true;
   let shown = 0;
   let codec: 'h264' | 'jpeg' = 'h264';
   // JPEG frames are drawn in order; one still decoding makes later ones wait their turn.
@@ -84,23 +84,35 @@ export function decodeScreen(
       .catch(() => undefined);
   };
 
-  const resetDecoder = () => {
-    if (decoder && decoder.state !== 'closed') decoder.close();
-    decoder = new VideoDecoder({
-      output: (frame) => {
-        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-          canvas.width = frame.displayWidth;
-          canvas.height = frame.displayHeight;
-        }
-        ctx.drawImage(frame, 0, 0);
-        frame.close();
-        shown++;
-      },
-      error: (e) => console.warn('decoder', e),
-    });
-    decoder.configure({ codec: codecFromSps(config!), optimizeForLatency: true });
-    needKey = true;
-  };
+  const feed = videoFeed<EncodedVideoChunk>({
+    decoder: (onError) => {
+      const decoder = new VideoDecoder({
+        output: (frame) => {
+          if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+            canvas.width = frame.displayWidth;
+            canvas.height = frame.displayHeight;
+          }
+          ctx.drawImage(frame, 0, 0);
+          frame.close();
+          shown++;
+        },
+        error: onError,
+      });
+      return {
+        get state() {
+          return decoder.state;
+        },
+        configure: (config) =>
+          decoder.configure({ codec: codecFromSps(config), optimizeForLatency: true }),
+        decode: (chunk) => decoder.decode(chunk),
+        close: () => decoder.close(),
+      };
+    },
+    chunk: (key, pts, data) =>
+      new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: pts, data }),
+    say: onMessage,
+    socket: ws,
+  });
 
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (event) => {
@@ -122,24 +134,7 @@ export function decodeScreen(
       drawJpeg(data.slice());
       return;
     }
-    if (flags & 1) {
-      config = data.slice();
-      resetDecoder();
-      return;
-    }
-    if (!decoder || !config) return;
-    const key = (flags & 2) !== 0;
-    if (needKey && !key) return;
-    let payload = data;
-    if (key) {
-      payload = new Uint8Array(config.length + data.length);
-      payload.set(config);
-      payload.set(data, config.length);
-      needKey = false;
-    }
-    decoder.decode(
-      new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: pts, data: payload }),
-    );
+    feed.push(flags, pts, data);
   };
 
   return {
@@ -148,9 +143,7 @@ export function decodeScreen(
       shown = 0;
       return n;
     },
-    close: () => {
-      if (decoder && decoder.state !== 'closed') decoder.close();
-    },
+    close: feed.close,
   };
 }
 

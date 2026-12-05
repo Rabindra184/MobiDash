@@ -350,6 +350,25 @@ class Viewer {
         expect(await statusOf(watch(screenUrl(link)))).to.equal('open');
       });
 
+      // A browser cannot read the status of a refused upgrade, so a share link could not tell an
+      // offline device from a dead link: it is told by a close code once the token is accepted.
+      it('tells a token viewer its Node is offline, and still refuses a bad token', async () => {
+        const { key } = await mintKey('engineer');
+        const link = await tokenFor(key, { target: 'screen', udid: 'pixel', share: true });
+        await node.disconnect();
+        // A real Node drops its streams with its Hub connection; the fake one only remembers them.
+        node.streams.clear();
+        try {
+          const v = watch(screenUrl(link));
+          expect(await statusOf(v)).to.equal('open');
+          expect(await v.closed).to.deep.equal({ code: 4409, reason: 'Node offline' });
+          expect(await statusOf(watch(screenUrl(`${link}x`)))).to.equal('401');
+        } finally {
+          await node.reconnect('mac-1');
+          node.inventory([{ udid: 'pixel', platform: 'android' }]);
+        }
+      });
+
       it('is view only: the creator of the leased session cannot send input with a token', async () => {
         const engineer = await mintKey('engineer');
         const id = await session(engineer.key);

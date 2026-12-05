@@ -46,14 +46,14 @@ error: do not mark Pass on a guess.
 
 ## C. Ending a sign-in
 
-| #   | Step                                                                                                                                                                                          | Result / notes |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| C1  | **Sign out** the agent on Account: its next MCP call is refused (the client asks to sign in again), the Appium session's next command is `401`, and the leased phone is freed (Reservations). |                |
-| C2  | Sign in again, then change your role to viewer (another org admin does it): the agent's next tool list has only `xenon_lab_info` and `xenon_list_devices`.                                    |                |
-| C3  | Sign in again, acquire the phone, then have an admin remove you from the organisation: the agent is refused at once and the phone is freed.                                                   |                |
-| C4  | **Deny** on the consent page: the client reports the refusal (`access_denied`); nothing is listed under Agent sign-ins.                                                                       |                |
-| C5  | Open the consent link from C4 again, or one older than ten minutes: "This sign-in is no longer waiting".                                                                                      |                |
-| C6  | Signed in with an API key in the dashboard, open a consent link: "Sign in with your account", nothing granted.                                                                                |                |
+| #   | Step                                                                                                                                                                                                               | Result / notes |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
+| C1  | **Sign out** the agent on Account: its next MCP call is refused (the client asks to sign in again), the Appium session's next command is `401`, and the leased phone is freed (Reservations).                      |                |
+| C2  | Sign in again, then change your role to viewer (another org admin does it): the agent's next tool list has only the read tools: `xenon_lab_info`, `xenon_list_devices`, the two healing reads and the two reports. |                |
+| C3  | Sign in again, acquire the phone, then have an admin remove you from the organisation: the agent is refused at once and the phone is freed.                                                                        |                |
+| C4  | **Deny** on the consent page: the client reports the refusal (`access_denied`); nothing is listed under Agent sign-ins.                                                                                            |                |
+| C5  | Open the consent link from C4 again, or one older than ten minutes: "This sign-in is no longer waiting".                                                                                                           |                |
+| C6  | Signed in with an API key in the dashboard, open a consent link: "Sign in with your account", nothing granted.                                                                                                     |                |
 
 ## D. Behind a TLS proxy (if the Hub runs behind one)
 

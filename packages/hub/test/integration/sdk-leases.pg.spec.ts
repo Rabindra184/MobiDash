@@ -625,10 +625,12 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
       try {
         const { tools } = await client.listTools();
         expect(tools.map((t) => t.name).sort()).to.deep.equal([
+          'xenon_build_report',
           'xenon_healing_events',
           'xenon_lab_info',
           'xenon_list_devices',
           'xenon_selector_health',
+          'xenon_session_report',
         ]);
       } finally {
         await client.close();

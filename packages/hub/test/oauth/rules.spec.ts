@@ -128,6 +128,7 @@ describe('agent sign-in rules (ADR-0045)', () => {
         'devices:read',
         'reservations:own',
         'sessions:create',
+        'artifacts:read',
       ]);
       expect(offeredScopes(['sessions:create', 'members:manage', 'nonsense'])).to.deep.equal([
         'sessions:create',
@@ -138,15 +139,26 @@ describe('agent sign-in rules (ADR-0045)', () => {
     it("grants the role's permissions among those asked for: role ∩ consented", () => {
       const all = offeredScopes([]);
       expect(grantableScopes('engineer', all)).to.deep.equal(all);
-      expect(grantableScopes('viewer', all)).to.deep.equal(['devices:read']);
+      expect(grantableScopes('viewer', all)).to.deep.equal(['devices:read', 'artifacts:read']);
       expect(grantableScopes('engineer', ['devices:read'])).to.deep.equal(['devices:read']);
       expect(grantableScopes('viewer', ['sessions:create'])).to.deep.equal([]);
+    });
+
+    it('grants artifacts:read to an agent only when the role holds it', () => {
+      expect(grantableScopes('viewer', ['artifacts:read'])).to.deep.equal(['artifacts:read']);
+      expect(grantableScopes('engineer', ['artifacts:read'])).to.deep.equal(['artifacts:read']);
+      expect(offeredScopes([])).to.include('artifacts:read');
     });
 
     it('never grants an admin permission, whatever is asked and whoever consents', () => {
       for (const role of ['org_admin', 'platform_admin'] as const) {
         const granted = grantableScopes(role, ROLE_PERMISSIONS[role]);
-        expect(granted).to.deep.equal(['devices:read', 'reservations:own', 'sessions:create']);
+        expect(granted).to.deep.equal([
+          'devices:read',
+          'reservations:own',
+          'sessions:create',
+          'artifacts:read',
+        ]);
       }
     });
   });
@@ -158,7 +170,7 @@ describe('agent sign-in rules (ADR-0045)', () => {
       expect(protectedResourceMetadata(origin)).to.deep.equal({
         resource: 'https://hub.example.com/xenon/mcp',
         authorization_servers: [origin],
-        scopes_supported: ['devices:read', 'reservations:own', 'sessions:create'],
+        scopes_supported: ['devices:read', 'reservations:own', 'sessions:create', 'artifacts:read'],
         bearer_methods_supported: ['header'],
         resource_name: 'Xenon',
       });

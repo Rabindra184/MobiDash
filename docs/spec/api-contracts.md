@@ -319,7 +319,13 @@ of the session's organisation may read it; `404` unknown or another organisation
 screenshotArtifactId, correlation: { appiumSessionId, tunnelId, tunnelRequestId, clientRequestId } }`.
 `kind` is `command` (a WebDriver command: `path` below `/session/:id`, `name` such as
 `find element`, `detail` the locator), `step` (`xenon: step`), `note` (a line the test wrote with
-`xenon: debug`, in `message`) or `status` (a test verdict or why the session ended). No body, typed text, script, URL or stacktrace is ever stored. A failed command's
+`xenon: debug`, in `message`) or `status` (a test verdict or why the session ended). A step or note
+carries `status` and `error` only when it failed the test's command: a breached
+`xenon: assertPerformance` (`500`, `unknown error`), a refused `xenon: startRecording` /
+`stopRecording` (its reply's status and error), and a refused or failed `xenon: setNetworkProfile`
+(`network profile refused`), `setAirplaneMode` (`airplane mode refused`) or capture script
+(`network capture: <name>`, never with a `message`). No body, typed text, script, URL or stacktrace is
+ever stored. A failed command's
 `screenshotArtifactId` is the screenshot the Node took before answering, once it has been stored.
 
 ### `GET /:sessionId/crashes` (DBG-007, DBG-008, ADR-0058)
@@ -636,7 +642,7 @@ bearer_methods_supported: ["header"], resource_name }`.
 "refresh_token"]`, `code_challenge_methods_supported: ["S256"]`,
   `token_endpoint_auth_methods_supported: ["none"]`, `client_id_metadata_document_supported: false`.
 
-`scopes_supported` is `devices:read`, `reservations:own`, `sessions:create`. Errors of the public
+`scopes_supported` is `devices:read`, `reservations:own`, `sessions:create`, `artifacts:read`. Errors of the public
 routes are OAuth's `{ error, error_description }`: `400`, `401` (`invalid_client`), `429`
 (`Retry-After`).
 
@@ -658,6 +664,32 @@ Self-healing adds `xenon_healing_events` (`{ sessionId }` → `[{ selector, stra
 healedSelector, confidence, isSuccess, createdAt }]`, `not_found` for a session the organisation
 does not have) and `xenon_selector_health` (`{ appId?, selector?, limit? }` → the list of
 `/healing/selector-health`), both `devices:read`.
+
+Run reports add two read-only tools for an agent that ran a suite itself. Both need
+`artifacts:read` and read as the caller (team pools included; hidden and unknown are the same
+`not_found`), give no URL or capabilities, and cut session, device and build names, failure
+reasons, likely causes, command names, paths, errors and locators, heal selectors, crash processes
+and crash summaries at 1,000 characters.
+
+- `xenon_build_report`: `{ build }`, 1 to 1,000 characters, the exact `xenon:build` →
+  `{ build, totals, running, complete, devices, sessions, truncated, failuresTruncated }`. At most
+  200 sessions, newest first, each `status` a bucket (`passed`, `failed`, `running`, `other`);
+  failure detail for the 20 newest failed ones (`failuresTruncated` when the build has more
+  failures than were detailed), with crash and ANR counts. `complete` means no session is running
+  now (also between two tests, or while others wait for a device), not that the suite has finished.
+  The totals and the session list are two reads, so a session that starts or ends between them may
+  count one way and be listed another. A session that never got a device (such as one that timed
+  out in the queue) is not counted. `likelyCause` needs the organisation's AI provider.
+- `xenon_session_report`: `{ sessionId }` → the session's `id`, `build`, `status` (the same bucket
+  as the build report's), `startedAt`, `endedAt`, `failure`, `firstFailure`, `recent` (the last 30
+  commands), `timelineTruncated` (the timeline reached its cap, so later entries are missing),
+  `crashes`, `heals` (each with `strategy`, `selector`, `healedStrategy`, `healedSelector` and
+  `tier`; the newest 100, `healsTruncated` when there are more) and `artifacts` (the newest 50,
+  `artifactsTruncated` when there are more; by id, kind, name, size and `createdAt`; a network
+  capture only with `devices:control`). `firstFailure` and each `recent` command carry `kind`,
+  `detail` (the locator, script or step name) and `screenshotArtifactId`, as `/commands` does.
+  `firstFailure` is the first entry that failed or is the test's failed verdict; it may be an
+  expected miss, such as a client polling for an element.
 
 ## Self-healing — `/xenon/api/v1/healing` and `/xenon/api/healing` (Built, XEN-186)
 
@@ -885,7 +917,9 @@ a signed-in person, their membership and password (signing out does not end it).
   in scope, being the
   creator of `session`.
 - Refused at upgrade: `401` bad credential, `403` no `streams:view` or bad `Origin`, `404` unknown
-  device or another organisation's, `409` Node offline, `503` credentials cannot be checked.
+  device or another organisation's, `409` Node offline, `503` credentials cannot be checked. A
+  stream token is not refused for an offline Node: its viewer opens and is closed at once with
+  `4409`, since a browser cannot read a refused upgrade's status.
 - Closed later with `4401` when the credential is revoked or expires (a share link at its expiry),
   `4403` when it no longer allows watching (re-checked every 2 s).
 - Client → server `{type:"auth", key}` (ADR-0015): on a viewer opened with an own stream token, the

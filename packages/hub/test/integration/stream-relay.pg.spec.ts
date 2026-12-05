@@ -179,6 +179,74 @@ class Viewer {
     expect(await viewer(`apiKey=${API_KEY}`).opened.catch((e) => e.message)).to.equal('409');
   });
 
+  /** A viewer with a picture, on a stream whose video channel is up. */
+  const watching = async (): Promise<{ v: Viewer; media: FakeStream }> => {
+    const v = viewer(`apiKey=${API_KEY}`);
+    await v.opened;
+    const media = await stream();
+    await v.until(() => v.messages.some((m) => m.type === 'meta'));
+    return { v, media };
+  };
+  const ENDED = { type: 'ended', reason: 'the Node disconnected' };
+
+  // A network cut or a sleeping Mac can leave the video channel open with nothing coming down it.
+  it('ends the stream of a Node that dropped off, though its video channel stays open', async () => {
+    const { v, media } = await watching();
+    const down = once(gateway, 'node:down');
+    await node.crash();
+    await down;
+    await v.until(() => v.messages.some((m) => m.type === 'ended'));
+    expect(v.messages.find((m) => m.type === 'ended')).to.deep.equal(ENDED);
+    expect(await v.closed).to.equal(1000);
+    expect(relay.openStreams()).to.deep.equal([]);
+    await v.until(() => media.socket.readyState === WebSocket.CLOSED);
+  });
+
+  // A network cut can take the database with it: viewers are told whether or not it was written.
+  it('ends the stream though recording the disconnect fails', async () => {
+    const { v } = await watching();
+    (gateway as any).registry.markNodeClosed = async () => {
+      throw new Error('simulated: database unavailable');
+    };
+    await node.crash();
+    await v.until(() => v.messages.some((m) => m.type === 'ended'));
+    expect(v.messages.find((m) => m.type === 'ended')).to.deep.equal(ENDED);
+  });
+
+  it('ends the streams of a Node that reconnects before it was seen gone, and opens new ones', async () => {
+    const { v, media } = await watching();
+    await node.reconnect('mac-1');
+    await v.until(() => v.messages.some((m) => m.type === 'ended'));
+    expect(v.messages.find((m) => m.type === 'ended')).to.deep.equal(ENDED);
+
+    const again = viewer(`apiKey=${API_KEY}`);
+    await again.until(() => again.messages.some((m) => m.type === 'meta'));
+    // The old one was closed on the Node too (stream.close), and another opened.
+    expect(node.streams.size).to.equal(1);
+    expect([...node.streams.keys()][0]).to.not.equal(media.streamId);
+  });
+
+  it('counts a screen still starting when its Node was lost as a failed start', async () => {
+    node.streamBehaviour = 'never-connect';
+    const v = viewer(`apiKey=${API_KEY}`);
+    await v.opened;
+    for (let i = 0; i < 150 && !node.commands.some((c) => c.command_type === 'stream.open'); i++) {
+      await sleep(20);
+    }
+    await node.reconnect('mac-1');
+    await v.until(() => v.messages.some((m) => m.type === 'error'));
+    expect(v.messages.find((m) => m.type === 'error')?.message).to.equal('the Node disconnected');
+    expect(relay.healthSnapshot().events.map((e) => e.kind)).to.deep.equal(['start_failed']);
+  });
+
+  it('keeps a stream when word of an earlier disconnect arrives after the Node is back', async () => {
+    const { v } = await watching();
+    gateway.emit('node:down', { nodeId: node.nodeId, name: 'mac-1', devices: 0 });
+    await sleep(100);
+    expect(v.messages.some((m) => m.type === 'ended')).to.equal(false);
+    expect(relay.openStreams()).to.have.length(1);
+  });
+
   it('streams frames to a viewer, and gives a late viewer the cached frames first', async () => {
     const first = viewer(`apiKey=${API_KEY}`);
     await first.opened;

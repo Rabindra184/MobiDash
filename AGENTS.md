@@ -115,7 +115,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `xoa_` access tokens (an hour, hashed, checked every request) are a credential only as Bearer on
   `/xenon/mcp` (`credentials.ts`: anywhere else an invalid credential, never open dev mode);
   `xor_` refresh tokens rotate, and reuse revokes the grant. A grant is the person's membership:
-  role read every use ∩ scopes (`devices:read`, `reservations:own`, `sessions:create`), no team,
+  role read every use ∩ scopes (`devices:read`, `reservations:own`, `sessions:create`, `artifacts:read`), no team,
   never platform admin. Revoking it ends its WebDriver tokens (`g:<id>`) and agent leases
   (`sdk_leases.grant_id`, `grant_revoked`); a person who leaves an organisation or is disabled
   loses their grants and agent leases there (`OAuthService.reconcileUser`). Public routes
@@ -124,6 +124,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `pluginCompat.ts`, one list with `/wd/hub`) through `AutomationService.command`, never one that
   would reach Appium; the two recording tools record the caller's own session on each phone
   named, mid-session, never another person's (ADR-0048: `groupId` is those session ids).
+  `xenon_build_report` and `xenon_session_report` (both `artifacts:read`,
+  `mcp/runReports.ts`) tell an agent how a suite run went, read as the caller, bounded, no URLs.
 - **Self-healing and Selector Health** (ADR-0031, ADR-0047, `packages/hub/src/healing/`): the
   Hub, not the Node, heals a root `find element` that answers `no such element` on `/wd/hub`,
   tier by tier, fetching the page source and screenshot once: Fuzzy XML from a fingerprint the
@@ -287,10 +289,15 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   cleaning device's organisation and exact version.
 - **Remote control**: the Node streams H.264 over the media channel; `StreamRelay`
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
-  only for the session holding the lease. Browser elements that cannot send headers use signed,
+  only for the session holding the lease. The relay ends a Node's streams when the Node's control
+  connection goes or is replaced (the Node has closed them itself, and a cut network may never say
+  so on the media channel). Browser elements that cannot send headers use signed,
   view-only stream tokens (`POST /xenon/api/v1/stream-tokens`, ADR-0015), also behind share links
   (`/xenon/#/watch/<token>`). Live screens need a secure page (HTTPS or `localhost`), since only
-  those get WebCodecs; a plain-HTTP page says so (`web/src/liveVideo.ts`). Live devices (`web/src/screens/LiveGrid.tsx`) shows chosen devices'
+  those get WebCodecs; a plain-HTTP page says so (`web/src/liveVideo.ts`). A decoder that fails is
+  not rebuilt in place: `decodeScreen` says so and closes the viewer socket, and the screen's own
+  back-off reopens it (reset only once a stream stayed up `STREAM_STABLE_MS`); a `NotSupportedError`
+  is not reopened by itself. Live devices (`web/src/screens/LiveGrid.tsx`) shows chosen devices'
   streams in a grid, view only; its Record composes the tiles, drawings (Annotate: draw, rectangle, circle,
   arrow) and marks (Mark
   error, M) into a video in the browser and never uploads it. Device list: `GET /xenon/api/v1/devices`, one device's state history
@@ -304,7 +311,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   new that talks to the phone waits on `ios_usb::wait_settled` first. So that nothing during a
   lease is first or last, the Node holds a small capture for every real-iPhone lease, from the
   grant (before the session's WebDriverAgent) until the end of cleanup's work (`ios_hold.rs`,
-  `XENON_IOS_HOLD_CAPTURE=0` off); viewers and recordings wait for it to be up, then join it. Simulators (ADR-0039) only when `XENON_IOS_SIMULATORS` names them: every
+  `XENON_IOS_HOLD_CAPTURE=0` off); viewers and recordings wait for it to be up, then join it. A phone whose screen is off sends
+  no frames, so before the lease's held capture opens (and only then: a viewer's stream is shared
+  with view-only ones, ADR-0015) the Node reads its display state over CoreDevice and presses Home
+  twice only when it is off or inactive (`ios_wake.rs`). Simulators (ADR-0039) only when `XENON_IOS_SIMULATORS` names them: every
   simulator path asks `simulator::is_simulator(udid)` and goes through `xcrun simctl`; sessions
   let XCUITest build WebDriverAgent on Node-chosen ports; the live picture is the session's
   WebDriverAgent MJPEG sent as `codec: jpeg` frames, so there is none without a session. A
@@ -687,6 +697,7 @@ such a Node under a dedicated user, ADR-0039); `XENON_IOS_WDA_XCTESTRUN` (WebDri
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
 `XENON_ANDROID_SETTINGS_APK` (Appium Settings, for Android locale and mock location; default:
 the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on attach;
+`XENON_IOS_WAKE=0` leaves an iPhone's screen alone when a lease is granted;
 `XENON_DEVICE_LOG_MAX_BYTES` (64 MiB) and `XENON_IDEVICESYSLOG` for Appium session device logs
 (ADR-0026); `XENON_HEALTH_INTERVAL_S` (60; 0 off)
 sets how often device and host health is sampled (ADR-0023); `XENON_NET_PROXY_DEVICE_PORT`

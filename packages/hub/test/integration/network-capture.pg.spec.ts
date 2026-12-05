@@ -201,6 +201,7 @@ const PEM =
     expect(added.body.value).to.equal('mock-1');
     await script(id, 'addMock', [{ match: {} }]).expect(400);
     await script(id, 'removeMock', [{ id: 'mock-1' }]).expect(200);
+    await script(id, 'removeMock', [{}]).expect(400);
     node.captureAnswer = () => [{ method: 'GET', url: 'https://api.example.com/x', status: 200 }];
     const requests = await script(id, 'getRequests').expect(200);
     expect(requests.body.value[0]).to.include({ url: 'https://api.example.com/x' });
@@ -219,11 +220,15 @@ const PEM =
     await quit(id).expect(200);
     const notes = await db.sessionCommand.findMany({
       where: { name: { startsWith: 'network capture' } },
+      orderBy: { seq: 'asc' },
     });
-    expect(notes.map((n: any) => [n.detail, n.message])).to.deep.equal([
-      [null, null],
-      [null, null],
-      [null, null],
+    // Three scripts answered and two refused (code only), none with its arguments or answer.
+    expect(notes.map((n: any) => [n.status, n.detail, n.message])).to.deep.equal([
+      [null, null, null],
+      [400, null, null],
+      [null, null, null],
+      [400, null, null],
+      [null, null, null],
     ]);
   });
 

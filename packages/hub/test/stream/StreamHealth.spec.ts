@@ -64,13 +64,17 @@ describe('StreamHealth (STR-012)', () => {
       ['b', true, 0, 'device_stream_stopped'],
       ['c', false, 1, 'device_stream_stopped'],
       ['d', true, 1, 'no_viewers'],
+      ['e', true, 3, 'node_lost'],
     ] as const) {
       health.requested(id, `dev-${id}`, id);
       if (started) health.firstPicture(id);
       health.ended(id, cause, viewers);
     }
     const drops = health.snapshot().events.filter((e) => e.kind === 'dropped');
-    expect(drops).to.deep.equal([{ kind: 'dropped', deviceId: 'dev-a', at: t, viewers: 2 }]);
+    expect(drops).to.deep.equal([
+      { kind: 'dropped', deviceId: 'dev-a', at: t, viewers: 2 },
+      { kind: 'dropped', deviceId: 'dev-e', at: t, viewers: 3 },
+    ]);
   });
 
   it('forgets events older than an hour', () => {

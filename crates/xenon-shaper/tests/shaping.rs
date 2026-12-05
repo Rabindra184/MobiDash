@@ -170,6 +170,14 @@ fn delay_and_rate_together() {
     );
 }
 
+/// One bucket per direction, shared: TCP and UDP together never pass the link's rate (two
+/// buckets would let ~1.5x through), and UDP is not starved by a busy TCP download.
+///
+/// Bytes are counted as the app reads them, over the time actually measured rather than a
+/// nominal window, and UDP's part is a fraction of what was delivered: a stalled runner then
+/// delivers less (the loaded side, which `rate_ok` allows for) without moving UDP's share.
+/// The exact split of one bucket between two takers is checked on a virtual clock in
+/// `shape.rs`; here the engine's own scheduling decides who asks first, so the floor is loose.
 #[test]
 fn tcp_and_udp_share_one_link_rate() {
     let tcp_port = tcp_server(|mut s: TcpStream| {
@@ -184,6 +192,7 @@ fn tcp_and_udp_share_one_link_rate() {
     let start = Instant::now();
     let window = Duration::from_millis(2000);
     let (mut tcp_bytes, mut udp_bytes) = (0usize, 0usize);
+    let mut measured = Duration::ZERO;
     let mut buf = vec![0u8; 65536];
     let mut next_send = Instant::now();
     app.until(window + Duration::from_millis(50), |a| {
@@ -194,27 +203,36 @@ fn tcp_and_udp_share_one_link_rate() {
             let _ = rig.app.send(&p);
             next_send += Duration::from_millis(4);
         }
+        let elapsed = start.elapsed();
+        if elapsed >= window {
+            return false;
+        }
+        measured = elapsed;
         let s = a.sock(h);
-        let in_window = start.elapsed() < window;
         while s.can_recv() {
-            let k = s.recv_slice(&mut buf).unwrap();
-            if in_window {
-                tcp_bytes += k;
-            }
+            tcp_bytes += s.recv_slice(&mut buf).unwrap();
         }
         while let Some(p) = a.dev.udp_in.pop_front() {
-            if in_window {
-                udp_bytes += udp_reply(&p).map(|r| r.2.len()).unwrap_or(0);
-            }
+            udp_bytes += udp_reply(&p).map(|r| r.2.len()).unwrap_or(0);
         }
         false
     });
-    let total = (tcp_bytes + udp_bytes) as f64 / window.as_secs_f64();
-    assert!(udp_bytes > 100_000, "UDP got its share: {udp_bytes}");
-    assert!(
-        rate_ok(total, 500_000.0, 0.05),
-        "tcp {tcp_bytes} + udp {udp_bytes} over 2 s"
+    let st = rig.fresh_stats();
+    let delivered = tcp_bytes + udp_bytes;
+    let rate = delivered as f64 / measured.as_secs_f64();
+    let udp_share = udp_bytes as f64 / delivered as f64;
+    let seen = format!(
+        "tcp {tcp_bytes} + udp {udp_bytes} in {measured:?} ({rate:.0} B/s, UDP {:.1}%); \
+         engine tcp_bytes_down={} udp_bytes_down={} udp_dropped={}",
+        udp_share * 100.0,
+        st["tcp_bytes_down"],
+        st["udp_bytes_down"],
+        st["udp_dropped"],
     );
+    assert!(rate_ok(rate, 500_000.0, 0.05), "one link rate: {seen}");
+    // Taking turns at a shared bucket, each UDP grant is one 1000-byte datagram and each TCP
+    // grant 10 ms of the rate (5000 bytes): about 1/6 for UDP when they alternate fairly.
+    assert!(udp_share >= 0.10, "UDP got a real share: {seen}");
 }
 
 #[test]

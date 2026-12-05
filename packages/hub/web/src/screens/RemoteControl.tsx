@@ -59,6 +59,7 @@ import {
   type ScreenMessage,
 } from '../screenStream';
 import { reconnectDelayMs, STREAM_STABLE_MS } from '../reconnect';
+import { canvasMaxHeight, stageWidth } from '../stageFit';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import { DeviceAppsDialog } from './DeviceAppsDialog';
@@ -284,7 +285,7 @@ export const RemoteControlScreen = ({
           ) : (
             <aside
               aria-label="Devices"
-              className="hidden lg:flex flex-none flex-col min-h-0 lg:max-h-none lg:w-[264px] border-b lg:border-b-0 lg:border-r border-line"
+              className="hidden lg:flex flex-none flex-col min-h-0 lg:max-h-none lg:w-[200px] xl:w-[264px] border-b lg:border-b-0 lg:border-r border-line"
             >
               <div className="flex h-14 flex-none items-center gap-2 border-b border-line pl-4 pr-2">
                 <h2 className="m-0 text-sm font-semibold text-ink">Devices</h2>
@@ -467,6 +468,8 @@ function DeviceViewer({
   // before the next one (null when none is waiting).
   const failures = useRef(0);
   const [retryIn, setRetryIn] = useState<number | null>(null);
+  // A stream this browser cannot decode is reopened only by hand.
+  const [unsupported, setUnsupported] = useState(false);
   const reconnectNow = () => {
     failures.current = 0;
     setAttempt((n) => n + 1);
@@ -512,6 +515,20 @@ function DeviceViewer({
     observer.observe(stage);
     return () => observer.disconnect();
   }, []);
+  /**
+   * The picture's own pixels, read from the canvas the decoder sizes, so it changes with the first
+   * frame after the device turns and not before. A phone's shape until there is a frame.
+   */
+  const [picture, setPicture] = useState({ width: 360, height: 780 });
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() =>
+      setPicture({ width: canvas.width, height: canvas.height }),
+    );
+    observer.observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
+    return () => observer.disconnect();
+  }, []);
   /** The canvas as shown, for the inspector's outlines. */
   const [shown, setShown] = useState<{ width: number; height: number } | null>(null);
   useEffect(() => {
@@ -533,6 +550,7 @@ function DeviceViewer({
     let screen: ScreenDecoder | null = null;
     setState('connecting');
     setMessage(null);
+    setUnsupported(false);
 
     const onMessage = (msg: ScreenMessage) => {
       if (msg.type === 'status') setState(msg.state === 'streaming' ? 'streaming' : 'starting');
@@ -541,8 +559,16 @@ function DeviceViewer({
         // An error from the attempt before is over once a picture is back.
         setMessage(null);
         setSize({ w: msg.width!, h: msg.height! });
-      } else if (msg.type === 'error') setMessage(msg.message ?? null);
-      else if (msg.type === 'ended') {
+      } else if (msg.type === 'error') {
+        // A decoder that failed closes the socket next, and a release made after that is lost: a
+        // finger still down is lifted now, or the phone keeps it down.
+        if (pressed.current && lastSent.current) {
+          pressed.current = false;
+          ws?.send(JSON.stringify({ t: 'touch', a: 1, ...lastSent.current }));
+        }
+        if (msg.unsupported) setUnsupported(true);
+        setMessage(msg.message ?? null);
+      } else if (msg.type === 'ended') {
         setState('ended');
         setMessage(msg.reason ?? null);
       }
@@ -602,7 +628,7 @@ function DeviceViewer({
   // A stream that ended or failed is opened again after a back-off. The countdown stands still
   // while the tab is hidden: a forgotten tab does not keep restarting the device's capture.
   useEffect(() => {
-    if (state !== 'ended' && state !== 'error') {
+    if ((state !== 'ended' && state !== 'error') || unsupported) {
       setRetryIn(null);
       return;
     }
@@ -620,7 +646,7 @@ function DeviceViewer({
       setAttempt((n) => n + 1);
     }, 1000);
     return () => clearInterval(tick);
-  }, [state]);
+  }, [state, unsupported]);
 
   // Keep the lease alive while in control; give it back when leaving the screen.
   useEffect(() => {
@@ -1003,11 +1029,18 @@ function DeviceViewer({
     <>
       <section
         aria-label="Device"
-        // From 1024px the stage is as wide as the phone and its keys, not the room left over.
-        style={
-          { '--stage-w': `${Math.max(440, (shown?.width ?? 360) + 130)}px` } as React.CSSProperties
-        }
-        className="flex min-h-[560px] lg:min-h-0 min-w-0 flex-1 flex-col lg:flex-none lg:w-[var(--stage-w)]"
+        // From 1024px the stage is as wide as the picture and its keys, not the room left over. A
+        // row with less room narrows the stage (down to its minimum) before it narrows the tools.
+        // Below 1280px the list, this minimum and the tools' basis are all smaller: together they
+        // must fit the 742px a 1024px window leaves beside the sidebar, or the tools are cut off.
+        // Not while inspecting: the list folds away then, the read-only mode switch needs the
+        // 440px, and the inspector keeps its own basis.
+        style={{ '--stage-w': `${stageWidth(picture, stageH)}px` } as React.CSSProperties}
+        className={`flex min-h-[560px] lg:min-h-0 min-w-0 flex-1 flex-col lg:grow-0 lg:shrink-[999] lg:basis-[var(--stage-w)] ${
+          inspecting
+            ? 'lg:min-w-[min(440px,60%)]'
+            : 'lg:min-w-[min(300px,60%)] xl:min-w-[min(440px,60%)]'
+        }`}
       >
         <div className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-4 py-2">
           <div className="min-w-0 flex-1 basis-40">
@@ -1186,7 +1219,7 @@ function DeviceViewer({
             {/* The inset frame lives on this wrapper: a border or padding on the canvas itself
               would skew the pointer-to-device mapping in point(). */}
             <div
-              className="rounded-[30px] border border-white/10 bg-rail-2"
+              className="min-w-0 rounded-[30px] border border-white/10 bg-rail-2"
               style={{
                 padding: 10,
                 outline: inputSession ? '2px solid rgba(255,255,255,0.8)' : 'none',
@@ -1219,11 +1252,9 @@ function DeviceViewer({
                     display: 'block',
                     // The frame around the canvas adds 22px; the phone fits the stage, so nothing
                     // above or below it is covered.
-                    maxHeight:
-                      stageH !== null
-                        ? Math.max(160, stageH - 22)
-                        : `calc(100vh - ${focus ? 300 : 360}px)`,
-                    minHeight: stageH !== null ? 160 : 240,
+                    // Only maximums, so the canvas keeps the picture's shape in either orientation
+                    // and point() maps it without letterbox bars.
+                    maxHeight: canvasMaxHeight(stageH, focus),
                     maxWidth: '100%',
                     borderRadius: 20,
                     background: 'var(--rail)',
@@ -1239,7 +1270,7 @@ function DeviceViewer({
               <div
                 role="group"
                 aria-label="Hardware keys"
-                className="flex flex-wrap items-center justify-center gap-1 rounded-card border border-white/10 bg-rail-2 p-1 sm:flex-col"
+                className="flex shrink-0 flex-wrap items-center justify-center gap-1 rounded-card border border-white/10 bg-rail-2 p-1 sm:flex-col"
               >
                 {keys.map(([label, code]) => {
                   const Ic = KEY_ICON[label] ?? Square;
@@ -1302,7 +1333,7 @@ function DeviceViewer({
       <aside
         aria-label={inspecting ? 'Inspector' : 'Tools'}
         className={`flex flex-none flex-col max-h-[60vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-line lg:min-w-0 lg:flex-1 ${
-          inspecting ? 'lg:basis-[480px]' : 'lg:basis-[288px]'
+          inspecting ? 'lg:basis-[480px]' : 'lg:basis-[240px] xl:basis-[288px]'
         }`}
       >
         {inspecting ? (

@@ -37,8 +37,8 @@ use xenon_proto::{Platform, ReportedDevice};
 const MAX_SIZE: u32 = 320;
 /// How long a viewer or recording waits for a held capture still opening (the helper's own
 /// limits: 45 s to connect, then 20 s for the first frame, are longer, but an iPhone's capture
-/// opens in 1 to 5 s).
-pub const UP_WAIT: Duration = Duration::from_secs(20);
+/// opens in 1 to 5 s). Waking a sleeping phone comes before the open, so the most that takes is added.
+pub const UP_WAIT: Duration = Duration::from_secs(20 + crate::ios_wake::WORST.as_secs());
 /// How long a close waits for the held capture's task to drop it.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -129,6 +129,9 @@ impl Holder {
     ) -> Self {
         let open: Open = Arc::new(|app: PathBuf, udid: String, name: Option<String>| {
             Box::pin(async move {
+                // This capture is the lease's own, so it may wake the phone; viewers' and
+                // recordings' do not (`ios_wake.rs`).
+                crate::ios_wake::wake(&udid).await;
                 let mut capture =
                     ios::start_capture(&app, &udid, name.as_deref(), MAX_SIZE).await?;
                 capture.guard_last_close();
@@ -287,6 +290,9 @@ impl Holder {
     ) -> bool {
         let udid = device.udid.as_str();
         let probe = self.usb.clone();
+        // A previous capture's re-enumeration, if any, is over before the phone is talked to. Here
+        // and not in `open`: the Hub gives a grant only seconds.
+        ios_usb::SETTLING.wait(udid, ios_usb::WAIT_LIMIT).await;
         // Read before the helper opens the capture device, which changes it.
         let before = match (&probe, &hold) {
             (Some(probe), Some(_)) => probe.device_id(udid).await,
@@ -553,6 +559,22 @@ mod tests {
             .await;
         assert!(worked);
         assert!(!present(PHONE));
+    }
+
+    #[tokio::test]
+    async fn the_phone_is_not_opened_while_a_previous_capture_is_still_re_enumerating() {
+        const PHONE: &str = "00008150-HOLD-AFTER-SETTLING";
+        let (_fakes, open) = fakes();
+        let holder = Arc::new(Holder::for_test(iphone(PHONE), None, open));
+        let settling = ios_usb::SETTLING.hold(PHONE);
+        holder.open(PHONE, "lease-1").await;
+        assert!(
+            !wait_up(PHONE, Duration::from_millis(200)).await,
+            "opened while the phone was re-enumerating"
+        );
+        drop(settling);
+        assert!(up_within(PHONE).await);
+        holder.close(PHONE, None, "test").await;
     }
 
     #[tokio::test]

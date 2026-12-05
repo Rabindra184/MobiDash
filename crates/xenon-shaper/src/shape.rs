@@ -223,6 +223,44 @@ mod tests {
         assert_eq!(unlimited.allow_whole(t0, 100_000, t0), Ok(()));
     }
 
+    /// TCP (10 ms grants) and UDP (one datagram a grant) on one bucket, on a virtual clock: a
+    /// second passes the rate once, not once each, and taking turns to ask first gives UDP one
+    /// grant in two, 1000 bytes against 5000, so a sixth of the link. Always asking second, it
+    /// would get nothing while TCP has data.
+    #[test]
+    fn tcp_and_udp_taking_turns_share_one_bucket() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let split = |turns: bool| {
+            let mut s = Shaper::new(Duration::ZERO, 4000, t0); // 500,000 B/s
+            let (mut now, mut tcp, mut udp, mut udp_first) = (t0, 0usize, 0usize, false);
+            while now < t0 + ms(1000) {
+                let mut wake = None;
+                for udp_turn in [udp_first, !udp_first] {
+                    let r = if udp_turn {
+                        s.allow_whole(t0, 1000, now).map(|()| udp += 1000)
+                    } else {
+                        s.allow(t0, 1_000_000, now).map(|n| tcp += n)
+                    };
+                    if let Err(at) = r {
+                        wake = Some(wake.map_or(at, |w: Instant| w.min(at)));
+                    }
+                }
+                udp_first = turns && !udp_first;
+                now = wake.expect("one of them waits");
+            }
+            (tcp, udp)
+        };
+        let (tcp, udp) = split(true);
+        let total = (tcp + udp) as f64;
+        assert!((total / 500_000.0 - 1.0).abs() < 0.02, "{tcp} + {udp}");
+        assert!(
+            (udp as f64 / total - 1.0 / 6.0).abs() < 0.01,
+            "{tcp} + {udp}"
+        );
+        assert_eq!(split(false).1, 0, "without turns UDP starves");
+    }
+
     #[test]
     fn loss_is_exact_for_a_seed() {
         let mut r = Rng::new(9);

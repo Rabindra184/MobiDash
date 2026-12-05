@@ -7,7 +7,7 @@ import {
   liveVideoUnavailableHere,
   streamTokenClaims,
 } from '../screenStream';
-import { reconnectDelayMs } from '../reconnect';
+import { reconnectDelayMs, STREAM_STABLE_MS } from '../reconnect';
 
 type WatchState = 'connecting' | 'starting' | 'streaming' | 'ended' | 'error';
 
@@ -48,11 +48,12 @@ export function WatchScreen({ token }: { token: string }) {
     const screen = decodeScreen(ws, canvasRef.current!, (msg) => {
       if (msg.type === 'status') setState(msg.state === 'streaming' ? 'streaming' : 'starting');
       else if (msg.type === 'meta') {
-        failures.current = 0;
         refusedUpgrades.current = 0;
         setState('streaming');
-      } else if (msg.type === 'error') setMessage(msg.message ?? null);
-      else if (msg.type === 'ended') {
+      } else if (msg.type === 'error') {
+        if (msg.unsupported) setAuto(false);
+        setMessage(msg.message ?? null);
+      } else if (msg.type === 'ended') {
         setState('ended');
         setMessage(msg.reason ?? null);
       }
@@ -64,11 +65,14 @@ export function WatchScreen({ token }: { token: string }) {
     ws.onclose = (e) => {
       if (closed) return;
       setState((s) => (s === 'ended' ? s : 'error'));
-      // 4401: the link expired or was revoked. 1006: the upgrade was refused (the same, or the
-      // device is offline right now).
+      // 4401: the link expired or was revoked. 4409: the link is good but the device is offline.
+      // 1006: the upgrade was refused (the link, or the Hub is not answering).
       if (e.code === 4401) {
         setRefused(true);
         setMessage('This link has expired or is no longer valid. Ask for a new one.');
+      } else if (e.code === 4409) {
+        refusedUpgrades.current = 0;
+        setMessage('The device is offline right now. This page keeps trying.');
       } else if (e.code === 1006) {
         refusedUpgrades.current += 1;
         if (refusedUpgrades.current >= 3) setAuto(false);
@@ -84,6 +88,16 @@ export function WatchScreen({ token }: { token: string }) {
     };
     // `claims` is derived from `token`.
   }, [token, supported, expired, attempt]);
+
+  // A stream that stays up resets the back-off; one picture does not, or a screen that shows one
+  // and drops again would be retried every second for good.
+  useEffect(() => {
+    if (state !== 'streaming') return;
+    const timer = setTimeout(() => {
+      failures.current = 0;
+    }, STREAM_STABLE_MS);
+    return () => clearTimeout(timer);
+  }, [state]);
 
   // A dropped screen opens again after a back-off, paused while the tab is hidden; never once the
   // link has expired or the Hub refused it.
