@@ -55,8 +55,8 @@ function parse(text: string): Line[] {
 }
 
 const SEV_COLOR: Record<Sev, string | undefined> = {
-  error: 'var(--state-error)',
-  warn: 'var(--state-warn)',
+  error: 'var(--state-error-text)',
+  warn: 'var(--state-warn-text)',
   other: undefined,
 };
 

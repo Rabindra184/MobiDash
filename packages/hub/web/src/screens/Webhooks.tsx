@@ -292,7 +292,7 @@ export const WebhooksScreen = () => {
                           <span className="tabnum block text-sm font-semibold text-ink">
                             {w.backlog.waiting}
                           </span>
-                          <span className="block text-[11px] text-text-muted">waiting</span>
+                          <span className="block text-xs text-text-muted">waiting</span>
                         </span>
                         <ChevronRight size={16} className="text-text-faint" aria-hidden="true" />
                       </button>
@@ -350,7 +350,7 @@ export const WebhooksScreen = () => {
               placeholder="Search name, address or event"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-text-faint"
+              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-text-placeholder"
               style={{ height: 'auto', padding: 0 }}
             />
           </label>
@@ -419,7 +419,7 @@ export const WebhooksScreen = () => {
                       <td style={{ minWidth: 220, maxWidth: 320 }}>
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="truncate font-medium text-ink">{w.name}</span>
-                          <span className="flex-none rounded border border-line bg-inset px-1.5 text-[11px] font-medium text-text-secondary">
+                          <span className="flex-none rounded border border-line bg-inset px-1.5 text-xs font-medium text-text-secondary">
                             {bodyLabel(w)}
                           </span>
                         </div>
@@ -438,7 +438,7 @@ export const WebhooksScreen = () => {
                       </td>
                       <td style={{ maxWidth: 240 }}>
                         <div className="flex min-w-0 items-center gap-1">
-                          <span className="mono truncate rounded border border-line bg-canvas px-1.5 text-[11.5px] text-text-secondary">
+                          <span className="mono truncate rounded border border-line bg-canvas px-1.5 text-xs text-text-secondary">
                             {w.events[0] ?? '—'}
                           </span>
                           {w.events.length > 1 && (
@@ -1032,7 +1032,7 @@ function WebhookDrawer({
               <h2 className="m-0 truncate text-[17px] font-semibold leading-6 text-ink">
                 {webhook.name}
               </h2>
-              <span className="flex-none rounded border border-line bg-inset px-1.5 text-[11px] font-medium text-text-secondary">
+              <span className="flex-none rounded border border-line bg-inset px-1.5 text-xs font-medium text-text-secondary">
                 {bodyLabel(webhook)}
               </span>
             </div>
@@ -1112,14 +1112,14 @@ function WebhookDrawer({
               label="Address"
               hint="Only the host is shown; the Hub keeps the rest secret."
             >
-              <span className="mono break-all text-[12.5px]">{webhook.url}</span>
+              <span className="mono break-all text-[13px]">{webhook.url}</span>
             </SettingRow>
             <SettingRow label="Events" hint={`${webhook.events.length} subscribed`}>
               <div className="flex flex-wrap gap-1">
                 {webhook.events.map((e) => (
                   <span
                     key={e}
-                    className="mono rounded border border-line bg-canvas px-1.5 text-[11.5px] text-text-secondary"
+                    className="mono rounded border border-line bg-canvas px-1.5 text-xs text-text-secondary"
                   >
                     {e}
                   </span>
@@ -1324,9 +1324,7 @@ function DeliveryList({ webhook, onGone }: { webhook: WebhookView; onGone: () =>
                   className="flex w-full items-center gap-3 px-5 py-3 text-left transition-colors duration-150 hover:bg-canvas"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="mono truncate text-[12.5px] font-medium text-ink">
-                      {d.event}
-                    </div>
+                    <div className="mono truncate text-[13px] font-medium text-ink">{d.event}</div>
                     <div className="truncate text-xs text-text-muted">
                       {ago(d.createdAt)} · {d.attempts} {d.attempts === 1 ? 'attempt' : 'attempts'}
                       {response ? ` · ${response}` : ''}

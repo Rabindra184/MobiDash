@@ -315,7 +315,7 @@ function Block({
     <div className="grid gap-x-12 gap-y-4 border-t border-line px-5 py-6 first:border-t-0 lg:grid-cols-[240px_minmax(0,1fr)]">
       <div className="min-w-0">
         <h3 className="m-0 text-sm font-semibold text-ink">{title}</h3>
-        <p className="m-0 mt-1 text-[12.5px] leading-relaxed text-text-muted">{description}</p>
+        <p className="m-0 mt-1 text-[13px] leading-relaxed text-text-muted">{description}</p>
       </div>
       <div className="min-w-0">{children}</div>
     </div>

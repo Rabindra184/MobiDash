@@ -121,9 +121,9 @@ const SIGNING_TONE = {
 function SigningLine({ s }: { s: SigningState }) {
   const color =
     s.kind === 'expired'
-      ? 'var(--state-error)'
+      ? 'var(--state-error-text)'
       : s.kind === 'expiring'
-        ? 'var(--state-warn)'
+        ? 'var(--state-warn-text)'
         : 'var(--text-secondary)';
   return (
     <span className="inline-flex items-start gap-1.5">
@@ -166,30 +166,16 @@ function groupApps(apps: AppRecord[]): AppGroup[] {
   return [...groups.values()];
 }
 
-const TINTS = ['--chart-1', '--chart-2', '--chart-3', '--chart-4', '--chart-5'];
-function AppIcon({
-  name,
-  packageId,
-  size = 36,
-}: {
-  name: string;
-  packageId: string;
-  size?: number;
-}) {
-  let h = 0;
-  for (const c of packageId) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  const tint = `var(${TINTS[h % TINTS.length]})`;
+/**
+ * The app's initial in a neutral tile. Not tinted: color is kept for data and state
+ * (docs/spec/design-system.md, Icons), and the name and package id beside it tell apps apart.
+ */
+function AppIcon({ name, size = 36 }: { name: string; packageId?: string; size?: number }) {
   return (
     <span
       aria-hidden="true"
-      className="grid flex-none place-items-center rounded-control text-sm font-semibold"
-      style={{
-        width: size,
-        height: size,
-        background: `color-mix(in srgb, ${tint} 16%, var(--surface-raised))`,
-        color: tint,
-        boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${tint} 28%, transparent)`,
-      }}
+      className="grid flex-none place-items-center rounded-control border border-line bg-inset text-sm font-semibold text-text-secondary"
+      style={{ width: size, height: size }}
     >
       {(name[0] ?? '?').toUpperCase()}
     </span>
@@ -272,7 +258,7 @@ export const AppsScreen = () => {
             background: 'color-mix(in srgb, var(--state-warn) 7%, var(--surface-raised))',
           }}
         >
-          <TriangleAlert size={16} style={{ color: 'var(--state-warn)' }} aria-hidden="true" />
+          <TriangleAlert size={16} style={{ color: 'var(--state-warn-text)' }} aria-hidden="true" />
           <p className="m-0 min-w-0 flex-1 text-sm text-text-secondary">
             <span className="font-semibold text-ink">
               {attention.length} iOS {attention.length === 1 ? 'app' : 'apps'} cannot be installed
@@ -323,7 +309,7 @@ export const AppsScreen = () => {
               >
                 {label}
                 <span
-                  className={`tabnum text-xs ${tab === k ? 'text-text-secondary' : 'text-text-faint'}`}
+                  className={`tabnum text-xs ${tab === k ? 'text-text-secondary' : 'text-text-muted'}`}
                 >
                   {count(k)}
                 </span>
@@ -411,19 +397,17 @@ export const AppsScreen = () => {
                                 <span className="text-[13px] font-medium text-ink">{g.name}</span>
                                 {g.platform && <PlatformBadge os={g.platform} size={13} />}
                                 {g.teamId && (
-                                  <span className="rounded bg-inset px-1.5 text-[11px] font-medium text-text-secondary">
+                                  <span className="rounded bg-inset px-1.5 text-xs font-medium text-text-secondary">
                                     {teamName(g.teamId)}
                                   </span>
                                 )}
                               </div>
-                              <div className="mono text-[11.5px] text-text-muted">
-                                {g.packageId}
-                              </div>
+                              <div className="mono text-xs text-text-muted">{g.packageId}</div>
                             </div>
                           </div>
                         </td>
                         <td>
-                          <div className="mono text-[12.5px]">{versionOf(b)}</div>
+                          <div className="mono text-[13px]">{versionOf(b)}</div>
                           <div className="text-xs leading-4 text-text-muted">
                             {relTime(b.createdAt)} · {formatSize(b.size)}
                             {g.builds.length > 1 && ` · ${g.builds.length - 1} older`}
@@ -584,13 +568,13 @@ function RecentInstalls({ apps }: { apps: AppRecord[] }) {
                     <div
                       className="mt-1 line-clamp-2 break-all text-xs leading-4"
                       title={e.reason}
-                      style={{ color: 'var(--state-error)' }}
+                      style={{ color: 'var(--state-error-text)' }}
                     >
                       {e.reason}
                     </div>
                   )}
                 </div>
-                <span className="flex-none text-[11.5px] text-text-faint">
+                <span className="flex-none text-xs text-text-muted">
                   {relTime(Date.parse(e.occurredAt))}
                 </span>
               </li>
@@ -706,7 +690,7 @@ function AppDrawer({
                     <div className="flex items-center gap-2">
                       <span className="mono text-[13px] font-medium text-ink">{versionOf(b)}</span>
                       {i === 0 && (
-                        <span className="rounded bg-ink px-1.5 text-[10.5px] font-medium text-on-primary">
+                        <span className="rounded bg-ink px-1.5 text-xs font-medium text-on-primary">
                           Latest
                         </span>
                       )}
@@ -800,7 +784,7 @@ function AppDrawer({
                   }}
                   className="grid h-6 w-6 place-items-center rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
                 >
-                  {copied ? <span className="text-[10px]">Copied</span> : <IconCopy size={14} />}
+                  {copied ? <span className="text-xs">Copied</span> : <IconCopy size={14} />}
                 </button>
               </dd>
             </div>
@@ -1254,9 +1238,9 @@ function InstallDialog({
                     style={{
                       color:
                         p.stage === 'error'
-                          ? 'var(--state-error)'
+                          ? 'var(--state-error-text)'
                           : p.stage === 'done'
-                            ? 'var(--state-ok)'
+                            ? 'var(--state-ok-text)'
                             : 'var(--text-muted)',
                     }}
                   >
@@ -1266,7 +1250,7 @@ function InstallDialog({
                 {p.message && (
                   <div
                     className="ml-7 mt-1 text-xs leading-4"
-                    style={{ color: 'var(--state-error)' }}
+                    style={{ color: 'var(--state-error-text)' }}
                   >
                     {p.message}
                   </div>

@@ -216,7 +216,7 @@ export function RevealOnce({
           color: 'var(--text-secondary)',
         }}
       >
-        <IconAlert size={16} style={{ color: 'var(--state-warn)', marginTop: 2 }} />
+        <IconAlert size={16} style={{ color: 'var(--state-warn-text)', marginTop: 2 }} />
         <span>{note}</span>
       </div>
     </div>
@@ -536,7 +536,7 @@ export const AccountScreen = () => {
             {me.permissions.map((p) => (
               <code
                 key={p}
-                className="mono rounded px-1.5 text-[11.5px] text-text-secondary"
+                className="mono rounded px-1.5 text-xs text-text-secondary"
                 style={{
                   boxShadow: 'inset 0 0 0 1px var(--line)',
                   background: 'var(--surface-canvas)',

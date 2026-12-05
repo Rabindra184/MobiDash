@@ -28,9 +28,9 @@ const LEVELS: [string, string][] = [
 
 /** The level letter is the non-color cue; color marks only warnings and worse. */
 const LEVEL_COLOR: Record<string, string> = {
-  W: 'var(--state-warn)',
-  E: 'var(--state-error)',
-  F: 'var(--state-error)',
+  W: 'var(--state-warn-text)',
+  E: 'var(--state-error-text)',
+  F: 'var(--state-error-text)',
 };
 
 type Phase = 'idle' | 'opening' | 'live' | 'ended';

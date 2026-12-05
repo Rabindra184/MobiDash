@@ -1326,7 +1326,7 @@ export function InspectorOverlay({
               borderRadius: 4,
               background: 'var(--text-primary)',
               color: 'var(--on-primary)',
-              fontSize: 11,
+              fontSize: 12,
               lineHeight: '16px',
               fontWeight: 600,
               textAlign: 'center',

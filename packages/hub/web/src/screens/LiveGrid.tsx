@@ -266,7 +266,7 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
                     <section key={g.os} className="mb-3">
                       <h3 className="m-0 px-2 pb-1 text-xs leading-4 font-medium text-text-muted flex justify-between">
                         <span>{g.os === 'ios' ? 'iOS' : 'Android'}</span>
-                        <span className="tabnum text-text-faint">{g.items.length}</span>
+                        <span className="tabnum text-text-muted">{g.items.length}</span>
                       </h3>
                       <ul className="m-0 p-0 list-none">
                         {g.items.map((d) => (
@@ -555,7 +555,7 @@ function DeviceRow({ d, on, onToggle }: { d: FarmDevice; on: boolean; onToggle: 
             {d.nodeName ? (
               <>
                 {' · '}
-                <span className="mono text-[11px]">{d.nodeName}</span>
+                <span className="mono text-xs">{d.nodeName}</span>
               </>
             ) : null}
           </span>
@@ -655,7 +655,7 @@ function Tile({
       <div className="flex items-center gap-2 px-3 h-12 border-b border-line flex-none cursor-grab">
         <span className="flex-1 min-w-0">
           <span className="block truncate text-[13px] font-medium text-ink">{name}</span>
-          <span className="block truncate text-[11px] leading-4 text-text-muted">
+          <span className="block truncate text-xs leading-4 text-text-muted">
             {os}
             {d?.osVersion ? ` ${d.osVersion}` : ''}
             {d?.nodeName ? (
@@ -667,7 +667,7 @@ function Tile({
           </span>
         </span>
         {st && (
-          <span className="inline-flex flex-none items-center gap-1.5 rounded-control bg-inset px-1.5 py-0.5 text-[11px] font-medium text-text-secondary">
+          <span className="inline-flex flex-none items-center gap-1.5 rounded-control bg-inset px-1.5 py-0.5 text-xs font-medium text-text-secondary">
             <span
               aria-hidden="true"
               className="h-1.5 w-1.5 rounded-full"
@@ -946,8 +946,7 @@ function MarkList({ recorder }: { recorder: Recorder }) {
       <ol className="m-0 flex-1 min-h-0 overflow-y-auto list-none px-4 py-3">
         {marks.length === 0 && (
           <li className="py-8 text-center text-xs leading-5 text-text-muted">
-            Press{' '}
-            <kbd className="rounded border border-line bg-canvas px-1 mono text-[10px]">M</kbd> or{' '}
+            Press <kbd className="rounded border border-line bg-canvas px-1 mono text-xs">M</kbd> or{' '}
             <span className="font-medium text-text-secondary">Mark error</span> the moment something
             goes wrong, then say what.
           </li>
@@ -960,7 +959,7 @@ function MarkList({ recorder }: { recorder: Recorder }) {
                 className="absolute left-[11px] top-7 bottom-0 w-px bg-line"
               />
             )}
-            <span className="relative mt-0.5 grid h-6 w-6 flex-none place-items-center rounded-full bg-inset text-state-error">
+            <span className="relative mt-0.5 grid h-6 w-6 flex-none place-items-center rounded-full bg-inset text-state-error-text">
               <Flag size={12} aria-hidden="true" />
             </span>
             <div className="min-w-0 flex-1">
@@ -970,7 +969,7 @@ function MarkList({ recorder }: { recorder: Recorder }) {
                   type="button"
                   aria-label={`Remove the mark at ${clock(m.t)}`}
                   onClick={() => removeMark(i)}
-                  className="ml-auto grid h-6 w-6 place-items-center rounded-control text-text-faint transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
+                  className="ml-auto grid h-6 w-6 place-items-center rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
                 >
                   <X size={14} aria-hidden="true" />
                 </button>
@@ -985,7 +984,7 @@ function MarkList({ recorder }: { recorder: Recorder }) {
                 placeholder="What went wrong?"
                 aria-label={`Note for the mark at ${clock(m.t)}`}
                 maxLength={140}
-                className="mt-1.5 h-8 w-full rounded-control border border-line bg-raised px-2.5 text-[13px] text-ink placeholder:text-text-faint outline-none transition-colors duration-150 focus:border-brand focus:ring-2 focus:ring-brand/15"
+                className="mt-1.5 h-8 w-full rounded-control border border-line bg-raised px-2.5 text-[13px] text-ink placeholder:text-text-placeholder outline-none transition-colors duration-150 focus:border-brand focus:ring-2 focus:ring-brand/15"
               />
             </div>
           </li>
@@ -1023,7 +1022,7 @@ function RecordControls({ recorder, canRecord }: { recorder: Recorder; canRecord
         role="status"
         className="flex items-center gap-1 rounded-control border border-line bg-raised p-1"
       >
-        <span className="inline-flex h-7 items-center gap-2 rounded px-2.5 text-[13px] font-medium text-state-error">
+        <span className="inline-flex h-7 items-center gap-2 rounded px-2.5 text-[13px] font-medium text-state-error-text">
           <span
             aria-hidden="true"
             className="h-2 w-2 animate-pulse rounded-full bg-state-error motion-reduce:animate-none"
@@ -1038,7 +1037,7 @@ function RecordControls({ recorder, canRecord }: { recorder: Recorder; canRecord
         >
           <Flag size={14} aria-hidden="true" />
           Mark error
-          <kbd className="rounded border border-line bg-canvas px-1 mono text-[10px] text-text-muted">
+          <kbd className="rounded border border-line bg-canvas px-1 mono text-xs text-text-muted">
             M
           </kbd>
         </button>
@@ -1066,7 +1065,7 @@ function RecordControls({ recorder, canRecord }: { recorder: Recorder; canRecord
   }
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {error && <span className="text-xs leading-4 text-state-error">{error}</span>}
+      {error && <span className="text-xs leading-4 text-state-error-text">{error}</span>}
       {url && (
         <>
           <button

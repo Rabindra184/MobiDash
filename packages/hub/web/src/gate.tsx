@@ -6,7 +6,7 @@ import { ArrowLeft, Loader2 } from 'lucide-react';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
 const INPUT =
-  'h-11 w-full rounded-lg border border-line-strong bg-raised px-3.5 text-[14px] text-ink outline-none transition-[border-color] duration-150 placeholder:text-text-faint focus:border-ink';
+  'h-11 w-full rounded-lg border border-line-strong bg-raised px-3.5 text-[14px] text-ink outline-none transition-[border-color] duration-150 placeholder:text-text-placeholder focus:border-ink';
 export const gateInput = INPUT;
 
 export function GateFrame({ children }: { children: ReactNode }) {
@@ -71,7 +71,7 @@ export function GateField({
       </span>
       {children}
       {hint && (
-        <span className="mt-1.5 block text-[12.5px] leading-snug text-text-muted">{hint}</span>
+        <span className="mt-1.5 block text-[13px] leading-snug text-text-muted">{hint}</span>
       )}
     </label>
   );

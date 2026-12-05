@@ -464,7 +464,8 @@ const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
   outline: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
   ghost:
     'bg-transparent text-text-secondary border border-transparent hover:bg-inset hover:text-ink',
-  danger: 'bg-raised text-state-error border border-line hover:bg-inset hover:border-line-strong',
+  danger:
+    'bg-raised text-state-error-text border border-line hover:bg-inset hover:border-line-strong',
   destructive: 'bg-state-error text-on-primary border border-state-error hover:bg-state-error/85',
 };
 
@@ -602,7 +603,7 @@ export const FieldError = ({ children, style }: { children: ReactNode; style?: C
       gap: 6,
       fontSize: 12,
       lineHeight: '16px',
-      color: 'var(--state-error)',
+      color: 'var(--state-error-text)',
       ...style,
     }}
   >
@@ -633,7 +634,7 @@ export const Input = ({ icon, placeholder, value, onChange, style, kbd }: InputP
       aria-label={placeholder}
       value={value}
       onChange={onChange}
-      className="bg-transparent border-0 text-ink placeholder:text-text-faint w-full text-sm min-w-0 focus-visible:outline-none"
+      className="bg-transparent border-0 text-ink placeholder:text-text-placeholder w-full text-sm min-w-0 focus-visible:outline-none"
     />
     {kbd && <Kbd>{kbd}</Kbd>}
   </label>
@@ -647,7 +648,7 @@ export const Kbd = ({ children }: KbdProps) => (
   <kbd
     style={{
       padding: '0 5px',
-      fontSize: 11,
+      fontSize: 12,
       lineHeight: '18px',
       fontFamily: 'inherit',
       color: 'var(--text-muted)',
@@ -996,7 +997,7 @@ export const ErrorBanner = ({ title = 'Failed to load', error, onRetry }: ErrorB
           display: 'inline-flex',
           alignItems: 'center',
           gap: 6,
-          color: 'var(--state-error)',
+          color: 'var(--state-error-text)',
           fontWeight: 500,
         }}
       >
@@ -1289,7 +1290,7 @@ export const Menu = ({
                 it.onSelect();
               }}
               className={`w-full text-left h-8 px-3 text-sm hover:bg-inset focus-visible:bg-inset disabled:opacity-40 ${
-                it.danger ? 'text-state-error' : 'text-ink'
+                it.danger ? 'text-state-error-text' : 'text-ink'
               }`}
             >
               {it.label}

@@ -313,7 +313,7 @@ export const RemoteControlScreen = ({
                         <section key={g.os} className="mb-3">
                           <h3 className="m-0 flex justify-between px-2 pb-1 text-xs leading-4 font-medium text-text-muted">
                             <span>{g.os === 'ios' ? 'iOS' : 'Android'}</span>
-                            <span className="tabnum text-text-faint">{g.items.length}</span>
+                            <span className="tabnum text-text-muted">{g.items.length}</span>
                           </h3>
                           <ul
                             aria-label={g.os === 'ios' ? 'iOS devices' : 'Android devices'}
@@ -362,7 +362,7 @@ export const RemoteControlScreen = ({
                                         {d.nodeName ? (
                                           <>
                                             {' · '}
-                                            <span className="mono text-[11px]">{d.nodeName}</span>
+                                            <span className="mono text-xs">{d.nodeName}</span>
                                           </>
                                         ) : null}
                                       </span>
@@ -957,7 +957,7 @@ function DeviceViewer({
               )}
             </div>
             <div className="truncate text-xs leading-4 text-text-muted">
-              {osLabel} {device.osVersion} · <span className="mono text-[11px]">{device.udid}</span>
+              {osLabel} {device.osVersion} · <span className="mono text-xs">{device.udid}</span>
             </div>
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -1036,7 +1036,7 @@ function DeviceViewer({
             }}
           >
             {ended || banner ? (
-              <IconAlert size={14} style={{ color: 'var(--state-warn)' }} />
+              <IconAlert size={14} style={{ color: 'var(--state-warn-text)' }} />
             ) : control ? (
               <CircleDot size={14} aria-hidden="true" />
             ) : (
@@ -1204,7 +1204,7 @@ function DeviceViewer({
         )}
 
         {/* Stream health */}
-        <div className="flex flex-none flex-wrap items-center gap-x-5 gap-y-1 border-t border-rail-line bg-rail px-4 py-2 mono text-[11px] tabnum text-rail-muted">
+        <div className="flex flex-none flex-wrap items-center gap-x-5 gap-y-1 border-t border-rail-line bg-rail px-4 py-2 mono text-xs tabnum text-rail-muted">
           <span className="inline-flex items-center gap-1.5">
             <span
               aria-hidden="true"
@@ -1375,7 +1375,7 @@ function DeviceViewer({
                             value={text}
                             disabled={!inputSession}
                             onChange={(e) => setText(e.target.value)}
-                            className="min-w-0 flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-text-faint disabled:cursor-not-allowed"
+                            className="min-w-0 flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-text-placeholder disabled:cursor-not-allowed"
                           />
                         </label>
                         <Btn

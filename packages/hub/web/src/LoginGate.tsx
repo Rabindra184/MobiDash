@@ -306,7 +306,7 @@ function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () 
         </div>
         <div className="px-3.5 py-3">
           <dt className="text-text-muted">Claims Microsoft sent</dt>
-          <dd className="mono m-0 mt-1 break-words text-[12.5px] text-ink">
+          <dd className="mono m-0 mt-1 break-words text-[13px] text-ink">
             {route.claims.length ? route.claims.join(', ') : 'None'}
           </dd>
         </div>
@@ -418,7 +418,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
               <button
                 type="button"
                 onClick={() => setForgot(true)}
-                className="text-[12.5px] font-medium text-text-secondary transition-colors duration-150 hover:text-ink"
+                className="text-[13px] font-medium text-text-secondary transition-colors duration-150 hover:text-ink"
               >
                 Forgot password?
               </button>

@@ -339,7 +339,7 @@ export function SideBySide({ groupId }: { groupId: string }) {
                 <span style={{ color: 'var(--text-secondary)' }}>{m.role}</span>
                 <span
                   style={{
-                    color: m.kind === 'failed' ? 'var(--state-error)' : 'var(--text-muted)',
+                    color: m.kind === 'failed' ? 'var(--state-error-text)' : 'var(--text-muted)',
                   }}
                 >
                   {m.kind === 'failed'

@@ -42,7 +42,7 @@ import { stickyTh } from './Sessions';
 
 const caption: CSSProperties = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' };
 const body: CSSProperties = { fontSize: 14, lineHeight: '20px', color: 'var(--text-secondary)' };
-const dash = <span style={{ color: 'var(--text-faint)' }}>—</span>;
+const dash = <span style={{ color: 'var(--text-muted)' }}>—</span>;
 
 /** The enrollment tokens of this organisation. Renders nothing without `nodes:enroll`. */
 export function EnrollmentTokens({

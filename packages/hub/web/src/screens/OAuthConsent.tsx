@@ -151,7 +151,7 @@ export function OAuthConsentScreen({ id }: { id: string }) {
         >
           <div className="px-3.5 py-3">
             <dt className="text-text-muted">Sends the answer to</dt>
-            <dd className="mono m-0 mt-1 min-w-0 break-all text-[12.5px] text-ink">
+            <dd className="mono m-0 mt-1 min-w-0 break-all text-[13px] text-ink">
               {consent.redirectUri}
             </dd>
           </div>
@@ -167,7 +167,7 @@ export function OAuthConsentScreen({ id }: { id: string }) {
                   {consent.scopes.map((s) => (
                     <li key={s} className="flex flex-col gap-0.5">
                       <span className="text-ink">{SCOPE_TEXT[s] ?? s}</span>
-                      <code className="mono text-[11.5px] text-text-muted">{s}</code>
+                      <code className="mono text-xs text-text-muted">{s}</code>
                     </li>
                   ))}
                 </ul>

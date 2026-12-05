@@ -419,7 +419,7 @@ const RecentSessionsPanel = ({
               >
                 {t.label}
                 <span
-                  className={`tabnum ${t.id === 'failed' && t.n > 0 ? 'text-state-error' : 'text-text-faint'}`}
+                  className={`tabnum ${t.id === 'failed' && t.n > 0 ? 'text-state-error-text' : 'text-text-muted'}`}
                 >
                   {t.n}
                 </span>
@@ -477,7 +477,7 @@ const RecentSessionsPanel = ({
                     </div>
                     {x.status === 'failed' && x.failure_reason ? (
                       <div
-                        className="text-xs leading-4 text-state-error font-normal truncate max-w-[220px]"
+                        className="text-xs leading-4 text-state-error-text font-normal truncate max-w-[220px]"
                         title={x.failure_reason}
                       >
                         {x.failure_reason}
@@ -664,17 +664,19 @@ interface BuildRowProps {
   onOpen?: () => void;
 }
 
-/** One build as a grid row (also used by the Builds screen). */
+/**
+ * One build as a grid row. On a phone it keeps the status, the name, the pass rate and the open
+ * control; the count, the bar and the duration come back from 768px.
+ */
 export const BuildRow = ({ build, last, onOpen }: BuildRowProps) => {
   const rate = build.pass_rate;
   return (
     // The row click is a mouse shortcut; the chevron button is the keyboard control.
     <div
       onClick={onOpen}
-      className={`grid items-center gap-3 px-4 py-[var(--row-py)] text-sm hover:bg-inset ${
+      className={`grid grid-cols-[96px_minmax(0,1fr)_auto_auto] md:grid-cols-[120px_minmax(0,1fr)_90px_140px_90px_auto] items-center gap-3 px-4 py-[var(--row-py)] text-sm hover:bg-inset ${
         last ? '' : 'border-b border-line'
       } ${onOpen ? 'cursor-pointer' : ''}`}
-      style={{ gridTemplateColumns: '120px 1fr 90px 140px 90px auto' }}
     >
       {build.status === 'running' || build.status === 'passed' || build.status === 'failed' ? (
         <StatusBadge status={build.status} size="sm" />
@@ -691,14 +693,17 @@ export const BuildRow = ({ build, last, onOpen }: BuildRowProps) => {
           {build.started_at != null ? relTime(build.started_at) : '—'}
         </div>
       </div>
-      <div className="text-sm text-text-secondary tabnum">
+      <div className="hidden md:block text-sm text-text-secondary tabnum">
         <span className="text-ink">{build.passed}</span>
         <span className="text-text-muted">/</span>
         {build.total}
       </div>
       {/* Pass rate: passed share in ok, failed share in error, with the number beside it. */}
       <div className="flex items-center gap-2">
-        <div aria-hidden="true" className="flex-1 h-1 rounded-sm bg-inset overflow-hidden flex">
+        <div
+          aria-hidden="true"
+          className="hidden md:flex flex-1 h-1 rounded-sm bg-inset overflow-hidden"
+        >
           <div style={{ width: `${rate}%`, background: STATE_COLOR.ok }} />
           <div style={{ width: `${100 - rate}%`, background: STATE_COLOR.error }} />
         </div>
@@ -706,7 +711,7 @@ export const BuildRow = ({ build, last, onOpen }: BuildRowProps) => {
           {rate}%
         </span>
       </div>
-      <span className="text-xs leading-4 text-text-secondary tabnum">
+      <span className="hidden md:inline text-xs leading-4 text-text-secondary tabnum">
         {build.duration_ms != null ? formatDur(build.duration_ms) : '—'}
       </span>
       {onOpen ? (

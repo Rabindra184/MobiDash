@@ -141,12 +141,12 @@ function ResultsPanel({
           fontSize: 18,
           lineHeight: '24px',
           fontWeight: 600,
-          color: bad ? 'var(--state-error)' : undefined,
+          color: bad ? 'var(--state-error-text)' : undefined,
         }}
       >
         {value}
       </dd>
-      {note && <dd style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>{note}</dd>}
+      {note && <dd style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>{note}</dd>}
     </div>
   );
   return (
@@ -169,8 +169,8 @@ function ResultsPanel({
                   delta === null || delta === 0
                     ? 'var(--text-muted)'
                     : delta > 0
-                      ? 'var(--state-ok)'
-                      : 'var(--state-error)',
+                      ? 'var(--state-ok-text)'
+                      : 'var(--state-error-text)',
               }}
             >
               {delta !== null
@@ -222,7 +222,7 @@ function ResultsPanel({
                     {current.overLimit!.toLocaleString()}
                   </button>
                 </dd>
-                <dd style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>
+                <dd style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
                   CPU or memory limits
                 </dd>
               </div>
@@ -263,7 +263,7 @@ function ResultsPanel({
             </div>
             <div className="mt-1 flex gap-1.5">
               {daily.map((d, i) => (
-                <div key={d.day} className="flex-1 min-w-0 text-center text-[11px] text-text-faint">
+                <div key={d.day} className="flex-1 min-w-0 text-center text-xs text-text-muted">
                   {i % every === 0
                     ? new Date(`${d.day}T00:00:00Z`).toLocaleDateString(undefined, {
                         day: 'numeric',
@@ -816,7 +816,7 @@ export function SessionsPage({
                 {key === '' ? 'All sessions' : label}
                 {n !== undefined && (
                   <span
-                    className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-faint'}`}
+                    className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-muted'}`}
                   >
                     {n.toLocaleString()}
                   </span>
@@ -983,7 +983,7 @@ function StatusTabs({
             )}
             {text}
             {n !== undefined && (
-              <span className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-faint'}`}>
+              <span className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-muted'}`}>
                 {n.toLocaleString()}
               </span>
             )}
@@ -1103,8 +1103,8 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                         delta === 0
                           ? 'var(--text-muted)'
                           : delta > 0
-                            ? 'var(--state-ok)'
-                            : 'var(--state-error)',
+                            ? 'var(--state-ok-text)'
+                            : 'var(--state-error-text)',
                     }}
                   >
                     {delta === 0
@@ -1150,7 +1150,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                       );
                     })}
                   </div>
-                  <div className="mt-2 flex justify-between text-[11px] text-text-faint tabnum">
+                  <div className="mt-2 flex justify-between text-xs text-text-muted tabnum">
                     <span>
                       {new Date(`${daily[0].day}T00:00:00Z`).toLocaleDateString(undefined, {
                         day: 'numeric',
@@ -1227,7 +1227,8 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                       <span
                         className="block truncate text-xs leading-4"
                         style={{
-                          color: b.status === 'failed' ? 'var(--state-error)' : 'var(--text-muted)',
+                          color:
+                            b.status === 'failed' ? 'var(--state-error-text)' : 'var(--text-muted)',
                         }}
                       >
                         {b.status === 'failed'
@@ -1349,7 +1350,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                           <span className="tabnum whitespace-nowrap text-xs text-text-muted">
                             <span className="text-text-secondary">{b.passed}</span>/{b.total}
                             {b.failed > 0 && (
-                              <span className="ml-1.5" style={{ color: 'var(--state-error)' }}>
+                              <span className="ml-1.5" style={{ color: 'var(--state-error-text)' }}>
                                 {b.failed} failed
                               </span>
                             )}
@@ -1358,7 +1359,9 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                       </td>
                       <td
                         className="num tabnum"
-                        style={r !== null && r < 90 ? { color: 'var(--state-error)' } : undefined}
+                        style={
+                          r !== null && r < 90 ? { color: 'var(--state-error-text)' } : undefined
+                        }
                       >
                         {r === null ? '—' : `${r}%`}
                       </td>
@@ -1556,7 +1559,9 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
                   <dd
                     className="tabnum m-0 mt-0.5 text-xl font-semibold"
                     style={
-                      label === 'Failed' && value > 0 ? { color: 'var(--state-error)' } : undefined
+                      label === 'Failed' && value > 0
+                        ? { color: 'var(--state-error-text)' }
+                        : undefined
                     }
                   >
                     {value}
@@ -1672,8 +1677,10 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
                               {d.name}
                             </span>
                             <span
-                              className="tabnum flex-none text-[11.5px] text-text-muted"
-                              style={d.failed > 0 ? { color: 'var(--state-error)' } : undefined}
+                              className="tabnum flex-none text-xs text-text-muted"
+                              style={
+                                d.failed > 0 ? { color: 'var(--state-error-text)' } : undefined
+                              }
                             >
                               {d.failed > 0
                                 ? `${d.failed} failed`

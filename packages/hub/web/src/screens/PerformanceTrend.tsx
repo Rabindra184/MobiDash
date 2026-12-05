@@ -2,7 +2,7 @@
 // or per build, from the rolled-up sessions. A chart with its insight as the title, a caption of
 // what it leaves out, and the same figures as a table.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { LoadError, Panel, Skeleton } from '../primitives';
 import { fetchPerformanceTrends, type RunFilter } from '../api';
 import type { PerfMetric, PerformanceTrends } from '../types';
@@ -19,7 +19,8 @@ const METRICS: { key: PerfMetric; label: string; unit: '%' | 'MB'; app: boolean 
 const fmt = (v: number | null, unit: '%' | 'MB') =>
   v === null ? '—' : unit === '%' ? `${v.toFixed(1)}%` : `${Math.round(v)} MB`;
 
-const W = 640;
+// The chart takes its panel's width (never narrower than MIN_W) and a fixed height.
+const MIN_W = 320;
 const H = 160;
 const PAD = { top: 12, right: 44, bottom: 22, left: 44 };
 
@@ -39,16 +40,35 @@ const axisLabel = (key: string, by: 'day' | 'build') => {
   return l.length > 12 ? `…${l.slice(-11)}` : l;
 };
 
+/** The width of an element, followed as it resizes (the chart is drawn in real pixels). */
+function useWidth<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setWidth(el.clientWidth);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => setWidth(el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
 /** Two lines on one zero-based scale: the average, and the sessions' 95th percentile. */
 function Chart({
   data,
   metric,
   highlight,
+  width,
 }: {
   data: PerformanceTrends;
   metric: (typeof METRICS)[number];
   highlight?: string;
+  width: number;
 }) {
+  const W = Math.max(MIN_W, width);
   const points = data.points;
   const avg = points.map((p) => p.series[metric.key].avg);
   const p95 = points.map((p) => p.series[metric.key].p95);
@@ -86,13 +106,27 @@ function Chart({
     { name: 'avg', values: avg, color: 'var(--chart-1)' },
     { name: 'p95', values: p95, color: 'var(--chart-2)' },
   ];
+  // Each line is named at its last point. Where the two ends meet, the names are pushed apart,
+  // the higher line's name above the lower one's, so they never print over each other.
+  const ends = lines.map((l) => {
+    const i = last(l.values);
+    return i < 0 ? null : { x: x(i) + 6, y: y(l.values[i]!) + 4 };
+  });
+  const [a, b] = ends;
+  if (a && b && Math.abs(a.y - b.y) < 14) {
+    const mid = (a.y + b.y) / 2;
+    const [upper, lower] = a.y <= b.y ? [a, b] : [b, a];
+    upper.y = mid - 7;
+    lower.y = mid + 7;
+  }
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
-      width="100%"
+      width={W}
+      height={H}
       role="img"
       aria-label={`${metric.label}, average and 95th percentile per ${data.by}`}
-      style={{ display: 'block', maxWidth: W }}
+      style={{ display: 'block' }}
     >
       {[0, max / 2, max].map((v) => (
         <g key={v}>
@@ -108,7 +142,7 @@ function Chart({
             x={PAD.left - 6}
             y={y(v) + 4}
             textAnchor="end"
-            fontSize={11}
+            fontSize={12}
             fill="var(--text-muted)"
             className="tabnum"
           >
@@ -130,7 +164,7 @@ function Chart({
             />
           ) : null,
         )}
-      {lines.map((l) => (
+      {lines.map((l, li) => (
         <g key={l.name}>
           <polyline
             points={path(l.values)}
@@ -142,13 +176,8 @@ function Chart({
           {l.values.map((v, i) =>
             v === null ? null : <circle key={i} cx={x(i)} cy={y(v)} r={2.5} fill={l.color} />,
           )}
-          {last(l.values) >= 0 && (
-            <text
-              x={x(last(l.values)) + 6}
-              y={y(l.values[last(l.values)]!) + 4}
-              fontSize={11}
-              fill="var(--text-secondary)"
-            >
+          {ends[li] && (
+            <text x={ends[li]!.x} y={ends[li]!.y} fontSize={12} fill="var(--text-secondary)">
               {l.name}
             </text>
           )}
@@ -160,13 +189,23 @@ function Chart({
           x={x(i)}
           y={H - 6}
           textAnchor="middle"
-          fontSize={11}
+          fontSize={12}
           fill={points[i]!.key === highlight ? 'var(--text-primary)' : 'var(--text-muted)'}
         >
           {axisLabel(points[i]!.key, data.by)}
         </text>
       ))}
     </svg>
+  );
+}
+
+/** The chart at its frame's width, drawn once that width is known. */
+function SizedChart(props: Omit<Parameters<typeof Chart>[0], 'width'>) {
+  const [ref, width] = useWidth<HTMLDivElement>();
+  return (
+    <div ref={ref} style={{ overflowX: 'auto', minHeight: H }}>
+      {width > 0 && <Chart {...props} width={width} />}
+    </div>
   );
 }
 
@@ -303,7 +342,7 @@ export function PerformanceTrend({
           <figcaption style={{ fontSize: 14, fontWeight: 500, margin: '0 0 8px' }}>
             {title}
           </figcaption>
-          <Chart data={data} metric={metric} highlight={highlight} />
+          <SizedChart data={data} metric={metric} highlight={highlight} />
           <p style={{ margin: '8px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
             avg is every sample of every session; p95 is the mean of each session's 95th percentile.
             Peaks are in the table. CPU is a share of the whole device; sessions without this figure

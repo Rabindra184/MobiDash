@@ -185,7 +185,7 @@ export const ReservationsScreen = () => {
             </span>
           )}
         </span>
-        <span className="mono block truncate text-[11px] text-text-faint">{r.udid}</span>
+        <span className="mono block truncate text-xs text-text-muted">{r.udid}</span>
       </span>
     </div>
   );
@@ -271,7 +271,7 @@ export const ReservationsScreen = () => {
                           <div className="flex items-baseline justify-between">
                             <span
                               className="tabnum text-xl leading-none font-semibold tracking-[-0.4px]"
-                              style={low ? { color: 'var(--state-warn)' } : undefined}
+                              style={low ? { color: 'var(--state-warn-text)' } : undefined}
                             >
                               {formatRemaining(r.left)}
                             </span>
@@ -387,7 +387,7 @@ export const ReservationsScreen = () => {
                   >
                     {label}
                     <span
-                      className={`tabnum text-xs ${tab === k ? 'text-text-secondary' : 'text-text-faint'}`}
+                      className={`tabnum text-xs ${tab === k ? 'text-text-secondary' : 'text-text-muted'}`}
                     >
                       {counts[k]}
                     </span>
@@ -397,13 +397,13 @@ export const ReservationsScreen = () => {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-2 pb-2 md:pb-0">
+              <div className="flex w-full flex-wrap items-center gap-2 pb-2 md:w-auto md:pb-0">
                 <Input
                   placeholder="Search device, person or reason"
                   icon={<IconSearch size={14} style={{ color: 'var(--text-muted)' }} />}
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
-                  style={{ flex: '1 1 160px', minWidth: 160, maxWidth: 260 }}
+                  style={{ flex: '1 1 260px', minWidth: 160, maxWidth: 300 }}
                 />
                 <div
                   role="group"
@@ -480,7 +480,7 @@ export const ReservationsScreen = () => {
                             <span className="inline-flex items-center gap-2">
                               <span
                                 aria-hidden="true"
-                                className="grid h-6 w-6 place-items-center rounded-full bg-inset text-[10px] font-semibold text-text-secondary"
+                                className="grid h-6 w-6 place-items-center rounded-full bg-inset text-xs font-semibold text-text-secondary"
                                 style={{ boxShadow: '0 0 0 1px var(--line)' }}
                               >
                                 {initialsOf(who(r))}
@@ -505,7 +505,9 @@ export const ReservationsScreen = () => {
                               <StatusDot color={STATE_COLOR[low ? 'warn' : 'held']} size={8} />
                               <span
                                 style={
-                                  low ? { color: 'var(--state-warn)', fontWeight: 500 } : undefined
+                                  low
+                                    ? { color: 'var(--state-warn-text)', fontWeight: 500 }
+                                    : undefined
                                 }
                               >
                                 {formatRemaining(r.left)}
@@ -637,12 +639,12 @@ function ReservationTimeline({
     <div className="overflow-x-auto">
       <div className="min-w-[760px] px-5 py-4">
         <div className="grid grid-cols-[220px_minmax(0,1fr)] items-end gap-4 pb-2">
-          <span className="text-[11.5px] font-medium text-text-muted">Device</span>
+          <span className="text-xs font-medium text-text-muted">Device</span>
           <div className="relative h-4">
             {ticks.map((t) => (
               <span
                 key={t}
-                className="tabnum absolute -translate-x-1/2 text-[11px] text-text-faint"
+                className="tabnum absolute -translate-x-1/2 text-xs text-text-muted"
                 style={{ left: pos(t) }}
               >
                 {clock(t)}
@@ -660,7 +662,7 @@ function ReservationTimeline({
               style={{ left: pos(now), background: 'var(--state-error)' }}
             >
               <span
-                className="tabnum absolute -top-1 left-1/2 -translate-x-1/2 rounded px-1 py-px text-[10px] font-semibold text-white"
+                className="tabnum absolute -top-1 left-1/2 -translate-x-1/2 rounded px-1 py-px text-xs font-semibold text-white"
                 style={{ background: 'var(--state-error)' }}
               >
                 {clock(now)}

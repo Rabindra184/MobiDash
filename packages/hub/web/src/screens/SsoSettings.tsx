@@ -326,7 +326,7 @@ export function SsoSettingsScreen() {
                   <div className="mt-2 flex gap-2">
                     <code
                       id="sso-redirect-uri"
-                      className="mono block min-w-0 flex-1 break-all rounded-control bg-canvas px-3 py-2 text-[12.5px] text-ink"
+                      className="mono block min-w-0 flex-1 break-all rounded-control bg-canvas px-3 py-2 text-[13px] text-ink"
                     >
                       {uri}
                     </code>
@@ -509,10 +509,8 @@ export function SsoSettingsScreen() {
               style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
             >
               <div className="min-w-0 flex-1">
-                <div className="text-[13.5px] font-medium text-ink">
-                  Allow local passwords for people
-                </div>
-                <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-text-muted">
+                <div className="text-sm font-medium text-ink">Allow local passwords for people</div>
+                <p className="m-0 mt-0.5 text-[13px] leading-relaxed text-text-muted">
                   When off, only {providerName} works, except for members marked break-glass on the
                   Organisation page. At least one active admin must be break-glass first.
                 </p>
@@ -600,7 +598,7 @@ function Block({
     <div className="grid gap-x-12 gap-y-4 border-t border-line px-5 py-6 first:border-t-0 lg:grid-cols-[240px_minmax(0,1fr)]">
       <div className="min-w-0">
         <h3 className="m-0 text-sm font-semibold text-ink">{title}</h3>
-        <p className="m-0 mt-1 text-[12.5px] leading-relaxed text-text-muted">{description}</p>
+        <p className="m-0 mt-1 text-[13px] leading-relaxed text-text-muted">{description}</p>
       </div>
       <div className="min-w-0">{children}</div>
     </div>

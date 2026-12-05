@@ -221,7 +221,7 @@ function OrganizationTabs({
           placeholder="Search this list"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-text-faint"
+          className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-text-placeholder"
           style={{ height: 'auto', padding: 0 }}
         />
       </label>

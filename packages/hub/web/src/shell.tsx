@@ -38,7 +38,15 @@ import {
   Archive,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { STATE_COLOR, Status, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
+import {
+  STATE_COLOR,
+  Status,
+  StatusDot,
+  Btn,
+  Kbd,
+  useEscapeToClose,
+  useFocusTrap,
+} from './primitives';
 import { getApiKey, refreshAll, setApiKey, useLabHealth } from './api';
 import type { LabAlert } from './api';
 import { relTime } from './format';
@@ -437,7 +445,11 @@ export const Topbar = ({
             const narrow = last ? '' : 'hidden md:inline';
             return (
               <Fragment key={i}>
-                {i > 0 && <span className="text-text-faint hidden md:inline">/</span>}
+                {i > 0 && (
+                  <span className="text-text-faint hidden md:inline" aria-hidden="true">
+                    /
+                  </span>
+                )}
                 {linkable ? (
                   <button
                     onClick={() => onBreadcrumb!(i)}
@@ -469,7 +481,9 @@ export const Topbar = ({
           className="relative w-full h-8 flex items-center pl-9 pr-14 bg-canvas border border-line rounded-control text-left text-sm text-text-muted hover:border-line-strong transition-colors duration-150 ease-out"
         >
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
-          <span className="truncate whitespace-nowrap">Jump to anywhere…</span>
+          {/* The field is 160px below 1280px: the short label fits beside the shortcut. */}
+          <span className="truncate whitespace-nowrap xl:hidden">Jump to…</span>
+          <span className="hidden truncate whitespace-nowrap xl:inline">Jump to anywhere…</span>
           <span className="absolute right-2 top-1/2 -translate-y-1/2">
             <Kbd>⌘K</Kbd>
           </span>
@@ -665,11 +679,19 @@ export interface TweaksPanelProps {
   setState: (t: Tweaks) => void;
 }
 
+/** Closes a panel on Escape; a component so a panel that returns early can still use the hook. */
+const CloseOnEscape = ({ onClose }: { onClose: () => void }) => {
+  useEscapeToClose(onClose);
+  return null;
+};
+
 export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps) => {
   const { mode } = useMe();
   if (!open) return null;
   return (
     <div
+      role="dialog"
+      aria-label="Tweaks"
       style={{
         position: 'fixed',
         right: 16,
@@ -684,6 +706,7 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
         fontSize: 14,
       }}
     >
+      <CloseOnEscape onClose={onClose} />
       <div
         style={{
           padding: '12px 16px',
@@ -948,7 +971,7 @@ export const AccountMenu = ({ route, onNav }: { route: string; onNav: (key: stri
                   </button>
                 );
               })}
-              {error && <div className="px-3 py-1 text-xs text-state-error">{error}</div>}
+              {error && <div className="px-3 py-1 text-xs text-state-error-text">{error}</div>}
             </div>
           )}
           <div className="py-1 border-b border-line">
