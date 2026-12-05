@@ -168,6 +168,8 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
       const day = (n: number) => new Date(Date.UTC(2026, 10, 20 + n, 12));
       await session('t-pass', { build: 'nightly', status: 'success', start: day(0) });
       await session('t-fail', { build: 'nightly', status: 'failed', start: day(0) });
+      // A test running since before the range: running now, whatever the range.
+      await session('t-live', { status: 'running', end: null, start: day(-5) });
       await session('k-fail', {
         build: 'nightly',
         status: 'failed',
@@ -189,21 +191,27 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
       });
 
       const tests = await runs.list(A, {});
-      expect(idsOf(tests)).to.deep.equal(['t-fail', 't-pass']);
-      expect(tests.sessions.map((s) => s.origin)).to.deep.equal(['test', 'test']);
-      expect(idsOf(await runs.list(A, { origin: 'test' }))).to.deep.equal(['t-fail', 't-pass']);
+      expect(idsOf(tests)).to.deep.equal(['t-fail', 't-live', 't-pass']);
+      expect(tests.sessions.map((s) => s.origin)).to.deep.equal(['test', 'test', 'test']);
+      expect(idsOf(await runs.list(A, { origin: 'test' }))).to.deep.equal([
+        't-fail',
+        't-live',
+        't-pass',
+      ]);
       const manual = await runs.list(A, { origin: 'manual' });
       expect(idsOf(manual)).to.deep.equal(['k-fail', 'k-live', 'k-ok']);
       expect(manual.sessions.map((s) => s.origin)).to.deep.equal(['manual', 'manual', 'manual']);
-      expect(idsOf(await runs.list(A, { origin: 'all' }))).to.have.length(5);
-      expect(idsOf(await runs.export(A, { origin: 'all' }))).to.have.length(5);
+      expect(idsOf(await runs.list(A, { origin: 'all' }))).to.have.length(6);
+      expect(idsOf(await runs.export(A, { origin: 'all' }))).to.have.length(6);
 
       // A manual row is never passed, failed or running: it reads as other, in lists and counts.
       for (const origin of ['manual', 'all'] as const) {
         expect(idsOf(await runs.list(A, { origin, status: 'failed' })), origin).to.deep.equal(
           origin === 'all' ? ['t-fail'] : [],
         );
-        expect(idsOf(await runs.list(A, { origin, status: 'running' })), origin).to.deep.equal([]);
+        expect(idsOf(await runs.list(A, { origin, status: 'running' })), origin).to.deep.equal(
+          origin === 'all' ? ['t-live'] : [],
+        );
         expect(idsOf(await runs.list(A, { origin, status: 'other' })), origin).to.deep.equal([
           'k-fail',
           'k-live',
@@ -215,12 +223,12 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
       }
       const all = await runs.summary(A, { origin: 'all', since: day(-1) });
       expect(all.current).to.include({ total: 5, passed: 1, failed: 1, running: 0, other: 3 });
-      expect(all.runningNow).to.equal(0);
       expect(all.failureCategories).to.deep.equal([{ category: 'ELEMENT_NOT_FOUND', count: 1 }]);
       expect(all.daily).to.deep.equal([
         { day: '2026-11-20', passed: 1, failed: 1 },
         { day: '2026-11-21', passed: 0, failed: 0 },
       ]);
+      expect(all.runningNow).to.equal(1);
       const onlyManual = await runs.summary(A, { origin: 'manual' });
       expect(onlyManual.current).to.include({
         total: 3,
@@ -229,8 +237,13 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
         running: 0,
         other: 3,
       });
-      const tested = await runs.summary(A, {});
+      expect(onlyManual.runningNow).to.equal(0);
+      const tested = await runs.summary(A, { since: day(-1) });
       expect(tested.current).to.include({ total: 2, passed: 1, failed: 1, running: 0, other: 0 });
+      expect(tested.runningNow).to.equal(1);
+      // Someone else's kept manual sessions follow team visibility like any run.
+      const outsider = { hidden: ['pixel'], actorType: 'user', actorId: 'outsider' };
+      expect(idsOf(await runs.list(A, { origin: 'manual', scope: outsider }))).to.deep.equal([]);
       // Builds are test runs: a kept manual session in one is neither counted nor running.
       const [nightly] = (await runs.builds(A)).builds;
       expect(nightly).to.include({ total: 2, passed: 1, failed: 1, running: 0, status: 'failed' });

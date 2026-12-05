@@ -444,6 +444,8 @@ export class RunHistory {
       ...(filter.build !== undefined ? { build: filter.build } : {}),
       status: 'running',
       scope: filter.scope,
+      // With the totals' origin: manual sessions alone have no running tests to show.
+      origin: filter.origin,
     });
     const [now]: any[] = await this.db.$queryRawUnsafe(
       `SELECT count(*)::int AS n FROM "Session" s
