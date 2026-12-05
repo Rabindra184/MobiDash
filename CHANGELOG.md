@@ -7,6 +7,17 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **Android screens: silent start failures, stale size after a rotation, corrupt late joins**
+  (`crates/xenon-node/src/scrcpy.rs`, `stream.rs`, `packages/hub/src/stream/`): scrcpy-server's
+  warnings and errors now reach the Node's log; a refused capture or encoder that cannot be
+  configured fails the start saying so; a server that never becomes ready fails within 20 s (it
+  could outlast the Hub's 45 s open timeout); a stalled control socket ends the stream instead of
+  stopping its frames. The Node sends `stream.meta` again after a rotation, so a late viewer is
+  told the size it decodes. A frame group that outgrows the Hub's cache no longer hands a late
+  viewer its start followed by live frames with a hole; the viewer waits for a keyframe, which
+  the Hub asks a Node listing `stream.keyframe` for (new media-channel message, scrcpy
+  `RESET_VIDEO`).
+
 - **A viewer closing during an iPhone's cleanup re-enumerated the phone under it**
   (`crates/xenon-node/src/ios_hold.rs`, `hub.rs`, ADR-0006): the lease's held capture closed right
   after Appium stopped, before the cleanup's work, so a viewer still watching then became the

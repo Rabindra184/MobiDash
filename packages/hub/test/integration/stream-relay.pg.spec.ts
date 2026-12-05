@@ -249,6 +249,20 @@ class Viewer {
     expect(late.frames.map((f) => f[0])).to.deep.equal([CONFIG, KEY]);
   });
 
+  it('asks for no keyframe between a config and its keyframe, only after an overflow', async () => {
+    await node.disconnect();
+    await node.reconnect('mac-1', ['stream.open', 'stream.close', 'stream.keyframe']);
+    const first = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    await first.until(() => first.messages.some((m) => m.type === 'meta'));
+    media.frame(CONFIG, 0, [0, 0, 0, 1, 0x67]);
+    await first.until(() => first.frames.length === 1);
+    const late = viewer(`apiKey=${API_KEY}`);
+    await late.until(() => late.frames.length === 1);
+    await sleep(100);
+    expect(media.keyframeRequests).to.equal(0);
+  });
+
   it('never asks a Node that did not list stream.keyframe for one', async () => {
     const first = viewer(`apiKey=${API_KEY}`);
     const media = await stream();

@@ -114,6 +114,11 @@ interface Stream {
   gop: Buffer[];
   /** When this stream last asked its Node for a keyframe (ms), so requests stay rare. */
   keyframeAskedAt: number;
+  /**
+   * The cache dropped a group that outgrew it and holds no keyframe until the next one. Only
+   * then is one asked for: between a config and its keyframe (milliseconds) one is coming anyway.
+   */
+  gopOverflowed: boolean;
   viewers: Set<Viewer>;
   idleTimer: NodeJS.Timeout | null;
   ready: Promise<void>;
@@ -423,11 +428,13 @@ export class StreamRelay {
    * A viewer handed the codec config and no keyframe (the group outgrew the cache) would wait
    * for the encoder's next one, up to ten seconds. Ask the Node for one now. Restarting the
    * encoder resets every viewer's decoder, so this is never done for a viewer that can already
-   * decode, and at most once every few seconds per stream.
+   * decode, and at most once every few seconds per stream. Any viewer may cause it, a view-only
+   * one too, but only once per overflow: the keyframe it brings is cached until the group
+   * outgrows the cache again.
    */
   private askForKeyframe(stream: Stream): void {
     if ((stream.meta?.codec ?? 'h264') !== 'h264') return;
-    if (stream.gop.length === 0 || gopHasKeyframe(stream.gop)) return;
+    if (!stream.gopOverflowed) return;
     if (!stream.media || stream.media.readyState !== WebSocket.OPEN) return;
     if (!this.gateway.supports(stream.nodeId, STREAM_KEYFRAME_CAPABILITY)) return;
     const now = Date.now();
@@ -688,6 +695,7 @@ export class StreamRelay {
       meta: null,
       gop: [],
       keyframeAskedAt: 0,
+      gopOverflowed: false,
       viewers: new Set(),
       idleTimer: null,
       ready,
@@ -850,7 +858,11 @@ export class StreamRelay {
       const flags = buffer[0];
       // A config packet is codec setup, not a picture.
       if (!(flags & nodeProtocol.MEDIA_FLAG_CONFIG)) this.health.frame(stream.id, buffer.length);
+      const hadKeyframe = gopHasKeyframe(stream.gop);
       stream.gop = cacheFrame(stream.gop, buffer);
+      if (flags & (nodeProtocol.MEDIA_FLAG_CONFIG | nodeProtocol.MEDIA_FLAG_KEYFRAME)) {
+        stream.gopOverflowed = false;
+      } else if (hadKeyframe && !gopHasKeyframe(stream.gop)) stream.gopOverflowed = true;
       this.broadcast(stream, buffer);
     });
     ws.on('close', () => {
