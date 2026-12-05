@@ -67,7 +67,7 @@ export function NetworkControlPanel({
         <form onSubmit={apply} className="flex items-end gap-2" aria-label="Network profile">
           <div className="min-w-0 flex-1">
             <label className="mb-1 block text-xs font-medium text-text-muted" htmlFor="nc-profile">
-              Network
+              Profile
             </label>
             <select
               id="nc-profile"
