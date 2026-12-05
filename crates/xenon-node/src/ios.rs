@@ -1016,9 +1016,10 @@ async fn wda_session(port: u16) -> Result<(String, (f64, f64))> {
 
 #[cfg(test)]
 mod tests {
+    // The helper runs only on a Mac, and so does the `pkill` these lean on.
     /// A stand-in with the helper's command line: the shell's argv0, which `pkill -f` reads. A
     /// loop, since a shell given one command becomes it and loses that command line.
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     fn fake_helper(token: &str) -> std::process::Child {
         std::process::Command::new("/bin/sh")
             .args(["-c", "while :; do sleep 1; done"])
@@ -1029,7 +1030,7 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     fn exited_within(child: &mut std::process::Child, limit: Duration) -> bool {
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
@@ -1041,7 +1042,7 @@ mod tests {
         false
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[test]
     fn dropping_a_capture_stops_its_own_helper_and_no_other() {
         let id = format!("{:x}", std::process::id());

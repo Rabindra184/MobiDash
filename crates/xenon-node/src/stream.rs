@@ -361,9 +361,11 @@ impl Streams {
                         }
                         frame = frames.recv() => {
                             let frame = frame.ok_or_else(|| anyhow!("video reader stopped"))??;
-                            stall.frame();
                             let bytes = encode_media_frame(frame.config, frame.keyframe, frame.pts_us, &frame.data);
                             sink.send(WsMessage::Binary(bytes)).await?;
+                            // After the send: one held up by a slow Hub is not the capture's
+                            // silence, and the frames waiting behind it prove there is none.
+                            stall.frame();
                         }
                         message = inbound.next() => match message {
                             None | Some(Ok(WsMessage::Close(_))) => return Ok(()),
@@ -675,7 +677,6 @@ fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
     }
 }
 
-/// Stops a spawned task when its owner goes away, so an aborted stream also stops its reader.
 /// How long an iPhone's capture may send no frame before its stream is ended as stalled: as
 /// long as a start waits for the first one. A capture sends its 60 or so frames a second
 /// whether or not the screen changes, so a silence is macOS having stopped the capture without
@@ -719,6 +720,7 @@ impl StallClock {
     }
 }
 
+/// Stops a spawned task when its owner goes away, so an aborted stream also stops its reader.
 pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
