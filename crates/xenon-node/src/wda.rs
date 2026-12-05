@@ -22,6 +22,16 @@ const READY_TIMEOUT: Duration = Duration::from_secs(100);
 /// xcodebuild needs a moment after SIGTERM to end its test session on the device.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
+/// The ports the runner listens on on the phone: WebDriverAgent's own defaults. Only the host side
+/// of the forward is picked per session. The phone's port is fixed because a port that happens to
+/// be free on this host can be in use on the phone (both pick ephemeral ports from the same range),
+/// and WebDriverAgent aborts when it cannot listen (seen on hardware: "Unable to start web server
+/// on port"). Nothing else on the phone listens on these; the input runner uses
+/// `XENON_IOS_INPUT_PORT_BASE` (8200 and up), and a new runner ends the old one when it launches.
+pub const DEVICE_PORT: u16 = 8100;
+/// Never used, but always bound by WebDriverAgent.
+pub const DEVICE_MJPEG_PORT: u16 = 9100;
+
 /// How to start WebDriverAgent on this Node.
 #[derive(Debug, Clone)]
 pub struct WdaConfig {
@@ -38,9 +48,9 @@ pub struct Wda {
     _in_use: Option<crate::renewal::InUse>,
 }
 
-/// `xcodebuild` running the runner from `xctestrun` on `udid`, listening on `port` on the device
-/// (and `mjpeg_port` for its MJPEG server, never used but always bound by WDA).
-pub fn xcodebuild_command(xctestrun: &Path, udid: &str, port: u16, mjpeg_port: u16) -> Command {
+/// `xcodebuild` running the runner from `xctestrun` on `udid`, listening on [`DEVICE_PORT`] and
+/// [`DEVICE_MJPEG_PORT`] on the device.
+pub fn xcodebuild_command(xctestrun: &Path, udid: &str) -> Command {
     let mut command = Command::new("xcodebuild");
     command
         .arg("test-without-building")
@@ -48,10 +58,22 @@ pub fn xcodebuild_command(xctestrun: &Path, udid: &str, port: u16, mjpeg_port: u
         .arg(xctestrun)
         .arg("-destination")
         .arg(format!("id={udid}"))
-        .env("USE_PORT", port.to_string())
-        .env("TEST_RUNNER_USE_PORT", port.to_string())
-        .env("MJPEG_SERVER_PORT", mjpeg_port.to_string())
-        .env("TEST_RUNNER_MJPEG_SERVER_PORT", mjpeg_port.to_string());
+        .env("USE_PORT", DEVICE_PORT.to_string())
+        .env("TEST_RUNNER_USE_PORT", DEVICE_PORT.to_string())
+        .env("MJPEG_SERVER_PORT", DEVICE_MJPEG_PORT.to_string())
+        .env(
+            "TEST_RUNNER_MJPEG_SERVER_PORT",
+            DEVICE_MJPEG_PORT.to_string(),
+        );
+    command
+}
+
+/// `iproxy` forwarding `port` on this host to the runner's [`DEVICE_PORT`] on `udid`.
+pub fn iproxy_command(iproxy: &str, udid: &str, port: u16) -> Command {
+    let mut command = Command::new(iproxy);
+    command
+        .arg(format!("{port}:{DEVICE_PORT}"))
+        .args(["-u", udid]);
     command
 }
 
@@ -105,25 +127,21 @@ pub fn waiting_on_the_device(log: &str) -> Option<&'static str> {
 }
 
 impl Wda {
-    /// Start the runner on `port`, both on this host and on the device, and wait until it
-    /// reports ready.
+    /// Start the runner, reachable on `port` on this host, and wait until it reports ready.
     pub async fn start(config: &WdaConfig, udid: &str, port: u16) -> Result<Wda> {
         // Waits here while a renewal is rebuilding the runner.
         let in_use = crate::renewal::in_use().await;
-        let mjpeg_port = crate::automation::free_port().await?;
         let log = std::env::temp_dir().join(format!("xenon-wda-{udid}.log"));
         let log_file = std::fs::File::create(&log)?;
-        let mut command = xcodebuild_command(&config.xctestrun, udid, port, mjpeg_port);
+        let mut command = xcodebuild_command(&config.xctestrun, udid);
         command
             .stdin(Stdio::null())
             .stdout(log_file.try_clone()?)
             .stderr(log_file);
         let mut xcodebuild = ProcessTree::spawn(command, STOP_GRACE)
             .context("starting xcodebuild for WebDriverAgent")?;
-        let mut forward = Command::new(&config.iproxy);
+        let mut forward = iproxy_command(&config.iproxy, udid, port);
         forward
-            .arg(format!("{port}:{port}"))
-            .args(["-u", udid])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -282,9 +300,8 @@ mod tests {
     }
 
     #[test]
-    fn runs_the_prebuilt_runner_on_the_device_and_ports_given() {
-        let command =
-            xcodebuild_command(Path::new("/w/wda.xctestrun"), "00008150-AB", 51000, 51001);
+    fn runs_the_prebuilt_runner_on_the_device_on_fixed_device_ports() {
+        let command = xcodebuild_command(Path::new("/w/wda.xctestrun"), "00008150-AB");
         let std = command.as_std();
         assert_eq!(std.get_program(), "xcodebuild");
         let args: Vec<_> = std
@@ -310,7 +327,23 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(envs["TEST_RUNNER_USE_PORT"], "51000");
-        assert_eq!(envs["TEST_RUNNER_MJPEG_SERVER_PORT"], "51001");
+        assert_eq!(envs["USE_PORT"], "8100");
+        assert_eq!(envs["TEST_RUNNER_USE_PORT"], "8100");
+        assert_eq!(envs["MJPEG_SERVER_PORT"], "9100");
+        assert_eq!(envs["TEST_RUNNER_MJPEG_SERVER_PORT"], "9100");
+    }
+
+    #[test]
+    fn forwards_the_hosts_session_port_to_the_runners_fixed_port_on_the_phone() {
+        // The host port is whatever was free here; the phone's is always WebDriverAgent's own,
+        // since a port free on this host may be taken on the phone.
+        let command = iproxy_command("iproxy", "00008150-AB", 51000);
+        let std = command.as_std();
+        assert_eq!(std.get_program(), "iproxy");
+        let args: Vec<_> = std
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, strings(&["51000:8100", "-u", "00008150-AB"]));
     }
 }
