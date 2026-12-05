@@ -2898,7 +2898,8 @@ paths:
         also when the members naming one team outnumber its device limit, and `400
         team_required` as for one session (ADR-0046). A group over its team's limit waits,
         holding no device; while it could fit, it keeps the team capacity it needs, so later
-        requests of the same team do not pass it.
+        requests of the same team do not pass it. `400 manual_not_allowed` for a body with
+        `manual: true`: a group is never a manual session, and the field is refused, not ignored.
 
         Tracing (ADR-0040): a W3C `traceparent` header puts every member's spans in the caller's
         trace, as for one session.
@@ -3159,7 +3160,8 @@ paths:
         lease that waits keeps the team capacity it needs, as a session group does. A lease taken here
         always needs heartbeats (three missed end it);
         only `/xenon/mcp` takes heartbeat-free leases. The answer's `leaseToken` is shown only in
-        lease answers and stored as a hash.
+        lease answers and stored as a hash. 400 `manual_not_allowed` for a body with
+        `manual: true`: a lease is never a manual session, and the field is refused, not ignored.
       x-xenon-permissions: ['reservations:own']
       requestBody:
         required: true
@@ -3178,10 +3180,15 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SdkLeaseWaiting' }
         '400':
-          description: A malformed body (`bad_request`)
+          description: |
+            A malformed body (`bad_request`), or `manual_not_allowed` for a body with
+            `manual: true`
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SdkLeaseBadRequest' }
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SdkLeaseBadRequest'
+                  - $ref: '#/components/schemas/SdkLeaseRefusal'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
@@ -7089,7 +7096,7 @@ components:
             The dashboard's take control: a manual session, whose history is kept only if the
             tester keeps it, and which sends no webhooks. Only `true` asks for it. Only a person
             may: a user signed in by cookie or with a key they own; anyone else is refused 400
-            `manual_not_allowed`.
+            `manual_not_allowed`, as is a session inside an SDK lease (`xenon:lease`).
     SessionOutcome:
       description: Where a session request stands; `status` tells the three shapes apart
       oneOf:

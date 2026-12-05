@@ -10,7 +10,7 @@ import { PoolAccessError, SelectorError, TeamRequiredError } from '../device/sel
 import { SdkLeaseError } from '../lease/SdkLeaseService';
 import {
   GroupRequestError,
-  ManualNotAllowedError,
+  manualRefusal,
   type LeasedSessionService,
   type SessionGroupOutcome,
 } from '../session/LeasedSessionService';
@@ -83,10 +83,8 @@ export function makeV1SessionGroupRouter(
     try {
       const body = req.body ?? {};
       // A group can run a test: refused, never silently created as a test group.
-      if (body.manual === true) {
-        const err = new ManualNotAllowedError('A session group cannot be a manual session');
-        return res.status(400).json({ error: err.code, message: err.message });
-      }
+      const refused = manualRefusal(body, 'A session group');
+      if (refused) return res.status(400).json(refused);
       const waitMs = optionalNumber(body.waitMs);
       const outcome = await sessions.createGroup(req.principal!, body.devices, {
         ttlMs: optionalNumber(body.ttlMs),

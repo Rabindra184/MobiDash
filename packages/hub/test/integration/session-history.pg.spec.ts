@@ -295,7 +295,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const test = await sessions.create(ME, { platformName: 'Android' });
       await sessions.end(test.sessionId, ORG, 'assertion failed', 'failed');
       expect(failed).to.deep.equal([test.sessionId]);
-      expect(orphan.sessionId).to.not.equal(test.sessionId);
+      // The orphan was the row recovery closed, so its silence is not a recovery that missed it.
+      expect(await db.session.findUnique({ where: { id: orphan.sessionId } })).to.include({
+        status: 'failed',
+        failureReason: 'hub_restart',
+      });
     });
 
     it('manual true with xenon:record true starts kept with reason recording', async () => {

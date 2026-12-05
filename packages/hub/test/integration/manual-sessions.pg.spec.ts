@@ -415,6 +415,16 @@ class RecordingSink implements AuditSink {
       expect(await db.sessionRequest.count()).to.equal(0);
     });
 
+    it('manual true inside an SDK lease is refused 400 manual_not_allowed, even from a person', async () => {
+      const res = await call('post', `${V1}/sessions`, tester, {
+        capabilities: { platformName: 'Android', 'xenon:lease': 'lease-of-someone' },
+        manual: true,
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(400);
+      expect(res.body.error).to.equal('manual_not_allowed');
+      expect(await db.sessionRequest.count()).to.equal(0);
+    });
+
     it('the session-group and SDK-lease routes refuse a body with manual true, 400 manual_not_allowed', async () => {
       const group = await call('post', `${V1}/session-groups`, tester, {
         devices: [

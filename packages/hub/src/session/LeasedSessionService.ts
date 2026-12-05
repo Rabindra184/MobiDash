@@ -132,17 +132,31 @@ export class GroupRequestError extends Error {
 
 const ROLE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
+const MANUAL_NOT_ALLOWED = 'manual_not_allowed';
+
 /**
  * A manual session asked for by something other than a person signed in on the dashboard or
  * with their own key, or on a request that could run a test (a group, an SDK lease). A tester's
  * take control is a person's; machines run tests, and their sessions stay test sessions.
  */
 export class ManualNotAllowedError extends Error {
-  readonly code = 'manual_not_allowed';
+  readonly code = MANUAL_NOT_ALLOWED;
   constructor(message = 'Only a person taking control of one device may start a manual session') {
     super(message);
     this.name = 'ManualNotAllowedError';
   }
+}
+
+/**
+ * The 400 body for a create route that can never be manual (a session group, an SDK lease) when
+ * its body asks for it, or null: refused, never silently created as a test.
+ */
+export function manualRefusal(
+  body: unknown,
+  what: string,
+): { error: typeof MANUAL_NOT_ALLOWED; message: string } | null {
+  if ((body as { manual?: unknown } | null | undefined)?.manual !== true) return null;
+  return { error: MANUAL_NOT_ALLOWED, message: `${what} cannot be a manual session` };
 }
 
 /** Only a user, signed in by cookie or by a key they own; an unknown `via` is refused. */
@@ -304,6 +318,15 @@ export class LeasedSessionService {
   ): Promise<SessionOutcome> {
     if (options.manual && (options.webdriver || !mayStartManual(principal))) {
       throw new ManualNotAllowedError();
+    }
+    // A session inside an SDK lease could run a test. The plugin's `xe:options.leaseId` is
+    // translated only on /wd/hub, which is refused above, so `xenon:lease` is the one form here.
+    if (
+      options.manual &&
+      requested['xenon:lease'] !== undefined &&
+      requested['xenon:lease'] !== null
+    ) {
+      throw new ManualNotAllowedError('A session inside an SDK lease cannot be a manual session');
     }
     const orgId = principal.orgId;
     const capabilities = withoutOptionSecrets(requested);
