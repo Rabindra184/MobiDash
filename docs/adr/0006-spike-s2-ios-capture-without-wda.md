@@ -217,3 +217,12 @@ still showed it disconnected (iPhone run, 2026-12-05: 4 of 11 cleanups, and a bo
 that moment was refused `busy`; before the change this happened in 1 of 4 runs). Discovery now
 keeps a phone listed while its USB gate is held (`ios::listed`), so a re-enumeration the Node
 expects is not reported; a phone really unplugged is dropped once the hold ends.
+
+A stop that re-enumerates nothing (2026-12-05). Once in 43 capture stops checked across five
+acceptance runs, the Node warned "iPhone did not settle" after a cleanup's close (no change, two
+expected) and again after the next lease's open (none, one expected). macOS's log shows its
+`iOSScreenCaptureAssistant` stopped discovery for that capture without the `usb_setDisconnected`
+that follows every other stop, so the phone stayed in its capture configuration: the close changed
+nothing, and the next open found it already there. Why the assistant skips it is not known. The
+Node's behaviour is right as it is: it waits its limits (15 s, then 10 s), warns and goes on, and
+the capture and the session that followed worked. It costs that one cleanup and grant about 25 s.
