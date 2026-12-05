@@ -13,8 +13,7 @@
  */
 import { createLogger } from '@xenon/core';
 import { Where, type RunFilter } from './RunHistory';
-import { validPackageId } from '../apps/appIdentity';
-import { JAVA_PACKAGE } from './SessionMetricsService';
+import { sessionApp } from './sessionApp';
 
 const log = createLogger('session-performance');
 
@@ -132,11 +131,10 @@ function namesItsApp(requested: Record<string, unknown>): boolean {
   const platform = String(
     requested.platformName ?? requested['appium:platformName'] ?? '',
   ).toLowerCase();
-  const pkg = requested['appium:appPackage'];
-  const bundle = requested['appium:bundleId'];
-  const android = typeof pkg === 'string' && pkg.length <= 255 && JAVA_PACKAGE.test(pkg);
-  const ios = typeof bundle === 'string' && validPackageId('ios', bundle);
-  return platform === 'ios' ? ios : platform === 'android' ? android : android || ios;
+  const names = (os: string) => sessionApp(requested, os) !== undefined;
+  return platform === 'ios' || platform === 'android'
+    ? names(platform)
+    : names('android') || names('ios');
 }
 
 const statValue = (s: SeriesStats, stat: PerfStat): number | null => {
