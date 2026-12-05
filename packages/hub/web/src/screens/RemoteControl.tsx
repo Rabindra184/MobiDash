@@ -61,6 +61,7 @@ import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import { DeviceAppsDialog } from './DeviceAppsDialog';
 import { DeviceSettingsPanel } from './DeviceSettingsPanel';
+import { NetworkControlPanel } from './NetworkControlPanel';
 import { toast } from '../toast';
 import type { FarmDevice } from '../api';
 import { useMe } from '../LoginGate';
@@ -1360,6 +1361,16 @@ function DeviceViewer({
                         Device settings
                       </div>
                       <DeviceSettingsPanel sessionId={control} capabilities={device.capabilities} />
+                    </div>
+                  )}
+                  {control && can('devices:control') && (
+                    <div>
+                      <div className="mb-1.5 text-xs font-medium text-text-muted">Network</div>
+                      <NetworkControlPanel
+                        sessionId={control}
+                        capabilities={device.capabilities}
+                        deviceType={device.deviceType}
+                      />
                     </div>
                   )}
                   {canInput && (

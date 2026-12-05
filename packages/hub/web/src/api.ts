@@ -1750,6 +1750,13 @@ export const configureSessionDevice = (
 ): Promise<{ applied?: string[] } & Record<string, unknown>> =>
   apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/device-config`, jsonBody('POST', body));
 
+/** A held device's network profile or airplane mode (docs/adr/0032). */
+export const changeSessionNetwork = (
+  sessionId: string,
+  body: Record<string, unknown>,
+): Promise<import('./networkControlModel').NetworkAnswer> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/network`, jsonBody('POST', body));
+
 export type ControlOutcome =
   | { ok: true; sessionId: string; expiresAt: string }
   | { ok: false; reason: string };
