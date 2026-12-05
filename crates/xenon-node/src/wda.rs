@@ -38,6 +38,36 @@ pub const DEVICE_PORT_TRIES: u16 = 3;
 /// Said by a start whose runner could not listen on its device port.
 const PORT_TAKEN: &str = "WebDriverAgent could not listen on its port on the phone";
 
+/// How many runner logs a phone keeps: one per start, so a failed start's log is still there after
+/// the next session (a single file per phone was overwritten by the very next start, which left
+/// failures such as "failed to initialize for UI testing" with nothing to read).
+const KEEP_LOGS: usize = 10;
+/// The timestamp in a log's name: sortable, and the same length for every log.
+const LOG_STAMP: &str = "%Y%m%dT%H%M%S%.3fZ";
+
+/// A new log for a runner start on `udid` in `dir`, after removing the phone's oldest logs so that
+/// at most [`KEEP_LOGS`] remain with it. Nothing else in `dir` is touched.
+pub fn new_log(dir: &Path, udid: &str, now: chrono::DateTime<chrono::Utc>) -> PathBuf {
+    let prefix = format!("xenon-wda-{udid}-");
+    let stamp_len = now.format(LOG_STAMP).to_string().len();
+    let mut old: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| {
+            name.strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix(".log"))
+                .is_some_and(|stamp| stamp.len() == stamp_len)
+        })
+        .collect();
+    old.sort();
+    let surplus = (old.len() + 1).saturating_sub(KEEP_LOGS);
+    for name in &old[..surplus] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    dir.join(format!("{prefix}{}.log", now.format(LOG_STAMP)))
+}
+
 /// How to start WebDriverAgent on this Node.
 #[derive(Debug, Clone)]
 pub struct WdaConfig {
@@ -175,7 +205,7 @@ impl Wda {
     ) -> Result<Wda> {
         // Waits here while a renewal is rebuilding the runner.
         let in_use = crate::renewal::in_use().await;
-        let log = std::env::temp_dir().join(format!("xenon-wda-{udid}.log"));
+        let log = new_log(&std::env::temp_dir(), udid, chrono::Utc::now());
         let log_file = std::fs::File::create(&log)?;
         let mut command =
             xcodebuild_command(&config.xctestrun, udid, device_port, device_mjpeg_port);
@@ -401,6 +431,30 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(args, strings(&["51000:8100", "-u", "00008150-AB"]));
+    }
+
+    #[test]
+    fn each_start_gets_its_own_log_and_a_phone_keeps_only_its_newest() {
+        use chrono::TimeZone;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |s: i64| chrono::Utc.timestamp_opt(1_800_000_000 + s, 0).unwrap();
+        let other = dir.path().join("xenon-wda-OTHER-20260101T000000.000Z.log");
+        let unrelated = dir.path().join("notes.log");
+        std::fs::write(&other, "").unwrap();
+        std::fs::write(&unrelated, "").unwrap();
+
+        let mut made = Vec::new();
+        for s in 0..(KEEP_LOGS as i64 + 3) {
+            let log = new_log(dir.path(), "00008150-AB", at(s));
+            assert!(!made.contains(&log), "a start reused an earlier log");
+            std::fs::write(&log, "").unwrap();
+            made.push(log);
+        }
+
+        let left: Vec<_> = made.iter().filter(|p| p.exists()).cloned().collect();
+        assert_eq!(left, made[3..].to_vec(), "the newest {KEEP_LOGS} remain");
+        assert!(other.exists(), "another phone's log is left alone");
+        assert!(unrelated.exists());
     }
 
     #[test]
