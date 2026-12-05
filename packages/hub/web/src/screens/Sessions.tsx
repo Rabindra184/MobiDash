@@ -89,7 +89,7 @@ export const FilterPill = ({
           {label.charAt(0).toUpperCase() + label.slice(1)}
         </span>
         <span
-          title={current?.[1]}
+          title={disabled ? undefined : current?.[1]}
           style={{
             color: 'var(--text-primary)',
             fontWeight: 500,

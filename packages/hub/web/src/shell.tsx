@@ -38,15 +38,7 @@ import {
   Archive,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import {
-  STATE_COLOR,
-  Status,
-  StatusDot,
-  Btn,
-  Kbd,
-  useEscapeToClose,
-  useFocusTrap,
-} from './primitives';
+import { STATE_COLOR, Status, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
 import { getApiKey, refreshAll, setApiKey, useLabHealth } from './api';
 import type { LabAlert } from './api';
 import { relTime } from './format';
@@ -679,9 +671,22 @@ export interface TweaksPanelProps {
   setState: (t: Tweaks) => void;
 }
 
-/** Closes a panel on Escape; a component so a panel that returns early can still use the hook. */
+/**
+ * Closes Tweaks on Escape, and only Tweaks: it floats over the page's own side panels, so it takes
+ * the key first (capture) and marks it handled, which those panels' useEscapeToClose skip. A
+ * component so a panel that returns early can still hold the listener.
+ */
 const CloseOnEscape = ({ onClose }: { onClose: () => void }) => {
-  useEscapeToClose(onClose);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
   return null;
 };
 

@@ -210,14 +210,11 @@ table {
 
 /* A tab bar that scrolls sideways on a phone would otherwise grow a vertical scrollbar: its
    tabs' underline sits one pixel past it (-mb-px) and overflow-x: auto makes the other axis
-   scroll too. The bar only ever scrolls sideways, and without a scrollbar: the cut-off last
-   tab already says there is more. */
+   scroll too. The bar only ever scrolls sideways; its thin scrollbar stays, the one cue for a
+   mouse that a cut-off tab can be reached. */
 :where([role='tablist'][class*='overflow-x-auto']) {
   overflow-y: hidden;
-  scrollbar-width: none;
-}
-:where([role='tablist'][class*='overflow-x-auto'])::-webkit-scrollbar {
-  display: none;
+  scrollbar-width: thin;
 }
 
 /* ---------- Reset ---------- */

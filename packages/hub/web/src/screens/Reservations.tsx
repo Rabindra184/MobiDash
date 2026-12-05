@@ -366,7 +366,7 @@ export const ReservationsScreen = () => {
           </section>
 
           <Panel noPad style={{ ...sectionStyle, minWidth: 0 }}>
-            <div className="flex flex-col gap-2 border-b border-line px-3 md:flex-row md:items-center md:justify-between">
+            <div className="flex flex-col gap-2 border-b border-line px-3 lg:flex-row lg:items-center lg:justify-between">
               <div role="tablist" aria-label="Whose" className="flex gap-1 overflow-x-auto">
                 {(
                   [
@@ -397,7 +397,7 @@ export const ReservationsScreen = () => {
                   </button>
                 ))}
               </div>
-              <div className="flex w-full flex-wrap items-center gap-2 pb-2 md:w-auto md:flex-nowrap md:pb-0">
+              <div className="flex w-full flex-wrap items-center gap-2 pb-2 lg:w-auto lg:flex-nowrap lg:pb-0">
                 <Input
                   placeholder="Search device, person or reason"
                   icon={<IconSearch size={14} style={{ color: 'var(--text-muted)' }} />}
@@ -662,8 +662,9 @@ function ReservationTimeline({
               style={{ left: pos(now), background: 'var(--state-error)' }}
             >
               <span
-                className="tabnum absolute -top-1 left-1/2 -translate-x-1/2 rounded px-1 py-px text-xs font-semibold text-white"
-                style={{ background: 'var(--state-error)' }}
+                className="tabnum absolute -top-1 left-1/2 -translate-x-1/2 rounded px-1 py-px text-xs font-semibold"
+                // The text token is dark enough for white in light and light enough for dark in dark (AA).
+                style={{ background: 'var(--state-error-text)', color: 'var(--surface-raised)' }}
               >
                 {clock(now)}
               </span>
