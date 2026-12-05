@@ -21,6 +21,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::{info, warn};
 use xenon_proto::{
@@ -342,13 +344,24 @@ impl Streams {
         let stream_key = stream_id.to_string();
         let streams = self.clone();
         let mut control = control;
+        let mut stall = StallClock::new((platform == Platform::Ios).then_some(IOS_STALL));
         let task = tokio::spawn(async move {
             let _reader = AbortOnDrop(reader);
             let outcome: Result<()> = async {
                 loop {
                     tokio::select! {
+                        limit = stall.stalled() => {
+                            let reason = format!("no picture from the device for {} s", limit.as_secs());
+                            // Best effort: the Hub ends the stream on any close, this one says why.
+                            let _ = sink.send(WsMessage::Close(Some(CloseFrame {
+                                code: CloseCode::from(CLOSE_STALLED),
+                                reason: reason.clone().into(),
+                            }))).await;
+                            bail!(reason);
+                        }
                         frame = frames.recv() => {
                             let frame = frame.ok_or_else(|| anyhow!("video reader stopped"))??;
+                            stall.frame();
                             let bytes = encode_media_frame(frame.config, frame.keyframe, frame.pts_us, &frame.data);
                             sink.send(WsMessage::Binary(bytes)).await?;
                         }
@@ -663,6 +676,49 @@ fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
 }
 
 /// Stops a spawned task when its owner goes away, so an aborted stream also stops its reader.
+/// How long an iPhone's capture may send no frame before its stream is ended as stalled: as
+/// long as a start waits for the first one. A capture sends its 60 or so frames a second
+/// whether or not the screen changes, so a silence is macOS having stopped the capture without
+/// a disconnect (docs/adr/0006), which the helper cannot tell from a still screen either.
+/// Android has no such limit: scrcpy sends nothing while the screen is still.
+pub(crate) const IOS_STALL: Duration = Duration::from_secs(20);
+
+/// The media channel's close code for a stream ended because its frames stopped
+/// (docs/spec/node-protocol.md), so the Hub can tell viewers why.
+pub(crate) const CLOSE_STALLED: u16 = 4001;
+
+/// Times the silence since a stream's last frame. Kept apart from the frame channel so that
+/// something else waking the stream's loop (a viewer's input) does not start the wait again.
+pub(crate) struct StallClock {
+    limit: Option<Duration>,
+    last: tokio::time::Instant,
+}
+
+impl StallClock {
+    /// `limit` None never stalls.
+    pub(crate) fn new(limit: Option<Duration>) -> Self {
+        StallClock {
+            limit,
+            last: tokio::time::Instant::now(),
+        }
+    }
+
+    pub(crate) fn frame(&mut self) {
+        self.last = tokio::time::Instant::now();
+    }
+
+    /// Resolves, with the limit, once no frame has come for that long.
+    pub(crate) async fn stalled(&self) -> Duration {
+        match self.limit {
+            Some(limit) => {
+                tokio::time::sleep_until(self.last + limit).await;
+                limit
+            }
+            None => std::future::pending().await,
+        }
+    }
+}
+
 pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -682,6 +738,31 @@ fn object(value: Value) -> Map<String, Value> {
 mod tests {
     use super::*;
     use xenon_proto::CommandType;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_stalls_only_after_its_limit_of_silence_since_the_last_frame() {
+        let mut clock = StallClock::new(Some(Duration::from_secs(20)));
+        tokio::time::advance(Duration::from_secs(15)).await;
+        clock.frame();
+        // 19 s after that frame, 34 s after the start: something else waking the loop in
+        // between (the wait is asked for again each time) must not have moved the deadline.
+        for _ in 0..19 {
+            let waited = tokio::time::timeout(Duration::from_secs(1), clock.stalled()).await;
+            assert!(waited.is_err(), "not stalled within 20 s of a frame");
+        }
+        let waited = tokio::time::timeout(Duration::from_secs(2), clock.stalled()).await;
+        assert_eq!(waited.ok(), Some(Duration::from_secs(20)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_without_a_limit_never_stalls() {
+        let clock = StallClock::new(None);
+        let waited = tokio::time::timeout(Duration::from_secs(3600), clock.stalled()).await;
+        assert!(
+            waited.is_err(),
+            "a still Android screen sends nothing, and that is no fault"
+        );
+    }
 
     fn grant(token: u64) -> Command {
         Command {

@@ -13,6 +13,8 @@
 //       first frame shows the device's size), then frames of
 //       8-byte pts (bit 63 = codec config, bit 62 = keyframe, microseconds) + 4-byte length +
 //       H.264 Annex B payload. Exits when the Node closes the connection or the device goes away.
+//       The Node sends nothing after it connects, so its end closing is seen by reading, not by
+//       the next write: a capture that has stopped delivering frames never writes again.
 //
 // `serve` must run as its own app (see build-app.sh) to hold camera permission.
 
@@ -74,9 +76,13 @@ func option(_ name: String, in args: [String]) -> String? {
 // MARK: - Output
 
 /// Writes the framed stream to the Node. A write to a closed socket raises SIGPIPE, which ends
-/// the process: exactly what should happen when the Node stops the stream.
+/// the process: exactly what should happen when the Node stops the stream. A helper with no
+/// frames to write would never find out that way, so the socket is also watched for the Node's
+/// end closing (`exitWhenNodeCloses`).
 final class Output {
     private let handle: FileHandle
+    private let fd: Int32
+    private var closeWatch: DispatchSourceRead?
     private let lock = NSLock()
     private var lastConfig = Data()
 
@@ -95,8 +101,27 @@ final class Output {
             }
         }
         guard connected == 0 else { fail("cannot connect to the Node at \(host):\(port)", code: 5) }
+        self.fd = fd
         handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         handle.write((token + "\n").data(using: .utf8)!)
+    }
+
+    /// The Node never sends anything, so the socket becoming readable is its end closing (or
+    /// the Node dying). Without this a helper whose capture delivers no frames stays for ever,
+    /// holding the phone's capture device.
+    func exitWhenNodeCloses() {
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global())
+        let fd = self.fd
+        source.setEventHandler {
+            var scratch = [UInt8](repeating: 0, count: 64)
+            let n = recv(fd, &scratch, scratch.count, 0)
+            // A reset is the usual close: the Node drops a socket with frames still unread.
+            if n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR) {
+                fail("the Node closed the connection", code: 0)
+            }
+        }
+        source.resume()
+        closeWatch = source
     }
 
     func meta(width: Int, height: Int) {
@@ -156,6 +181,8 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     /// The device's screen in pixels the way it is turned now, from the first frame (which comes
     /// before any scaling is set up). A turn only swaps it.
     private var native: (Int, Int)?
+    /// The first encode failure is logged; a run of them would fill the log.
+    private var encodeFailed = false
 
     init(output: Output, maxSize: Int) {
         self.output = output
@@ -190,6 +217,17 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             forName: .AVCaptureSessionRuntimeError, object: session, queue: nil
         ) { note in
             fail("capture error: \(String(describing: note.userInfo?[AVCaptureSessionErrorKey]))", code: 6)
+        }
+        // Only said, not acted on: macOS can stop a capture without disconnecting the phone
+        // (docs/adr/0006), and the Node decides what a stream without frames means.
+        for (name, what) in [
+            (Notification.Name.AVCaptureSessionWasInterrupted, "capture interrupted"),
+            (Notification.Name.AVCaptureSessionInterruptionEnded, "capture interruption ended"),
+            (Notification.Name.AVCaptureSessionDidStopRunning, "capture stopped running"),
+        ] {
+            NotificationCenter.default.addObserver(forName: name, object: session, queue: nil) { _ in
+                log(what)
+            }
         }
         session.startRunning()
     }
@@ -259,7 +297,13 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             encoder, imageBuffer: pixels, presentationTimeStamp: pts, duration: .invalid,
             frameProperties: nil, infoFlagsOut: nil
         ) { [self] status, _, sample in
-            guard status == noErr, let sample else { return }
+            guard status == noErr, let sample else {
+                if !self.encodeFailed {
+                    self.encodeFailed = true
+                    log("the H.264 encoder refused a frame (status \(status)); later failures are not logged")
+                }
+                return
+            }
             let (config, payload, keyframe) = Self.split(sample)
             self.output.frame(config: config, keyframe: keyframe, ptsMicros: micros, payload: payload)
         }
@@ -374,6 +418,7 @@ case "serve":
             + " among \(devices.map(\.localizedName)): give each iPhone a unique name", code: 3)
     }
     let output = Output(host: String(parts[0]), port: port, token: token)
+    output.exitWhenNodeCloses()
     let capture = Capture(output: output, maxSize: maxSize)
     do { try capture.start(device: device) } catch { fail("could not start capture: \(error)", code: 4) }
     log("capturing \(device.localizedName)")

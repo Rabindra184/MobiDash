@@ -354,6 +354,18 @@ class Viewer {
     );
   });
 
+  it('tells viewers the picture stopped when the Node closes a stream as stalled', async () => {
+    const watcher = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    await watcher.until(() => watcher.messages.some((m) => m.type === 'meta'));
+    media.socket.close(4001, 'no picture from the device for 20 s');
+    await watcher.closed;
+    expect(watcher.messages.at(-1)).to.deep.equal({
+      type: 'ended',
+      reason: 'the device stopped sending its picture',
+    });
+  });
+
   it('records stream health: a start and its time, frames, viewers, a drop and failed starts', async () => {
     const watcher = viewer(`apiKey=${API_KEY}`);
     const media = await stream();

@@ -34,6 +34,11 @@ const log = createLogger('StreamRelay');
 const VIEWER_PATH = /^\/xenon\/api\/v1\/devices\/([^/]+)\/screen$/;
 /** A viewer this far behind is dropped rather than buffered without bound. */
 const MAX_VIEWER_BUFFER_BYTES = 8 * 1024 * 1024;
+/**
+ * The Node's media close code for a stream it ended because the capture sent no frame for too
+ * long (docs/spec/node-protocol.md): an iPhone whose capture macOS stopped (ADR-0006).
+ */
+export const MEDIA_CLOSE_STALLED = 4001;
 /** Frames kept since the last keyframe, so a late viewer can start decoding at once. */
 const MAX_GOP_FRAMES = 900;
 const LEASE_CHECK_TTL_MS = 2_000;
@@ -834,9 +839,14 @@ export class StreamRelay {
       } else if (stream.gop.length < MAX_GOP_FRAMES) stream.gop.push(buffer);
       this.broadcast(stream, buffer);
     });
-    ws.on('close', () => {
+    ws.on('close', (code) => {
       if (stream.media === ws) stream.media = null;
-      this.end(stream, 'device stream stopped', 'device_stream_stopped');
+      // The Hub's own words for the Node's close code, never the Node's text.
+      const reason =
+        code === MEDIA_CLOSE_STALLED
+          ? 'the device stopped sending its picture'
+          : 'device stream stopped';
+      this.end(stream, reason, 'device_stream_stopped');
     });
     ws.on('error', (err) => log.warn(`Media channel for ${stream.udid}: ${err.message}`));
     log.info(`Stream for ${stream.udid} connected`);

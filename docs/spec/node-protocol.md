@@ -19,6 +19,11 @@ Every channel is a WebSocket the **Node opens** to the Hub.
 The Hub accepts a media, tunnel, network or log connection only for an id it issued, to the Node
 it issued it to.
 
+A Node that ends a stream because its capture sent no frame for too long (an iPhone whose
+capture macOS stopped, 20 s) closes the media channel with code `4001`; the Hub then tells viewers
+the device stopped sending its picture. Any other close is "device stream stopped". A Hub that
+does not know the code treats it as any other close.
+
 The network channel (ADR-0025) carries binary relay frames, `[type u8][stream u32 BE][payload]`:
 `1 OPEN "host:port"` (Node to Hub only), `2 OPENED`, `3 DATA` (at most 32 KiB; an empty one means
 the sender has finished, a half-close), `4 ACK u32` (bytes written onward) and `5 CLOSE [reason]`.
