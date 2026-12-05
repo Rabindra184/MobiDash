@@ -623,25 +623,30 @@ healedSelector, confidence, isSuccess, createdAt }]`, `not_found` for a session 
 does not have) and `xenon_selector_health` (`{ appId?, selector?, limit? }` → the list of
 `/healing/selector-health`), both `devices:read`.
 
-Run reports add two read-only tools for an agent that ran a suite itself. Both read as the caller
-(team pools included; hidden and unknown are the same `not_found`), give no URL or capabilities,
-and cut failure reasons, likely causes, command names, paths, errors and locators, heal selectors,
-crash processes and crash summaries at 1,000 characters.
+Run reports add two read-only tools for an agent that ran a suite itself. Both need
+`artifacts:read` and read as the caller (team pools included; hidden and unknown are the same
+`not_found`), give no URL or capabilities, and cut session names, failure reasons, likely causes,
+command names, paths, errors and locators, heal selectors, crash processes and crash summaries at
+1,000 characters.
 
-- `xenon_build_report` (`devices:read`): `{ build }`, 1 to 200 characters, the exact `xenon:build`
-  → `{ build, totals, running, complete, devices, sessions, truncated, failuresTruncated }`. At
-  most 200 sessions, newest first, each `status` a bucket (`passed`, `failed`, `running`,
-  `other`); failure detail for the 20 newest failed ones (`failuresTruncated` when the build has
-  more failures than were detailed), with crash and ANR counts only to a caller holding
-  `artifacts:read`. A session that never got a device (such as one that timed out in the queue) is
-  not counted. `likelyCause` needs the organisation's AI provider.
-- `xenon_session_report` (`artifacts:read`): `{ sessionId }` → the session's `id`, `build`,
-  `status`, `startedAt`, `endedAt`, `failure`, `firstFailure`, `recent` (the last 30 commands),
-  `crashes`, `heals` (the newest 100, `healsTruncated` when there are more) and `artifacts` (the
-  newest 50, `artifactsTruncated` when there are more; by id, kind, name, size and `createdAt`; a
-  network capture only with `devices:control`). `firstFailure` and each `recent` command carry
-  `kind`, `detail` (the locator, script or step name) and `screenshotArtifactId`, as `/commands`
-  does. `firstFailure` is the first entry that failed or is the test's failed verdict; it may be an
+- `xenon_build_report`: `{ build }`, 1 to 200 characters, the exact `xenon:build` →
+  `{ build, totals, running, complete, devices, sessions, truncated, failuresTruncated }`. At most
+  200 sessions, newest first, each `status` a bucket (`passed`, `failed`, `running`, `other`);
+  failure detail for the 20 newest failed ones (`failuresTruncated` when the build has more
+  failures than were detailed), with crash and ANR counts. `complete` means no session is running
+  now (also between two tests, or while others wait for a device), not that the suite has finished.
+  The totals and the session list are two reads, so a session that starts or ends between them may
+  count one way and be listed another. A session that never got a device (such as one that timed
+  out in the queue) is not counted. `likelyCause` needs the organisation's AI provider.
+- `xenon_session_report`: `{ sessionId }` → the session's `id`, `build`, `status` (the same bucket
+  as the build report's), `startedAt`, `endedAt`, `failure`, `firstFailure`, `recent` (the last 30
+  commands), `timelineTruncated` (the timeline reached its cap, so later entries are missing),
+  `crashes`, `heals` (each with `strategy`, `selector`, `healedStrategy`, `healedSelector` and
+  `tier`; the newest 100, `healsTruncated` when there are more) and `artifacts` (the newest 50,
+  `artifactsTruncated` when there are more; by id, kind, name, size and `createdAt`; a network
+  capture only with `devices:control`). `firstFailure` and each `recent` command carry `kind`,
+  `detail` (the locator, script or step name) and `screenshotArtifactId`, as `/commands` does.
+  `firstFailure` is the first entry that failed or is the test's failed verdict; it may be an
   expected miss, such as a client polling for an element.
 
 ## Self-healing — `/xenon/api/v1/healing` and `/xenon/api/healing` (Built, XEN-186)

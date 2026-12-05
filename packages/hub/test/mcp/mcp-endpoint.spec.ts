@@ -134,7 +134,7 @@ describe('/xenon/mcp sign-in', () => {
     expect(toolNames(res)).to.deep.equal(['xenon_lab_info', 'xenon_list_devices']);
   });
 
-  it('lists the session report only to a grant holding artifacts:read', async () => {
+  it('lists the run reports only to a grant holding artifacts:read', async () => {
     const list = async (scopes: Principal['scopes']) =>
       toolNames(
         await request(hub({ principal: agent('engineer', scopes), reports: {} }))
@@ -145,11 +145,7 @@ describe('/xenon/mcp sign-in', () => {
           .expect(200),
       );
 
-    expect(await list(['devices:read'])).to.deep.equal([
-      'xenon_build_report',
-      'xenon_lab_info',
-      'xenon_list_devices',
-    ]);
+    expect(await list(['devices:read'])).to.deep.equal(['xenon_lab_info', 'xenon_list_devices']);
     expect(await list(['devices:read', 'artifacts:read'])).to.include.members([
       'xenon_build_report',
       'xenon_session_report',

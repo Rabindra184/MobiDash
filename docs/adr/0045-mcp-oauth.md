@@ -246,7 +246,8 @@ never leaves the agent. The WebDriver token in `remoteServerUrl` stays the other
 ## Amendment, 2026-12-05: agents may read run results
 
 `artifacts:read` is now one of the scopes offered (`OAUTH_SCOPES`), so an agent can be given the
-results of runs: failures, crashes, logs and screenshots. A new grant that asks for no scope gets
+results of runs: failures, crashes, logs and screenshots. Both run reports need it, so a grant
+made for devices and sessions alone reads no build's results. A new grant that asks for no scope gets
 it, since every offered scope is given then. An existing grant keeps the scopes it has until the
 agent asks again. An agent never holds more than the person's role: the role is read at every use
 and intersected with the consented scopes, so a viewer and an engineer may grant it and nothing

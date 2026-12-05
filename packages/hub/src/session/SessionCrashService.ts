@@ -198,6 +198,17 @@ export class SessionCrashService {
   }
 
   /** A session's crashes, oldest first; empty for another organisation's session. */
+  /** How many crashes and ANRs a session has, without reading what they say. */
+  async countByKind(orgId: string, sessionId: string): Promise<{ crash: number; anr: number }> {
+    const rows: { kind: string; _count: { _all: number } }[] = await this.db.sessionCrash.groupBy({
+      by: ['kind'],
+      where: { organizationId: orgId, sessionId },
+      _count: { _all: true },
+    });
+    const of = (kind: string) => rows.find((r) => r.kind === kind)?._count._all ?? 0;
+    return { crash: of('crash'), anr: of('anr') };
+  }
+
   async list(orgId: string, sessionId: string): Promise<SessionCrashRow[]> {
     const rows: any[] = await this.db.sessionCrash.findMany({
       where: { organizationId: orgId, sessionId },

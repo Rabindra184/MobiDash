@@ -583,16 +583,18 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
 function reportTools(readers: ReportReaders): McpTool[] {
   const build: McpTool = {
     name: 'xenon_build_report',
-    permission: 'devices:read',
+    // Run results, so what an agent consented to read them with: not `devices:read`.
+    permission: 'artifacts:read',
     description:
       'How one build (a suite run, named by its xenon:build capability, matched exactly) went. ' +
       'Returns {build,totals,running,complete,devices,sessions,truncated,failuresTruncated}. ' +
-      'complete is false while a session is still running. A session that never got a device (such ' +
+      'complete means only that no session is running now (also between two tests and while others ' +
+      'wait for a device), not that the suite has finished. A session that never got a device (such ' +
       "as one that timed out in the queue) is not counted, so compare with the test runner's own " +
       'result. Each session status is passed, failed, running or other. sessions are newest first, at most ' +
       `${SESSIONS_MAX} (truncated when there are more); failure {reason,category,likelyCause} is ` +
       `given for the ${FAILURE_DETAIL_MAX} newest failed ones (failuresTruncated when there are ` +
-      'more), with crash and ANR counts when you hold artifacts:read. Errors: not_found.',
+      'more), with crash and ANR counts. Errors: not_found.',
     params: z.object({
       authToken: AUTH_TOKEN,
       build: z.string().min(1).max(200).describe('The build name, exactly as the suite sent it.'),
@@ -609,7 +611,8 @@ function reportTools(readers: ReportReaders): McpTool[] {
       "One session's detail: status, why it failed, firstFailure (the first failed command or " +
       "the test's failed verdict, which may be an expected miss such as a client polling for an " +
       'element, so check recent and failure too), ' +
-      `the last ${RECENT_COMMANDS} commands, app crashes and ANRs, healed locators (the newest ` +
+      `the last ${RECENT_COMMANDS} commands (timelineTruncated when the timeline filled up and ` +
+      'later ones are missing), app crashes and ANRs, healed locators (the newest ' +
       `${HEALS_MAX}; healsTruncated when there are more) and the ids of its artifacts (the ` +
       `newest ${ARTIFACTS_MAX}, artifactsTruncated when there are more; open them on the ` +
       'dashboard, no URLs are given). Long text is cut. Errors: not_found.',
@@ -1016,7 +1019,7 @@ export function instructionsFor(tools: readonly McpTool[]): string {
   if (has('xenon_build_report')) {
     // Tools are filtered per caller: the session report is named only to who is served it.
     lines.push(
-      'To run a suite: choose a unique build name, run the suite with `XENON_BUILD=<name>` (the suite must put it in `xenon:build`), then call `xenon_build_report`; when `complete` is false, wait and call again.' +
+      'To run a suite: choose a unique build name, run the suite with `XENON_BUILD=<name>` (the suite must put it in `xenon:build`), then call `xenon_build_report`; when `complete` is false, wait and call again. `complete` only means no session is running now, not that the suite has finished.' +
         " A session that never got a device (such as one that timed out in the queue) is not counted, so compare with the test runner's own result." +
         (has('xenon_session_report')
           ? ' For each failed session call `xenon_session_report` and summarise for the person: what failed, the likely cause when there is one, crashes, and the session and artifact ids to open on the dashboard.'
