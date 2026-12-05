@@ -40,6 +40,8 @@ import {
   artifactDownloadUrl,
   deviceCan,
   fetchFarmDevices,
+  fetchRecentManualSessions,
+  keepSession,
   openScreen,
   readClipboard,
   releaseControl,
@@ -66,6 +68,7 @@ import { toast } from '../toast';
 import type { FarmDevice } from '../api';
 import { useMe } from '../LoginGate';
 import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
+import { failureWords, keptLine, unkeptLine, withKeepNotice } from '../manualSessionModel';
 
 // Android key codes.
 const KEY_BACK = 4;
@@ -661,6 +664,41 @@ function DeviceViewer({
     if (!control) setConfirmRelease(false);
   }, [control]);
 
+  // Take control is a manual session: no history unless the tester keeps it. One this tab just
+  // took starts unkept; it is kept by Keep or by storing evidence here (a screenshot). The Hub is
+  // asked only for its grace period, never the keep route just to ask (that would keep it).
+  const [kept, setKept] = useState<{ reason: string | null } | null>(null);
+  const [graceHours, setGraceHours] = useState<number | null>(null);
+  const [keeping, setKeeping] = useState(false);
+  const [keepError, setKeepError] = useState<string | null>(null);
+  useEffect(() => {
+    setKept(null);
+    setKeepError(null);
+    if (!control) return;
+    let live = true;
+    fetchRecentManualSessions()
+      .then((r) => live && setGraceHours(r.graceHours))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [control]);
+  /** The tester's own storing action succeeded: the Hub kept the session for that reason. */
+  const keptBy = (reason: string) => setKept((k) => k ?? { reason });
+  const keepNow = async () => {
+    if (!control) return;
+    setKeeping(true);
+    setKeepError(null);
+    try {
+      const answer = await keepSession(control);
+      setKept({ reason: answer.keptReason });
+    } catch (err) {
+      setKeepError(failureWords(err, 'The session could not be kept'));
+    } finally {
+      setKeeping(false);
+    }
+  };
+
   const clipboard = async () => {
     if (!control) return;
     setReading(true);
@@ -680,13 +718,14 @@ function DeviceViewer({
     setMessage(null);
     try {
       const taken = await takeScreenshot(control);
+      keptBy('screenshot');
       setShot({ id: taken.id, name: taken.name ?? 'screenshot.png' });
       // A preview from the same signed link a download uses; none if it cannot be made.
       artifactDownloadUrl(taken.id)
         .then((url) => setShot((s) => (s && s.id === taken.id ? { ...s, url } : s)))
         .catch(() => undefined);
     } catch (err: any) {
-      setMessage(err?.message ?? 'The screenshot failed');
+      setMessage(failureWords(err, 'The screenshot failed'));
     } finally {
       setShooting(false);
     }
@@ -1302,6 +1341,31 @@ function DeviceViewer({
                         </div>
                       ))}
                     </dl>
+                    {control && (
+                      <div
+                        role="status"
+                        className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-line px-3 py-2"
+                      >
+                        <span className="min-w-0 flex-1 basis-40 text-xs leading-5 text-text-secondary">
+                          {kept ? keptLine(kept.reason) : unkeptLine(graceHours)}
+                        </span>
+                        {!kept && (
+                          <Btn
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={keeping}
+                            title="Keep this session in Sessions, with anything stored under it"
+                            onClick={() => void keepNow()}
+                          >
+                            {keeping ? 'Keeping…' : 'Keep'}
+                          </Btn>
+                        )}
+                        {keepError && (
+                          <FieldError style={{ flexBasis: '100%' }}>{keepError}</FieldError>
+                        )}
+                      </div>
+                    )}
                   </section>
                   {!control && mayControl && (
                     <p className="m-0 rounded-control bg-inset px-3 py-2.5 text-xs leading-5 text-text-muted">
@@ -1318,6 +1382,10 @@ function DeviceViewer({
                           'Saved to this session',
                           () => void screenshot(),
                           !control || shooting,
+                          withKeepNotice(
+                            'Save a still of the screen to this session',
+                            !!control && !kept,
+                          ),
                         ),
                       control &&
                         can('artifacts:read') &&

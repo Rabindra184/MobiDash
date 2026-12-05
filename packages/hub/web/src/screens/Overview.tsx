@@ -21,6 +21,7 @@ import {
   IconCheck,
   IconHeal,
   IconPlay,
+  IconStop,
   IconNodes,
   IconDevices,
   IconReserve,
@@ -42,6 +43,7 @@ import {
 import type { Alert, ActivityItem, DashboardBuild, DashboardNode, Session } from '../types';
 import { formatDur, relTime } from '../format';
 import { stateLabel, type BookingState } from '../bookingModel';
+import { sessionEndActivity } from '../manualSessionModel';
 import { useEventStream, useRealtime, DashboardEvents, type DashboardEnvelope } from '../realtime';
 
 interface OverviewScreenProps {
@@ -779,15 +781,15 @@ function eventToActivity(env: DashboardEnvelope): ActivityItem {
         sub: `${payload.device_name ?? payload.deviceUdid ?? ''} · ${payload.build_name ?? ''}`,
         sess: payload.id,
       };
-    case DashboardEvents.SESSION_STOPPED: {
-      const failed = payload.status === 'failed';
+    case DashboardEvents.SESSION_STOPPED:
+      // A manual session (take control) only ends: never passed or failed.
       return {
         at: ageSec,
-        kind: failed ? 'fail' : 'pass',
-        msg: `Session ${payload.id ?? '?'} ${payload.status ?? 'stopped'}`,
-        sub: payload.failure_reason ?? payload.failureReason ?? '',
+        ...sessionEndActivity({
+          ...payload,
+          failure_reason: payload.failure_reason ?? payload.failureReason ?? '',
+        }),
       };
-    }
     case DashboardEvents.NODE_CONNECTED:
       return {
         at: ageSec,
@@ -913,6 +915,7 @@ const ACTIVITY_ICON: Record<ActivityItem['kind'], ComponentType<IconProps>> = {
   pass: IconCheck,
   heal: IconHeal,
   start: IconPlay,
+  end: IconStop,
   node: IconNodes,
   device: IconDevices,
   reserve: IconReserve,

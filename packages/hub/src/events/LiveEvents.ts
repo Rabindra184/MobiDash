@@ -52,6 +52,8 @@ export type LiveEvent =
       platform: string;
       status: string;
       failureReason: string | null;
+      /** `manual` for the dashboard's take control: it has no result, so it only ends. */
+      origin: 'test' | 'manual';
     }
   | {
       /**
@@ -335,7 +337,7 @@ export class LiveEvents {
     const sessions: any[] = await this.db.$queryRawUnsafe(
       `SELECT s.id, s.name, s.status, s.failure_reason, s.device_udid, s.device_name,
               s.device_platform, s."startTime", s."endTime", s."updatedAt", b.name AS build,
-              r.created_by_type, r.created_by_id, ${UNKEPT_MANUAL_SQL('s')} AS unkept
+              s.origin, r.created_by_type, r.created_by_id, ${UNKEPT_MANUAL_SQL('s')} AS unkept
          FROM "Session" s
          LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
          LEFT JOIN session_requests r ON r.id = s.id
@@ -420,6 +422,7 @@ export class LiveEvents {
         platform: s.device_platform,
         status: s.status,
         failureReason: s.failure_reason ?? null,
+        origin: s.origin === 'manual' ? ('manual' as const) : ('test' as const),
       };
       if (!said.started && s.startTime >= poll.openedAt) {
         said.started = true;

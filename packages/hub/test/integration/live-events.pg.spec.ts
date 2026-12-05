@@ -158,7 +158,12 @@ const who = (orgId: string, id = 'u1'): Principal => ({
       ]);
       expect(summary(other.got)).to.deep.equal(['theirs connection DISCONNECTED']);
       const ended = mine.got.find((e) => e.type === 'session.ended') as any;
-      expect(ended).to.include({ status: 'failed', failureReason: 'boom', udid: 'pixel' });
+      expect(ended).to.include({
+        status: 'failed',
+        failureReason: 'boom',
+        udid: 'pixel',
+        origin: 'test',
+      });
     } finally {
       live.close();
     }
@@ -219,6 +224,10 @@ const who = (orgId: string, id = 'u1'): Principal => ({
       expect(said(admin.got)).to.deep.equal(['session.ended']);
       // The flag that withheld it is the stream's own, never sent.
       for (const e of tester.got) expect(e).to.not.have.property('private');
+      // Its origin goes with it, so a manual session's end reads "ended", never failed or passed.
+      for (const e of tester.got.filter((x) => (x as any).sessionId === 's-manual')) {
+        expect(e).to.include({ origin: 'manual' });
+      }
     } finally {
       live.close();
     }

@@ -80,7 +80,8 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /export           the filtered sessions as CSV or JSON (?format=csv|json), at most 5000
  *                            Filters: ?status=passed|failed|running|other&build=&tag=&q=&since=&until=
  *                            &origin=test|manual|all (default test; unkept manual sessions never)
- *   GET    /recent-manual    the caller's own unkept manual sessions, each with when it is purged
+ *   GET    /recent-manual    the caller's own unkept manual sessions, each with when it is purged,
+ *                            and the grace period in hours (`graceHours`)
  *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }; a W3C
  *                            `traceparent` header puts its spans in the caller's trace (ADR-0040)
  *   GET    /:sessionId       poll a queued request, or read an allocated one
@@ -337,6 +338,8 @@ export function makeV1SessionRouter(
       const rows = await runs.recentManual(p.orgId, p.actor, manual.graceMs);
       res.set('Cache-Control', 'no-store').json({
         sessions: rows.map((s) => ({ ...s, purgeAt: manual.purgeAt(s.endedAt) })),
+        // The configured grace, so the dashboard can say how long an unkept session stays.
+        graceHours: manual.graceMs / 3_600_000,
       });
     } catch {
       res.status(500).json({ error: 'internal error' });

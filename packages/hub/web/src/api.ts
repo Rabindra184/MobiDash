@@ -1076,6 +1076,8 @@ export interface RunFilter {
   overLimit?: boolean;
   q?: string;
   since?: string;
+  /** Test runs (the Hub's default), kept manual sessions, or both. */
+  origin?: 'test' | 'manual' | 'all';
 }
 
 export interface RunSummary {
@@ -1766,7 +1768,10 @@ export type ControlOutcome =
   | { ok: true; sessionId: string; expiresAt: string }
   | { ok: false; reason: string };
 
-/** Lease one device for manual control. Gives up at once if it is in use. */
+/**
+ * Lease one device for manual control. Gives up at once if it is in use. A manual session: no
+ * history unless the tester keeps it (`keepSession`), deleted a grace period after it ends.
+ */
 export async function takeControl(udid: string): Promise<ControlOutcome> {
   const outcome = await apiFetch<any>('/v1/sessions', {
     method: 'POST',
@@ -1775,8 +1780,10 @@ export async function takeControl(udid: string): Promise<ControlOutcome> {
       capabilities: { 'appium:udid': udid, 'xenon:name': 'Manual control' },
       ttlMs: 120_000,
       queueTimeoutMs: 1_000,
+      manual: true,
     }),
-  }).catch((err: ApiError) => ({ status: 'FAILED', reason: err.message }));
+    // The Hub's sentence, not its code (`manual_not_allowed` for a key that is not a person's).
+  }).catch((err: ApiError) => ({ status: 'FAILED', reason: err.detail ?? err.message }));
   if (outcome.status === 'ALLOCATED') {
     return { ok: true, sessionId: outcome.sessionId, expiresAt: outcome.expiresAt };
   }
@@ -1788,7 +1795,35 @@ export async function takeControl(udid: string): Promise<ControlOutcome> {
   };
 }
 
-/** Capture the screen of the device the session holds; stored as a screenshot artifact. */
+/** What the Hub stored about keeping a manual session. */
+export interface KeptAnswer {
+  kept: true;
+  keptReason: import('./manualSessionModel').KeptReason;
+  keptAt: string;
+}
+
+/**
+ * Keep a manual session as history: only its tester may (403 `not_session_creator` for anyone
+ * else). Answers the reason it was kept, which is the earlier one if it already was.
+ */
+export const keepSession = (sessionId: string): Promise<KeptAnswer> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/keep`, jsonBody('POST', {}));
+
+/** One of the caller's unkept manual sessions; `purgeAt` is null while it runs. */
+export type RecentManualSession = RunSession & { purgeAt: string | null };
+
+/** The caller's own unkept manual sessions, and how many hours an ended one stays. */
+export const fetchRecentManualSessions = (): Promise<{
+  sessions: RecentManualSession[];
+  graceHours: number | null;
+}> =>
+  apiFetch<{ sessions: (RawRunSession & { purgeAt: string | null })[]; graceHours?: number }>(
+    '/v1/sessions/recent-manual',
+  ).then((r) => ({
+    sessions: r.sessions.map((s) => ({ ...runSessionOf(s), purgeAt: s.purgeAt ?? null })),
+    graceHours: typeof r.graceHours === 'number' ? r.graceHours : null,
+  }));
+
 /** The clipboard of the device a session holds, as text (ADR-0029). */
 export const readClipboard = (sessionId: string): Promise<{ text: string; truncated: boolean }> =>
   apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/clipboard`);
@@ -1879,6 +1914,10 @@ export async function followDeviceLog(
   }
 }
 
+/**
+ * Capture the screen of the device the session holds; stored as a screenshot artifact. On an
+ * unkept manual session this keeps it (the tester's own) or is refused 409 (anyone else's).
+ */
 export const takeScreenshot = (
   sessionId: string,
 ): Promise<{ id: string; name: string | null; width: number; height: number }> =>

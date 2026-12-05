@@ -1526,11 +1526,18 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [sessions]
+                required: [sessions, graceHours]
                 properties:
                   sessions:
                     type: array
                     items: { $ref: '#/components/schemas/RecentManualSession' }
+                  graceHours:
+                    type: number
+                    minimum: 0
+                    maximum: 168
+                    description: >-
+                      How long an ended, unkept manual session stays before it is purged
+                      (`XENON_MANUAL_SESSION_GRACE_HOURS`), so a client can say so before it ends
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { $ref: '#/components/responses/Unavailable' }
 
@@ -2873,7 +2880,8 @@ paths:
         - `device.state`: `at`, `deviceId`, `udid`, `name`, `platform`, `host`, `kind`
           (`lifecycle` or `connection`), `from`, `to`, `cause`;
         - `session.started` and `session.ended`: `at`, `sessionId`, `name`, `build`, `udid`,
-          `deviceName`, `platform`, `status`, `failureReason`;
+          `deviceName`, `platform`, `status`, `failureReason`, `origin` (`manual` for the
+          dashboard's take control, which has no result: it only ends; else `test`);
         - `node.online` and `node.offline`: `at`, `node` (`id`, `name`). A Node is up when its
           row is `ONLINE` and it heartbeated within 2 minutes (the lab's rule), so a silent Node
           goes `node.offline` without its row changing, and a Node deleted while up gives

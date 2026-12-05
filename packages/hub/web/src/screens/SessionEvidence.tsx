@@ -29,6 +29,7 @@ import { useMe } from '../LoginGate';
 import type { SessionArtifact, SessionCrash, TimelineEntry, V1Session } from '../types';
 import { crashKindWord, crashReportLogId, firstLine, sortCrashes } from '../crashes';
 import { formatDur, relTime } from '../format';
+import { failureWords, manualStatus } from '../manualSessionModel';
 import { NetworkPanel } from './NetworkPanel';
 import { SessionPerformance } from './SessionPerformance';
 import { BugReportButtons, SessionFailure } from './SessionFailure';
@@ -187,9 +188,15 @@ function SummaryTiles({
     (a, e) => (!a || e.durationMs > a.durationMs ? e : a),
     null,
   );
-  const result = RESULT[session.status] ?? { tone: 'off' as const, label: 'Ended' };
+  // A manual session (take control) has no result: it runs, then ends, with its stored reason.
+  const manual = manualStatus(session);
+  const result =
+    manual === 'Ended'
+      ? { tone: 'off' as const, label: 'Ended' }
+      : (RESULT[session.status] ?? { tone: 'off' as const, label: 'Ended' });
   const took =
-    session.endedAt !== null ? formatDur(session.endedAt - session.startedAt) : 'still running';
+    (session.endedAt !== null ? formatDur(session.endedAt - session.startedAt) : 'still running') +
+    (manual === 'Ended' && session.failureReason ? ` · ${session.failureReason}` : '');
   return (
     <div
       style={{
@@ -397,7 +404,7 @@ function RecordingControls({ sessionId }: { sessionId: string }) {
       .then((r) => setSaid(RECORDING_SAID[r.state] ?? r.state))
       .catch((err) => {
         setSaid(null);
-        setError(err?.message ?? 'Not done');
+        setError(failureWords(err, 'Not done'));
       })
       .finally(() => setBusy(false));
   };
@@ -651,7 +658,16 @@ export function SessionEvidence({
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <StatusBadge status={session.status} size="sm" />
+              {manualStatus(session) === 'Ended' ? (
+                <StatusBadge status="other" size="sm">
+                  Ended
+                </StatusBadge>
+              ) : (
+                <StatusBadge status={session.status} size="sm" />
+              )}
+              {session.origin === 'manual' && (
+                <span className="text-xs text-text-muted">Manual</span>
+              )}
               <span className="mono text-xs text-text-muted">{session.id.slice(0, 8)}</span>
             </div>
             <h2 className="m-0 mt-1.5 truncate text-[16px] leading-6 font-semibold tracking-[-0.2px] text-ink">
@@ -711,7 +727,8 @@ export function SessionEvidence({
 
               <SessionFailure
                 sessionId={session.id}
-                failed={session.status === 'failed'}
+                // A manual session's lapsed lease is not a test failure (none is filed for it).
+                failed={session.status === 'failed' && session.origin !== 'manual'}
                 firstFailed={firstFailed}
               />
 

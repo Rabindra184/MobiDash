@@ -719,6 +719,8 @@ class RecordingSink implements AuditSink {
       const recent = async (headers: Headers) => {
         const res = await call('get', `${V1}/sessions/recent-manual`, headers);
         expect(res.status, JSON.stringify(res.body)).to.equal(200);
+        // The configured grace, so the dashboard can say when an unkept session goes.
+        expect(res.body.graceHours).to.equal(2);
         return res.body.sessions as any[];
       };
 
