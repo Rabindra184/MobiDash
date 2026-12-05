@@ -657,6 +657,11 @@ export class AutomationService {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly tunnels = new Map<string, Tunnel>();
   private readonly active = new Map<string, AutomationSession>();
+  /**
+   * Xenon sessions of Appium sessions being created: from the lease's grant until the create
+   * answers, before `active` knows them (Appium and WebDriverAgent can take minutes to start).
+   */
+  private readonly starting = new Set<string>();
   private sweepTimer: NodeJS.Timeout | null = null;
   private readonly listeners: Array<[http.Server, (...args: any[]) => void]> = [];
   /** True once tunnels are served on the mutual-TLS Node listener (ADR-0016). */
@@ -753,6 +758,16 @@ export class AutomationService {
     }));
   }
 
+  /**
+   * Whether a Xenon session is an Appium session of this Hub, started or still starting: its
+   * network and settings are its own (docs/adr/0032).
+   */
+  isAppiumSession(sessionId: string): boolean {
+    if (this.starting.has(sessionId)) return true;
+    for (const s of this.active.values()) if (s.leaseSession.sessionId === sessionId) return true;
+    return false;
+  }
+
   /** POST /session */
   /**
    * Create an Appium session, traced (ADR-0040): the create is a span, and a started session
@@ -769,12 +784,16 @@ export class AutomationService {
     create.setAttribute(ATTR.ORG_ID, principal.orgId);
     const began = Date.now();
     let reply: WebDriverReply;
+    const starting: { id?: string } = {};
     try {
       // The Node's spans for Appium's start join the create's (docs/adr/0040).
-      reply = await this.createSession(principal, body, context, nodeTraceOf(create));
+      reply = await this.createSession(principal, body, context, nodeTraceOf(create), starting);
     } catch (err) {
       endWithReply(create, 500, 'session not created');
       throw err;
+    } finally {
+      // Started (now in `active`) or failed (its lease ended): either way no longer starting.
+      if (starting.id) this.starting.delete(starting.id);
     }
     const appiumId = reply.status < 400 ? sessionIdOf(reply) : null;
     const session = appiumId ? this.active.get(appiumId) : undefined;
@@ -810,6 +829,7 @@ export class AutomationService {
     body: any,
     context: CommandContext = {},
     trace: NodeTraceContext | null = null,
+    starting: { id?: string } = {},
   ): Promise<WebDriverReply> {
     const orgId = principal.orgId;
     const startedAt = new Date();
@@ -934,6 +954,7 @@ export class AutomationService {
         ttlMs: this.leaseTtlMs,
         queueTimeoutMs,
         waitMs: queueTimeoutMs,
+        webdriver: true,
       });
     } catch (err) {
       if (err instanceof ReservationOwnerError || err instanceof PoolAccessError) {
@@ -984,6 +1005,9 @@ export class AutomationService {
       await this.timeline?.flush();
       return reply;
     }
+    // From here the session holds a device: an Appium session's, even before Appium answers.
+    this.starting.add(outcome.sessionId);
+    starting.id = outcome.sessionId;
 
     // The device must be able to serve the tunnel; it never runs silently without it.
     let channel: { channelId: string; connected: Promise<void> } | null = null;

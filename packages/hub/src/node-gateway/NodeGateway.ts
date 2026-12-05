@@ -71,6 +71,8 @@ export const SESSION_METRICS_CAPABILITY = 'session.metrics';
 export const NETWORK_AT_START_CAPABILITY = 'automation.network_profile';
 /** `device.network` takes `loss_ppm`: UDP loss on the agent's VPN (docs/adr/0049). */
 export const NETWORK_LOSS_CAPABILITY = 'network.loss';
+/** A media channel's `stream.keyframe` restarts the stream's encoder (MediaKeyframeRequest). */
+export const STREAM_KEYFRAME_CAPABILITY = 'stream.keyframe';
 /** Batches one Node connection may have being stored; more are dropped, never queued. */
 const MAX_METRIC_BATCHES_IN_FLIGHT = 8;
 /**
@@ -354,7 +356,8 @@ export class NodeGateway extends EventEmitter {
       | typeof NETWORK_TUNNEL_CAPABILITY
       | typeof SESSION_METRICS_CAPABILITY
       | typeof NETWORK_AT_START_CAPABILITY
-      | typeof NETWORK_LOSS_CAPABILITY,
+      | typeof NETWORK_LOSS_CAPABILITY
+      | typeof STREAM_KEYFRAME_CAPABILITY,
   ): boolean {
     return this.connections.get(nodeId)?.supported.has(commandType) ?? false;
   }

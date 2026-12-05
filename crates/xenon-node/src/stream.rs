@@ -24,12 +24,36 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::{info, warn};
 use xenon_proto::{
-    encode_media_frame, Command, CommandResult, InputEvent, MediaInput, MediaMeta, Platform,
-    ReportedDevice, TouchAction,
+    encode_media_frame, Command, CommandResult, InputEvent, MediaInput, MediaKeyframeRequest,
+    MediaMeta, Platform, ReportedDevice, TouchAction,
 };
 
 /// Longer than the grace a dropped runner's process trees get to end.
 const CLEANUP_RUNNER_RETRY: Duration = Duration::from_secs(12);
+
+/// Listed in `supported_commands`: the Node answers a media channel's `stream.keyframe`.
+pub const KEYFRAME_CAPABILITY: &str = "stream.keyframe";
+/// Restarting the encoder resets every viewer's decoder, so requests closer together than this
+/// are ignored; the keyframe the last one asked for is on its way.
+const KEYFRAME_MIN_INTERVAL: Duration = Duration::from_secs(2);
+/// A control message the server does not take within this is a stalled server. A write cut
+/// short leaves half a message on the socket, so the stream ends rather than carrying on.
+const CONTROL_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What the frame reader hands the stream task, in stream order.
+enum Picture {
+    /// The picture's size changed (a rotation); its codec config follows.
+    Size(u32, u32),
+    Frame(scrcpy::Frame),
+}
+
+/// Write one control message, bounded by `CONTROL_WRITE_TIMEOUT`.
+async fn write_control(socket: &mut TcpStream, bytes: &[u8]) -> Result<()> {
+    tokio::time::timeout(CONTROL_WRITE_TIMEOUT, socket.write_all(bytes))
+        .await
+        .context("the scrcpy control socket stalled")?
+        .context("writing to the scrcpy control socket")
+}
 
 pub struct Streams {
     adb: String,
@@ -306,33 +330,49 @@ impl Streams {
         let reader_size = size.clone();
         let platform = device.platform;
         let reader = tokio::spawn(async move {
+            // A new size is announced before the frames that carry it, so the Hub's meta (what a
+            // late viewer is told) follows a rotation. An encoder restart at the same size, such
+            // as a keyframe request, announces nothing.
+            let resized = |new: (u32, u32)| {
+                let mut size = reader_size.lock().unwrap();
+                let changed = *size != new;
+                *size = new;
+                changed.then_some(Picture::Size(new.0, new.1))
+            };
             loop {
-                let frame = match platform {
+                let (size, frame) = match platform {
                     Platform::Android => match scrcpy::read_packet(&mut video).await {
                         Ok(scrcpy::Packet::Session { width, height }) => {
-                            *reader_size.lock().unwrap() = (width, height);
-                            continue;
+                            match resized((width, height)) {
+                                Some(size) => (Some(size), None),
+                                None => continue,
+                            }
                         }
-                        Ok(scrcpy::Packet::Frame(frame)) => Ok(frame),
-                        Err(e) => Err(e),
+                        Ok(scrcpy::Packet::Frame(frame)) => (None, Some(Ok(frame))),
+                        Err(e) => (None, Some(Err(e))),
                     },
                     Platform::Ios => {
                         let frame = scrcpy::read_frame(&mut video).await;
-                        if let Ok(frame) = &frame {
-                            if let Some(new) = frame
+                        let size = match &frame {
+                            Ok(frame) => frame
                                 .config
                                 .then(|| ParameterSets::parse(&frame.data))
                                 .flatten()
                                 .and_then(|sets| sps_dimensions(&sets.sps))
-                            {
-                                *reader_size.lock().unwrap() = new;
-                            }
-                        }
-                        frame
+                                .and_then(&resized),
+                            Err(_) => None,
+                        };
+                        (size, Some(frame))
                     }
                 };
+                if let Some(size) = size {
+                    if frames_tx.send(Ok(size)).await.is_err() {
+                        return;
+                    }
+                }
+                let Some(frame) = frame else { continue };
                 let failed = frame.is_err();
-                if frames_tx.send(frame).await.is_err() || failed {
+                if frames_tx.send(frame.map(Picture::Frame)).await.is_err() || failed {
                     return;
                 }
             }
@@ -345,6 +385,7 @@ impl Streams {
         let mut stall = StallClock::new((platform == Platform::Ios).then_some(IOS_STALL));
         let task = tokio::spawn(async move {
             let _reader = AbortOnDrop(reader);
+            let mut last_keyframe_request: Option<Instant> = None;
             let outcome: Result<()> = async {
                 loop {
                     tokio::select! {
@@ -355,25 +396,44 @@ impl Streams {
                             warn!(device = udid, seconds = limit.as_secs(), "no picture from the device; its capture has stopped or its screen is off");
                             stall.silent();
                         }
-                        frame = frames.recv() => {
-                            let frame = frame.ok_or_else(|| anyhow!("video reader stopped"))??;
-                            let bytes = encode_media_frame(frame.config, frame.keyframe, frame.pts_us, &frame.data);
-                            sink.send(WsMessage::Binary(bytes)).await?;
-                            // After the send: one held up by a slow Hub is not the capture's
-                            // silence, and the frames waiting behind it prove there is none.
-                            if stall.frame() {
-                                info!(device = udid, "the device's picture is back");
+                        picture = frames.recv() => {
+                            match picture.ok_or_else(|| anyhow!("video reader stopped"))?? {
+                                Picture::Size(width, height) => {
+                                    info!(device = udid, width, height, "stream size changed");
+                                    let meta = MediaMeta { codec: "h264".into(), width, height };
+                                    sink.send(WsMessage::Text(serde_json::to_string(&meta)?)).await?;
+                                }
+                                Picture::Frame(frame) => {
+                                    let bytes = encode_media_frame(frame.config, frame.keyframe, frame.pts_us, &frame.data);
+                                    sink.send(WsMessage::Binary(bytes)).await?;
+                                    // After the send: one held up by a slow Hub is not the capture's
+                                    // silence, and the frames waiting behind it prove there is none.
+                                    if stall.frame() {
+                                        info!(device = udid, "the device's picture is back");
+                                    }
+                                }
                             }
                         }
                         message = inbound.next() => match message {
                             None | Some(Ok(WsMessage::Close(_))) => return Ok(()),
                             Some(Err(e)) => return Err(e.into()),
                             Some(Ok(WsMessage::Text(text))) => {
+                                if serde_json::from_str::<MediaKeyframeRequest>(&text).is_ok() {
+                                    // Only scrcpy can restart its encoder on request; the iOS
+                                    // helper sends a keyframe of its own every few seconds.
+                                    let Control::Android { socket } = &mut control else { continue };
+                                    if last_keyframe_request.is_some_and(|at| at.elapsed() < KEYFRAME_MIN_INTERVAL) {
+                                        continue;
+                                    }
+                                    last_keyframe_request = Some(Instant::now());
+                                    write_control(socket, &scrcpy::reset_video()).await?;
+                                    continue;
+                                }
                                 let Some(event) = streams.authorized_event(&udid, &text) else { continue };
                                 match &mut control {
                                     Control::Android { socket } => {
                                         let (width, height) = *size.lock().unwrap();
-                                        socket.write_all(&android_bytes(event, width, height)).await?;
+                                        write_control(socket, &android_bytes(event, width, height)).await?;
                                     }
                                     Control::Ios { events } => {
                                         if events.try_send(event).is_err() {

@@ -203,8 +203,8 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
   when less than `XENON_IOS_RENEW_BEFORE_HOURS` (default 48) is left, while no iOS runner is in
   use (ADR-0022). Without the command it only warns.
 
-Rotation: scrcpy 5.0.1 announces the new frame size and the Node maps input to it; not yet
-checked on a phone.
+Rotation: scrcpy 5.0.1 announces the new frame size; the Node maps input to it and sends the Hub
+`stream.meta` again (checked on the Galaxy S9+, 2026-11-24; see `docs/spec/streaming-design.md`).
 
 - Audio (ADR-0017): when an Android device attaches, the Node probes which capture sources open
   (`voice-call-downlink`, `playback`; Android 11+, `playback` 13+) and reports them as the

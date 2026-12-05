@@ -7,6 +7,7 @@ import { Btn, IconChevDown, IconChevUp, LoadError, Panel, Skeleton } from '../pr
 import { fetchPerformanceTrends, type RunFilter } from '../api';
 import type { PerfMetric, PerformanceTrends } from '../types';
 import { FilterPill } from './Sessions';
+import { chooseTrendApp, defaultTrendApp, trendAppKey } from '../perfTrendModel';
 import { sectionStyle } from './Account';
 
 const METRICS: { key: PerfMetric; label: string; unit: '%' | 'MB'; app: boolean }[] = [
@@ -270,8 +271,8 @@ export function PerformanceTrend({
     fetchPerformanceTrends({ build: highlight }, { by: 'build' })
       .then((d) => {
         if (!live) return;
-        const top = d.apps[0];
-        setPreferred(top ? JSON.stringify([top.appId, top.platform]) : '');
+        const top = defaultTrendApp(d.apps);
+        setPreferred(top ? trendAppKey(top) : '');
       })
       .catch(() => live && setPreferred(''));
     return () => {
@@ -292,9 +293,10 @@ export function PerformanceTrend({
         if (!live) return;
         setData(d);
         // A trend is read for one app on one kind of phone: the build's own, else the
-        // commonest, unless one is chosen and still among what this filter has figures for.
-        const keys = d.apps.map((a) => JSON.stringify([a.appId, a.platform]));
-        if (!keys.includes(app)) setApp(keys.includes(preferred) ? preferred : (keys[0] ?? ''));
+        // commonest that is not the home screen, unless one is chosen and still among what this
+        // filter has figures for.
+        const next = chooseTrendApp(app, preferred, d.apps);
+        if (next !== app) setApp(next);
       })
       .catch((e) => live && setError(e));
     return () => {

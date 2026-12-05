@@ -12,10 +12,18 @@ device ◀──USB── Node input sink    ◀── media channel input ◀�
 
 - **One stream per device**, shared by all viewers. Opened on the first viewer (`stream.open`),
   closed 10 s after the last leaves (`stream.close`).
-- **Codec:** H.264, Annex B, no B-frames. Same frame layout from both platforms (scrcpy 2.x layout:
-  8-byte pts with config/key flag bits, 4-byte length, payload).
+- **Codec:** H.264, Annex B, no B-frames. Android reads scrcpy 5.0.1's layout (session packets,
+  then 8-byte pts with config/key flag bits, 4-byte length, payload); the iOS capture helper writes
+  scrcpy 2.x's (no session packets). Both reach the Hub in the media channel's own frame layout.
+- **Size changes:** the Node sends `stream.meta` again with the new size before that size's codec
+  config (a rotation), so a late viewer is told the size it will decode.
 - **Late viewers:** the Hub caches the codec config plus all frames since the last keyframe (≤ 900)
-  and replays them before live frames, so a viewer decodes immediately.
+  and replays them before live frames, so a viewer decodes immediately. A group that outgrows the
+  cache drops it back to the config alone (`stream/gopCache.ts`): a viewer given the start of a
+  group and then live frames with a hole between them would show a corrupt picture. Such a viewer
+  waits for the next keyframe, and the Hub asks the Node for one (`stream.keyframe`, Nodes that
+  list it; on Android scrcpy's `RESET_VIDEO`), at most every 3 s per stream, since restarting the
+  encoder resets every viewer's decoder. A viewer that can decode from the cache never causes one.
 - **Backpressure:** a viewer more than 8 MB behind is disconnected (`1013`).
 - **Browser:** WebCodecs `VideoDecoder` with `optimizeForLatency`; the config is prepended to each
   keyframe; the codec string is read from the SPS.
@@ -32,18 +40,26 @@ device ◀──USB── Node input sink    ◀── media channel input ◀�
 
 ## Android (Built)
 
-| Aspect    | Design                                                                                            |
-| --------- | ------------------------------------------------------------------------------------------------- |
-| Capture   | `scrcpy-server` 5.0.1, embedded in the Node binary, pushed when the device lacks it               |
-| Launch    | `adb shell app_process … scid=<random> tunnel_forward=true control=true max_size=1280 max_fps=60` |
-| Transport | `adb forward tcp:0 localabstract:scrcpy_<scid>`; readiness = dummy byte on the video socket       |
-| Input     | scrcpy control socket: touch, key down/up, text; coordinates clamped to the stream size           |
-| Cleanup   | the server and port forward end on session end, disconnect, SIGTERM and `kill -9` (see below)     |
-| Measured  | 55–60 fps, input to next frame 90–125 ms (Pixel 9 Pro XL, Galaxy S9+)                             |
+| Aspect    | Design                                                                                                         |
+| --------- | -------------------------------------------------------------------------------------------------------------- |
+| Capture   | `scrcpy-server` 5.0.1, embedded in the Node binary, pushed when the device lacks it                            |
+| Launch    | `adb shell app_process … scid=<id> tunnel_forward=true control=true video_codec=h264 max_size=1280 max_fps=60` |
+| Transport | `adb forward tcp:0 localabstract:scrcpy_<scid>`; readiness = dummy byte on the video socket                    |
+| Input     | scrcpy control socket: touch, key down/up, text, reset video; coordinates clamped to the stream size           |
+| Cleanup   | the server and port forward end on session end, disconnect, SIGTERM and `kill -9` (see below)                  |
+| Measured  | 55–60 fps, input to next frame 90–125 ms (Pixel 9 Pro XL, Galaxy S9+)                                          |
 
 scrcpy 5.0.1 (3.2+ is needed for the call-audio sources, ADR-0017). The video stream announces the
 frame size in session packets, again after a rotation; the Node maps input to the latest size
 (checked on the Galaxy S9+: after a rotation the stream turned and taps landed, 2026-11-24).
+
+Start and failure (`scrcpy.rs`): the server's stderr (its warnings and errors) goes to the Node's
+log at warn. Readiness gives up after 20 s, or at once when the server has exited, under the
+recorder's 25 s start timeout and the Hub's 45 s open timeout; the control socket connects within
+5 s. A video codec id other than H.264 fails the start with what it means (0: the device refused
+capture, 1: the encoder could not be configured). Jar pushes are serialised per device, so two
+servers starting together never push over each other. A control write that does not finish in
+2 s ends the stream: a half-written message would corrupt every later one.
 The same server runs audio-only sessions (`video=false audio=true audio_codec=raw`) for
 `listen` steps; see `automation-runtime.md`. The browser stream itself carries no audio yet
 (ADR-0017 decision 3).

@@ -217,6 +217,80 @@ class Viewer {
     ]);
   });
 
+  it('gives a late viewer the config alone once a group outgrows the cache, and asks for a keyframe', async () => {
+    await node.disconnect();
+    await node.reconnect('mac-1', ['stream.open', 'stream.close', 'stream.keyframe']);
+    const first = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    await first.until(() => first.messages.some((m) => m.type === 'meta'));
+    media.frame(CONFIG, 0, [0, 0, 0, 1, 0x67]);
+    media.frame(KEY, 1, [0, 0, 0, 1, 0x65]);
+    for (let pts = 2; pts <= 901; pts++) media.frame(0, pts, [0, 0, 0, 1, 0x41]);
+    await first.until(() => first.frames.length === 902);
+    // A viewer that can decode from the cache costs the Node nothing.
+    expect(media.keyframeRequests).to.equal(0);
+
+    // Never the group's start followed by live frames with a hole between them.
+    const late = viewer(`apiKey=${API_KEY}`);
+    await late.until(() => late.frames.length === 1);
+    expect(late.frames.map((f) => f[0])).to.deep.equal([CONFIG]);
+    for (let i = 0; i < 50 && media.keyframeRequests === 0; i++) await sleep(20);
+    expect(media.keyframeRequests).to.equal(1);
+
+    // A second late viewer right after does not restart the encoder again.
+    const another = viewer(`apiKey=${API_KEY}`);
+    await another.until(() => another.frames.length === 1);
+    await sleep(100);
+    expect(media.keyframeRequests).to.equal(1);
+
+    // The keyframe the Node sends lets every viewer decode.
+    media.frame(KEY, 902, [0, 0, 0, 1, 0x65]);
+    await late.until(() => late.frames.length === 2);
+    expect(late.frames.map((f) => f[0])).to.deep.equal([CONFIG, KEY]);
+  });
+
+  it('asks for no keyframe between a config and its keyframe, only after an overflow', async () => {
+    await node.disconnect();
+    await node.reconnect('mac-1', ['stream.open', 'stream.close', 'stream.keyframe']);
+    const first = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    await first.until(() => first.messages.some((m) => m.type === 'meta'));
+    media.frame(CONFIG, 0, [0, 0, 0, 1, 0x67]);
+    await first.until(() => first.frames.length === 1);
+    const late = viewer(`apiKey=${API_KEY}`);
+    await late.until(() => late.frames.length === 1);
+    await sleep(100);
+    expect(media.keyframeRequests).to.equal(0);
+  });
+
+  it('never asks a Node that did not list stream.keyframe for one', async () => {
+    const first = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    await first.until(() => first.messages.some((m) => m.type === 'meta'));
+    media.frame(CONFIG, 0, [0, 0, 0, 1, 0x67]);
+    const late = viewer(`apiKey=${API_KEY}`);
+    await late.until(() => late.frames.length === 1);
+    await sleep(100);
+    expect(media.keyframeRequests).to.equal(0);
+  });
+
+  it('tells viewers the new size when the Node announces one after a rotation', async () => {
+    const first = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    await first.until(() => first.messages.some((m) => m.type === 'meta'));
+    media.socket.send(
+      JSON.stringify({ type: 'stream.meta', codec: 'h264', width: 1280, height: 576 }),
+    );
+    await first.until(() => first.messages.filter((m) => m.type === 'meta').length === 2);
+    expect(first.messages.filter((m) => m.type === 'meta')[1]).to.include({
+      width: 1280,
+      height: 576,
+    });
+    const late = viewer(`apiKey=${API_KEY}`);
+    await late.until(() => late.messages.some((m) => m.type === 'meta'));
+    expect(late.messages.find((m) => m.type === 'meta')).to.include({ width: 1280, height: 576 });
+  });
+
   it('ignores input from a read-only viewer', async () => {
     const watcher = viewer(`apiKey=${API_KEY}`);
     const media = await stream();

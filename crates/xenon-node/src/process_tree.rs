@@ -150,6 +150,12 @@ impl ProcessTree {
     pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
         self.child.stdout.take()
     }
+
+    /// The child's stderr, if the caller piped it; taken once. A piped stderr must be read to
+    /// the end, or the child blocks once the pipe fills.
+    pub fn take_stderr(&mut self) -> Option<tokio::process::ChildStderr> {
+        self.child.stderr.take()
+    }
 }
 
 #[cfg(unix)]

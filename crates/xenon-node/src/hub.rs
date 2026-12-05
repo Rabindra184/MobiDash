@@ -337,6 +337,7 @@ impl Agent {
                         crate::metrics::CAPABILITY.to_string(),
                         crate::network_profile::AT_START.to_string(),
                         crate::network_profile::LOSS.to_string(),
+                        crate::stream::KEYFRAME_CAPABILITY.to_string(),
                     ])
                     .collect(),
             ),

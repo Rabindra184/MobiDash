@@ -51,6 +51,8 @@ describe('dashboard network control (web/src/networkControlModel)', () => {
     expect(networkErrorText('airplane_on', 'x')).to.match(/turn it off first/);
     expect(networkErrorText('lease_not_held', undefined)).to.equal('Control has ended.');
     expect(networkErrorText('no_record', 'x')).to.match(/try again in a moment/);
+    // A timeout after the Node may have switched the radios never reads as "nothing changed".
+    expect(networkErrorText('timeout', 'timed out', true)).to.match(/may have changed/);
     expect(networkErrorText('unsupported', 'this device cannot be taken offline')).to.equal(
       'this device cannot be taken offline',
     );
