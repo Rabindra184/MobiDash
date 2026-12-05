@@ -10,6 +10,8 @@ pub const STREAM: &str = "stream.open";
 pub const INPUT: &str = "screen.input";
 /// Wheel scrolling on a live stream (scrcpy only).
 pub const SCROLL: &str = "screen.scroll";
+/// Pasting text on a live stream (scrcpy only; cleared again at cleanup).
+pub const PASTE: &str = "screen.paste";
 pub const RECORDING: &str = "session.recording";
 pub const SCREENSHOT: &str = "device.screenshot";
 pub const APP_INSTALL: &str = "app.install";
@@ -73,6 +75,7 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
             STREAM,
             INPUT,
             SCROLL,
+            PASTE,
             RECORDING,
             SCREENSHOT,
             APP_INSTALL,
@@ -201,6 +204,7 @@ pub fn is_capability(name: &str) -> bool {
         STREAM,
         INPUT,
         SCROLL,
+        PASTE,
         RECORDING,
         SCREENSHOT,
         APP_INSTALL,
@@ -464,6 +468,9 @@ mod tests {
         assert!(of(Platform::Android, NONE).contains(&SCROLL));
         assert!(!of(Platform::Ios, ALL).contains(&SCROLL));
         assert!(!of_simulator().contains(&SCROLL));
+        assert!(of(Platform::Android, NONE).contains(&PASTE));
+        assert!(!of(Platform::Ios, ALL).contains(&PASTE));
+        assert!(!of_simulator().contains(&PASTE));
         assert!(!supports(Platform::Ios, ALL, CLIPBOARD));
         assert!(is_capability(CLIPBOARD) && is_capability(LOGS));
         assert!(!is_capability("device.logs.close"));

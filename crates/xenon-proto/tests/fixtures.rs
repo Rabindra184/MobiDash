@@ -171,6 +171,11 @@ fn media_channel_messages_match_the_schema_shape() {
             dy: -1.5
         }
     );
+    let paste: MediaInput = serde_json::from_str(
+        r#"{"type":"input","fencing_token":"7","event":{"kind":"paste","text":"hé"}}"#,
+    )
+    .unwrap();
+    assert_eq!(paste.event, InputEvent::Paste { text: "hé".into() });
     assert!(serde_json::from_str::<MediaInput>(
         r#"{"type":"input","fencing_token":"7","event":{"kind":"shell"}}"#
     )

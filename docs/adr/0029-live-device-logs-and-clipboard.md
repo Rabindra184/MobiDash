@@ -1,6 +1,6 @@
 # ADR-0029: Live device logs and clipboard reads, bound to the session's lease
 
-Status: accepted, 2026-11-26
+Status: accepted, 2026-11-26; amended 2026-12-05 (paste)
 
 ## Context
 
@@ -93,9 +93,32 @@ itself (`mobile: getClipboard`).
   phone logged between leases, which no lease owns.
 - The dashboard shows the live log and the clipboard on Remote control only; an Appium session's
   live log is reachable through the API by its Xenon session id, not yet from the session page.
-- Clipboard writes are out of scope (CTRL-014 is a read). Appium Settings has no write action;
-  the plugin refuses Android writes for the same reason.
+- There is no route that writes the clipboard (CTRL-014 is a read). Text can be pasted from
+  Remote control: see the amendment below.
 - Live views are per Hub process, like stream viewers: a second Hub does not see the first's.
+
+## Amendment: paste (2026-12-05)
+
+Typing sends one key event per character, which cannot carry most scripts or emoji. Remote control
+now pastes: the browser's paste event gives the text (no clipboard permission), it travels as a
+stream input event (`{kind: "paste", text}`, at most 5,000 characters, refused rather than cut when
+longer), so it needs the same lease as any touch, and the Node sends scrcpy's `SET_CLIPBOARD` with
+the paste flag. The text is never stored, logged or audited. Android only (`screen.paste`).
+
+**What Ctrl+V pastes next is overwritten.** Before the bytes leave the Node, the device is written
+down in `<state>.pasted.json` (the device only, never the text); when that cannot be written,
+nothing is pasted. Cleanup, after stopping the app in front, writes a single space over the
+clipboard through a control-only scrcpy session (no video, no wake, no setting changed) and reads
+it back, because the server acknowledges a write whether or not it worked. Anything else read back
+fails the round, and the device is quarantined with the record kept. A space and not an empty
+string: on a Galaxy S9+ an empty write read back empty while the paste key still inserted the old
+text.
+
+**Limit: clipboard history is not cleared.** A keyboard that keeps its own history (the Samsung
+keyboard does) still lists every pasted text, and the next user of the phone can open it. Nothing
+here can clear that history, so do not paste secrets into a shared phone. What the app under test
+saved of a text goes only with that app's data, and copying on the phone without a paste leaves no
+record, so cleanup does not touch the clipboard then, as before.
 
 ## Verified
 

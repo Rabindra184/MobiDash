@@ -885,6 +885,10 @@ pub enum InputEvent {
     Text {
         text: String,
     },
+    /// Put the text on the device's clipboard and paste it.
+    Paste {
+        text: String,
+    },
     /// A wheel scroll at a point, in notches: `dx` right and `dy` up are positive.
     Scroll {
         x: f64,

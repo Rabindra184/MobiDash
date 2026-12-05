@@ -30,16 +30,17 @@ from the device's platform and its own configuration only: no probing of the dev
 started. A capability means "this Node will attempt it on this device"; an attempt can still fail
 at run time, and that stays a run-time error.
 
-| Capability                     | Android | iOS                                                                                       |
-| ------------------------------ | ------- | ----------------------------------------------------------------------------------------- |
-| `stream.open`                  | yes     | when `XENON_IOS_CAPTURE_APP` is set                                                       |
-| `screen.input`                 | yes     | when the capture helper and `XENON_IOS_INPUT_XCTESTRUN` are set                           |
-| `session.recording`            | yes     | when `XENON_IOS_CAPTURE_APP` is set                                                       |
-| `device.screenshot`            | yes     | when `XENON_IOS_INPUT_XCTESTRUN` or `XENON_IOS_WDA_XCTESTRUN` is set (instruments, below) |
-| `app.install`, `app.uninstall` | yes     | yes                                                                                       |
-| `app.launch`, `app.terminate`  | yes     | when `XENON_IOS_INPUT_XCTESTRUN` or `XENON_IOS_WDA_XCTESTRUN` is set (instruments, below) |
-| `device.cleanup`               | yes     | yes                                                                                       |
-| `automation.start`             | yes     | when `XENON_IOS_WDA_XCTESTRUN` is set (XEN-051)                                           |
+| Capability                      | Android | iOS                                                                                       |
+| ------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
+| `stream.open`                   | yes     | when `XENON_IOS_CAPTURE_APP` is set                                                       |
+| `screen.input`                  | yes     | when the capture helper and `XENON_IOS_INPUT_XCTESTRUN` are set                           |
+| `screen.scroll`, `screen.paste` | yes     | no (ADR-0029 amendment for paste)                                                         |
+| `session.recording`             | yes     | when `XENON_IOS_CAPTURE_APP` is set                                                       |
+| `device.screenshot`             | yes     | when `XENON_IOS_INPUT_XCTESTRUN` or `XENON_IOS_WDA_XCTESTRUN` is set (instruments, below) |
+| `app.install`, `app.uninstall`  | yes     | yes                                                                                       |
+| `app.launch`, `app.terminate`   | yes     | when `XENON_IOS_INPUT_XCTESTRUN` or `XENON_IOS_WDA_XCTESTRUN` is set (instruments, below) |
+| `device.cleanup`                | yes     | yes                                                                                       |
+| `automation.start`              | yes     | when `XENON_IOS_WDA_XCTESTRUN` is set (XEN-051)                                           |
 
 Device settings (ADR-0024) add one capability per setting `device.configure` can change:
 `device.locale`, `device.time_zone`, `device.time`, `device.appearance`, `device.font_scale`,

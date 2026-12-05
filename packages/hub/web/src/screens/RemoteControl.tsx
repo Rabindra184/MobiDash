@@ -71,6 +71,8 @@ import { useMe } from '../LoginGate';
 import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
 
 // Android key codes.
+/** The protocol's bound on one paste. */
+const PASTE_MAX_CHARS = 5000;
 const KEY_BACK = 4;
 const KEY_HOME = 3;
 const KEY_RECENTS = 187;
@@ -835,6 +837,19 @@ function DeviceViewer({
       cancelAnimationFrame(frame);
     };
   }, [wheelOn, send]);
+  // The browser's own paste event: no clipboard permission, and Ctrl or Cmd+V is never taken.
+  const onPaste = (e: React.ClipboardEvent<HTMLCanvasElement>) => {
+    if (!inputSession || selecting || !deviceCan(device, 'screen.paste', false)) return;
+    const s = e.clipboardData.getData('text/plain');
+    if (!s) return;
+    e.preventDefault();
+    if ([...s].length > PASTE_MAX_CHARS) {
+      toast('Too long to paste: at most 5,000 characters', 'error');
+      return;
+    }
+    send({ t: 'paste', s });
+    inspector.screenChanged();
+  };
   const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!inputSession || selecting || e.metaKey || e.ctrlKey) return;
     const code = deviceKey(e, device.platform !== 'ios');
@@ -870,7 +885,9 @@ function DeviceViewer({
           : 'Inspecting. Clicks and keys go to the device.'
         : control
           ? canInput
-            ? 'You are in control. Click and drag on the screen; type to send text.'
+            ? deviceCan(device, 'screen.paste', false)
+              ? 'You are in control. Click, drag or scroll on the screen; type or paste text. Shift+Tab leaves the screen.'
+              : 'You are in control. Click and drag on the screen; type to send text.'
             : 'You hold this device. Its Node cannot send touches or keys to it.'
           : mayControl
             ? 'View only. Nothing you do here reaches the device.'
@@ -1210,6 +1227,7 @@ function DeviceViewer({
                   onPointerUp={onPointerUp}
                   onPointerCancel={onPointerUp}
                   onKeyDown={onKeyDown}
+                  onPaste={onPaste}
                   style={{
                     display: 'block',
                     // The frame around the canvas adds 22px; the phone fits the stage, so nothing

@@ -90,7 +90,7 @@ export interface ReportedDevice {
   ready: boolean;
   audio?: AudioCapability;
   /**
-   * What this Node will attempt on the device, from its platform and the Node's configuration (docs/adr/0019): command names such as device.screenshot or app.launch, session.recording, screen.input for input on a stream, and screen.scroll for wheel scrolling on it. Absent from older Nodes, which the Hub treats as unknown.
+   * What this Node will attempt on the device, from its platform and the Node's configuration (docs/adr/0019): command names such as device.screenshot or app.launch, session.recording, screen.input for input on a stream, screen.scroll for wheel scrolling on it and screen.paste for pasting into it. Absent from older Nodes, which the Hub treats as unknown.
    */
   capabilities?: string[];
   [k: string]: unknown;
@@ -614,7 +614,7 @@ export interface MediaMeta {
   [k: string]: unknown;
 }
 
-export type InputEvent = TouchEvent | KeyEvent | TextEvent | ScrollEvent;
+export type InputEvent = TouchEvent | KeyEvent | TextEvent | PasteEvent | ScrollEvent;
 
 /**
  * Media channel, Hub to Node: one input event as a text frame. The Node applies it only when fencing_token is the token of the lease the device is currently under. Coordinates are in stream pixels.
@@ -639,6 +639,14 @@ export interface KeyEvent {
 }
 export interface TextEvent {
   kind: 'text';
+  text: string;
+  [k: string]: unknown;
+}
+/**
+ * Put the text on the device's clipboard and paste it. Sent only to a device that lists screen.paste; the Node clears the clipboard when the lease is cleaned up.
+ */
+export interface PasteEvent {
+  kind: 'paste';
   text: string;
   [k: string]: unknown;
 }
@@ -899,7 +907,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
           "$ref": "#/definitions/AudioCapability"
         },
         "capabilities": {
-          "description": "What this Node will attempt on the device, from its platform and the Node's configuration (docs/adr/0019): command names such as device.screenshot or app.launch, session.recording, screen.input for input on a stream, and screen.scroll for wheel scrolling on it. Absent from older Nodes, which the Hub treats as unknown.",
+          "description": "What this Node will attempt on the device, from its platform and the Node's configuration (docs/adr/0019): command names such as device.screenshot or app.launch, session.recording, screen.input for input on a stream, screen.scroll for wheel scrolling on it and screen.paste for pasting into it. Absent from older Nodes, which the Hub treats as unknown.",
           "type": "array",
           "items": {
             "type": "string",
@@ -1656,6 +1664,26 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
                 "text": {
                   "type": "string",
                   "maxLength": 300
+                }
+              }
+            },
+            {
+              "title": "PasteEvent",
+              "description": "Put the text on the device's clipboard and paste it. Sent only to a device that lists screen.paste; the Node clears the clipboard when the lease is cleaned up.",
+              "type": "object",
+              "required": [
+                "kind",
+                "text"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "paste"
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 5000
                 }
               }
             },

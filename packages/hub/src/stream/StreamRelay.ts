@@ -945,6 +945,11 @@ export function toInputEvent(message: any): nodeProtocol.InputEvent | null {
   if (message?.t === 'text' && typeof message.s === 'string' && message.s.length > 0) {
     return { kind: 'text', text: message.s.slice(0, 300) };
   }
+  // Too long is refused, not cut: half a pasted token is worse than none. Never logged.
+  if (message?.t === 'paste' && typeof message.s === 'string') {
+    const length = [...message.s].length;
+    return length > 0 && length <= 5000 ? { kind: 'paste', text: message.s } : null;
+  }
   if (message?.t === 'scroll') {
     const [x, y, dx, dy] = [message.x, message.y, message.dx, message.dy].map(Number);
     if (![x, y, dx, dy].every(Number.isFinite) || (dx === 0 && dy === 0)) return null;

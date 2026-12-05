@@ -763,6 +763,91 @@ pub fn scroll(x: i32, y: i32, width: u16, height: u16, h: f64, v: f64) -> Vec<u8
     m
 }
 
+/// Put `text` on the device's clipboard and, with `paste`, press the paste key (Android 7 and
+/// later). With a `sequence` other than 0 the server acknowledges it.
+pub fn set_clipboard(sequence: u64, text: &str, paste: bool) -> Vec<u8> {
+    let mut m = Vec::with_capacity(14 + text.len());
+    m.push(9); // set clipboard
+    m.extend_from_slice(&sequence.to_be_bytes());
+    m.push(paste as u8);
+    m.extend_from_slice(&(text.len() as u32).to_be_bytes());
+    m.extend_from_slice(text.as_bytes());
+    m
+}
+
+/// Ask for the device's clipboard, without pressing copy first.
+pub fn get_clipboard() -> Vec<u8> {
+    vec![8, 0]
+}
+
+const CLEAR_SEQUENCE: u64 = 1;
+/// Written over a pasted text. Not the empty string: a Galaxy S9+ read back empty and still
+/// pasted the old text.
+const OVERWRITE: &str = " ";
+
+/// Overwrite the clipboard over a control socket and read it back. The server acknowledges a set
+/// whether or not it worked, so only the overwrite read back counts.
+async fn confirm_cleared<S>(control: &mut S) -> Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    control
+        .write_all(&set_clipboard(CLEAR_SEQUENCE, OVERWRITE, false))
+        .await?;
+    control.write_all(&get_clipboard()).await?;
+    // Device messages: 1 = clipboard acknowledged (u64), 0 = clipboard (u32 length, text).
+    let mut ack = [0u8; 9];
+    control
+        .read_exact(&mut ack)
+        .await
+        .context("no acknowledgement of the clipboard")?;
+    if ack[0] != 1 || ack[1..] != CLEAR_SEQUENCE.to_be_bytes() {
+        bail!("unexpected answer to clearing the clipboard");
+    }
+    let mut reply = [0u8; 5];
+    control
+        .read_exact(&mut reply)
+        .await
+        .context("the clipboard was not read back")?;
+    if reply[0] != 0 {
+        bail!("unexpected answer to reading the clipboard");
+    }
+    // At most as many bytes as the overwrite are read: the rest may be what someone pasted.
+    let mut text = [0u8; OVERWRITE.len()];
+    let length = u32::from_be_bytes(reply[1..].try_into()?) as usize;
+    if length == OVERWRITE.len() {
+        control
+            .read_exact(&mut text)
+            .await
+            .context("the clipboard was not read back")?;
+    }
+    if text != OVERWRITE.as_bytes() {
+        bail!("the clipboard was not overwritten");
+    }
+    Ok(())
+}
+
+/// Overwrite the device's clipboard through a control-only scrcpy session. It neither wakes the
+/// screen nor changes a setting.
+pub async fn clear_clipboard(adb_path: &str, serial: &str) -> Result<()> {
+    let options = [
+        "video=false",
+        "audio=false",
+        "control=true",
+        "clipboard_autosync=false",
+        "power_on=false",
+        "cleanup=false",
+    ]
+    .map(String::from);
+    let (mut server, port, _forward) = launch(adb_path, serial, &options).await?;
+    // With neither video nor audio, the first socket is the control socket.
+    let mut control = first_socket(port, &mut server).await?;
+    timeout(Duration::from_secs(10), confirm_cleared(&mut control))
+        .await
+        .context("clearing the clipboard timed out")?
+}
+
 /// Ask the server to restart its encoder (`RESET_VIDEO`, no payload). It answers with a new
 /// session packet, a new codec config and a keyframe, so a viewer that joined mid-group can
 /// start decoding. Every decoder on the stream resets, so callers rate-limit it.
@@ -811,8 +896,68 @@ mod tests {
         let full = scroll(0, 0, 1, 1, 99.0, -99.0);
         assert_eq!(&full[13..15], &i16::MAX.to_be_bytes());
         assert_eq!(&full[15..17], &i16::MIN.to_be_bytes());
+        // parseSetClipboard: sequence, paste flag, length, text. parseGetClipboard: copy key.
+        assert_eq!(
+            set_clipboard(0, "hé", true),
+            [&[9u8][..], &[0; 8], &[1], &[0, 0, 0, 3], "hé".as_bytes()].concat()
+        );
+        assert_eq!(
+            set_clipboard(7, "", false)[..10],
+            [9, 0, 0, 0, 0, 0, 0, 0, 7, 0]
+        );
+        assert_eq!(get_clipboard(), vec![8, 0]);
         // TYPE_RESET_VIDEO in scrcpy 5.0.1's ControlMessage, read with no payload.
         assert_eq!(reset_video(), vec![17]);
+    }
+
+    /// Play the server's side: take the Node's two messages and answer `replies`.
+    async fn confirm_against(replies: &[u8]) -> Result<Vec<u8>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut node, mut server) = tokio::io::duplex(256);
+        let replies = replies.to_vec();
+        let answer = tokio::spawn(async move {
+            let mut sent = vec![0u8; set_clipboard(CLEAR_SEQUENCE, " ", false).len() + 2];
+            server.read_exact(&mut sent).await.unwrap();
+            server.write_all(&replies).await.unwrap();
+            sent
+        });
+        let result = confirm_cleared(&mut node).await;
+        let sent = answer.await.unwrap();
+        assert_eq!(sent[sent.len() - 2..], get_clipboard()[..]);
+        result.map(|()| sent)
+    }
+
+    /// The server's ACK says only that it handled the message, not that the clipboard changed
+    /// (Controller.setClipboard), so the clipboard is read back. It is overwritten with a space,
+    /// not emptied: a Galaxy S9+ went on pasting the old text after an empty one was written.
+    #[tokio::test]
+    async fn a_clipboard_is_cleared_only_when_the_overwrite_reads_back() {
+        let ack = |n: u64| [&[1u8][..], &n.to_be_bytes()].concat();
+        let ok = [ack(CLEAR_SEQUENCE), vec![0, 0, 0, 0, 1, b' ']].concat();
+        let sent = confirm_against(&ok).await.unwrap();
+        assert_eq!(
+            sent[..sent.len() - 2],
+            set_clipboard(CLEAR_SEQUENCE, " ", false)[..]
+        );
+
+        for kept in [&b"hi"[..], b"h", b""] {
+            let reply = [
+                ack(CLEAR_SEQUENCE),
+                vec![0, 0, 0, 0, kept.len() as u8],
+                kept.to_vec(),
+            ]
+            .concat();
+            let error = confirm_against(&reply).await.unwrap_err().to_string();
+            assert!(
+                error.contains("not overwritten") && !error.contains("hi"),
+                "{error}"
+            );
+        }
+
+        let wrong = [ack(CLEAR_SEQUENCE + 1), vec![0, 0, 0, 0, 1, b' ']].concat();
+        assert!(confirm_against(&wrong).await.is_err());
+        // A closed socket after the ACK: nothing was read back.
+        assert!(confirm_against(&ack(CLEAR_SEQUENCE)).await.is_err());
     }
 
     #[test]
