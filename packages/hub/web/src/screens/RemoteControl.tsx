@@ -68,7 +68,13 @@ import { toast } from '../toast';
 import type { FarmDevice } from '../api';
 import { useMe } from '../LoginGate';
 import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
-import { failureWords, keptLine, unkeptLine, withKeepNotice } from '../manualSessionModel';
+import {
+  failureWords,
+  keptLine,
+  keptStateOf,
+  unkeptLine,
+  withKeepNotice,
+} from '../manualSessionModel';
 
 // Android key codes.
 const KEY_BACK = 4;
@@ -671,6 +677,9 @@ function DeviceViewer({
   const [graceHours, setGraceHours] = useState<number | null>(null);
   const [keeping, setKeeping] = useState(false);
   const [keepError, setKeepError] = useState<string | null>(null);
+  /** The session held now, for answers that arrive after control changed. */
+  const controlRef = useRef(control);
+  controlRef.current = control;
   useEffect(() => {
     setKept(null);
     setKeepError(null);
@@ -726,6 +735,16 @@ function DeviceViewer({
         .catch(() => undefined);
     } catch (err: any) {
       setMessage(failureWords(err, 'The screenshot failed'));
+      // The Hub keeps the session before the Node captures, so a failed capture may still have
+      // kept it: no longer among the caller's unkept sessions means kept.
+      const sessionId = control;
+      fetchRecentManualSessions()
+        .then((r) => {
+          if (controlRef.current === sessionId && keptStateOf(sessionId, r.sessions).kept) {
+            setKept((k) => k ?? { reason: null });
+          }
+        })
+        .catch(() => undefined);
     } finally {
       setShooting(false);
     }
