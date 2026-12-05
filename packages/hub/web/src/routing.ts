@@ -19,6 +19,7 @@ export const ROUTE_KEYS = [
   'live',
   'nodes',
   'reservations',
+  'tunnels',
   'apps',
   'webhooks',
   'ai',

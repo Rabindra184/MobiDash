@@ -60,6 +60,7 @@ import { reconnectDelayMs, STREAM_STABLE_MS } from '../reconnect';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import { DeviceAppsDialog } from './DeviceAppsDialog';
+import { DeviceSettingsPanel } from './DeviceSettingsPanel';
 import { toast } from '../toast';
 import type { FarmDevice } from '../api';
 import { useMe } from '../LoginGate';
@@ -1352,6 +1353,14 @@ function DeviceViewer({
                           !control || reading,
                         ),
                     ].filter(Boolean) as ReactNode[],
+                  )}
+                  {control && can('devices:control') && (
+                    <div>
+                      <div className="mb-1.5 text-xs font-medium text-text-muted">
+                        Device settings
+                      </div>
+                      <DeviceSettingsPanel sessionId={control} capabilities={device.capabilities} />
+                    </div>
                   )}
                   {canInput && (
                     <div>

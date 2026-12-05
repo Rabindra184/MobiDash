@@ -6,6 +6,9 @@
    Shape adapters normalise backend responses to the flatter shape the
    screens expect (see types.ts). */
 
+import type { PoolBody, PoolMember } from './poolModel';
+import type { NetworkTunnel } from './tunnelModel';
+import type { SdkLeaseSummary } from './agentLeaseModel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -492,6 +495,85 @@ export interface Team {
   updatedAt: string;
 }
 
+// ───────── Agent and SDK leases (ADR-0030) ─────────
+export const fetchSdkLeases = (): Promise<SdkLeaseSummary[]> =>
+  apiFetch<{ leases: SdkLeaseSummary[] }>('/v1/sdk/leases').then((r) => r.leases ?? []);
+
+/**
+ * Save the organisation's Nodes' capture CA certificates (`xenon-capture-ca.pem`), for a debug
+ * build's network_security_config. Fetched with the current credential, then saved as a file.
+ */
+export async function downloadCaptureCa(): Promise<void> {
+  const res = await hubFetch('/v1/network-capture/ca', {
+    headers: { Accept: 'application/x-pem-file' },
+  });
+  if (!res.ok) throw await failureOf(res);
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'xenon-capture-ca.pem';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ───────── Private-network tunnels (ADR-0025) ─────────
+export const fetchTunnels = (): Promise<NetworkTunnel[]> =>
+  apiFetch<{ tunnels: NetworkTunnel[] }>('/v1/network-tunnels').then((r) => r.tunnels ?? []);
+
+export const createTunnel = (body: {
+  name?: string;
+  hosts: string[];
+  expiresInMinutes?: number;
+}): Promise<NetworkTunnel> =>
+  apiFetch<NetworkTunnel>('/v1/network-tunnels', jsonBody('POST', body));
+
+export const closeTunnel = (id: string): Promise<NetworkTunnel> =>
+  apiFetch<NetworkTunnel>(`/v1/network-tunnels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+// ───────── Device pools (ADR-0020) ─────────
+export interface Pool {
+  id: string;
+  name: string;
+  description: string | null;
+  /** Udids, sorted. */
+  devices: string[];
+  members: { type: 'user' | 'service_account' | 'bootstrap' | 'team'; id: string }[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A pool refusal keeps the Hub's whole body: it names the clashing devices or members. */
+export interface PoolError extends ApiError {
+  body?: { error?: string; message?: string; devices?: string[]; members?: PoolMember[] };
+}
+
+async function poolRequest<T>(path: string, init: RequestInit): Promise<T> {
+  const res = await hubFetch(path, {
+    ...init,
+    headers: { Accept: 'application/json', ...((init.headers as Record<string, string>) ?? {}) },
+  });
+  if (!res.ok) {
+    const copy = res.clone();
+    const err: PoolError = await failureOf(res);
+    err.body = (await copy.json().catch(() => undefined)) as PoolError['body'];
+    throw err;
+  }
+  const raw = await res.text();
+  return (raw ? JSON.parse(raw) : undefined) as T;
+}
+
+export const fetchPools = (): Promise<Pool[]> =>
+  apiFetch<{ pools: Pool[] }>('/v1/pools').then((r) => r.pools ?? []);
+
+export const createPool = (body: PoolBody): Promise<Pool> =>
+  poolRequest<Pool>('/v1/pools', jsonBody('POST', body));
+
+export const updatePool = (id: string, body: Partial<PoolBody>): Promise<Pool> =>
+  poolRequest<Pool>(`/v1/pools/${encodeURIComponent(id)}`, jsonBody('PATCH', body));
+
+export const deletePool = (id: string): Promise<void> =>
+  poolRequest<void>(`/v1/pools/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
 export const fetchTeams = (): Promise<Team[]> =>
   apiFetch<{ teams: Team[] }>('/v1/teams').then((r) => r.teams ?? []);
 
@@ -746,6 +828,7 @@ function adaptV1Node(raw: RawV1Node): DashboardNode {
 interface RawV1Device {
   id: string;
   udid: string;
+  metadata?: Record<string, string> | null;
   name?: string | null;
   platform?: string | null;
   osVersion?: string | null;
@@ -819,6 +902,7 @@ function adaptV1Device(raw: RawV1Device): DashboardDevice {
     battery: raw.batteryLevel ?? null,
     thermal: raw.thermalStatus ?? null,
     tags: raw.tags ?? [],
+    metadata: raw.metadata ?? {},
     current_session: raw.sessionId ?? null,
     reserved_by: raw.reservedBy ?? null,
     reserved_until: raw.reservedUntil ?? null,
@@ -1445,6 +1529,27 @@ export const unblockDevice = (id: string): Promise<void> =>
     () => undefined,
   );
 
+/** Mark a device faulty with a reason; 409 while it is leased, executing or reserved. */
+export const quarantineDevice = (id: string, reason: string): Promise<void> =>
+  apiFetch(`/v1/devices/${encodeURIComponent(id)}/quarantine`, jsonBody('POST', { reason })).then(
+    () => undefined,
+  );
+
+export const unquarantineDevice = (id: string): Promise<void> =>
+  apiFetch(`/v1/devices/${encodeURIComponent(id)}/unquarantine`, jsonBody('POST', {})).then(
+    () => undefined,
+  );
+
+/** Replace the metadata people keep on a device; answers what is now stored. */
+export const replaceDeviceMetadata = (
+  id: string,
+  metadata: Record<string, string>,
+): Promise<Record<string, string>> =>
+  apiFetch<{ metadata: Record<string, string> }>(
+    `/v1/devices/${encodeURIComponent(id)}/metadata`,
+    jsonBody('PUT', { metadata }),
+  ).then((r) => r.metadata);
+
 export const fetchDeviceTags = (id: string): Promise<string[]> =>
   apiFetch<{ tags: string[] }>(`/v1/devices/${encodeURIComponent(id)}/tags`).then(
     (r) => r.tags ?? [],
@@ -1634,6 +1739,16 @@ export const deviceCan = (device: FarmDevice, capability: string, fallback: bool
   device.capabilities ? device.capabilities.includes(capability) : fallback;
 
 export const fetchFarmDevices = (): Promise<FarmDevice[]> => apiFetch<FarmDevice[]>('/v1/devices');
+
+/**
+ * Change settings of the device a session holds until its lease ends (ADR-0024); cleanup puts
+ * every one back. `body` comes from `buildDeviceConfig` (`deviceConfigModel.ts`).
+ */
+export const configureSessionDevice = (
+  sessionId: string,
+  body: Record<string, unknown>,
+): Promise<{ applied?: string[] } & Record<string, unknown>> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/device-config`, jsonBody('POST', body));
 
 export type ControlOutcome =
   | { ok: true; sessionId: string; expiresAt: string }

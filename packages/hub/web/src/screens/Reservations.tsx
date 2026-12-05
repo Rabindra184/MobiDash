@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AgentLeases } from './AgentLeases';
 import type { FormEvent } from 'react';
 import {
   Btn,
@@ -87,7 +88,7 @@ export const ReservationsScreen = () => {
     id?: string;
     slot?: { startsAt: number; endsAt: number };
   } | null>(null);
-  const [view, setView] = useState<'list' | 'calendar'>('list');
+  const [view, setView] = useState<'list' | 'calendar' | 'agents'>('list');
   // Bumped when the dialog books, so the calendar reads again at once.
   const [booked, setBooked] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
@@ -202,6 +203,7 @@ export const ReservationsScreen = () => {
             options={[
               ['list', 'List'],
               ['calendar', 'Calendar'],
+              ['agents', 'Agent leases'],
             ]}
             onChange={setView}
           />
@@ -218,7 +220,9 @@ export const ReservationsScreen = () => {
         </div>
       }
     >
-      {view === 'calendar' ? (
+      {view === 'agents' ? (
+        <AgentLeases />
+      ) : view === 'calendar' ? (
         <Panel noPad style={{ ...sectionStyle, minWidth: 0 }}>
           <BookingCalendar
             devices={devices}

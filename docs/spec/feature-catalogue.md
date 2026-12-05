@@ -25,7 +25,7 @@ capability matrix, never faked.
 | DEV-006 | Battery, storage, memory, temperature      | P1  | 🟡     | Android all; iOS battery + storage only (ADR-0023)          |
 | DEV-007 | Capability detection                       | P0  | ✅     | per-device list from the Node (ADR-0019)                    |
 | DEV-008 | Tags, labels, custom metadata              | P0  | ✅     | tags; model, manufacturer; metadata shown (ADR-0020)        |
-| DEV-009 | Groups and pools                           | P0  | ✅     | API only; dashboard ⬜ (ADR-0020)                           |
+| DEV-009 | Groups and pools                           | P0  | ✅     | pools on the dashboard's Organisation page (ADR-0020)       |
 | DEV-010 | History and state transitions              | P1  | ✅     | `device_events`; `GET /v1/devices/:id/history` (XEN-101)    |
 | DEV-011 | Maintenance mode                           | P0  | ✅     |                                                             |
 | DEV-012 | Quarantine and recovery                    | P0  | ✅     | auto after 3 failed grants                                  |
