@@ -26,14 +26,13 @@ const OAUTH = '/xenon/api/v1/oauth';
 const RPC = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
 /** What `devices:read` alone shows on a Hub with self-healing (its two read tools). */
 const READ_ONLY_TOOLS = [
-  'xenon_build_report',
   'xenon_healing_events',
   'xenon_lab_info',
   'xenon_list_devices',
   'xenon_selector_health',
 ];
-/** A viewer who also consented to `artifacts:read` reads a session's report as well. */
-const VIEWER_TOOLS = [...READ_ONLY_TOOLS, 'xenon_session_report'];
+/** A viewer who also consented to `artifacts:read` reads the run reports as well. */
+const VIEWER_TOOLS = [...READ_ONLY_TOOLS, 'xenon_build_report', 'xenon_session_report'].sort();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Browser {

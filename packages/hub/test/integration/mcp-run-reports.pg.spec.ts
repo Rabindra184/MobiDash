@@ -362,6 +362,28 @@ const at = (minutes: number) => new Date(T0 + minutes * 60_000);
   });
 
   describe('the stored evidence', () => {
+    it("finds the first failure and the tail without the rest, and says when it's full", async () => {
+      await run('a-long', admin, { build: 'long-build', status: 'failed', minute: 50 });
+      const timeline = new CommandTimeline(db, { maxPerSession: 8 });
+      const cursor = timeline.cursor(ORG_A, 'a-long');
+      const record = (kind: 'command' | 'status', name: string, status: number | null = 200) =>
+        timeline.record(cursor, { kind, name, status, startedAt: at(50), durationMs: 1 });
+      record('command', 'click');
+      record('status', 'session ended', null);
+      record('status', 'failed', null);
+      record('command', 'find element', 404);
+      record('command', 'source');
+
+      const short = await timeline.outline(ORG_A, 'a-long', 2);
+      expect(short!.firstFailure).to.include({ seq: 2, name: 'failed' });
+      expect(short!.recent.map((c) => c.seq)).to.deep.equal([3, 4]);
+      expect(short!.full).to.equal(false);
+
+      for (let i = 0; i < 5; i++) record('command', 'click');
+      expect((await timeline.outline(ORG_A, 'a-long', 2))!.full).to.equal(true);
+      expect(await timeline.outline(ORG_B, 'a-long', 2)).to.equal(null);
+    });
+
     it("reads one session's timeline, crashes, heals and artifacts", async () => {
       const report = await sessionReport(readers, admin, 'a-hidden-failed');
 
@@ -387,8 +409,11 @@ const at = (minutes: number) => new Date(T0 + minutes * 60_000);
           strategy: 'id',
           tier: 'Fuzzy XML',
           healedSelector: '//android.widget.Button',
+          healedStrategy: 'xpath',
         },
       ]);
+      expect(report.status).to.equal('failed');
+      expect(report.timelineTruncated).to.equal(false);
       expect(report.artifacts).to.have.length(1);
       expect(report.artifacts[0]).to.include({
         kind: 'screenshot',

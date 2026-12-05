@@ -334,12 +334,7 @@ export class CommandTimeline {
     sessionId: string,
     page: { after?: number; limit?: number } = {},
   ): Promise<{ sessionId: string; items: TimelineView[]; next: number | null } | null> {
-    const known = await this.db.sessionRequest.findFirst({
-      // An SDK lease's place in line (ADR-0030) is no session.
-      where: { id: sessionId, organizationId: orgId, kind: 'session' },
-      select: { id: true },
-    });
-    if (!known) return null;
+    if (!(await this.known(orgId, sessionId))) return null;
     // A live session's newest entries may still be queued.
     await this.flush();
     const limit = Math.min(Math.max(page.limit ?? 500, 1), 1_000);
@@ -354,6 +349,59 @@ export class CommandTimeline {
     });
     const more = rows.length > limit;
     const items = rows.slice(0, limit);
+    return {
+      sessionId,
+      items: await this.views(orgId, sessionId, items),
+      next: more ? items[items.length - 1].seq : null,
+    };
+  }
+
+  /**
+   * What a report keeps of a timeline: its first failure (a failed command, or the test's failed
+   * verdict) and its last `tail` entries, without reading the rest. `full` says the session
+   * reached the cap, so what came after is not there. Null as `list`.
+   */
+  async outline(
+    orgId: string,
+    sessionId: string,
+    tail: number,
+  ): Promise<{ firstFailure: TimelineView | null; recent: TimelineView[]; full: boolean } | null> {
+    if (!(await this.known(orgId, sessionId))) return null;
+    await this.flush();
+    const where = { organizationId: orgId, sessionId };
+    const [failure, last] = await Promise.all([
+      this.db.sessionCommand.findFirst({
+        where: {
+          ...where,
+          OR: [
+            { error: { not: null } },
+            { status: { gte: 400 } },
+            { kind: 'status', name: 'failed' },
+          ],
+        },
+        orderBy: { seq: 'asc' },
+      }),
+      this.db.sessionCommand.findMany({ where, orderBy: { seq: 'desc' }, take: tail }),
+    ]);
+    const rows: any[] = last.reverse();
+    const views = await this.views(orgId, sessionId, failure ? [failure, ...rows] : rows);
+    return {
+      firstFailure: failure ? views[0] : null,
+      recent: failure ? views.slice(1) : views,
+      full: rows.length > 0 && rows[rows.length - 1].seq >= this.maxPerSession - 1,
+    };
+  }
+
+  private async known(orgId: string, sessionId: string): Promise<boolean> {
+    return !!(await this.db.sessionRequest.findFirst({
+      // An SDK lease's place in line (ADR-0030) is no session.
+      where: { id: sessionId, organizationId: orgId, kind: 'session' },
+      select: { id: true },
+    }));
+  }
+
+  /** Rows as the API shows them, with the screenshots that are still stored. */
+  private async views(orgId: string, sessionId: string, items: any[]): Promise<TimelineView[]> {
     const shots: any[] = items.some((r) => r.tunnelId)
       ? await this.db.artifact.findMany({
           where: {
@@ -379,36 +427,32 @@ export class CommandTimeline {
           ).map((a: { id: string }) => a.id)
         : [],
     );
-    return {
-      sessionId,
-      items: items.map((r) => ({
-        id: r.id,
-        seq: r.seq,
-        kind: r.kind,
-        at: r.startedAt.toISOString(),
-        durationMs: r.durationMs,
-        method: r.method,
-        path: r.path,
-        name: r.name,
-        detail: r.detail,
-        status: r.status,
-        error: r.error,
-        message: r.message,
-        screenshotArtifactId:
-          (r.screenshotArtifactId && stored.has(r.screenshotArtifactId)
-            ? r.screenshotArtifactId
-            : null) ??
-          (r.tunnelId && r.tunnelRequestId !== null
-            ? (byRequest.get(failureScreenshotRequestId(r.tunnelId, r.tunnelRequestId)) ?? null)
-            : null),
-        correlation: {
-          appiumSessionId: r.appiumSessionId,
-          tunnelId: r.tunnelId,
-          tunnelRequestId: r.tunnelRequestId,
-          clientRequestId: r.clientRequestId,
-        },
-      })),
-      next: more ? items[items.length - 1].seq : null,
-    };
+    return items.map((r) => ({
+      id: r.id,
+      seq: r.seq,
+      kind: r.kind,
+      at: r.startedAt.toISOString(),
+      durationMs: r.durationMs,
+      method: r.method,
+      path: r.path,
+      name: r.name,
+      detail: r.detail,
+      status: r.status,
+      error: r.error,
+      message: r.message,
+      screenshotArtifactId:
+        (r.screenshotArtifactId && stored.has(r.screenshotArtifactId)
+          ? r.screenshotArtifactId
+          : null) ??
+        (r.tunnelId && r.tunnelRequestId !== null
+          ? (byRequest.get(failureScreenshotRequestId(r.tunnelId, r.tunnelRequestId)) ?? null)
+          : null),
+      correlation: {
+        appiumSessionId: r.appiumSessionId,
+        tunnelId: r.tunnelId,
+        tunnelRequestId: r.tunnelRequestId,
+        clientRequestId: r.clientRequestId,
+      },
+    }));
   }
 }

@@ -32,11 +32,11 @@ function tools(reports?: ReportReaders | null): McpTool[] {
 const named = (list: McpTool[], name: string) => list.find((t) => t.name === name) as McpTool;
 
 describe('MCP report tools', () => {
-  it('serves both, read only, each under its own permission', () => {
+  it('serves both, read only, to who may read run results', () => {
     // No healing is wired here: the reports do not depend on it.
     const list = tools(empty);
 
-    expect(named(list, 'xenon_build_report').permission).to.equal('devices:read');
+    expect(named(list, 'xenon_build_report').permission).to.equal('artifacts:read');
     expect(named(list, 'xenon_session_report').permission).to.equal('artifacts:read');
     for (const name of NAMES) {
       expect(named(list, name).annotations).to.deep.equal({

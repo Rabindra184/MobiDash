@@ -14,7 +14,7 @@ const principal = (scopes: 'all' | string[], role = 'engineer') =>
   }) as unknown as Principal;
 
 const FULL = principal('all');
-const NO_ARTIFACTS = principal(['devices:read']);
+const NO_CONTROL = principal(['devices:read', 'artifacts:read']);
 
 const summary = (i: number, status = 'failed') => ({
   id: `s${i}`,
@@ -45,6 +45,7 @@ function readers(
     found?: any;
     hidden?: boolean;
     timeline?: any[];
+    full?: boolean;
     crashes?: any[];
     artifacts?: any[];
     healing?: any[] | null;
@@ -115,19 +116,24 @@ function readers(
         };
       },
     },
+    // Which entry is the first failure is the timeline's own query: the Postgres suite checks it.
     timeline: {
-      async list(_org, _id, page) {
+      async outline(_org, _id, tail) {
         const all = o.timeline ?? [];
-        const after = page?.after ?? 0;
-        const limit = page?.limit ?? 1000;
-        const items = all.filter((e) => e.seq > after).slice(0, limit);
-        const next = items.length === limit ? items[items.length - 1].seq : null;
-        return { sessionId: _id, items, next } as any;
+        return {
+          firstFailure: all.find((e) => e.error !== null) ?? null,
+          recent: all.slice(-tail),
+          full: o.full ?? false,
+        } as any;
       },
     },
     crashes: {
       async list() {
         return o.crashes ?? [];
+      },
+      async countByKind() {
+        const of = (kind: string) => (o.crashes ?? []).filter((c) => c.kind === kind).length;
+        return { crash: of('crash'), anr: of('anr') };
       },
     },
     artifacts: {
@@ -223,16 +229,12 @@ describe('buildReport', () => {
     expect(r.sessions[0].failure!.likelyCause!.length).to.equal(1000);
   });
 
-  it('counts crashes and ANRs only for a caller who holds artifacts:read', async () => {
+  it('counts crashes and ANRs of a failed session, and cuts a long session name', async () => {
     const crashes = [{ kind: 'crash' }, { kind: 'crash' }, { kind: 'anr' }] as any[];
-    const without = await buildReport(
-      readers({ sessions: [summary(0)], crashes }),
-      NO_ARTIFACTS,
-      'b1',
-    );
-    expect(without.sessions[0].failure).to.not.have.property('crashes');
-    const withIt = await buildReport(readers({ sessions: [summary(0)], crashes }), FULL, 'b1');
-    expect(withIt.sessions[0].failure!.crashes).to.deep.equal({ crash: 2, anr: 1 });
+    const sessions = [{ ...summary(0), name: 'n'.repeat(2000) }];
+    const r = await buildReport(readers({ sessions, crashes }), FULL, 'b1');
+    expect(r.sessions[0].failure!.crashes).to.deep.equal({ crash: 2, anr: 1 });
+    expect(r.sessions[0].name!.length).to.equal(1000);
   });
 
   it('reports a running build as not complete and keeps null causes present', async () => {
@@ -279,7 +281,7 @@ describe('sessionReport', () => {
     expect(e.error).to.equal('not_found');
   });
 
-  it('names the first failure even when older than the last 30 entries', async () => {
+  it("carries the timeline's first failure and tail, and says when the timeline filled up", async () => {
     const timeline = Array.from({ length: 40 }, (_, i) =>
       entry(i + 1, i + 1 === 3 ? { error: 'no such element' } : {}),
     );
@@ -287,15 +289,15 @@ describe('sessionReport', () => {
     expect(r.firstFailure!.seq).to.equal(3);
     expect(r.recent.length).to.equal(30);
     expect(r.recent[0].seq).to.equal(11);
+    expect(r.timelineTruncated).to.equal(false);
+    expect((await sessionReport(readers({ full: true }), FULL, 's1')).timelineTruncated).to.equal(
+      true,
+    );
   });
 
-  it('treats a status of 400 or more as a failed command', async () => {
-    const r = await sessionReport(
-      readers({ timeline: [entry(1), entry(2, { status: 404 })] }),
-      FULL,
-      's1',
-    );
-    expect(r.firstFailure!.seq).to.equal(2);
+  it("gives the session's status bucket, as the build report does", async () => {
+    const r = await sessionReport(readers({ found: { status: 'success' } }), FULL, 's1');
+    expect(r.status).to.equal('passed');
   });
 
   it('asks for artifacts without the kinds the caller may not read, and returns only safe keys', async () => {
@@ -312,7 +314,7 @@ describe('sessionReport', () => {
         sessionId: 's1',
       },
     ];
-    const r = await sessionReport(readers({ artifacts }, calls), NO_ARTIFACTS, 's1');
+    const r = await sessionReport(readers({ artifacts }, calls), NO_CONTROL, 's1');
     expect(calls.artifactHidden).to.deep.equal(['network_capture']);
     expect(Object.keys(r.artifacts[0]).sort()).to.deep.equal([
       'createdAt',
@@ -333,6 +335,7 @@ describe('sessionReport', () => {
             originalStrategy: 'id',
             tier: 2,
             healedSelector: '#b',
+            healedStrategy: 'xpath',
             confidence: 1,
           },
         ],
@@ -341,7 +344,7 @@ describe('sessionReport', () => {
       's1',
     );
     expect(heals.heals).to.deep.equal([
-      { selector: '#a', strategy: 'id', tier: 2, healedSelector: '#b' },
+      { selector: '#a', strategy: 'id', tier: 2, healedSelector: '#b', healedStrategy: 'xpath' },
     ]);
   });
 
@@ -460,22 +463,6 @@ describe('sessionReport', () => {
 });
 
 describe('run reports after review', () => {
-  it("counts the test's failed verdict as a failure, not the session ending", async () => {
-    const report = await sessionReport(
-      readers({
-        timeline: [
-          entry(1, { kind: 'status', name: 'session ended', status: null }),
-          entry(2, { kind: 'status', name: 'passed', status: null }),
-          entry(3, { kind: 'status', name: 'failed', status: null }),
-        ],
-      }),
-      FULL,
-      's1',
-    );
-    expect(report.firstFailure).to.include({ seq: 3, kind: 'status', name: 'failed' });
-    expect(report.recent.map((c) => c.kind)).to.deep.equal(['status', 'status', 'status']);
-  });
-
   it("cuts a command's name and path and a crash's process at 1000 characters", async () => {
     const report = await sessionReport(
       readers({

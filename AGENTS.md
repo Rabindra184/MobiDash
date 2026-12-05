@@ -118,7 +118,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `pluginCompat.ts`, one list with `/wd/hub`) through `AutomationService.command`, never one that
   would reach Appium; the two recording tools record the caller's own session on each phone
   named, mid-session, never another person's (ADR-0048: `groupId` is those session ids).
-  `xenon_build_report` (`devices:read`) and `xenon_session_report` (`artifacts:read`,
+  `xenon_build_report` and `xenon_session_report` (both `artifacts:read`,
   `mcp/runReports.ts`) tell an agent how a suite run went, read as the caller, bounded, no URLs.
 - **Self-healing and Selector Health** (ADR-0031, ADR-0047, `packages/hub/src/healing/`): the
   Hub, not the Node, heals a root `find element` that answers `no such element` on `/wd/hub`,

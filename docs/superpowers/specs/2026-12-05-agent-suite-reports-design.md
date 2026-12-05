@@ -63,8 +63,8 @@ artifacts all live behind REST routes it does not use. This adds the reading sid
 - Both tools read as the caller, exactly as REST does: their organisation only, team pools
   hiding sessions on devices the caller may not see (`TeamVisibility`, the creator still seeing
   their own), another organisation's or a hidden session answered as not found.
-- `xenon_build_report` needs `devices:read` (what every member and every agent grant holds;
-  REST session reads need membership only).
+- `xenon_build_report` needs `artifacts:read` (changed in review: `devices:read` would have let
+  every existing agent grant read run results nobody consented to).
 - `xenon_session_report` needs `artifacts:read`, as REST's crashes, logs and bug report do.
 - **Agent sign-in scope (decided with the user; an ADR-0045 amendment):** add `artifacts:read` to
   `OAUTH_SCOPES`, so an OAuth agent can be granted it on the consent screen. Without it an agent
@@ -105,10 +105,8 @@ artifacts all live behind REST routes it does not use. This adds the reading sid
 
 ## Settled after the builder check (my calls)
 
-- **Fields by permission.** Failure reason, category and likely cause come with `devices:read`
-  (REST's `/failure` needs membership only). Crash and ANR counts appear in the build report only
-  when the caller also holds `artifacts:read`, as REST's crashes route does; otherwise the field
-  is left out, never zero.
+- **Fields by permission.** None: both reports need `artifacts:read`, so everything in them is
+  given to whoever is served them.
 - **Size.** Sessions: exact build name, newest first, at most 200, `truncated` when cut. Failure
   detail (reason, category, cause, counts) on at most the 20 newest failed or errored sessions;
   the rest are listed with status only, and `failuresTruncated` says so whenever the build has

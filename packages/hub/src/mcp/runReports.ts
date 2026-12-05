@@ -3,7 +3,7 @@
  * Pure over the readers the Hub already has; every list is bounded and every free-text field is
  * cut, so a report is always small enough to put in a model's context.
  */
-import { can, type Principal } from '../auth/principal';
+import type { Principal } from '../auth/principal';
 import { bucketOf, type BuildSummary, type RunHistory } from '../session/RunHistory';
 import type { CommandTimeline } from '../automation/CommandTimeline';
 import type { SessionCrashService } from '../session/SessionCrashService';
@@ -15,7 +15,6 @@ export const TEXT_MAX = 1_000;
 export const SESSIONS_MAX = 200;
 export const FAILURE_DETAIL_MAX = 20;
 export const RECENT_COMMANDS = 30;
-const TIMELINE_PAGE = 1000;
 export const ARTIFACTS_MAX = 50;
 // SelectorHealthService.events answers 200 at most, so one more than this can be asked for.
 export const HEALS_MAX = 100;
@@ -37,8 +36,8 @@ export interface ReportReaders {
       build: string | null;
     } | null>;
   };
-  timeline: Pick<CommandTimeline, 'list'>;
-  crashes: Pick<SessionCrashService, 'list'>;
+  timeline: Pick<CommandTimeline, 'outline'>;
+  crashes: Pick<SessionCrashService, 'list' | 'countByKind'>;
   artifacts: Pick<ArtifactService, 'list'>;
   /** Absent where self-healing is not wired: a report then lists no heals. */
   healing?: {
@@ -50,8 +49,7 @@ export interface Failure {
   reason: string | null;
   category: string | null;
   likelyCause: string | null;
-  /** Only for a caller holding `artifacts:read`: crashes are evidence like artifacts. */
-  crashes?: { crash: number; anr: number };
+  crashes: { crash: number; anr: number };
 }
 
 export interface BuildReport {
@@ -108,8 +106,16 @@ export interface SessionReport {
   failure: { reason: string | null; category: string | null; likelyCause: string | null };
   firstFailure: Command | null;
   recent: Command[];
+  /** The timeline is full: what the session did after it is not there. */
+  timelineTruncated: boolean;
   crashes: { kind: string; process: string; app: boolean | null; at: string; summary: string }[];
-  heals: { selector: string; strategy: string; tier: number | string; healedSelector: string }[];
+  heals: {
+    selector: string;
+    strategy: string;
+    tier: number | string;
+    healedSelector: string;
+    healedStrategy: string;
+  }[];
   healsTruncated: boolean;
   artifacts: {
     id: string;
@@ -165,14 +171,13 @@ export async function buildReport(
   });
   const failedIds = sessions.filter((s) => bucketOf(s.status) === 'failed').map((s) => s.id);
   const detailed = new Set(failedIds.slice(0, FAILURE_DETAIL_MAX));
-  const wantsCrashes = can(p, 'artifacts:read');
 
   const out: BuildReport['sessions'] = [];
   for (const s of sessions) {
     const endedMs = s.endedAt ? Date.parse(s.endedAt) : null;
     const entry: BuildReport['sessions'][number] = {
       id: s.id,
-      name: s.name,
+      name: cut(s.name),
       device: { name: s.device.name, platform: s.device.platform },
       status: bucketOf(s.status),
       startedAt: s.startedAt,
@@ -180,19 +185,12 @@ export async function buildReport(
     };
     if (detailed.has(s.id)) {
       const row = await r.sessions.find(p.orgId, s.id);
-      const failure: Failure = {
+      entry.failure = {
         reason: cut(row?.failureReason ?? s.failureReason),
         category: row?.failureCategory ?? s.failureCategory ?? null,
         likelyCause: cut(row?.aiAnalysis),
+        crashes: await r.crashes.countByKind(p.orgId, s.id),
       };
-      if (wantsCrashes) {
-        const rows = await r.crashes.list(p.orgId, s.id);
-        failure.crashes = {
-          crash: rows.filter((c) => c.kind === 'crash').length,
-          anr: rows.filter((c) => c.kind === 'anr').length,
-        };
-      }
-      entry.failure = failure;
     }
     out.push(entry);
   }
@@ -225,12 +223,6 @@ export async function buildReport(
   };
 }
 
-/** A command that failed, or the test's own `xenon: status failed`. */
-const failed = (e: { kind: string; name: string; error: string | null; status: number | null }) =>
-  e.error !== null ||
-  (e.status !== null && e.status >= 400) ||
-  (e.kind === 'status' && e.name === 'failed');
-
 const commandOf = (e: any): Command => ({
   seq: e.seq,
   kind: e.kind,
@@ -256,20 +248,7 @@ export async function sessionReport(
     throw notFound('Session', sessionId);
   }
 
-  // Page the whole timeline once: only the first failure and the tail are kept.
-  let firstFailure: Command | null = null;
-  let recent: Command[] = [];
-  let after: number | undefined;
-  for (;;) {
-    const page = await r.timeline.list(p.orgId, sessionId, { after, limit: TIMELINE_PAGE });
-    if (!page) break;
-    for (const e of page.items) {
-      if (!firstFailure && failed(e)) firstFailure = commandOf(e);
-    }
-    recent = recent.concat(page.items.map(commandOf)).slice(-RECENT_COMMANDS);
-    if (page.next === null) break;
-    after = page.next;
-  }
+  const outline = await r.timeline.outline(p.orgId, sessionId, RECENT_COMMANDS);
 
   const crashRows = await r.crashes.list(p.orgId, sessionId);
   const events = r.healing
@@ -284,7 +263,7 @@ export async function sessionReport(
   return {
     id: sessionId,
     build: row.build,
-    status: row.status,
+    status: bucketOf(row.status),
     startedAt: row.startTime.toISOString(),
     endedAt: row.endTime ? row.endTime.toISOString() : null,
     failure: {
@@ -292,8 +271,9 @@ export async function sessionReport(
       category: row.failureCategory,
       likelyCause: cut(row.aiAnalysis),
     },
-    firstFailure,
-    recent,
+    firstFailure: outline?.firstFailure ? commandOf(outline.firstFailure) : null,
+    recent: outline?.recent.map(commandOf) ?? [],
+    timelineTruncated: outline?.full ?? false,
     crashes: crashRows.map((c) => ({
       kind: c.kind,
       process: cut(c.process) ?? '',
@@ -306,6 +286,7 @@ export async function sessionReport(
       strategy: e.originalStrategy,
       tier: e.tier,
       healedSelector: cut(e.healedSelector) ?? '',
+      healedStrategy: e.healedStrategy,
     })),
     healsTruncated: events.length > HEALS_MAX,
     artifacts: artifacts.slice(0, ARTIFACTS_MAX).map((a) => ({
