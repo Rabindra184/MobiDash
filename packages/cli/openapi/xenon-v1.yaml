@@ -484,7 +484,11 @@ paths:
         - name: result
           in: query
           schema: { type: string, enum: [failed] }
-          description: Record the run as failed in session history; anything else records success
+          description: |
+            Record the run as failed in session history; any other value records success. A
+            result given always stands. With none, a session in which a test ended `failed`
+            (`POST /sessions/{sessionId}/test-cases/end`, `xenon: endTest`) ends failed with reason
+            `test_failed`, and a test still open is closed with no verdict.
         - name: reason
           in: query
           schema: { type: string }
@@ -494,6 +498,120 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/sessions/{sessionId}/test-cases/start:
+    post:
+      operationId: startSessionTestCase
+      tags: [Sessions]
+      summary: Start a test inside a running session
+      description: |
+        The REST form of `xenon: startTest`, for a session that serves several tests one after
+        another. Opens the test's window on the session, closing an open one with no verdict of
+        its own. The test joins the build's running attempt of the same test id and variant (the
+        variant defaults to the device's platform), or starts the next attempt. At most 200 tests
+        per session. Bound to the session's creator like ending it: someone else's session is 403
+        unless the caller's role may act on others' sessions.
+
+        Errors: `400` a missing or too long test id, suite, role or variant, `403` another
+        actor's session, `404` an unknown session or another organisation's, `409 not_running`
+        a session that has not started or has ended, `409 manual` a manual session (never a test
+        case), `409 too_many` past 200 tests, `503` when test cases are not configured.
+      x-xenon-permissions: ['sessions:create']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [testCase]
+              properties:
+                testCase:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: The test's stable id, such as `<class or file>#<test name>`
+                suite: { type: [string, 'null'], maxLength: 200 }
+                role:
+                  type: [string, 'null']
+                  maxLength: 40
+                  description: This session's part in the test, such as `sender`
+                variant:
+                  type: [string, 'null']
+                  maxLength: 100
+                  description: Which flavour of the test; the device's platform when absent
+      responses:
+        '200':
+          description: The test case the window belongs to
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [testCaseId]
+                properties:
+                  testCaseId: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/sessions/{sessionId}/test-cases/end:
+    post:
+      operationId: endSessionTestCase
+      tags: [Sessions]
+      summary: End the test open on a running session
+      description: |
+        The REST form of `xenon: endTest`: closes the open test with its verdict. A test that
+        ends `failed` fails its session when the session ends, unless the session's own verdict
+        was given (`xenon: status`, or `result` on `DELETE /sessions/{sessionId}`). The message
+        is kept on the test case (4000 characters at most), shown to whoever may see the build,
+        and never logged.
+
+        Errors: `400` a status other than passed, failed or skipped, or a message that is not a
+        string, `403` another actor's session, `404` an unknown session or another
+        organisation's, `409 no_open_test` no test is open, `409 not_running` a session that has
+        not started or has ended, `409 manual` a manual session, `503` when test cases are not
+        configured.
+      x-xenon-permissions: ['sessions:create']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [passed, failed, skipped] }
+                message:
+                  type: [string, 'null']
+                  description: What went wrong; cut to 4000 characters
+      responses:
+        '200':
+          description: The test case the closed window belonged to
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [testCaseId]
+                properties:
+                  testCaseId: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
       security:
         - { ApiKey: [] }
         - { BearerKey: [] }
@@ -585,7 +703,8 @@ paths:
       summary: Read the command timeline of an Appium session
       description: |
         One entry per WebDriver command (never its body), plus the steps, statuses and notes the
-        test wrote and the finds the Hub healed. Oldest first; pass `next` back as `after`.
+        test wrote, its tests' starts and ends (`test`: named by the test id, then by the
+        verdict) and the finds the Hub healed. Oldest first; pass `next` back as `after`.
       x-xenon-permissions: []
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -7308,7 +7427,7 @@ components:
       properties:
         id: { type: string }
         seq: { type: integer }
-        kind: { type: string, enum: [command, step, status, note, heal] }
+        kind: { type: string, enum: [command, step, status, note, heal, test] }
         at: { type: string, format: date-time }
         durationMs: { type: integer }
         method: { type: [string, 'null'] }

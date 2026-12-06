@@ -1265,6 +1265,38 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/test-cases/start`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          const body = { testCase: 'Matrix#start' };
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/test-cases/start`, id, body);
+          const own = await call('post', `${V1}/sessions/${id}/test-cases/start`, asA, body);
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          const row = await db.testCase.findUnique({ where: { id: own.body.testCaseId } });
+          expect(row.organizationId).to.equal(ORG_A);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/test-cases/end`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await call('post', `${V1}/sessions/${id}/test-cases/start`, asA, {
+            testCase: 'Matrix#end',
+          }).expect(200);
+          const body = { status: 'passed' };
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/test-cases/end`, id, body);
+          // B's attempt closed nothing: A's test is still open for A to end.
+          const own = await call('post', `${V1}/sessions/${id}/test-cases/end`, asA, body);
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          await endSession(id);
+        },
+      },
+      {
         method: 'get',
         path: `${V1}/sessions/:sessionId/commands`,
         kind: 'by-id',

@@ -933,6 +933,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         recording: recordingControl,
         // `appium:app: xenon://<id>` (ADR-0060); without artifact storage such a session is refused.
         apps: appLibrary,
+        // `xenon: startTest` / `endTest`, and a failed test failing its session at the quit.
+        testCases,
       });
       // Notes of starts and stops from the API and MCP go on the Appium session's own timeline.
       recordingControl.note = (orgId, sessionId, name, detail) =>
@@ -1112,6 +1114,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
           burnIn,
           visibility,
           manual: manualSessions,
+          testCases,
         }),
       );
       app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs, visibility));

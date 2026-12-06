@@ -410,6 +410,9 @@ describe("the Hub's own end reasons", () => {
     // it after the grant. Not Appium's failure, but no session started either.
     ['library_app_failed', 'SESSION_NOT_STARTED'],
     ['library_app_unavailable', 'SESSION_NOT_STARTED'],
+    // A test of the session said it failed (`xenon: endTest`): filed as a test's own failure is
+    // (`failed_by_test`), since there is no category for a failed assertion.
+    ['test_failed', 'UNKNOWN'],
   ];
   for (const [reason, category] of cases) {
     it(`${reason} is ${category}, whatever failed before it`, () => {
@@ -420,6 +423,10 @@ describe("the Hub's own end reasons", () => {
 
   it('is matched whole: a test that writes the same words inside its own reason is not', () => {
     expect(categorizeFailure('my lease expired early', [])).to.equal('UNKNOWN');
+  });
+
+  it("knows a failed test as the Hub's own end reason, filed as the test's own failure is", () => {
+    expect(hubReasonCategory('test_failed')).to.equal(categorizeFailure('failed_by_test', []));
   });
 
   it('files every reason under a category the analysis writes', () => {

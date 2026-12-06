@@ -53,6 +53,9 @@ export const HUB_REASONS: Readonly<Record<string, string>> = {
   app_install_not_allowed: NOT_STARTED_CATEGORY,
   performance_thresholds_unsupported: NOT_STARTED_CATEGORY,
   no_device: NOT_STARTED_CATEGORY,
+  // A test of the session said it failed (`xenon: endTest`, a test-case end over REST). Filed as
+  // a test's own verdict is (`failed_by_test`): no rule names a failed assertion.
+  test_failed: UNMATCHED_CATEGORY,
 };
 
 export const FAILURE_RULES: readonly FailureRule[] = [

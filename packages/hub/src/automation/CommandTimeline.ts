@@ -18,9 +18,10 @@ export const failureScreenshotRequestId = (tunnelId: string, requestId: number) 
 
 /**
  * `note` is a line the test wrote for its own log (`xenon: debug`); `heal` is a find the Hub
- * answered with another element (docs/adr/0031), right after that find's own entry.
+ * answered with another element (docs/adr/0031), right after that find's own entry; `test` is a
+ * test's start (named by its id) or end (named by its verdict) inside the session.
  */
-export type TimelineKind = 'command' | 'step' | 'status' | 'note' | 'heal';
+export type TimelineKind = 'command' | 'step' | 'status' | 'note' | 'heal' | 'test';
 
 export interface TimelineEntry {
   kind: TimelineKind;

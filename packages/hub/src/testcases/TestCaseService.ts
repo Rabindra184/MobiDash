@@ -220,6 +220,23 @@ export class TestCaseService {
     });
   }
 
+  /**
+   * Where a session stands for its tests: `running`, `ended`, `manual` (never a test case), or
+   * null when it has no history row (still waiting for a device, or another organisation's).
+   */
+  async sessionState(
+    orgId: string,
+    sessionId: string,
+  ): Promise<'running' | 'ended' | 'manual' | null> {
+    const row = await this.db.session.findFirst({
+      where: { id: sessionId, organizationId: orgId },
+      select: { status: true, origin: true },
+    });
+    if (!row) return null;
+    if (row.origin === 'manual') return 'manual';
+    return (STATUS_BUCKETS.running as readonly string[]).includes(row.status) ? 'running' : 'ended';
+  }
+
   /** Whether a window of this session closed `failed`: such a test fails its session. */
   async hasFailedTest(orgId: string, sessionId: string): Promise<boolean> {
     const failed = await this.db.testCaseSession.count({

@@ -651,6 +651,9 @@ export const EXECUTE_DESCRIPTION =
   'xe:addTag "<tag>"|{tag}.\n' +
   '  Timeline and recording: xenon:step "<name>"|{name,screenshot?}; ' +
   'xenon:status {status:"passed"|"failed",reason?}; xenon:bookmark "<label>"|{label,note?}; xenon:startRecording; xenon:stopRecording.\n' +
+  '  Tests inside the session: xenon:startTest "<test id>"|{testCase,suite?,role?,variant?}; ' +
+  'xenon:endTest "passed"|"failed"|"skipped"|{status,message?}. A test that ends failed fails ' +
+  'the session unless xenon:status set its verdict.\n' +
   '  Network profile: xe:setNetworkProfile {profile:"Normal"|"4G"|"3G"|"Edge"|"Offline"}; ' +
   'xe:getNetworkProfile (no args); ' +
   'xenon:setAirplaneMode {enabled:true|false} (Android 11 or later over USB).\n' +

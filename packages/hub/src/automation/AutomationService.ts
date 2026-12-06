@@ -20,7 +20,8 @@ import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
-import { ignoredCapabilities } from '../testcases/identity';
+import { endVerdictFromArgs, ignoredCapabilities, testRefFromArgs } from '../testcases/identity';
+import { MAX_WINDOWS_PER_SESSION, type TestCaseService } from '../testcases/TestCaseService';
 import {
   AUTOMATION_APP_CAPABILITY,
   CommandError,
@@ -370,6 +371,11 @@ export interface AutomationOptions {
   apps?: Pick<AppLibraryService, 'resolveForSession' | 'startParams'>;
   /** How often a session being created renews its lease, from the grant until it is active. */
   startRenewIntervalMs?: number;
+  /**
+   * `xenon: startTest` / `xenon: endTest`, and a failed test failing its session at the quit.
+   * Without it the two scripts are refused and a quit ends as it always did.
+   */
+  testCases?: Pick<TestCaseService, 'openWindow' | 'closeWindow' | 'hasFailedTest'>;
 }
 
 interface Tunnel {
@@ -680,6 +686,17 @@ function unreachable(reply: WebDriverReply): boolean {
   return reply.status === 502 || reply.status === 504;
 }
 
+/** What a test is answered when `xenon: startTest` cannot open its window. */
+const TEST_START_REFUSALS: Record<
+  'too_many' | 'unknown_session' | 'manual' | 'not_running',
+  string
+> = {
+  too_many: `a session opens at most ${MAX_WINDOWS_PER_SESSION} tests`,
+  unknown_session: 'this session has no history to keep tests in',
+  manual: 'a manual session is never a test case',
+  not_running: 'this session has ended',
+};
+
 /** A `/elements` answer that found nothing: 200 with an empty list. */
 function isEmptyList(reply: WebDriverReply): boolean {
   if (reply.status !== 200) return false;
@@ -809,6 +826,7 @@ export class AutomationService {
   private readonly vision: VisionCommands | null;
   private readonly audit: AuditSink | null;
   private readonly apps: AutomationOptions['apps'] | null;
+  private readonly testCases: AutomationOptions['testCases'] | null;
   private readonly startRenewIntervalMs: number;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly tunnels = new Map<string, Tunnel>();
@@ -871,6 +889,7 @@ export class AutomationService {
     this.vision = options.vision ?? null;
     this.audit = options.audit ?? null;
     this.apps = options.apps ?? null;
+    this.testCases = options.testCases ?? null;
     this.startRenewIntervalMs = options.startRenewIntervalMs ?? START_RENEW_INTERVAL_MS;
   }
 
@@ -2118,7 +2137,13 @@ export class AutomationService {
       );
     }
     if (method === 'DELETE' && rest === '') {
-      const declared = session.declared;
+      // The test's own verdict for the session always stands; else a test that said it failed
+      // fails the session.
+      const declared =
+        session.declared ??
+        ((await this.failedByTest(session))
+          ? { result: 'failed' as const, reason: 'test_failed' }
+          : null);
       await this.finish(
         session,
         declared?.result === 'failed' ? (declared.reason ?? 'failed_by_test') : 'ended_by_client',
@@ -2127,6 +2152,93 @@ export class AutomationService {
       );
     }
     return { ...reply, headers: { ...reply.headers, ...headers } };
+  }
+
+  /**
+   * Whether a test of this session said it failed, so the quit fails the session. A test still
+   * open is closed first with no verdict: the session fails for the other test, not for it. A
+   * read that fails keeps today's result: the quit must still end the session and its lease.
+   */
+  private async failedByTest(session: AutomationSession): Promise<boolean> {
+    if (!this.testCases) return false;
+    const { orgId } = session;
+    const { sessionId } = session.leaseSession;
+    try {
+      if (!(await this.testCases.hasFailedTest(orgId, sessionId))) return false;
+      await this.testCases.closeWindow(orgId, sessionId, null);
+      return true;
+    } catch (err: any) {
+      log.warn(`Session ${sessionId}: its tests' verdicts were not read (${err?.code ?? 'error'})`);
+      return false;
+    }
+  }
+
+  /**
+   * `xenon: startTest` (`{ testCase, suite?, role?, variant? }` or the id alone) opens a test's
+   * window on this session, closing an open one with no verdict; `xenon: endTest`
+   * (`{ status: passed | failed | skipped, message? }` or the status alone) closes it. Both answer
+   * `{ testCaseId }`. The failure message is kept on the test case only: never on the timeline,
+   * which bug reports and the AI diagnosis read, nor in a log.
+   */
+  private async testCaseScript(
+    session: AutomationSession,
+    kind: 'startTest' | 'endTest',
+    args: unknown[],
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    const refuse = (message: string) =>
+      this.noteFailure(
+        session,
+        kind === 'startTest' ? 'test start refused' : 'test end refused',
+        startedAt,
+        correlation,
+        webdriverError(400, 'invalid argument', `xenon: ${kind}: ${message}`),
+      );
+    if (!this.testCases) return refuse('test cases are not available');
+    const { orgId } = session;
+    const { sessionId } = session.leaseSession;
+    const testCases = this.testCases;
+    let testCaseId: string;
+    let name: string;
+    let detail: string | null = null;
+    try {
+      if (kind === 'startTest') {
+        const ref = testRefFromArgs(args[0] ?? null);
+        if (typeof ref === 'string') return refuse(ref);
+        const opened = await testCases.openWindow(orgId, sessionId, ref, startedAt);
+        if ('refused' in opened) return refuse(TEST_START_REFUSALS[opened.refused]);
+        testCaseId = opened.testCaseId;
+        name = ref.testCase.slice(0, 200);
+        detail = ref.suite;
+      } else {
+        const verdict = endVerdictFromArgs(args[0] ?? null);
+        if (typeof verdict === 'string') return refuse(verdict);
+        const closed = await testCases.closeWindow(orgId, sessionId, verdict, startedAt);
+        if (!closed) return refuse('no test is open on this session');
+        testCaseId = closed.testCaseId;
+        name = verdict.status;
+      }
+    } catch (err: any) {
+      // The error code only: a message could repeat the test's id or its failure text.
+      log.warn(`Session ${sessionId}: xenon: ${kind} not kept (${err?.code ?? 'error'})`);
+      return this.noteFailure(
+        session,
+        kind === 'startTest' ? 'test start refused' : 'test end refused',
+        startedAt,
+        correlation,
+        webdriverError(500, 'unknown error', `xenon: ${kind}: not kept, try again`),
+      );
+    }
+    const headers = this.record(session.timeline, {
+      kind: 'test',
+      name,
+      detail,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    return { status: 200, body: JSON.stringify({ value: { testCaseId } }), headers };
   }
 
   /**
@@ -2198,6 +2310,9 @@ export class AutomationService {
     }
     if (script.kind === 'assertPerformance') {
       return this.assertPerformance(session, script.args, startedAt, correlation);
+    }
+    if (script.kind === 'startTest' || script.kind === 'endTest') {
+      return this.testCaseScript(session, script.kind, script.args, startedAt, correlation);
     }
     if (script.kind !== 'step' && script.kind !== 'status') {
       return this.pluginCommand(session, script.kind, script.args, startedAt, correlation);
@@ -2460,6 +2575,8 @@ export class AutomationService {
       | 'assertPerformance'
       | 'setAutowaitProperties'
       | 'getAutowaitProperties'
+      | 'startTest'
+      | 'endTest'
       | CaptureScript
     >,
     args: unknown[],
