@@ -15,6 +15,7 @@ import helmet from 'helmet';
 import { createLogger, getDbClient } from '@xenon/core';
 import type { HubConfig } from './config';
 import { healthRouter } from './routers/health.router';
+import { parsesOwnBody } from './http/ownBody';
 import { bookingQuietMsFromEnv, QUIET_MS_DEFAULT } from './booking/window';
 import { refuseUnclaimedUpgrades } from './http/upgradeClaim';
 import { ApiKeyService } from './auth/ApiKeyService';
@@ -118,9 +119,12 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       warn: (m) => log.warn(m),
     }),
   );
-  // The WebDriver endpoint parses its own bodies with a much larger limit (apps, files).
+  // The WebDriver endpoint parses its own bodies with a much larger limit (apps, files), and the
+  // test report upload reads its own (XML or JSON, 10 MiB, after its permission is checked).
   const jsonBody = express.json();
-  app.use((req, res, next) => (req.path.startsWith('/wd/hub') ? next() : jsonBody(req, res, next)));
+  app.use((req, res, next) =>
+    req.path.startsWith('/wd/hub') || parsesOwnBody(req.path) ? next() : jsonBody(req, res, next),
+  );
   app.use(
     cors({
       origin: config.allowedOrigins.length > 0 ? config.allowedOrigins : false,
@@ -613,7 +617,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       const db = getDbClient();
       // Sessions that name a test become its test cases: linked and settled by the history,
       // `not_run` where a request settles without a device.
-      const testCases = new TestCaseService({ db });
+      const testCases = new TestCaseService({ db, audit });
       const leases = new LeaseService(db as any, { bookingQuietMs });
       // Pools and groups (ADR-0020): kept here, enforced by the lease query.
       const deviceSets = new DeviceSetService(db, audit);
@@ -1117,7 +1121,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
           testCases,
         }),
       );
-      app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs, visibility));
+      // Reports and build information write test cases (sessions:create); reads are the runs'.
+      app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs, visibility, { testCases }));
       // What happens in the organisation, as it happens (ADR-0040): device states and sessions,
       // without what team pools hide from the viewer (ADR-0038).
       const { LiveEvents } = await import('./events/LiveEvents');

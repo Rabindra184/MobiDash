@@ -193,7 +193,8 @@ The CLI wraps it: `xenon builds report <file.xml>... --build <name>`.
   and stores nothing.
 - Matching: a reported test joins an existing attempt of the same build, test id and variant that
   no report has yet named: by its `timestamp` when the report gives one (the attempt whose start is
-  nearest, within the test's duration), else from the newest attempt backwards, so a report that
+  nearest, within the test's duration or a minute, whichever is longer: report times are the
+  framework's clock), else from the newest attempt backwards, so a report that
   holds only the final attempt of a retried test lands on the last one and the earlier failure
   stays. No attempt left to join: a test case with no session is created; that is how skipped and
   never-started tests appear. (Builder's call.)
@@ -203,6 +204,10 @@ The CLI wraps it: `xenon builds report <file.xml>... --build <name>`.
   build, and a known one is answered 200 with what it stored the first time. Several different
   reports for one build (one per wdio worker, one per shard, one per platform) add up.
 - A build need not have a session yet: the upload creates the build row.
+- The body is read only after the caller's permission is checked, in UTF-8 only (another charset
+  is 415), bounded while it streams; uploads are limited per organisation (30 a minute, per Hub,
+  429) and JUnit documents are read one at a time per Hub. A JSON test may name its `attempt`:
+  that attempt is set (or created under that number) whatever named it before.
 - Failure text (`message`, the body of `failure`) is kept, cut to 4000 characters, and is never
   logged or audited. It is a test's own output, shown to whoever may see the build.
 

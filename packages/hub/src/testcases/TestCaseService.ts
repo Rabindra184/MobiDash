@@ -13,14 +13,70 @@
  */
 import { randomUUID } from 'crypto';
 import { createLogger } from '@xenon/core';
-import { DEFAULT_ORG_ID } from '../auth/principal';
+import type { AuditSink } from '../audit/AuditService';
+import { DEFAULT_ORG_ID, type Principal } from '../auth/principal';
 import { STATUS_BUCKETS } from '../session/RunHistory';
-import { defaultVariant, type TestRef } from './identity';
+import { buildColumnsOf, defaultVariant, type BuildInfo, type TestRef } from './identity';
+import type { ReportedTest } from './junit';
 
 const log = createLogger('TestCaseService');
 
 /** Windows one session may open; a suite looping on `startTest` stops here. */
 export const MAX_WINDOWS_PER_SESSION = 200;
+
+/** Test cases one build may hold; a report that would pass it is refused whole. */
+export const MAX_TEST_CASES_PER_BUILD = 20_000;
+
+/** Within this of a reported start (or the test's duration, if longer) an attempt is the same run. */
+const MATCH_WINDOW_MS = 60_000;
+
+/** Times a report is tried again when a variant it resolved changed before its locks. */
+const REPORT_ROUNDS = 3;
+
+export type ReportInput = {
+  format: 'junit' | 'json';
+  sha256: string;
+  /** The upload's variant (`?variant=`), for tests that name none. */
+  variant: string | null;
+  tests: Array<ReportedTest & { variant?: string | null; attempt?: number }>;
+};
+
+export type ReportResult = { stored: number; matched: number; created: number; repeated: boolean };
+
+/**
+ * A report refused whole, nothing stored: a test with several variants and none named
+ * (`ambiguous_variant`, naming the test), the build's bound (`too_many`), or variants that kept
+ * changing under it (`busy`, try again).
+ */
+export class ReportRefused extends Error {
+  constructor(
+    readonly code: 'ambiguous_variant' | 'too_many' | 'busy',
+    readonly testCase?: string,
+  ) {
+    super(code);
+    this.name = 'ReportRefused';
+  }
+}
+
+/** A variant resolved before the locks changed by the time they were held: run it again. */
+class VariantsMoved extends Error {}
+
+type Attempt = {
+  id: string;
+  testId: string;
+  variant: string;
+  attempt: number;
+  startedAt: Date;
+  reportId: string | null;
+};
+
+type Assignment = {
+  test: ReportInput['tests'][number];
+  variant: string;
+  /** The attempt it sets, or none: a new attempt. */
+  row: Attempt | null;
+  attempt?: number;
+};
 
 type Verdict = { status: 'passed' | 'failed' | 'skipped'; message: string | null };
 type Tx = any;
@@ -43,15 +99,328 @@ function keyOf(orgId: string, scope: string, testId: string, variant: string): s
 
 /** A timestamp parameter for the `TIMESTAMP(3)` columns, which hold UTC. */
 const AT = (n: number) => `($${n}::timestamptz AT TIME ZONE 'utc')`;
+const NOW = `(now() AT TIME ZONE 'utc')`;
 
 const statusList = (bucket: keyof typeof STATUS_BUCKETS) =>
   STATUS_BUCKETS[bucket].map((s) => `'${s}'`).join(', ');
 
 export class TestCaseService {
   private readonly db: any;
+  private readonly audit?: AuditSink;
 
-  constructor(deps: { db: any }) {
+  constructor(deps: { db: any; audit?: AuditSink }) {
     this.db = deps.db;
+    this.audit = deps.audit;
+  }
+
+  /**
+   * A report this build already holds (the same bytes, by SHA-256): what it stored, answered
+   * without reading it again; null when it is new. A repeat is audited like an upload.
+   */
+  async repeatOf(
+    p: Principal,
+    buildName: string,
+    format: ReportInput['format'],
+    sha256: string,
+  ): Promise<ReportResult | null> {
+    const found = await this.storedReport(this.db, p.orgId, buildIdFor(p.orgId, buildName), sha256);
+    if (found) await this.auditReport(p, buildName, format, found);
+    return found;
+  }
+
+  /**
+   * Stores a report's verdicts on the build's attempts, in one transaction: the build row is
+   * created if need be and locked, then every test key the report touches, in one statement.
+   * Refused whole (`ReportRefused`), nothing stored, for an ambiguous variant or the build's
+   * bound. A report never changes a `Session` row.
+   */
+  async report(p: Principal, buildName: string, given: ReportInput): Promise<ReportResult> {
+    const buildId = buildIdFor(p.orgId, buildName);
+    const input = { ...given, tests: given.tests.map(storable) };
+    for (let round = 1; ; round++) {
+      try {
+        const result: ReportResult = await this.db.$transaction(
+          (tx: Tx) => this.storeReport(tx, p, buildName, buildId, input),
+          { maxWait: 10_000, timeout: 60_000 },
+        );
+        await this.auditReport(p, buildName, input.format, result);
+        return result;
+      } catch (err) {
+        if (err instanceof VariantsMoved && round < REPORT_ROUNDS) continue;
+        const refused = err instanceof VariantsMoved ? new ReportRefused('busy') : err;
+        if (refused instanceof ReportRefused) {
+          await this.audit?.record({
+            orgId: p.orgId,
+            action: 'build.report',
+            target: { type: 'build', id: buildName },
+            outcome: 'failure',
+            reason: refused.code,
+            detail: { format: input.format, tests: input.tests.length },
+          });
+        }
+        throw refused;
+      }
+    }
+  }
+
+  /** Merges what a build says about its source: a field given replaces, one not given is kept. */
+  async setBuildInfo(p: Principal, buildName: string, info: BuildInfo): Promise<BuildInfo> {
+    const buildId = buildIdFor(p.orgId, buildName);
+    const row = await this.db.$transaction(async (tx: Tx) => {
+      await this.lockBuild(tx, p.orgId, buildId, buildName);
+      const data = buildColumnsOf(info);
+      if (Object.keys(data).length > 0) await tx.build.update({ where: { id: buildId }, data });
+      return tx.build.findUnique({
+        where: { id: buildId },
+        select: {
+          commitSha: true,
+          branch: true,
+          pullRequest: true,
+          repository: true,
+          runUrl: true,
+          ciProvider: true,
+        },
+      });
+    });
+    // The values themselves (a run URL above all) stay out of the audit trail.
+    await this.audit?.record({
+      orgId: p.orgId,
+      action: 'build.info',
+      target: { type: 'build', id: buildName },
+      detail: { fields: Object.keys(info).length },
+    });
+    const stored: BuildInfo = {
+      ...(row.commitSha !== null && { commit: row.commitSha }),
+      ...(row.branch !== null && { branch: row.branch }),
+      ...(row.pullRequest !== null && { pullRequest: row.pullRequest }),
+      ...(row.repository !== null && { repository: row.repository }),
+      ...(row.runUrl !== null && { runUrl: row.runUrl }),
+      ...(row.ciProvider !== null && { provider: row.ciProvider }),
+    };
+    return stored;
+  }
+
+  private async storeReport(
+    tx: Tx,
+    p: Principal,
+    buildName: string,
+    buildId: string,
+    input: ReportInput,
+  ): Promise<ReportResult> {
+    const orgId = p.orgId;
+    await this.lockBuild(tx, orgId, buildId, buildName);
+    // Under the build's lock: the same bytes uploaded at the same time were committed first.
+    const repeat = await this.storedReport(tx, orgId, buildId, input.sha256);
+    if (repeat) return repeat;
+
+    const testIds = [...new Set(input.tests.map((t) => t.testCase))];
+    // Only tests naming no variant, in an upload naming none, take the build's own.
+    const unnamed = [
+      ...new Set(
+        input.tests.filter((t) => !t.variant && input.variant === null).map((t) => t.testCase),
+      ),
+    ];
+    const variants = resolveVariants(input, await this.variantsOf(tx, orgId, buildId, unnamed));
+    await this.lock(tx, [
+      ...new Set(input.tests.map((t, i) => keyOf(orgId, buildId, t.testCase, variants[i]))),
+    ]);
+    if (unnamed.length > 0) {
+      // A session may have added a variant between that read and the locks.
+      let again: string[] | null = null;
+      try {
+        again = resolveVariants(input, await this.variantsOf(tx, orgId, buildId, unnamed));
+      } catch {
+        // Ambiguous now: the next round refuses it.
+      }
+      if (!again || again.some((v, i) => v !== variants[i])) throw new VariantsMoved();
+    }
+
+    const rows: Attempt[] = await tx.$queryRawUnsafe(
+      `SELECT id, test_id AS "testId", variant, attempt, started_at AS "startedAt",
+              report_id AS "reportId"
+         FROM test_cases
+        WHERE organization_id = $1 AND build_id = $2 AND test_id = ANY($3::text[])
+        ORDER BY attempt`,
+      orgId,
+      buildId,
+      testIds,
+    );
+    const { updates, creates } = planReport(input.tests, variants, rows);
+    if (creates.length > 0) {
+      const [{ total }]: Array<{ total: number }> = await tx.$queryRawUnsafe(
+        `SELECT count(*)::int AS total FROM test_cases WHERE organization_id = $1 AND build_id = $2`,
+        orgId,
+        buildId,
+      );
+      if (total + creates.length > MAX_TEST_CASES_PER_BUILD) throw new ReportRefused('too_many');
+    }
+
+    const reportId = randomUUID();
+    const stored = updates.length + creates.length;
+    await tx.$executeRawUnsafe(
+      `INSERT INTO test_reports (id, organization_id, build_id, sha256, format, variant, tests,
+                                 created_by_type, created_by_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      reportId,
+      orgId,
+      buildId,
+      input.sha256,
+      input.format,
+      input.variant ?? '',
+      stored,
+      p.actor.type,
+      p.actor.id,
+    );
+    if (updates.length > 0) {
+      // The report's verdict wins; a failure it gives without text keeps the session's text.
+      await tx.$executeRawUnsafe(
+        `UPDATE test_cases tc
+            SET status = u.status, source = 'report', report_id = $3,
+                duration_ms = COALESCE(u.duration_ms, tc.duration_ms),
+                failure_message = CASE WHEN u.status = 'failed'
+                                       THEN COALESCE(u.message, tc.failure_message)
+                                       ELSE u.message END,
+                suite = COALESCE(tc.suite, u.suite),
+                ended_at = COALESCE(tc.ended_at, ${NOW})
+           FROM jsonb_to_recordset($4::jsonb)
+                  AS u(id text, status text, duration_ms int, message text, suite text)
+          WHERE tc.id = u.id AND tc.organization_id = $1 AND tc.build_id = $2`,
+        orgId,
+        buildId,
+        reportId,
+        JSON.stringify(
+          updates.map((a) => ({
+            id: a.row!.id,
+            status: a.test.status,
+            duration_ms: a.test.durationMs,
+            message: a.test.message,
+            suite: a.test.suite,
+          })),
+        ),
+      );
+    }
+    if (creates.length > 0) {
+      const now = new Date().toISOString();
+      await tx.$executeRawUnsafe(
+        `INSERT INTO test_cases (id, organization_id, build_id, suite, test_id, variant, attempt,
+                                 status, source, started_at, ended_at, duration_ms,
+                                 failure_message, report_id)
+         SELECT u.id, $1, $2, u.suite, u.test_id, u.variant, u.attempt, u.status, 'report',
+                u.started_at AT TIME ZONE 'utc',
+                (u.started_at + COALESCE(u.duration_ms, 0) * interval '1 millisecond')
+                  AT TIME ZONE 'utc',
+                u.duration_ms, u.message, $3
+           FROM jsonb_to_recordset($4::jsonb)
+                  AS u(id text, suite text, test_id text, variant text, attempt int, status text,
+                       started_at timestamptz, duration_ms int, message text)`,
+        orgId,
+        buildId,
+        reportId,
+        JSON.stringify(
+          creates.map((a) => ({
+            id: randomUUID(),
+            suite: a.test.suite,
+            test_id: a.test.testCase,
+            variant: a.variant,
+            attempt: a.attempt,
+            status: a.test.status,
+            started_at: a.test.startedAt?.toISOString() ?? now,
+            duration_ms: a.test.durationMs,
+            message: a.test.message,
+          })),
+        ),
+      );
+    }
+    return { stored, matched: updates.length, created: creates.length, repeated: false };
+  }
+
+  /** Creates the build if it is new, then locks its row against other reports and info. */
+  private async lockBuild(
+    tx: Tx,
+    orgId: string,
+    buildId: string,
+    buildName: string,
+  ): Promise<void> {
+    await tx.$executeRawUnsafe(
+      `INSERT INTO "Build" (id, name, organization_id, "updatedAt") VALUES ($1, $2, $3, ${NOW})
+       ON CONFLICT (id) DO NOTHING`,
+      buildId,
+      buildName,
+      orgId,
+    );
+    // Not FOR UPDATE: a session adding an attempt holds its test key, then its insert's foreign
+    // key takes KEY SHARE on this row. FOR UPDATE would wait on that while the session waits on
+    // a key this report holds; NO KEY UPDATE still serialises reports and build information.
+    await tx.$queryRawUnsafe(
+      `SELECT 1 FROM "Build" WHERE id = $1 AND organization_id = $2 FOR NO KEY UPDATE`,
+      buildId,
+      orgId,
+    );
+  }
+
+  /**
+   * A stored report's counts, recounted from the test cases it still holds: those inserted with
+   * it (its own transaction's time) were created, the rest matched.
+   */
+  private async storedReport(
+    q: any,
+    orgId: string,
+    buildId: string,
+    sha256: string,
+  ): Promise<ReportResult | null> {
+    const rows: Array<{ tests: number; total: number; created: number }> = await q.$queryRawUnsafe(
+      `SELECT r.tests, count(tc.id)::int AS total,
+              (count(tc.id) FILTER (WHERE tc.created_at = r.created_at))::int AS created
+         FROM test_reports r
+         LEFT JOIN test_cases tc ON tc.report_id = r.id AND tc.organization_id = r.organization_id
+        WHERE r.organization_id = $1 AND r.build_id = $2 AND r.sha256 = $3
+        GROUP BY r.id, r.tests`,
+      orgId,
+      buildId,
+      sha256,
+    );
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      stored: row.tests,
+      matched: row.total - row.created,
+      created: row.created,
+      repeated: true,
+    };
+  }
+
+  /** The variants each of these test ids already has in the build. */
+  private async variantsOf(
+    tx: Tx,
+    orgId: string,
+    buildId: string,
+    testIds: string[],
+  ): Promise<Map<string, string[]>> {
+    if (testIds.length === 0) return new Map();
+    const rows: Array<{ testId: string; variants: string[] }> = await tx.$queryRawUnsafe(
+      `SELECT test_id AS "testId", array_agg(DISTINCT variant ORDER BY variant) AS variants
+         FROM test_cases
+        WHERE organization_id = $1 AND build_id = $2 AND test_id = ANY($3::text[])
+        GROUP BY test_id`,
+      orgId,
+      buildId,
+      testIds,
+    );
+    return new Map(rows.map((r) => [r.testId, r.variants]));
+  }
+
+  private async auditReport(
+    p: Principal,
+    buildName: string,
+    format: ReportInput['format'],
+    result: ReportResult,
+  ): Promise<void> {
+    await this.audit?.record({
+      orgId: p.orgId,
+      action: 'build.report',
+      target: { type: 'build', id: buildName },
+      detail: { format, ...result },
+    });
   }
 
   /** Links a whole session to its test case, inside the transaction that writes the session. */
@@ -467,4 +836,118 @@ export class TestCaseService {
   ): string[] {
     return rows.map((r) => keyOf(orgId, r.buildId ?? sessionId, r.testId, r.variant));
   }
+}
+
+/** A lone surrogate (from a `\\ud800` escape or character reference) has no UTF-8 form. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const wellFormed = <T extends string | null | undefined>(text: T): T =>
+  (typeof text === 'string' ? text.replace(LONE_SURROGATE, '\ufffd') : text) as T;
+
+/** A reported test whose text Postgres can store. */
+function storable(t: ReportInput['tests'][number]): ReportInput['tests'][number] {
+  return {
+    ...t,
+    testCase: wellFormed(t.testCase),
+    suite: wellFormed(t.suite),
+    message: wellFormed(t.message),
+    variant: wellFormed(t.variant),
+  };
+}
+
+/**
+ * Each reported test's variant: its own, else the upload's, else the only one its test id has in
+ * the build, else '' when it has none; several and none named refuses the report.
+ */
+function resolveVariants(input: ReportInput, inBuild: Map<string, string[]>): string[] {
+  return input.tests.map((t) => {
+    const named = t.variant || input.variant;
+    if (named) return named;
+    const known = inBuild.get(t.testCase) ?? [];
+    if (known.length > 1) throw new ReportRefused('ambiguous_variant', t.testCase);
+    return known[0] ?? '';
+  });
+}
+
+/**
+ * Which attempt each reported test sets, or that it is a new one. Per test key, among attempts no
+ * report has named: a test naming its attempt takes it (or creates it under that number); a test
+ * with a start takes the attempt that started nearest, within its duration or a minute; the rest
+ * go from the newest attempt backwards, last entry first, since a report lists a rerun's earlier
+ * tries before its final one. What is left is a new attempt, numbered in report order.
+ * Report times are approximate (the framework's clock), hence the window.
+ */
+function planReport(
+  tests: ReportInput['tests'],
+  variants: string[],
+  rows: Attempt[],
+): { updates: Assignment[]; creates: Assignment[] } {
+  type Group = { rows: Attempt[]; free: Attempt[]; max: number };
+  const groups = new Map<string, Group>();
+  const keyFor = (testId: string, variant: string) => `${testId}\u001f${variant}`;
+  for (const row of rows) {
+    const key = keyFor(row.testId, row.variant);
+    const g = groups.get(key) ?? { rows: [], free: [], max: 0 };
+    g.rows.push(row);
+    if (row.reportId === null) g.free.push(row);
+    g.max = Math.max(g.max, row.attempt);
+    groups.set(key, g);
+  }
+  const groupOf = (a: Assignment): Group => {
+    const key = keyFor(a.test.testCase, a.variant);
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { rows: [], free: [], max: 0 }));
+    return g;
+  };
+  const take = (g: Group, a: Assignment, row: Attempt) => {
+    a.row = row;
+    g.free = g.free.filter((r) => r !== row);
+  };
+
+  const plan: Assignment[] = tests.map((test, i) => ({ test, variant: variants[i], row: null }));
+  for (const a of plan) {
+    if (a.test.attempt === undefined) continue;
+    const g = groupOf(a);
+    const row = g.rows.find((r) => r.attempt === a.test.attempt);
+    if (row) take(g, a, row);
+    else {
+      a.attempt = a.test.attempt;
+      g.max = Math.max(g.max, a.test.attempt);
+    }
+  }
+  for (const a of plan) {
+    if (a.test.attempt !== undefined || !a.test.startedAt) continue;
+    const g = groupOf(a);
+    const at = a.test.startedAt.getTime();
+    const window = Math.max(a.test.durationMs ?? 0, MATCH_WINDOW_MS);
+    let best: Attempt | null = null;
+    let bestDistance = Infinity;
+    // `free` is in attempt order, so a tie goes to the earlier attempt.
+    for (const row of g.free) {
+      const distance = Math.abs(row.startedAt.getTime() - at);
+      if (distance <= window && distance < bestDistance) {
+        best = row;
+        bestDistance = distance;
+      }
+    }
+    if (best) take(g, a, best);
+  }
+  for (let i = plan.length - 1; i >= 0; i--) {
+    const a = plan[i];
+    if (a.test.attempt !== undefined || a.test.startedAt) continue;
+    const g = groupOf(a);
+    const newest = g.free[g.free.length - 1];
+    if (newest) take(g, a, newest);
+  }
+  for (const a of plan) {
+    if (!a.row && a.attempt === undefined) a.attempt = ++groupOf(a).max;
+  }
+
+  // A row or a new attempt named twice in one report: the later entry wins.
+  const updates = new Map<string, Assignment>();
+  const creates = new Map<string, Assignment>();
+  for (const a of plan) {
+    if (a.row) updates.set(a.row.id, a);
+    else creates.set(`${keyFor(a.test.testCase, a.variant)}\u001f${a.attempt}`, a);
+  }
+  return { updates: [...updates.values()], creates: [...creates.values()] };
 }

@@ -6,7 +6,13 @@ import type { AuditSink } from '../audit/AuditService';
 import { SYSTEM_ACTOR } from '../audit/context';
 import { enqueueWebhook, sessionEventPayload } from '../webhooks/v1/enqueue';
 import { ATTR, countSessionEnd, recordLeaseSession, traceIdOfParent } from '../telemetry/tracing';
-import { buildInfoOf, ignoredCapabilities, testRefOf, type TestRef } from '../testcases/identity';
+import {
+  buildColumnsOf,
+  buildInfoOf,
+  ignoredCapabilities,
+  testRefOf,
+  type TestRef,
+} from '../testcases/identity';
 // A type only: TestCaseService reads RunHistory, which reads this module.
 import type { TestCaseService } from '../testcases/TestCaseService';
 
@@ -199,14 +205,7 @@ export class SessionHistory {
     const { info } = buildInfoOf(capabilities['xenon:buildInfo']);
     const { ref } = testRefOf(capabilities);
     // Given fields replace the stored ones; a field not given is kept.
-    const buildData = {
-      ...(info.commit !== undefined && { commitSha: info.commit }),
-      ...(info.branch !== undefined && { branch: info.branch }),
-      ...(info.pullRequest !== undefined && { pullRequest: info.pullRequest }),
-      ...(info.repository !== undefined && { repository: info.repository }),
-      ...(info.runUrl !== undefined && { runUrl: info.runUrl }),
-      ...(info.provider !== undefined && { ciProvider: info.provider }),
-    };
+    const buildData = buildColumnsOf(info);
     const mergeBuild = row.buildId !== null && Object.keys(buildData).length > 0;
     if (!mergeBuild && !ref) return;
     await this.testCaseStep(tx, row.id, 'start', async () => {

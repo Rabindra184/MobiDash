@@ -3108,6 +3108,200 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /xenon/api/v1/builds/test-results:
+    post:
+      operationId: uploadBuildTestResults
+      tags: [Session history]
+      summary: Upload a test report for a build
+      description: |
+        A JUnit XML document (`application/xml` or `text/xml`) or the JSON form below
+        (`application/json`), in UTF-8, at most 10 MiB. The build is created if it has no
+        session yet. Each reported test sets the verdict of an attempt of the same build, test
+        id and variant that no report has named yet: the one it names (`attempt`, JSON only),
+        else the one that started nearest its `startedAt` within its duration or a minute
+        (report times are the framework's clock, so approximate), else the newest. A test the
+        report lists several times (a rerun's earlier tries, then its final one) fills attempts
+        from the newest backwards. No attempt left: a new attempt with no session is created.
+        The report's verdict wins over the one worked out from sessions; a `Session` row is
+        never changed. A JUnit `testcase` is `classname#name`, `testsuite@name` the suite.
+
+        Variant: the test's own (JSON), else `variant` (query or body), else the only variant the
+        test id has in the build, else none. A test id with several variants and none named
+        refuses the whole report: `409 ambiguous_variant`, naming it in `testCase`.
+
+        The same bytes again (by SHA-256, per build) are answered `repeated: true` with the
+        counts the report still holds, without reading or storing anything. Different reports
+        add up. Refused whole, nothing stored: `400 not_junit` (not a JUnit document, a DTD or
+        entity, bytes that are not UTF-8), `400 too_deep` (suites nested more than 16 levels),
+        `400 bad_json` / `400 invalid_report` (the JSON form, naming the field), `413
+        too_large` (over 10 MiB, by `Content-Length` or while it streams), `413 too_many`
+        (more than 5000 tests, or a build past 20000 test cases), `415` another content type
+        or a charset other than UTF-8, `429 rate_limited` (30 uploads a minute per
+        organisation, per Hub), `429 busy` (another report has been read for 10 s), `503 busy`
+        (the build's variants kept changing; retry). Messages never repeat the report. A
+        document with `testcase` elements none of which could be read stores nothing and
+        answers `warning: no_tests_found`. Failure text is kept (4000 characters) and never
+        logged or audited; the audit records the build name, format and counts.
+      x-xenon-permissions: ['sessions:create']
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+          description: The build name, exactly
+        - name: variant
+          in: query
+          schema: { type: string, maxLength: 100 }
+          description: The variant of every test in this upload that names none
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema: { type: string, description: 'A JUnit `testsuites` or `testsuite` document' }
+          text/xml:
+            schema: { type: string, description: 'A JUnit `testsuites` or `testsuite` document' }
+          application/json:
+            schema:
+              type: object
+              required: [tests]
+              properties:
+                format: { type: string, enum: [json] }
+                variant:
+                  type: [string, 'null']
+                  maxLength: 100
+                  description: As the `variant` query; both given must agree
+                suite:
+                  type: [string, 'null']
+                  maxLength: 200
+                  description: The suite of every test that names none
+                tests:
+                  type: array
+                  maxItems: 5000
+                  items:
+                    type: object
+                    required: [testCase, status]
+                    properties:
+                      testCase: { type: string, minLength: 1, maxLength: 512 }
+                      suite: { type: [string, 'null'], maxLength: 200 }
+                      status: { type: string, enum: [passed, failed, skipped] }
+                      startedAt:
+                        type: [string, 'null']
+                        format: date-time
+                        description: With its zone
+                      durationMs: { type: [integer, 'null'], minimum: 0, maximum: 2147483647 }
+                      message:
+                        type: [string, 'null']
+                        description: What went wrong; cut to 4000 characters
+                      variant: { type: [string, 'null'], maxLength: 100 }
+                      attempt:
+                        type: integer
+                        minimum: 1
+                        maximum: 10000
+                        description: |
+                          The attempt this result is: set even if a report named it before,
+                          created under this number if the build has no such attempt
+      responses:
+        '200':
+          description: What the report stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stored, matched, created, repeated]
+                properties:
+                  stored: { type: integer, description: Attempts the report set or created }
+                  matched: { type: integer, description: Existing attempts it set }
+                  created: { type: integer, description: Attempts it created }
+                  repeated: { type: boolean, description: The same bytes were stored before }
+                  warning: { type: string, enum: [no_tests_found] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: A test id with several variants in the build and none named
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Error' }
+                  - type: object
+                    properties:
+                      testCase: { type: string, description: The test id }
+        '413':
+          description: Over 10 MiB (`too_large`), or too many tests (`too_many`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415':
+          description: Not XML or JSON, or not UTF-8
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/builds/info:
+    put:
+      operationId: setBuildInfo
+      tags: [Session history]
+      summary: Set what a build says about its source
+      description: |
+        Commit, branch, pull request, repository, CI run link and provider. Fields merge: a value
+        given replaces the stored one, a field not given is kept. The build is created if it has
+        no session yet. The same object as the `xenon:buildInfo` capability. `runUrl` must be
+        https, without a user name or password, at most 2000 characters (trimmed); it is only
+        ever shown as a link, never fetched, and kept out of the audit trail. `400
+        invalid_build_info` names every refused or unknown field in `refused` (never their
+        values) and stores nothing; `415` for a body that is not JSON.
+      x-xenon-permissions: ['sessions:create']
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+          description: The build name, exactly
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BuildInfo' }
+      responses:
+        '200':
+          description: The build's information as now stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, info]
+                properties:
+                  name: { type: string }
+                  info: { $ref: '#/components/schemas/BuildInfo' }
+        '400':
+          description: Refused fields, named; nothing stored
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Error' }
+                  - type: object
+                    properties:
+                      refused: { type: array, items: { type: string } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '415':
+          description: Not JSON
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
   /xenon/api/v1/session-groups:
     post:
       operationId: createSessionGroup
@@ -7770,6 +7964,17 @@ components:
               category: { type: string }
               count: { type: integer }
 
+    BuildInfo:
+      type: object
+      description: Where a build came from; every field optional
+      additionalProperties: false
+      properties:
+        commit: { type: string, pattern: '^[0-9a-fA-F]{7,64}$' }
+        branch: { type: string, minLength: 1, maxLength: 200 }
+        pullRequest: { type: integer, minimum: 1 }
+        repository: { type: string, minLength: 1, maxLength: 200, description: '`owner/name`' }
+        runUrl: { type: string, format: uri, maxLength: 2000, description: https only }
+        provider: { type: string, minLength: 1, maxLength: 40 }
     RunBuild:
       type: object
       description: A build (`BuildSummary`)

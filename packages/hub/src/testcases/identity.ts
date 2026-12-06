@@ -142,15 +142,32 @@ export function buildInfoOf(value: unknown): { info: BuildInfo; refused: string[
   );
   take('repository', text(REPOSITORY_MAX));
   take('runUrl', (raw) => {
-    if (typeof raw !== 'string' || raw.length > RUN_URL_MAX) return undefined;
+    if (typeof raw !== 'string') return undefined;
+    const text = raw.trim();
+    if (text.length === 0 || text.length > RUN_URL_MAX) return undefined;
     try {
-      return new URL(raw).protocol === 'https:' ? raw : undefined;
+      const url = new URL(text);
+      // It is shown as a link to whoever may see the build: never one that carries a secret.
+      if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return undefined;
+      return text;
     } catch {
       return undefined;
     }
   });
   take('provider', text(PROVIDER_MAX));
   return { info, refused };
+}
+
+/** The `Build` columns a build information sets; a field not given is left out (kept). */
+export function buildColumnsOf(info: BuildInfo): Record<string, string | number> {
+  return {
+    ...(info.commit !== undefined && { commitSha: info.commit }),
+    ...(info.branch !== undefined && { branch: info.branch }),
+    ...(info.pullRequest !== undefined && { pullRequest: info.pullRequest }),
+    ...(info.repository !== undefined && { repository: info.repository }),
+    ...(info.runUrl !== undefined && { runUrl: info.runUrl }),
+    ...(info.provider !== undefined && { ciProvider: info.provider }),
+  };
 }
 
 /**

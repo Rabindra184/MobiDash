@@ -1,20 +1,175 @@
-import { Router } from 'express';
+import { createHash } from 'crypto';
+import express, { Router, type Request, type Response } from 'express';
+import { createLogger } from '@xenon/core';
+import { requirePermission } from '../auth/middleware';
+export { parsesOwnBody } from '../http/ownBody';
 import type { RunHistory } from '../session/RunHistory';
 import type { TeamVisibility } from '../teams/TeamVisibility';
+import { buildInfoOf, type BuildInfo } from '../testcases/identity';
+import { JsonReportError, readJsonReport } from '../testcases/jsonReport';
+import { ReportError, parseJUnit, type ReportedTest } from '../testcases/junit';
+import {
+  ReportRefused,
+  type ReportInput,
+  type ReportResult,
+  type TestCaseService,
+} from '../testcases/TestCaseService';
+
+const log = createLogger('BuildRouter');
 
 const MAX_TEXT = 200;
+const VARIANT_MAX = 100;
+/** A report's body, XML or JSON, refused past this while it streams. */
+export const REPORT_MAX_BYTES = 10 * 1024 * 1024;
+const BUILD_INFO_FIELDS = new Set([
+  'commit',
+  'branch',
+  'pullRequest',
+  'repository',
+  'runUrl',
+  'provider',
+]);
+
+/** What the report and build information routes need; without it they are not mounted. */
+export interface BuildReportDeps {
+  testCases: Pick<TestCaseService, 'report' | 'repeatOf' | 'setBuildInfo'>;
+  /** The JUnit reader; replaceable in tests. */
+  parse?: (xml: string) => ReportedTest[] | Promise<ReportedTest[]>;
+  /** How long an upload waits for the reader before 429 `busy`. */
+  parseWaitMs?: number;
+  /** Uploads per organisation and window before 429 `rate_limited`. */
+  rateLimit?: { max: number; windowMs: number };
+  /** One reader per process; replaceable in tests. */
+  gate?: ParseGate;
+}
+
+/**
+ * One JUnit read at a time in this process: a document costs many times its size in memory while
+ * it is read. Reading is synchronous today, so a second upload already waits for the first; the
+ * gate keeps that true if the reader ever yields, and bounds the wait.
+ */
+export class ParseGate {
+  private held = false;
+  private readonly waiting: Array<() => void> = [];
+
+  /** True once the gate is held; false when `waitMs` ran out first. */
+  acquire(waitMs: number): Promise<boolean> {
+    if (!this.held) {
+      this.held = true;
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        const at = this.waiting.indexOf(wake);
+        if (at !== -1) this.waiting.splice(at, 1);
+        resolve(false);
+      }, waitMs);
+      this.waiting.push(wake);
+    });
+  }
+
+  release(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.held = false;
+  }
+}
+
+const PROCESS_GATE = new ParseGate();
+
+/** A sliding window of upload times per organisation, in this process. */
+class OrgRateLimit {
+  private readonly seen = new Map<string, number[]>();
+
+  constructor(private readonly limit: { max: number; windowMs: number }) {}
+
+  allow(orgId: string): boolean {
+    const now = Date.now();
+    const recent = (this.seen.get(orgId) ?? []).filter((t) => now - t < this.limit.windowMs);
+    const ok = recent.length < this.limit.max;
+    if (ok) recent.push(now);
+    if (recent.length > 0) this.seen.set(orgId, recent);
+    else this.seen.delete(orgId);
+    return ok;
+  }
+}
+
+type Refusal = { status: number; body: Record<string, unknown> };
+
+/** Fixed answers: none repeats anything from the request. */
+const REFUSE = {
+  tooLarge: {
+    status: 413,
+    body: { error: 'too_large', message: 'A report may be at most 10 MiB' },
+  },
+  tooMany: {
+    status: 413,
+    body: { error: 'too_many', message: 'A report may hold at most 5000 test results' },
+  },
+  notJunit: {
+    status: 400,
+    body: { error: 'not_junit', message: 'The report is not a JUnit XML document' },
+  },
+  tooDeep: {
+    status: 400,
+    body: { error: 'too_deep', message: 'The report nests test suites too deeply' },
+  },
+  badJson: { status: 400, body: { error: 'bad_json', message: 'The body is not JSON' } },
+  mediaType: {
+    status: 415,
+    body: {
+      error: 'unsupported_media_type',
+      message: 'Send application/xml, text/xml or application/json, in UTF-8',
+    },
+  },
+} satisfies Record<string, Refusal>;
+
+/** XML or JSON in UTF-8 (xmldom ignores a declaration's encoding), else null. */
+function reportFormat(header: string | undefined): 'junit' | 'json' | null {
+  if (!header) return null;
+  const [type, ...params] = header.split(';').map((part) => part.trim().toLowerCase());
+  const format =
+    type === 'application/xml' || type === 'text/xml'
+      ? 'junit'
+      : type === 'application/json'
+        ? 'json'
+        : null;
+  for (const param of params) {
+    const [name, value = ''] = param.split('=').map((s) => s.trim());
+    if (name === 'charset' && !['utf-8', 'utf8', '"utf-8"'].includes(value)) return null;
+  }
+  return format;
+}
+
+/** A build name from the query: given once, not blank, within its limit, no NUL. */
+function buildNameOf(req: Request): string | null {
+  const name = req.query.name;
+  if (typeof name !== 'string' || name.trim() === '' || name.length > MAX_TEXT) return null;
+  return name.includes('\u0000') ? null : name;
+}
 
 /**
  * The organisation's builds (`/xenon/api/v1/builds`, EXE-012): sessions grouped by the
  * `xenon:build` capability, with their counts. Any member may read, as with sessions.
  *
- *   GET /           builds, most recently active first (?q=&since=&limit=&before=&beforeName=)
- *   GET /by-name    one build (?name=); 404 when this organisation has no session in it
+ *   GET /              builds, most recently active first (?q=&since=&limit=&before=&beforeName=)
+ *   GET /by-name       one build (?name=); 404 when this organisation has no session in it
+ *   POST /test-results a JUnit XML or JSON report of the build's tests (?name=&variant=)
+ *   PUT /info          what the build says about its source: commit, branch, CI run (?name=)
  *
  * A build is addressed by its name in the query, never in the path: names may hold `/` or `%`.
  * Its sessions, totals and export are `/v1/sessions`, `/summary` and `/export` with `?build=`.
+ * Writing (a report, build information) needs `sessions:create`.
  */
-export function makeV1BuildRouter(runs: RunHistory, visibility?: TeamVisibility): Router {
+export function makeV1BuildRouter(
+  runs: RunHistory,
+  visibility?: TeamVisibility,
+  reports?: BuildReportDeps,
+): Router {
   const router = Router();
 
   const text = (v: unknown): string | undefined | null => {
@@ -69,5 +224,195 @@ export function makeV1BuildRouter(runs: RunHistory, visibility?: TeamVisibility)
     }
   });
 
+  if (reports) mountReportRoutes(router, reports);
   return router;
+}
+
+function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
+  const canCreate = requirePermission('sessions:create');
+  const parse = deps.parse ?? parseJUnit;
+  const parseWaitMs = deps.parseWaitMs ?? 10_000;
+  const gate = deps.gate ?? PROCESS_GATE;
+  const limiter = new OrgRateLimit(deps.rateLimit ?? { max: 30, windowMs: 60_000 });
+  // Bytes as they came (the report's identity is their hash); never inflated, so the bound is the
+  // bytes on the wire and nothing expands past it.
+  const rawBody = express.raw({ type: () => true, limit: REPORT_MAX_BYTES, inflate: false });
+  const send = (res: Response, r: Refusal) => res.status(r.status).json(r.body);
+
+  // Everything that needs no body is checked before a byte of it is read.
+  router.post('/test-results', canCreate, (req, res) => {
+    const name = buildNameOf(req);
+    if (name === null) {
+      return res.status(400).json({ error: 'name is required, at most 200 characters' });
+    }
+    const variant = req.query.variant;
+    if (
+      variant !== undefined &&
+      (typeof variant !== 'string' || variant.length > VARIANT_MAX || variant.includes('\u0000'))
+    ) {
+      return res.status(400).json({ error: 'variant must be given once, at most 100 characters' });
+    }
+    const format = reportFormat(req.get('content-type'));
+    if (!format) return send(res, REFUSE.mediaType);
+    const declared = Number(req.get('content-length'));
+    if (Number.isFinite(declared) && declared > REPORT_MAX_BYTES) {
+      return send(res, REFUSE.tooLarge);
+    }
+    if (!limiter.allow(req.principal!.orgId)) {
+      return res
+        .status(429)
+        .json({ error: 'rate_limited', message: 'Too many reports from this organisation' });
+    }
+    rawBody(req, res, (err?: any) => {
+      if (err) {
+        if (err.type === 'entity.too.large') return send(res, REFUSE.tooLarge);
+        if (err.type === 'encoding.unsupported') return send(res, REFUSE.mediaType);
+        return res
+          .status(400)
+          .json({ error: 'bad_request', message: 'The body could not be read' });
+      }
+      const upload = typeof variant === 'string' && variant.trim() !== '' ? variant.trim() : null;
+      void receive(req, res, name, format, upload);
+    });
+  });
+
+  async function receive(
+    req: Request,
+    res: Response,
+    name: string,
+    format: 'junit' | 'json',
+    queryVariant: string | null,
+  ): Promise<void> {
+    try {
+      // An empty body leaves the parser's `{}`: no bytes.
+      const body: Buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const p = req.principal!;
+      const sha256 = createHash('sha256').update(body).digest('hex');
+      // The same bytes again: answered from what they stored, never read a second time.
+      const repeat = await deps.testCases.repeatOf(p, name, format, sha256);
+      if (repeat) {
+        res.json(repeat);
+        return;
+      }
+      let decoded: string;
+      try {
+        decoded = new TextDecoder('utf-8', { fatal: true }).decode(body);
+      } catch {
+        send(res, format === 'junit' ? REFUSE.notJunit : REFUSE.badJson);
+        return;
+      }
+
+      let input: ReportInput;
+      let warning: string | undefined;
+      if (format === 'junit') {
+        if (!(await gate.acquire(parseWaitMs))) {
+          res.status(429).json({ error: 'busy', message: 'Another report is being read; retry' });
+          return;
+        }
+        let tests: ReportedTest[];
+        try {
+          tests = await parse(decoded);
+        } catch (err) {
+          // The parser's own words may quote the document: only its code is answered.
+          const code = err instanceof ReportError ? err.code : 'not_junit';
+          send(
+            res,
+            code === 'too_many'
+              ? REFUSE.tooMany
+              : code === 'too_deep'
+                ? REFUSE.tooDeep
+                : REFUSE.notJunit,
+          );
+          return;
+        } finally {
+          gate.release();
+        }
+        if (tests.length === 0 && /<testcase[\s/>]/.test(decoded)) warning = 'no_tests_found';
+        input = { format, sha256, variant: queryVariant, tests };
+      } else {
+        let json: unknown;
+        try {
+          json = JSON.parse(decoded);
+        } catch {
+          send(res, REFUSE.badJson);
+          return;
+        }
+        let report: ReturnType<typeof readJsonReport>;
+        try {
+          report = readJsonReport(json);
+        } catch (err) {
+          if (err instanceof JsonReportError && err.code === 'too_many') send(res, REFUSE.tooMany);
+          else if (err instanceof JsonReportError) {
+            res.status(400).json({ error: 'invalid_report', message: err.message });
+          } else send(res, REFUSE.badJson);
+          return;
+        }
+        if (queryVariant !== null && report.variant !== null && queryVariant !== report.variant) {
+          res.status(400).json({
+            error: 'invalid_report',
+            message: 'The variant in the query and in the body differ',
+          });
+          return;
+        }
+        input = { format, sha256, variant: queryVariant ?? report.variant, tests: report.tests };
+      }
+
+      const result: ReportResult = await deps.testCases.report(p, name, input);
+      res.json(warning ? { ...result, warning } : result);
+    } catch (err: any) {
+      if (err instanceof ReportRefused) {
+        if (err.code === 'ambiguous_variant') {
+          res.status(409).json({
+            error: 'ambiguous_variant',
+            testCase: err.testCase,
+            message: 'The test has several variants in this build; name one with ?variant=',
+          });
+        } else if (err.code === 'too_many') {
+          res.status(413).json({
+            error: 'too_many',
+            message: 'A build may hold at most 20000 test cases',
+          });
+        } else {
+          res.status(503).json({ error: 'busy', message: 'The build changed meanwhile; retry' });
+        }
+        return;
+      }
+      // Never the error's message: it may carry a test's failure text.
+      log.error(`Storing a test report failed: ${err?.code ?? err?.name ?? 'error'}`);
+      if (!res.headersSent) res.status(500).json({ error: 'internal error' });
+    }
+  }
+
+  router.put('/info', canCreate, async (req, res) => {
+    const name = buildNameOf(req);
+    if (name === null) {
+      return res.status(400).json({ error: 'name is required, at most 200 characters' });
+    }
+    if (!req.is('application/json')) return send(res, REFUSE.mediaType);
+    const body = req.body;
+    const unknown =
+      body !== null && typeof body === 'object' && !Array.isArray(body)
+        ? Object.keys(body)
+            .filter((k) => !BUILD_INFO_FIELDS.has(k))
+            .slice(0, 10)
+            .map((k) => k.slice(0, 40))
+        : [];
+    const { info, refused } = buildInfoOf(body ?? {});
+    const all = [...refused, ...unknown];
+    if (all.length > 0) {
+      // Field names only, never the values (a run URL may carry a token).
+      return res.status(400).json({
+        error: 'invalid_build_info',
+        refused: all,
+        message: `Refused: ${all.join(', ')}`,
+      });
+    }
+    try {
+      const stored: BuildInfo = await deps.testCases.setBuildInfo(req.principal!, name, info);
+      res.json({ name, info: stored });
+    } catch (err: any) {
+      log.error(`Storing build information failed: ${err?.code ?? err?.name ?? 'error'}`);
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
 }

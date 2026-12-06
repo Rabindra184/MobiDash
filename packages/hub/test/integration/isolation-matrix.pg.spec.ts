@@ -1214,6 +1214,55 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'post',
+        path: `${V1}/builds/test-results`,
+        kind: 'create',
+        check: async () => {
+          const xml =
+            '<testsuite name="m"><testcase classname="Matrix" name="report"/></testsuite>';
+          const upload = (h: Headers) =>
+            (request(server) as any)
+              .post(`${V1}/builds/test-results?name=matrix-report`)
+              .set(h)
+              .set('Content-Type', 'application/xml')
+              .send(xml);
+          await upload(asA).expect(200);
+          // The same bytes under the same name in B: B's own report, never "A's repeated".
+          expect((await upload(asB).expect(200)).body.repeated).to.equal(false);
+          const rows = await db.testCase.findMany({
+            where: { testId: 'Matrix#report' },
+            select: { organizationId: true, buildId: true },
+          });
+          expect(rows.map((r: any) => r.organizationId).sort()).to.deep.equal(
+            [ORG_A, ORG_B].sort(),
+          );
+          for (const r of rows) expect(r.buildId).to.contain(r.organizationId);
+          expect(await db.testReport.count({ where: { organizationId: ORG_A } })).to.equal(1);
+        },
+      },
+      {
+        method: 'put',
+        path: `${V1}/builds/info`,
+        kind: 'create',
+        check: async () => {
+          await call('put', `${V1}/builds/info?name=matrix-info`, asA, { branch: 'a' }).expect(200);
+          const asOrgB = await call('put', `${V1}/builds/info?name=matrix-info`, asB, {
+            branch: 'b',
+          }).expect(200);
+          expect(asOrgB.body.info).to.deep.equal({ branch: 'b' });
+          const builds = await db.build.findMany({
+            where: { name: 'matrix-info' },
+            select: { organizationId: true, branch: true },
+          });
+          expect(builds.map((b: any) => [b.organizationId, b.branch]).sort()).to.deep.equal(
+            [
+              [ORG_A, 'a'],
+              [ORG_B, 'b'],
+            ].sort(),
+          );
+        },
+      },
+      {
         method: 'get',
         path: `${V1}/sessions/:sessionId`,
         kind: 'by-id',

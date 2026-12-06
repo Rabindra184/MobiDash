@@ -43,6 +43,29 @@ describe('testRefOf', () => {
     expect(ref?.testCase).to.equal('inner');
   });
 
+  it('reads appium:options before xenon:options before the top level', () => {
+    const caps = {
+      'xenon:testCase': 'top',
+      'xenon:options': { testCase: 'xenon-options' },
+      'appium:options': { testCase: 'appium-options' },
+    };
+    expect(testRefOf(caps).ref?.testCase).to.equal('appium-options');
+    const { 'appium:options': _ignored, ...withoutAppium } = caps;
+    expect(testRefOf(withoutAppium).ref?.testCase).to.equal('xenon-options');
+  });
+
+  it('reads xenon:<name> before the bare name within one source', () => {
+    expect(
+      testRefOf({ 'xenon:options': { testCase: 'bare', 'xenon:testCase': 'prefixed' } }).ref
+        ?.testCase,
+    ).to.equal('prefixed');
+  });
+
+  it('a bad value in appium:options shadows a good one below it and is named', () => {
+    const out = testRefOf({ 'xenon:testCase': 'top', 'appium:options': { 'xenon:testCase': 5 } });
+    expect(out).to.deep.equal({ ref: null, dropped: ['xenon:testCase'] });
+  });
+
   it('drops a 513-character test id and names it', () => {
     const out = testRefOf({ 'xenon:testCase': 'a'.repeat(513), 'xenon:suite': 's' });
     expect(out.ref).to.equal(null);
@@ -163,6 +186,23 @@ describe('buildInfoOf', () => {
     expect(out.info).to.deep.equal({});
     expect(out.refused).to.have.members(['commit', 'branch', 'repository', 'provider', 'runUrl']);
     expect(buildInfoOf({ commit: 'g'.repeat(10) }).refused).to.deep.equal(['commit']);
+  });
+
+  it('trims a run URL before checking it', () => {
+    expect(buildInfoOf({ runUrl: '  https://ci.example/run/1 \n' }).info).to.deep.equal({
+      runUrl: 'https://ci.example/run/1',
+    });
+    expect(buildInfoOf({ runUrl: '   ' }).refused).to.deep.equal(['runUrl']);
+  });
+
+  it('refuses a run URL that carries a user name or password', () => {
+    expect(buildInfoOf({ runUrl: 'https://user:secret@ci.example/run/1' })).to.deep.equal({
+      info: {},
+      refused: ['runUrl'],
+    });
+    expect(buildInfoOf({ runUrl: 'https://token@ci.example/run/1' }).refused).to.deep.equal([
+      'runUrl',
+    ]);
   });
 
   it('never throws on a value that is not an object', () => {
