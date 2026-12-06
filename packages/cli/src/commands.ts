@@ -893,6 +893,9 @@ const MAX_REPORT_RETRIES = 3;
 const OPEN_VERDICTS = new Set(['failed', 'unknown', 'not_run', 'running']);
 /** Stops a list whose `next` never ends (a Hub that is not one) from running for ever. */
 const MAX_TEST_PAGES = 500;
+/** What to do about a test with several variants in the build: one upload per platform. */
+const VARIANT_HINT =
+  'upload the report of each platform on its own with --variant <name> (for example --variant android)';
 
 function buildName(ctx: Context): string {
   const name = ctx.args.strings.build ?? ctx.env.XENON_BUILD;
@@ -1004,6 +1007,17 @@ async function sendReport(
       return { file, ok: true, result: body };
     } catch (err) {
       if (!(err instanceof ApiError) || err.status === 401 || err.status === 403) throw err;
+      if (err.code === 'ambiguous_variant') {
+        // A Hub before partial reports refused the whole file; its own hint names the query.
+        const named = (err.body as { testCase?: unknown } | null)?.testCase;
+        const test = typeof named === 'string' ? `${clean(named)} ` : '';
+        return {
+          file,
+          ok: false,
+          error: `test ${test}has several variants in this build: nothing stored; ${VARIANT_HINT}`,
+          fatal: false,
+        };
+      }
       if (err.status === 429 && attempt < MAX_REPORT_RETRIES) {
         const wait = Math.min(Math.max(err.retryAfterSeconds ?? 1, 0), MAX_RETRY_WAIT_S);
         await ctx.sleep(wait * 1000);
@@ -1042,6 +1056,7 @@ const buildsReport: Command = {
         if (!o.ok) continue;
         const r = o.result ?? {};
         const notes = [
+          ambiguousOf(r).length > 0 ? `ambiguous ${ambiguousOf(r).length}` : null,
           r.repeated ? 'repeated: stored before' : null,
           r.warning ? `warning: ${r.warning}` : null,
         ];
@@ -1072,12 +1087,28 @@ const buildsReport: Command = {
     }
     printed();
     for (const o of outcomes) if (!o.ok) ctx.io.err(`xenon: ${clean(o.file)}: ${clean(o.error)}\n`);
+    // Stored, all but these: each has several variants in the build and the upload named none.
+    const ambiguous = outcomes.filter((o) => o.ok && ambiguousOf(o.result).length > 0);
+    for (const o of ambiguous) {
+      if (!o.ok) continue;
+      ctx.io.err(
+        `xenon: ${clean(o.file)}: not stored, several variants in this build: ` +
+          `${ambiguousOf(o.result).map(clean).join(', ')}\n`,
+      );
+    }
+    if (ambiguous.length > 0) ctx.io.err(`xenon: ${VARIANT_HINT}\n`);
     if (notTried.length > 0) {
       ctx.io.err(`xenon: not tried: ${notTried.map(clean).join(', ')}\n`);
     }
-    return outcomes.some((o) => !o.ok) ? EXIT.failed : EXIT.ok;
+    return outcomes.some((o) => !o.ok) || ambiguous.length > 0 ? EXIT.failed : EXIT.ok;
   },
 };
+
+/** The test ids a stored report left out as ambiguous; none from a Hub that does not say. */
+function ambiguousOf(result: any): string[] {
+  const list = result?.ambiguous;
+  return Array.isArray(list) ? list.filter((t): t is string => typeof t === 'string') : [];
+}
 
 interface TestRow {
   testCase: string;

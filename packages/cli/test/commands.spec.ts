@@ -1072,6 +1072,45 @@ describe('xenon commands against a fake Hub', () => {
       }
     });
 
+    it('names the ambiguous tests of each file, says to pass --variant, and exits 1', async () => {
+      hub.on('POST', `${V1}/builds/test-results`, (req) =>
+        req.query.get('variant') === null && req.raw.toString().includes('android')
+          ? { body: { ...STORED, ambiguous: ['Login#accepts', 'Login#rejects'] } }
+          : { body: STORED },
+      );
+      const a = write('junit-android.xml', '<testsuite name="android"/>');
+      const b = write('junit-other.xml', '<testsuite name="other"/>');
+      const r = await xenon(hub.url, ['builds', 'report', a, b, '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      expect(r.out).to.contain('junit-android.xml: matched 1, created 1, ambiguous 2');
+      expect(r.out).to.contain('junit-other.xml: matched 1, created 1\n');
+      expect(r.err).to.contain('Login#accepts').and.to.contain('Login#rejects');
+      expect(r.err).to.contain('--variant <name>');
+      expect(r.err).to.not.contain('?variant=');
+
+      const json = await xenon(hub.url, ['builds', 'report', a, '--build', 'b1', '--json']);
+      expect(json.code).to.equal(1);
+      expect(JSON.parse(json.out)[0].ambiguous).to.deep.equal(['Login#accepts', 'Login#rejects']);
+
+      const named = await xenon(hub.url, ['builds', 'report', b, '--build', 'b1']);
+      expect(named.code, named.err).to.equal(0);
+    });
+
+    it("words an older Hub's ambiguous_variant refusal with --variant", async () => {
+      hub.on('POST', `${V1}/builds/test-results`, {
+        status: 409,
+        body: {
+          error: 'ambiguous_variant',
+          testCase: 'Login#accepts',
+          message: 'The test has several variants in this build; name one with ?variant=',
+        },
+      });
+      const r = await xenon(hub.url, ['builds', 'report', write('a.xml', '<x/>'), '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      expect(r.err).to.contain('Login#accepts').and.to.contain('--variant <name>');
+      expect(r.err).to.not.contain('?variant=');
+    });
+
     it('does not follow a redirect with the key', async () => {
       hub.on('POST', `${V1}/builds/test-results`, {
         status: 302,

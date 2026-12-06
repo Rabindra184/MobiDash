@@ -559,15 +559,18 @@ paths:
       description: |
         The REST form of `xenon: startTest`, for a session that serves several tests one after
         another. Opens the test's window on the session, closing an open one with no verdict of
-        its own. The test joins the build's running attempt of the same test id and variant (the
-        variant defaults to the device's platform), or starts the next attempt. At most 200 tests
-        per session. Bound to the session's creator like ending it: someone else's session is 403
-        unless the caller's role may act on others' sessions.
+        its own. The test joins the build's running attempt of the same test id and variant, or
+        starts the next attempt. With no `variant` it takes the device's platform, unless the
+        build already has a running attempt of the test id under another variant only (the
+        second phone of a test, on another platform), which it joins. At most 200 tests per
+        session and 20000 test cases per build. Bound to the session's creator like ending it:
+        someone else's session is 403 unless the caller's role may act on others' sessions.
 
-        Errors: `400` a missing or too long test id, suite, role or variant, `403` another
-        actor's session, `404` an unknown session or another organisation's, `409 not_running`
-        a session that has not started or has ended, `409 manual` a manual session (never a test
-        case), `409 too_many` past 200 tests, `503` when test cases are not configured.
+        Errors: `400` a missing or too long test id, suite, role or variant, or one holding NUL,
+        `403` another actor's session, `404` an unknown session or another organisation's, `409
+        not_running` a session that has not started or has ended, `409 manual` a manual session
+        (never a test case), `409 too_many` past 200 tests in the session or 20000 test cases in
+        the build, `503` when test cases are not configured.
       x-xenon-permissions: ['sessions:create']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -619,11 +622,12 @@ paths:
       tags: [Sessions]
       summary: End the test open on a running session
       description: |
-        The REST form of `xenon: endTest`: closes the open test with its verdict. A test that
-        ends `failed` fails its session when the session ends, unless the session's own verdict
-        was given (`xenon: status`, or `result` on `DELETE /sessions/{sessionId}`). The message
-        is kept on the test case (4000 characters at most), shown to whoever may see the build,
-        and never logged.
+        The REST form of `xenon: endTest`: closes the open test with its verdict. A test whose
+        last verdict in the session is `failed` fails its session when the session ends, unless
+        the session's own verdict was given (`xenon: status`, or `result` on `DELETE
+        /sessions/{sessionId}`); a test that failed and then passed on a retry in the same
+        session does not. The message is kept on the test case (NUL removed, 4000 characters at
+        most), shown to whoever may see the build, and never logged.
 
         Errors: `400` a status other than passed, failed or skipped, or a message that is not a
         string, `403` another actor's session, `404` an unknown session or another
@@ -3240,9 +3244,19 @@ paths:
         The report's verdict wins over the one worked out from sessions; a `Session` row is
         never changed. A JUnit `testcase` is `classname#name`, `testsuite@name` the suite.
 
+        A JUnit `testcase` is matched by its own `timestamp` only: one without it (a wdio
+        report, whose tests carry only their suite's) is matched from the newest attempt
+        backwards, and a test case the report creates for it starts at its suite's timestamp.
+
         Variant: the test's own (JSON), else `variant` (query or body), else the only variant the
-        test id has in the build, else none. A test id with several variants and none named
-        refuses the whole report: `409 ambiguous_variant`, naming it in `testCase`.
+        test id has in the build, else none. A test id with several variants and none named is
+        left out, nothing of it stored, and named in `ambiguous` (at most 50 ids); the rest of
+        the report is stored and `stored` counts only those. For a build that ran on more than
+        one platform, upload each platform's report on its own with `variant`.
+
+        Writing to a build that has sessions needs the caller to be able to read it: one whose
+        sessions are all hidden from the caller (team pools) is `404`, as reading it is. A new
+        build, or one with no session, may be written by anyone with the permission.
 
         The same report again (per build, by the SHA-256 of the `variant` query, a NUL and the
         bytes, so one file sent for two variants is two reports) is answered `repeated: true`
@@ -3324,19 +3338,22 @@ paths:
                   created: { type: integer, description: Attempts it created }
                   repeated: { type: boolean, description: The same bytes were stored before }
                   warning: { type: string, enum: [no_tests_found] }
+                  ambiguous:
+                    type: array
+                    maxItems: 50
+                    items: { type: string }
+                    description: |
+                      Present only when some were: the test ids left out, each once, because they
+                      have several variants in the build and none was named. Upload again with
+                      `variant`. A repeat of the same report answers the same list.
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '409':
-          description: A test id with several variants in the build and none named
+        '404':
+          description: A build whose sessions the caller may not see (`unknown build`)
           content:
             application/json:
-              schema:
-                allOf:
-                  - { $ref: '#/components/schemas/Error' }
-                  - type: object
-                    properties:
-                      testCase: { type: string, description: The test id }
+              schema: { $ref: '#/components/schemas/Error' }
         '413':
           description: Over 10 MiB (`too_large`), or too many tests (`too_many`)
           content:
@@ -3366,7 +3383,8 @@ paths:
         https, without a user name or password, at most 2000 characters (trimmed); it is only
         ever shown as a link, never fetched, and kept out of the audit trail. `400
         invalid_build_info` names every refused or unknown field in `refused` (never their
-        values) and stores nothing; `415` for a body that is not JSON.
+        values) and stores nothing; `404` a build whose sessions are all hidden from the caller
+        (as reading it); `415` for a body that is not JSON.
       x-xenon-permissions: ['sessions:create']
       parameters:
         - name: name
@@ -3402,6 +3420,11 @@ paths:
                       refused: { type: array, items: { type: string } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: A build whose sessions the caller may not see (`unknown build`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '415':
           description: Not JSON
           content:
