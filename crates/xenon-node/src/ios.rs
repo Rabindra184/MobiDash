@@ -1,6 +1,7 @@
 //! iOS devices on a macOS Node: discovery through `xcrun devicectl`, screen capture through the
 //! XenonCapture helper app, and input through the Xenon input runner (docs/adr/0006, 0007).
 
+use crate::device_config::{Orientation, Shown};
 use crate::process_tree::ProcessTree;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -408,6 +409,25 @@ const READY_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a stopped app may take to be reported as not running.
 const TERMINATE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// WebDriverAgent's answer when the app in front keeps its own orientation.
+const ROTATION_REFUSED: &str = "Unable To Rotate Device";
+
+/// Whether a failed rotation was that refusal (the runner's error quotes the reply body).
+fn refused_rotation(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    text.contains("answered ") && text.contains(ROTATION_REFUSED)
+}
+
+/// What a `GET /orientation` reply says. Upside-down and the left/right variants are not one of
+/// the two the Hub asks about.
+fn shown_orientation(reply: &Value) -> Shown {
+    match reply["value"].as_str() {
+        Some("PORTRAIT") => Shown::Portrait,
+        Some("LANDSCAPE") => Shown::Landscape,
+        _ => Shown::Unknown,
+    }
+}
+
 /// The PNG in a WebDriver screenshot reply: base64 in `value`.
 fn png_from_reply(status: u16, body: &str) -> Result<Vec<u8>> {
     use base64::Engine;
@@ -623,19 +643,54 @@ impl InputRunner {
         }
     }
 
+    /// Rotate the screen through WebDriverAgent's session route and say what it then shows.
+    /// An app in front that does not follow (Settings, portrait only) makes WebDriverAgent
+    /// answer `Unable To Rotate Device`: the request was made, so that is read back, not an
+    /// error. Any other refusal is one; a read-back that fails is `Unknown`, never a guess.
+    pub async fn set_orientation(&self, to: Orientation) -> Result<Shown> {
+        match self
+            .session_call("/orientation", json!({ "orientation": to.webdriver() }))
+            .await
+        {
+            Ok(_) => {}
+            Err(e) if refused_rotation(&e) => {}
+            Err(e) => return Err(e),
+        }
+        let shown = self
+            .session_get("/orientation")
+            .await
+            .map(|reply| shown_orientation(&reply))
+            .unwrap_or(Shown::Unknown);
+        Ok(shown)
+    }
+
     async fn session_post(&self, path: &str, body: Value) -> Result<()> {
         self.session_call(path, body).await.map(|_| ())
     }
 
     /// POST to one of the session's routes; if the session is gone, open a new one and retry.
     async fn session_call(&self, path: &str, body: Value) -> Result<Value> {
+        self.session_request("POST", path, Some(body)).await
+    }
+
+    /// GET one of the session's routes, reopening the session as `session_call` does.
+    async fn session_get(&self, path: &str) -> Result<Value> {
+        self.session_request("GET", path, None).await
+    }
+
+    async fn session_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
         for attempt in 0..2 {
             let id = self.session.lock().unwrap().clone();
             let (status, reply) = http(
                 self.port,
-                "POST",
+                method,
                 &format!("/session/{id}{path}"),
-                Some(body.clone()),
+                body.clone(),
             )
             .await?;
             if status == 200 {
@@ -1057,6 +1112,32 @@ async fn wda_session(port: u16) -> Result<(String, (f64, f64))> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_the_orientation_the_runner_reports_and_guesses_no_other() {
+        let read = |v: Value| shown_orientation(&json!({ "value": v }));
+        assert_eq!(read(json!("PORTRAIT")), Shown::Portrait);
+        assert_eq!(read(json!("LANDSCAPE")), Shown::Landscape);
+        for other in [
+            "UIA_DEVICE_ORIENTATION_PORTRAIT_UPSIDEDOWN",
+            "LANDSCAPERIGHT",
+        ] {
+            assert_eq!(read(json!(other)), Shown::Unknown, "{other}");
+        }
+        assert_eq!(shown_orientation(&Value::Null), Shown::Unknown);
+    }
+
+    #[test]
+    fn only_the_unable_to_rotate_refusal_counts_as_an_applied_rotation() {
+        let refusal = anyhow!(
+            "input runner /orientation answered 500: {}",
+            json!({"value": {"error": "unknown error", "message": "Unable To Rotate Device"}})
+        );
+        assert!(refused_rotation(&refusal));
+        assert!(!refused_rotation(&anyhow!(
+            "input runner /orientation answered 500: {{}}"
+        )));
+        assert!(!refused_rotation(&anyhow!("connection refused")));
+    }
     // The helper runs only on a Mac, and so does the `pkill` these lean on.
     /// A stand-in with the helper's command line: the shell's argv0, which `pkill -f` reads. A
     /// loop, since a shell given one command becomes it and loses that command line.

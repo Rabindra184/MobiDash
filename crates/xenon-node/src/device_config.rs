@@ -13,7 +13,7 @@
 
 use crate::apps::DeviceLocks;
 use crate::capabilities::{self, Features};
-use crate::cleanup::SettingsStore;
+use crate::cleanup::{Runner, SettingsStore};
 use crate::ios_device::{IosDevice, LANGUAGE, LANGUAGE_SETTLE, REGION};
 use crate::ios_location::LocationSim;
 use crate::leases::LeaseBook;
@@ -1005,6 +1005,7 @@ impl DeviceConfig {
         command: &Command,
         platform: Option<Platform>,
         busy: &(dyn Fn() -> bool + Send + Sync),
+        runner: Option<Arc<dyn Runner>>,
     ) -> CommandResult {
         let id = &command.command_id;
         let udid = &command.device_udid;
@@ -1052,7 +1053,10 @@ impl DeviceConfig {
                 ))
             }),
             Platform::Android => self.android(udid, &request, &mut applied, &mut shown).await,
-            Platform::Ios => self.ios(udid, &request, busy, &mut applied).await,
+            Platform::Ios => {
+                self.ios(udid, &request, busy, runner, &mut applied, &mut shown)
+                    .await
+            }
         };
         match outcome {
             Ok(()) => {
@@ -1253,10 +1257,28 @@ impl DeviceConfig {
         udid: &str,
         request: &Request,
         busy: bool,
+        runner: Option<Arc<dyn Runner>>,
         applied: &mut Vec<&'static str>,
+        shown: &mut Option<Shown>,
     ) -> Result<(), Failure> {
+        // Checked before anything is applied, so `{locale, orientation}` never changes the
+        // locale and then fails.
+        if request.orientation.is_some() && runner.is_none() {
+            return Err(fail(
+                "no_runner",
+                "the iPhone's input runner is not running; open its screen in Remote control",
+            ));
+        }
         for name in request.names() {
             match name {
+                "orientation" => {
+                    let runner = runner.as_ref().expect("checked above");
+                    let seen = runner
+                        .set_orientation(request.orientation.unwrap())
+                        .await
+                        .map_err(|e| fail("configure_failed", format!("{e:#}")))?;
+                    *shown = Some(seen);
+                }
                 "locale" => {
                     self.ios_locale(udid, request.locale.as_ref().unwrap(), busy)
                         .await?
@@ -1456,6 +1478,7 @@ pub(crate) mod tests {
                 &configure(json!({ "orientation": orientation }), 7),
                 Some(Platform::Android),
                 &|| false,
+                None,
             )
             .await
     }
@@ -1687,6 +1710,7 @@ pub(crate) mod tests {
                 ),
                 Some(Platform::Android),
                 &|| false,
+                None,
             )
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
@@ -1711,6 +1735,7 @@ pub(crate) mod tests {
                 &configure(json!({"location": null}), 7),
                 Some(Platform::Android),
                 &|| false,
+                None,
             )
             .await;
         assert_eq!(stop.status, xenon_proto::CommandStatus::Ok, "{stop:?}");
@@ -1728,6 +1753,7 @@ pub(crate) mod tests {
                 &configure(json!({"time_zone": "UTC"}), 6),
                 Some(Platform::Android),
                 &|| false,
+                None,
             )
             .await;
         assert_eq!(stale.error.as_ref().unwrap().code, "lease_not_current");
@@ -1737,6 +1763,7 @@ pub(crate) mod tests {
                 &configure(json!({"time_zone": "UTC", "locale": "de-DE"}), 7),
                 Some(Platform::Ios),
                 &|| false,
+                None,
             )
             .await;
         let error = ios.error.unwrap();
@@ -1764,9 +1791,142 @@ pub(crate) mod tests {
                 &configure(json!({"appearance": "dark"}), 7),
                 Some(Platform::Android),
                 &|| false,
+                None,
             )
             .await;
         assert_eq!(result.error.unwrap().code, "unsupported");
+    }
+
+    /// An input runner that answers a rotation with `shown` and notes what it was asked.
+    struct FakeInputRunner {
+        shown: Shown,
+        asked: Arc<Mutex<Vec<Orientation>>>,
+    }
+
+    impl Runner for FakeInputRunner {
+        fn home(&self) -> futures_util::future::BoxFuture<'_, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn terminate<'a>(
+            &'a self,
+            _bundle_id: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_orientation(
+            &self,
+            to: Orientation,
+        ) -> futures_util::future::BoxFuture<'_, Result<Shown>> {
+            Box::pin(async move {
+                self.asked.lock().unwrap().push(to);
+                Ok(self.shown)
+            })
+        }
+    }
+
+    fn iphone_config(writes: Arc<Mutex<Vec<(String, String)>>>) -> DeviceConfig {
+        DeviceConfig::new(
+            "adb".into(),
+            None,
+            Features {
+                ios_input: true,
+                ..Features::default()
+            },
+            granted(),
+            Arc::default(),
+            Box::new(FakePhone {
+                settings: Arc::default(),
+                writes,
+            }),
+            Arc::new(crate::ios_location::IosLocations::default()),
+        )
+        .with_language_settle(Duration::ZERO)
+    }
+
+    async fn rotate_iphone(
+        shown: Shown,
+        params: Value,
+        with_runner: bool,
+    ) -> (CommandResult, Vec<Orientation>, usize) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let runner: Option<Arc<dyn Runner>> = with_runner.then(|| {
+            Arc::new(FakeInputRunner {
+                shown,
+                asked: asked.clone(),
+            }) as Arc<dyn Runner>
+        });
+        let result = iphone_config(writes.clone())
+            .run(
+                &configure(params, 7),
+                Some(Platform::Ios),
+                &|| false,
+                runner,
+            )
+            .await;
+        let asked = asked.lock().unwrap().clone();
+        let written = writes.lock().unwrap().len();
+        (result, asked, written)
+    }
+
+    #[tokio::test]
+    async fn rotates_an_iphone_through_its_running_input_runner() {
+        let (result, asked, _) =
+            rotate_iphone(Shown::Landscape, json!({"orientation": "landscape"}), true).await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        assert_eq!(
+            body["orientation"],
+            json!({"requested": "landscape", "current": "landscape"})
+        );
+        assert_eq!(body["applied"], json!(["orientation"]));
+        assert_eq!(asked, [Orientation::Landscape]);
+    }
+
+    #[tokio::test]
+    async fn refuses_an_iphone_with_no_input_runner() {
+        let (result, asked, _) =
+            rotate_iphone(Shown::Landscape, json!({"orientation": "landscape"}), false).await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "no_runner");
+        assert!(
+            error.message.contains("open its screen"),
+            "{}",
+            error.message
+        );
+        assert!(asked.is_empty());
+    }
+
+    #[tokio::test]
+    async fn changes_nothing_else_when_an_iphone_has_no_input_runner() {
+        let (result, _, written) = rotate_iphone(
+            Shown::Landscape,
+            json!({"locale": "de-DE", "orientation": "landscape"}),
+            false,
+        )
+        .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "no_runner");
+        assert!(
+            !error.message.contains("already applied"),
+            "{}",
+            error.message
+        );
+        assert_eq!(written, 0);
+    }
+
+    #[tokio::test]
+    async fn answers_portrait_when_the_iphone_app_stays_portrait() {
+        let (result, asked, _) =
+            rotate_iphone(Shown::Portrait, json!({"orientation": "landscape"}), true).await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        assert_eq!(
+            result.result.unwrap()["orientation"],
+            json!({"requested": "landscape", "current": "portrait"})
+        );
+        assert_eq!(asked, [Orientation::Landscape]);
     }
 
     /// An iPhone in memory: lockdown settings and the lists it offers.
@@ -1842,11 +2002,11 @@ pub(crate) mod tests {
         .with_language_settle(Duration::ZERO);
         let de = configure(json!({"locale": "de-DE"}), 7);
         // A runner or WebDriver session is up: the language would kill it.
-        let busy = config.run(&de, Some(Platform::Ios), &|| true).await;
+        let busy = config.run(&de, Some(Platform::Ios), &|| true, None).await;
         assert_eq!(busy.error.unwrap().code, "device_busy");
         assert!(writes.lock().unwrap().is_empty());
         // Free: region first, then the language the phone lists (de, not de-DE).
-        let ok = config.run(&de, Some(Platform::Ios), &|| false).await;
+        let ok = config.run(&de, Some(Platform::Ios), &|| false, None).await;
         assert_eq!(ok.status, xenon_proto::CommandStatus::Ok, "{ok:?}");
         assert_eq!(
             *writes.lock().unwrap(),
@@ -1861,6 +2021,7 @@ pub(crate) mod tests {
                 &configure(json!({"locale": "xx-QQ"}), 7),
                 Some(Platform::Ios),
                 &|| false,
+                None,
             )
             .await;
         assert_eq!(bad.error.unwrap().code, "invalid_params");
@@ -1871,6 +2032,7 @@ pub(crate) mod tests {
                 &configure(json!({"locale": "de-DE"}), 7),
                 Some(Platform::Ios),
                 &|| true,
+                None,
             )
             .await;
         assert_eq!(unchanged.status, xenon_proto::CommandStatus::Ok);
@@ -1923,7 +2085,7 @@ pub(crate) mod tests {
             let session = session.clone();
             async move {
                 let busy = move || session.load(std::sync::atomic::Ordering::SeqCst);
-                config.run(&command, Some(Platform::Ios), &busy).await
+                config.run(&command, Some(Platform::Ios), &busy, None).await
             }
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1947,7 +2109,9 @@ pub(crate) mod tests {
             .as_object()
             .unwrap()
             .clone();
-        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        let result = config
+            .run(&command, Some(Platform::Ios), &|| false, None)
+            .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(sim.get("AppleLocale").as_deref(), Some("de_DE\n"));
         assert_eq!(sim.get("appearance").as_deref(), Some("dark\n"));
@@ -1963,7 +2127,9 @@ pub(crate) mod tests {
         assert!(!record.contains_key(crate::simulator::RESPRING_PENDING));
         // A second change keeps the first value as the one to put back.
         command.params = json!({"locale": "fr-FR"}).as_object().unwrap().clone();
-        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        let result = config
+            .run(&command, Some(Platform::Ios), &|| false, None)
+            .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(
             store.get(udid).unwrap()[crate::simulator::LANGUAGES_SETTING].as_deref(),
@@ -1979,14 +2145,18 @@ pub(crate) mod tests {
         sim.set("AppleLanguages", "garbage");
         let store = Arc::new(SettingsStore::in_memory());
         let (config, command) = simulator_config(udid, Arc::default(), store.clone());
-        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        let result = config
+            .run(&command, Some(Platform::Ios), &|| false, None)
+            .await;
         assert_eq!(result.error.unwrap().code, "configure_failed");
         assert_eq!(sim.get("AppleLocale").as_deref(), Some("en_US"));
         // With a value recorded at the grant, the same change goes ahead.
         store.update(udid, |r| {
             crate::simulator::insert_locale(r, crate::simulator::SimLocale::default())
         });
-        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        let result = config
+            .run(&command, Some(Platform::Ios), &|| false, None)
+            .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(sim.get("AppleLocale").as_deref(), Some("de_DE\n"));
     }
@@ -2004,7 +2174,12 @@ pub(crate) mod tests {
             let config = &config;
             async move {
                 config
-                    .run(&configure(params, 7), Some(Platform::Android), &|| false)
+                    .run(
+                        &configure(params, 7),
+                        Some(Platform::Android),
+                        &|| false,
+                        None,
+                    )
                     .await
             }
         };
@@ -2068,6 +2243,7 @@ pub(crate) mod tests {
                 &configure(json!({"screen_lock": {"pin": "8642"}}), 7),
                 Some(Platform::Ios),
                 &|| false,
+                None,
             )
             .await;
         assert_eq!(ios.error.unwrap().code, "unsupported");

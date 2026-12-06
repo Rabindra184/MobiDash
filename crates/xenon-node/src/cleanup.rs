@@ -14,7 +14,7 @@
 //! the Mac, and only after the input runner has stopped the app (`ios_device.rs`). Everything else
 //! an iPhone keeps is listed in ADR-0013.
 
-use crate::device_config::{self, CLOCK_TOLERANCE_S, SETTINGS_APP};
+use crate::device_config::{self, Orientation, Shown, CLOCK_TOLERANCE_S, SETTINGS_APP};
 use crate::ios::InputRunner;
 use crate::ios_device::{IosDevice, Usb, LANGUAGE, LANGUAGE_SETTLE};
 use crate::ios_location::{IosLocations, LocationSim};
@@ -530,6 +530,9 @@ pub trait Runner: Send + Sync {
     fn home(&self) -> BoxFuture<'_, Result<()>>;
     /// Stop an app; returns once it is no longer running.
     fn terminate<'a>(&'a self, bundle_id: &'a str) -> BoxFuture<'a, Result<()>>;
+    /// Rotate the screen. What the device shows afterwards, which an app that keeps its own
+    /// orientation makes differ from the request.
+    fn set_orientation(&self, to: Orientation) -> BoxFuture<'_, Result<Shown>>;
 }
 
 impl Runner for InputRunner {
@@ -539,6 +542,10 @@ impl Runner for InputRunner {
 
     fn terminate<'a>(&'a self, bundle_id: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(InputRunner::terminate(self, bundle_id))
+    }
+
+    fn set_orientation(&self, to: Orientation) -> BoxFuture<'_, Result<Shown>> {
+        Box::pin(InputRunner::set_orientation(self, to))
     }
 }
 
@@ -2692,7 +2699,7 @@ eval "$*"
             "location": {"latitude": 35.0, "longitude": 139.0},
         }));
         let result = config
-            .run(&command, Some(Platform::Android), &|| false)
+            .run(&command, Some(Platform::Android), &|| false, None)
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         // Dark mode is not offered, but a session can still change it (Appium, by hand).
@@ -2747,7 +2754,7 @@ eval "$*"
         command.fencing_token = "7".into();
         command.params = object(json!({"screen_lock": {"pin": "424242"}}));
         let result = config
-            .run(&command, Some(Platform::Android), &|| false)
+            .run(&command, Some(Platform::Android), &|| false, None)
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(device.get("pin").as_deref(), Some("424242"));
@@ -3423,6 +3430,16 @@ esac
             Box::pin(async move {
                 self.0.lock().unwrap().push(format!("stop {bundle_id}"));
                 Ok(())
+            })
+        }
+
+        fn set_orientation(&self, to: Orientation) -> BoxFuture<'_, Result<Shown>> {
+            Box::pin(async move {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("rotate {}", to.as_str()));
+                Ok(Shown::Unknown)
             })
         }
     }

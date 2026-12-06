@@ -676,13 +676,18 @@ impl Agent {
                             }
                             CommandType::DeviceConfigure => {
                                 let udid = command.device_udid.clone();
+                                crate::ios_usb::wait_settled(&udid).await;
+                                // The stream's input runner, if one runs: iPhone rotation goes
+                                // through it.
+                                let runner = streams
+                                    .ios_runner(&udid)
+                                    .map(|r| r as std::sync::Arc<dyn crate::cleanup::Runner>);
                                 // Asked once configure holds the device's lock (docs/adr/0039).
                                 let busy = move || {
                                     automation.runs_or_starts_on(&udid)
                                         || streams.ios_runner(&udid).is_some()
                                 };
-                                crate::ios_usb::wait_settled(&command.device_udid).await;
-                                configure.run(&command, platform, &busy).await
+                                configure.run(&command, platform, &busy, runner).await
                             }
                             // No device lock: a screenshot changes nothing on the device.
                             CommandType::DeviceScreenshot => {
