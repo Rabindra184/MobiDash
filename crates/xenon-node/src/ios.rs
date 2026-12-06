@@ -397,6 +397,13 @@ fn png_from_reply(status: u16, body: &str) -> Result<Vec<u8>> {
     Ok(png)
 }
 
+/// The log of one input runner start: a new file, never the earlier one truncated. An earlier
+/// start's xcodebuild may still be on its way out, and its serving line must not count for this.
+fn new_runner_log(log: &Path) -> std::io::Result<std::fs::File> {
+    let _ = std::fs::remove_file(log);
+    std::fs::File::create(log)
+}
+
 /// The Xenon input runner (a second XCTest runner, not Appium's WebDriverAgent) on one device.
 ///
 /// `xcodebuild` and `iproxy` each run as a [`ProcessTree`], so they end with the runner however
@@ -420,7 +427,7 @@ impl InputRunner {
         // Waits here while a renewal is rebuilding the runner.
         let in_use = crate::renewal::in_use().await;
         let log = std::env::temp_dir().join(format!("xenon-input-runner-{udid}.log"));
-        let log_file = std::fs::File::create(&log)?;
+        let log_file = new_runner_log(&log)?;
         let mut command = Command::new("xcodebuild");
         command
             .arg("test-without-building")
@@ -482,32 +489,54 @@ impl InputRunner {
         Ok(runner)
     }
 
-    /// Wait for the runner to answer, open its session and read the screen size in points.
+    /// Wait for this start's runner to answer, open its session and read the screen size in
+    /// points. An answer counts only once xcodebuild's output says that runner is serving: another
+    /// one left running on the phone answers the same way.
     /// Gives up at once when xcodebuild has exited or says it is waiting for the phone to be
     /// unlocked, rather than after `limit`: both happen whenever a weekly team profile expires or
     /// a lab phone locks.
     async fn wait_ready(&mut self, log: &Path, limit: Duration) -> Result<((f64, f64), String)> {
         let port = self.port;
         let started = Instant::now();
+        let mut answered = false;
         loop {
             if let Ok((200, status)) = http(port, "GET", "/status", None).await {
                 if status["value"]["ready"] == true {
-                    break;
+                    if crate::wda::serving_on(&crate::wda::read_log(log), INPUT_DEVICE_PORT) {
+                        break;
+                    }
+                    answered = true;
                 }
             }
             if self.xcodebuild.has_exited() {
+                let text = crate::wda::read_log(log);
+                if crate::wda::port_taken(&text) {
+                    bail!(
+                        "the input runner could not listen on its port on the phone ({INPUT_DEVICE_PORT}); see {}",
+                        log.display()
+                    );
+                }
+                if let Some(reason) = crate::wda::launch_refused(&text) {
+                    bail!("{reason}; see {}", log.display());
+                }
                 bail!(
                     "xcodebuild exited before the input runner was ready (an expired provisioning profile or a locked phone?); see {}",
                     log.display()
                 );
             }
-            if let Some(reason) = std::fs::read_to_string(log)
-                .ok()
-                .and_then(|text| crate::wda::waiting_on_the_device(&text))
+            let text = crate::wda::read_log(log);
+            if let Some(reason) = crate::wda::waiting_on_the_device(&text)
+                .or_else(|| crate::wda::launch_refused(&text))
             {
                 bail!("{reason}; see {}", log.display());
             }
             if started.elapsed() > limit {
+                if answered {
+                    bail!(
+                        "something answers on the phone's port {INPUT_DEVICE_PORT}, but the input runner this Node started never said it was serving there (another one may hold the port: restarting the iPhone ends it); see {}",
+                        log.display()
+                    );
+                }
                 bail!(
                     "input runner did not start within {} s; see {}",
                     limit.as_secs(),
@@ -1330,6 +1359,22 @@ mod tests {
             )
         }
 
+        #[test]
+        fn an_earlier_starts_xcodebuild_cannot_write_into_a_new_starts_log() {
+            use std::io::Write;
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("runner.log");
+            let mut earlier = new_runner_log(&log).unwrap();
+            let _this = new_runner_log(&log).unwrap();
+            writeln!(
+                earlier,
+                "{}",
+                crate::wda::fakes::serving_line(INPUT_DEVICE_PORT)
+            )
+            .unwrap();
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+        }
+
         #[tokio::test]
         async fn a_start_fails_at_once_when_xcodebuild_exits() {
             let dir = tempfile::tempdir().unwrap();
@@ -1367,6 +1412,46 @@ mod tests {
                 .unwrap_err();
             assert!(err.to_string().contains("locked"), "{err}");
             assert!(started.elapsed() < Duration::from_secs(5));
+            runner.stop().await;
+        }
+
+        #[tokio::test]
+        async fn another_runners_answer_does_not_make_a_refused_runner_ready() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("runner.log");
+            std::fs::write(&log, "").unwrap();
+            let script = format!(
+                "sleep 1; echo '{}' >> \"$1\"; exit 65",
+                crate::wda::fakes::UNTRUSTED
+            );
+            let mut runner = scripted_runner(&script, &log);
+            runner.port = crate::wda::fakes::answering_runner().await;
+            let err = runner
+                .wait_ready(&log, Duration::from_secs(60))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("does not trust"), "{err}");
+            runner.stop().await;
+        }
+
+        #[tokio::test]
+        async fn the_runner_is_ready_once_it_says_it_is_serving_its_port() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("runner.log");
+            std::fs::write(&log, "").unwrap();
+            let script = format!(
+                "sleep 1; echo '{}' >> \"$1\"; exec sleep 300",
+                crate::wda::fakes::serving_line(INPUT_DEVICE_PORT)
+            );
+            let mut runner = scripted_runner(&script, &log);
+            runner.port = crate::wda::fakes::answering_runner().await;
+            let started = Instant::now();
+            let (points, session) = runner
+                .wait_ready(&log, Duration::from_secs(60))
+                .await
+                .unwrap();
+            assert!(started.elapsed() >= Duration::from_secs(1));
+            assert_eq!((points, session.as_str()), ((390.0, 844.0), "s1"));
             runner.stop().await;
         }
 

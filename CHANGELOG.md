@@ -53,6 +53,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **An iPhone session could run on another WebDriverAgent** (`crates/xenon-node/src/wda.rs`): the
+  Node took the first ready `/status` on the phone's port as its own runner, so one left running
+  there carried the session even while the phone refused the Node's. A WebDriverAgent or input
+  runner is now ready only once its own `xcodebuild` output says it is serving that port, and an
+  untrusted developer certificate is named as the reason.
 - **A verbose Node log held what the Node carried**: with `RUST_LOG=trace`, every message to the
   Hub was written to the log, the Node's credential, clipboard text and device log lines among
   them; at `debug`, so were an iPhone's messages. `RUST_LOG` now cannot take the WebSocket library
