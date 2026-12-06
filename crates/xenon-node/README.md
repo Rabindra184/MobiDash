@@ -110,6 +110,18 @@ On `automation.start` the Node starts Appium (`XENON_APPIUM`, default `appium`, 
 Hub and answers the WebDriver requests the Hub forwards. Only `/session...` and `/status` are
 reachable through it. Appium stops when the Hub ends the session or the connection drops.
 
+A session that names an app-library build in its capabilities (ADR-0060) arrives with an `app`
+block on `automation.start`, sent only to a Node listing `automation.app` (in `node.hello` and on
+each device that can take one: a simulator only with `XENON_SIMULATOR_APP_INSTALL=1`). Before
+Appium starts, the Node downloads the build from the signed URL with the app library's checks (no
+redirects, size and SHA-256, the URL never logged) and the same refusals as `app.install`, within
+270 s, into `<state>.apps/session-apps/` (0700; each file 0600, named from a hash of the command
+id). On a simulator it unpacks the zip itself and answers the `.app`. The start answers the local
+path in `app.path`, which the Hub gives Appium as `appium:app`; a failed fetch answers its code
+(`download_failed`, `platform_mismatch`, `protected_app`, ...) and starts no Appium. The file stays
+until the session stops, and goes with a failed or cancelled start; the directory is emptied at Node
+start.
+
 iOS sessions (XEN-051) run on a WebDriverAgent the Node starts itself, not Appium: set
 `XENON_IOS_WDA_XCTESTRUN` to the xctestrun printed by `native/ios-wda/build.sh` (Appium's bundled
 WebDriverAgent under the bundle id `com.xenon.WebDriverAgentRunner`, separate from the input

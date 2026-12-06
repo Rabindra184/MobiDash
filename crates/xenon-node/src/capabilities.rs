@@ -2,6 +2,7 @@
 //! and the Node's configuration only: no probing of the device. The same table answers the Hub's
 //! inventory and the Node's own `unsupported` refusals, so the two cannot disagree.
 
+use crate::apps::SESSION_APP;
 use crate::config::Config;
 use xenon_proto::{Platform, ReportedDevice};
 
@@ -79,6 +80,7 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
             RECORDING,
             SCREENSHOT,
             APP_INSTALL,
+            SESSION_APP,
             APP_UNINSTALL,
             APP_LAUNCH,
             APP_TERMINATE,
@@ -98,7 +100,7 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
             if developer_services(features) {
                 all.push(SCREENSHOT);
             }
-            all.extend([APP_INSTALL, APP_UNINSTALL]);
+            all.extend([APP_INSTALL, SESSION_APP, APP_UNINSTALL]);
             if developer_services(features) {
                 all.extend([APP_LAUNCH, APP_TERMINATE]);
             }
@@ -142,7 +144,7 @@ pub fn of_simulator() -> Vec<&'static str> {
         LOCATION,
     ];
     if crate::sim_install::installs_enabled() {
-        all.push(APP_INSTALL);
+        all.extend([APP_INSTALL, SESSION_APP]);
     }
     all
 }
@@ -208,6 +210,7 @@ pub fn is_capability(name: &str) -> bool {
         RECORDING,
         SCREENSHOT,
         APP_INSTALL,
+        SESSION_APP,
         APP_UNINSTALL,
         APP_LAUNCH,
         APP_TERMINATE,
@@ -274,8 +277,11 @@ mod tests {
         // simulator cannot do is offered.
         // Only on a Node that opted in (XENON_SIMULATOR_APP_INSTALL=1, docs/adr/0039).
         assert!(!sim.contains(&APP_INSTALL) && sim.contains(&APP_UNINSTALL));
+        // A session's library build (docs/adr/0060) under the same opt-in.
+        assert!(!sim.contains(&SESSION_APP));
         crate::sim_install::enable_installs(true);
-        assert!(of_device(Platform::Ios, "SIM-1", none).contains(&APP_INSTALL));
+        let opted = of_device(Platform::Ios, "SIM-1", none);
+        assert!(opted.contains(&APP_INSTALL) && opted.contains(&SESSION_APP));
         crate::sim_install::enable_installs(false);
         assert!(!sim.contains(&CLIPBOARD));
         assert!(supports_on(Platform::Ios, "SIM-1", none, LOCATION));
@@ -356,6 +362,15 @@ mod tests {
         }
     }
 
+    /// A library build named in a session's capabilities (docs/adr/0060): wherever the library
+    /// may install one (a simulator's opt-in is checked with the rest of its list above).
+    #[test]
+    fn session_apps_go_where_library_installs_go() {
+        assert!(of_device(Platform::Android, "SER", NONE).contains(&SESSION_APP));
+        assert!(of_device(Platform::Ios, "REAL-1", ALL).contains(&SESSION_APP));
+        assert!(is_capability(SESSION_APP));
+    }
+
     #[test]
     fn ios_webdriver_sessions_need_the_nodes_webdriveragent() {
         assert!(!supports(Platform::Ios, NONE, AUTOMATION));
@@ -413,6 +428,7 @@ mod tests {
             stamped[1].capabilities.as_deref().unwrap(),
             [
                 "app.install",
+                "automation.app",
                 "app.uninstall",
                 "device.logs.open",
                 "device.cleanup",
