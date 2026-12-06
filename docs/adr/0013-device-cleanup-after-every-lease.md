@@ -219,7 +219,10 @@ phone:
   With no input runner configured the step is skipped. The cost is the runner start on every
   real-iPhone cleanup, and a runner that cannot start (an expired free-team profile, say) now
   fails every one of them. Android is unchanged: `accelerometer_rotation` and `user_rotation`
-  were already recorded at the grant and restored.
+  were already recorded at the grant and restored. Run on a Galaxy S9+ and an API 33 emulator
+  (rotated, released, back to portrait with auto-rotate on) and on an iPhone 14 Plus (Safari
+  opens in portrait after a session that left it landscape). That an Appium rotation survives
+  the same way is inferred from the shared WebDriverAgent call, not run on its own.
 
 Xenon's own helpers are never touched: `dev.xenon.*`, `io.appium.*`, WebDriverAgent and
 `*.xctrunner`, plus `XENON_CLEANUP_KEEP` (comma-separated package or bundle ids) for anything an
