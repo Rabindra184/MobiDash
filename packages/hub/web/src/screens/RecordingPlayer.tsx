@@ -19,6 +19,7 @@ import {
 import type { RecordingMark, RecordingView, V1Session } from '../types';
 import { formatSize } from './SessionEvidence';
 import { SideBySide } from './SideBySide';
+import { failureWords } from '../manualSessionModel';
 
 type Tool = 'none' | 'rect' | 'circle' | 'arrow';
 const TOOLS: { tool: Tool; label: string }[] = [
@@ -199,7 +200,8 @@ export function Player({ session }: { session: V1Session }) {
     setError(null);
     work()
       .then(load)
-      .catch((err) => setError(err?.message ?? 'Not saved'))
+      // The Hub's sentence when it refuses (another person's unkept manual session).
+      .catch((err) => setError(failureWords(err, 'Not saved')))
       .finally(() => setBusy(false));
   };
 

@@ -214,6 +214,9 @@ export type DashboardEventName = (typeof DashboardEvents)[keyof typeof Dashboard
 
 const mapped = (event: DashboardEventName, payload: unknown) => ({ event, payload });
 
+/** A manual session (take control) has no result; an older Hub sends no origin: a test run. */
+const originOf = (e: any): 'test' | 'manual' => (e?.origin === 'manual' ? 'manual' : 'test');
+
 /** The stream's event as the dashboard's name and payload, or null for one the views ignore. */
 export function dashboardEventOf(e: any): { event: DashboardEventName; payload: unknown } | null {
   if (e?.type === 'device.state') {
@@ -234,6 +237,7 @@ export function dashboardEventOf(e: any): { event: DashboardEventName; payload: 
       device_name: e.deviceName,
       deviceUdid: e.udid,
       build_name: e.build ?? '',
+      origin: originOf(e),
     });
   } else if (e?.type === 'node.online') {
     return mapped(DashboardEvents.NODE_CONNECTED, { nodeId: e.node?.id, name: e.node?.name });
@@ -264,6 +268,7 @@ export function dashboardEventOf(e: any): { event: DashboardEventName; payload: 
       id: e.sessionId,
       status: e.status,
       failure_reason: e.failureReason ?? '',
+      origin: originOf(e),
     });
   }
   return null;

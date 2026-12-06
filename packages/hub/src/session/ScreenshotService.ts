@@ -9,6 +9,7 @@ import { actorOf } from '../audit/context';
 import type { LeaseService } from '../lease/LeaseService';
 import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
+import { MANUAL_NOT_KEPT_MESSAGE, ManualNotKeptError, type ManualSessions } from './manualSessions';
 
 const log = createLogger('ScreenshotService');
 
@@ -47,6 +48,8 @@ export interface ScreenshotServiceOptions {
   /** The device's reported capabilities (ADR-0019); without it every device counts as unknown. */
   capabilitiesOf?: CapabilitiesOf;
   audit?: AuditSink;
+  /** Nothing is stored under an unkept manual session; its tester's screenshot keeps it. */
+  manual?: Pick<ManualSessions, 'beforeStore'>;
 }
 
 /**
@@ -61,7 +64,7 @@ export class ScreenshotService {
     p: Principal,
     sessionId: string,
   ): Promise<ArtifactView & { width: number; height: number }> {
-    const { sessions, leases, gateway, artifacts, audit, capabilitiesOf } = this.options;
+    const { sessions, leases, gateway, artifacts, audit, capabilitiesOf, manual } = this.options;
     const creator = await sessions.creatorOf(sessionId, p.orgId);
     if (!creator) throw new ScreenshotError(404, 'unknown_session', 'unknown session');
     if (!mayActOnSession(p, creator)) {
@@ -84,7 +87,6 @@ export class ScreenshotService {
       await audit?.record({ ...event, outcome: 'failure', reason: error.message });
       throw error;
     };
-
     const nodeId = device.nodeId;
     if (!nodeId || !gateway.isConnected(nodeId)) {
       return refuse(new ScreenshotError(503, 'node_offline', "the device's Node is not connected"));
@@ -103,6 +105,16 @@ export class ScreenshotService {
       return refuse(
         new ScreenshotError(501, 'unsupported', 'this device does not support screenshots'),
       );
+    }
+
+    // After every refusal the Hub can give itself (those keep nothing), before the Node is asked:
+    // the Hub refuses the Node's upload for an unkept manual session, so the tester's screenshot
+    // keeps it first.
+    try {
+      await manual?.beforeStore(p, sessionId, 'screenshot');
+    } catch (err) {
+      if (!(err instanceof ManualNotKeptError)) throw err;
+      return refuse(new ScreenshotError(409, err.code, MANUAL_NOT_KEPT_MESSAGE));
     }
 
     let result: Record<string, unknown>;

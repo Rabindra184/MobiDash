@@ -5,6 +5,33 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Behaviour changes
+
+- **Manual sessions send no session webhooks** (ADR-0059, amends ADR-0028): a person's take
+  control on the dashboard (cookie sign-in or their own key) is now a manual session and queues
+  no `session_started`, `session_failed` or `session_stopped`, kept or not. No event or field is
+  renamed; test sessions, and take control by the bootstrap key, a service account or open dev
+  mode, send them as before.
+- **Sessions lists default to test runs** (`origin=test`): `GET /xenon/api/v1/sessions`,
+  `/summary`, `/export` and `/sessions/performance-trends` take `origin` (`test`, `manual`,
+  `all`); builds and the lab's session counts (`last24h`, `xenon_sessions_running`,
+  `xenon_sessions_last_24h`, utilisation's per-device counts) are test runs only. A manual session
+  is never passed, failed or running (it is `other`). Existing `Manual control` rows without
+  commands are backfilled as kept manual sessions, so they leave the default lists and totals but
+  are never deleted. Listed sessions carry `origin`, the CSV export gains an `origin` column (last),
+  and live session events carry `origin`.
+- **`GET /xenon/api/v1/events` sends an unkept manual session's `session.started` and
+  `session.ended` to its creator only**; once kept, what follows reaches everyone allowed.
+- **Sessions opened by the Apps page's install dialog are manual sessions** for a person signed
+  in: they leave no history and are purged `XENON_MANUAL_SESSION_GRACE_HOURS` after they end
+  unless the tester keeps them.
+- **Upgrade every Hub sharing a database together**: an older Hub allocating a manual request
+  writes an ordinary test row that queues session webhooks, and its lists show unkept manual
+  rows.
+- **A manual session's end writes no `xenon.session` span** and is not counted in
+  `xenon.sessions.ended` (OTLP): it never passed or failed. Its `xenon.session.create` span and
+  start count stay, since they record how the request settled.
+
 ### Added
 
 - **Read an iPhone's clipboard** from Remote control and
@@ -23,7 +50,14 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - **A watched Android screen stays awake**: live views start scrcpy with `keep_active`, which
   changes no phone setting. Recordings do not.
 
+
 ### Fixed
+
+- **A verbose Node log held what the Node carried**: with `RUST_LOG=trace`, every message to the
+  Hub was written to the log, the Node's credential, clipboard text and device log lines among
+  them; at `debug`, so were an iPhone's messages. `RUST_LOG` now cannot take the WebSocket library
+  (`tungstenite`) or the iPhone library (`idevice`) below `info`. Delete logs from a
+  Node that ran verbose; if others could read them, enroll that Node again.
 
 - **An AI agent could start a phone session but not drive it** (ADR-0030): appium-mcp's WebDriver
   library sends the URL's credential with the create only, so finds, screenshots and the session
@@ -209,6 +243,22 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Manual sessions are kept only when the tester keeps them** (CTRL-017, ADR-0059):
+  `POST /xenon/api/v1/sessions` takes `manual: true` (a person, one device, lease-only; anything
+  else is `400 manual_not_allowed`, as is `manual` on session groups and SDK leases). An unkept
+  manual session is in no list, summary, build, lab count or other person's live activity and is
+  purged with everything filed under it `XENON_MANUAL_SESSION_GRACE_HOURS` (0 to 168, default 24)
+  after it ends, by `ManualSessionSweeper` on every Hub (legal hold respected, one
+  `session.manual_purge` audit record per organisation per run). Its creator keeps it with
+  `POST /sessions/:id/keep` (audited `session.keep`; anyone else `403 not_session_creator`) or by
+  taking a screenshot, starting a recording or adding a mark or bookmark; from anyone else those
+  are `409 manual_not_kept` and store nothing, and the Hub refuses Node uploads for it with the
+  same code. `GET /sessions/recent-manual` lists the caller's own unkept sessions with `purgeAt`
+  and `graceHours`. The audit log and the lease remain the record of who held the device.
+  Dashboard: a "Not kept" line and Keep on Remote control, an Origin filter and "Recent manual
+  sessions" on Sessions; manual rows read "Ended", never passed or failed, as
+  `xenon_session_report` does (`origin: manual`, `status` only `running` or `ended`). Sessions from the Apps
+  page's install dialog are manual too.
 - **Run reports for agents over MCP** (INT-018, ADR-0030): `xenon_build_report`
   answers how a suite run went, by its exact `xenon:build` name, and `xenon_session_report`
   answers one session's failure, last commands, crashes and ANRs, heals and

@@ -21,6 +21,8 @@ export interface RawRunSession {
   performance?: import('./types').PerformanceVerdictWord | null;
   /** The viewer started it (listings only). */
   mine?: boolean;
+  /** `manual` for the dashboard's take control; absent from an older Hub (a test run). */
+  origin?: 'test' | 'manual';
 }
 
 export interface RunCounts {
@@ -101,6 +103,7 @@ export const runSessionOf = (raw: RawRunSession): RunSession => ({
   tags: Array.isArray(raw.tags) ? raw.tags : [],
   performance: raw.performance ?? null,
   mine: raw.mine === true,
+  origin: raw.origin === 'manual' ? 'manual' : 'test',
 });
 
 export function sessionOfRun(raw: RawRunSession, now = Date.now()): Session {

@@ -536,6 +536,48 @@ paths:
         - { ApiKey: [] }
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/sessions/{sessionId}/keep:
+    post:
+      operationId: keepSession
+      tags: [Sessions]
+      summary: Keep a manual session as session history
+      description: |
+        A manual session (the dashboard's take control, `manual: true` on create) leaves no
+        history unless its tester keeps it. Only the session's creator may: an org admin may
+        watch, control and end it, never keep it. Keeping again changes nothing and answers the
+        stored reason and time. A screenshot, a recording start, a mark or a bookmark by the
+        tester keeps it too, with that reason. Audited (`session.keep`) when it keeps.
+
+        Errors: `403 not_session_creator` for anyone but the creator (a test session included),
+        `404` an unknown session or another organisation's, `409 not_manual` for the creator's
+        test session.
+      x-xenon-permissions: ['sessions:create']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Kept, now or before
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kept, keptReason, keptAt]
+                properties:
+                  kept: { type: boolean, enum: [true] }
+                  keptReason:
+                    type: string
+                    enum: [keep, recording, screenshot, mark, bookmark, backfill]
+                    description: Why it was first kept
+                  keptAt: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
   /xenon/api/v1/sessions/{sessionId}/commands:
     get:
       operationId: listSessionCommands
@@ -1156,9 +1198,10 @@ paths:
         Filters (shared with `/summary` and `/export`) must each be given at most once and are at
         most 200 characters; blank values count as unset. Statuses are bucketed: `passed` is
         `success`, `passed` or `ended`; `failed` is `failed`, `error` or `timeout`; `running` is
-        `running`; `other` is anything else. `400` for a `limit` that is not a positive whole
-        number, a `before`, `since` or `until` that is not a timestamp, an unknown `status`, a
-        repeated or too long filter, or `since` not before `until`.
+        `running`; `other` is anything else, and every manual session whatever its stored status.
+        `400` for a `limit` that is not a positive whole number, a `before`, `since` or `until`
+        that is not a timestamp, an unknown `status` or `origin`, a repeated or too long filter, or
+        `since` not before `until`.
 
         A Hub without session history answers `{ sessions, nextBefore }` from
         `LeasedSessionService.list` instead; a full Hub always has it.
@@ -1217,6 +1260,11 @@ paths:
           in: query
           schema: { type: string, format: date-time }
           description: Sessions that started before this time; must be after `since`
+        - name: origin
+          in: query
+          schema: { type: string, enum: [test, manual, all], default: test }
+          description: >-
+            Test runs (the default), kept manual sessions (the dashboard's take control), or both. An unkept manual session is never read here, by anyone; a manual session is never passed, failed or running (bucket `other`)
       responses:
         '200':
           description: One page of sessions
@@ -1362,6 +1410,11 @@ paths:
           in: query
           schema: { type: string, format: date-time }
           description: Sessions that started before this time; must be after `since`
+        - name: origin
+          in: query
+          schema: { type: string, enum: [test, manual, all], default: test }
+          description: >-
+            Test runs (the default), kept manual sessions (the dashboard's take control), or both. An unkept manual session is never read here, by anyone; a manual session is never passed, failed or running (bucket `other`)
       responses:
         '200':
           description: The totals
@@ -1439,6 +1492,11 @@ paths:
           in: query
           schema: { type: string, format: date-time }
           description: Sessions that started before this time; must be after `since`
+        - name: origin
+          in: query
+          schema: { type: string, enum: [test, manual, all], default: test }
+          description: >-
+            Test runs (the default), kept manual sessions (the dashboard's take control), or both. An unkept manual session is never read here, by anyone; a manual session is never passed, failed or running (bucket `other`)
       responses:
         '200':
           description: The trend
@@ -1446,6 +1504,40 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PerformanceTrends' }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /xenon/api/v1/sessions/recent-manual:
+    get:
+      operationId: listRecentManualSessions
+      tags: [Session history]
+      summary: The caller's own unkept manual sessions
+      description: |
+        The dashboard's take-control sessions the caller started and has not kept, running or
+        ended within the grace period, newest first, at most 100: the only listing that shows them, to their tester alone (another member or an
+        admin sees none of them). Each is purged `purgeAt`, a grace period after it ends, unless
+        kept first (`POST /sessions/{sessionId}/keep`). Any member; `503 { error: "not configured" }`
+        without session history.
+      x-xenon-permissions: []
+      responses:
+        '200':
+          description: The caller's unkept manual sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions, graceHours]
+                properties:
+                  sessions:
+                    type: array
+                    items: { $ref: '#/components/schemas/RecentManualSession' }
+                  graceHours:
+                    type: number
+                    minimum: 0
+                    maximum: 168
+                    description: >-
+                      How long an ended, unkept manual session stays before it is purged
+                      (`XENON_MANUAL_SESSION_GRACE_HOURS`), so a client can say so before it ends
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { $ref: '#/components/responses/Unavailable' }
 
@@ -1462,8 +1554,8 @@ paths:
 
         CSV (the default) has the columns `id, build, name, status, result, failure_reason,
         device_platform, device_version, device_name, device_udid, started_at, ended_at,
-        duration_ms, tags, failure_category, performance`; `result` is the status bucket, `tags` are
-        space-separated. A cell a spreadsheet would run as a formula (starting `=`, `+`, `-`, `@`,
+        duration_ms, tags, failure_category, performance, origin`; `result` is the status bucket
+        (`other` for a manual session), `tags` are space-separated. A cell a spreadsheet would run as a formula (starting `=`, `+`, `-`, `@`,
         tab or CR) gets a leading `'`. JSON is `{ sessions, truncated }` with the listing's fields.
 
         `400` for a `format` other than `csv` or `json` or a filter that is not one; `503 { error:
@@ -1514,6 +1606,11 @@ paths:
           in: query
           schema: { type: string, format: date-time }
           description: Sessions that started before this time; must be after `since`
+        - name: origin
+          in: query
+          schema: { type: string, enum: [test, manual, all], default: test }
+          description: >-
+            Test runs (the default), kept manual sessions (the dashboard's take control), or both. An unkept manual session is never read here, by anyone; a manual session is never passed, failed or running (bucket `other`)
       responses:
         '200':
           description: The export file
@@ -1692,6 +1789,10 @@ paths:
         the session, an unknown `shape`, a `color` that is not `#RRGGBB`, or bad geometry; `404
         not_found` for an unknown session (a legacy one included); `409 too_many` once the
         session holds 2000 marks; `503 marks_unavailable` when not configured.
+
+        On a manual session (the dashboard's take control) not yet kept, its tester's mark keeps
+        it (reason `mark`, in the mark's transaction); anyone else is refused `409
+        manual_not_kept` and nothing is stored.
       x-xenon-permissions: ['artifacts:read', 'sessions:create']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -1795,6 +1896,10 @@ paths:
         outside the session; `404 not_found` for an unknown session (a legacy one included);
         `409 too_many` once the session holds 1000 bookmarks; `503 marks_unavailable` when not
         configured.
+
+        On a manual session (the dashboard's take control) not yet kept, its tester's bookmark
+        keeps it (reason `bookmark`, in the bookmark's transaction); anyone else is refused `409
+        manual_not_kept` and nothing is stored.
       x-xenon-permissions: ['artifacts:read', 'sessions:create']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -1916,6 +2021,10 @@ paths:
         device), `409 recording_limit_reached`, `409 too_many_takes`, `429 too_soon`, `501
         storage_not_configured`, `502 capture_failed` (the device's capture did not start, within
         25 s), `503 node_offline`.
+
+        On a manual session (the dashboard's take control) not yet kept, its tester's start keeps
+        it (reason `recording`) before the Node is asked; anyone else is refused `409
+        manual_not_kept` and nothing is sent to the Node. Stopping is unchanged.
       x-xenon-permissions: ['devices:control']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -2037,6 +2146,10 @@ paths:
         or another Node error code; `503 screenshots_unavailable` (not configured),
         `artifact_storage_unavailable`, `node_offline`; `504 not_acknowledged`, `timeout`,
         `node_disconnected`, with `outcomeUnknown`.
+
+        On a manual session (the dashboard's take control) not yet kept, its tester's screenshot
+        keeps it (reason `screenshot`) before the Node is asked, whatever the capture then does;
+        anyone else is refused `409 manual_not_kept` and nothing is sent to the Node.
       x-xenon-permissions: ['devices:control']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -2769,7 +2882,8 @@ paths:
         - `device.state`: `at`, `deviceId`, `udid`, `name`, `platform`, `host`, `kind`
           (`lifecycle` or `connection`), `from`, `to`, `cause`;
         - `session.started` and `session.ended`: `at`, `sessionId`, `name`, `build`, `udid`,
-          `deviceName`, `platform`, `status`, `failureReason`;
+          `deviceName`, `platform`, `status`, `failureReason`, `origin` (`manual` for the
+          dashboard's take control, which has no result: it only ends; else `test`);
         - `node.online` and `node.offline`: `at`, `node` (`id`, `name`). A Node is up when its
           row is `ONLINE` and it heartbeated within 2 minutes (the lab's rule), so a silent Node
           goes `node.offline` without its row changing, and a Node deleted while up gives
@@ -2900,7 +3014,8 @@ paths:
         also when the members naming one team outnumber its device limit, and `400
         team_required` as for one session (ADR-0046). A group over its team's limit waits,
         holding no device; while it could fit, it keeps the team capacity it needs, so later
-        requests of the same team do not pass it.
+        requests of the same team do not pass it. `400 manual_not_allowed` for a body with
+        `manual: true`: a group is never a manual session, and the field is refused, not ignored.
 
         Tracing (ADR-0040): a W3C `traceparent` header puts every member's spans in the caller's
         trace, as for one session.
@@ -3161,7 +3276,8 @@ paths:
         lease that waits keeps the team capacity it needs, as a session group does. A lease taken here
         always needs heartbeats (three missed end it);
         only `/xenon/mcp` takes heartbeat-free leases. The answer's `leaseToken` is shown only in
-        lease answers and stored as a hash.
+        lease answers and stored as a hash. 400 `manual_not_allowed` for a body with
+        `manual: true`: a lease is never a manual session, and the field is refused, not ignored.
       x-xenon-permissions: ['reservations:own']
       requestBody:
         required: true
@@ -3180,10 +3296,15 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SdkLeaseWaiting' }
         '400':
-          description: A malformed body (`bad_request`)
+          description: |
+            A malformed body (`bad_request`), or `manual_not_allowed` for a body with
+            `manual: true`
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SdkLeaseBadRequest' }
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SdkLeaseBadRequest'
+                  - $ref: '#/components/schemas/SdkLeaseRefusal'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
@@ -7090,6 +7211,13 @@ components:
           type: number
           maximum: 120000
           description: Hold this call open up to this long for a device; larger values are read as 120000
+        manual:
+          type: boolean
+          description: |
+            The dashboard's take control: a manual session, whose history is kept only if the
+            tester keeps it, and which sends no webhooks. Only `true` asks for it. Only a person
+            may: a user signed in by cookie or with a key they own; anyone else is refused 400
+            `manual_not_allowed`, as is a session inside an SDK lease (`xenon:lease`).
     SessionOutcome:
       description: Where a session request stands; `status` tells the three shapes apart
       oneOf:
@@ -7384,6 +7512,7 @@ components:
         - device
         - recording
         - tags
+        - origin
       properties:
         id: { type: string }
         name: { type: [string, 'null'] }
@@ -7417,6 +7546,11 @@ components:
           enum: [none, pending, passed, breached, no_data, null]
           description: >-
             Its verdict against `xenon:performanceThresholds` (ADR-0035); `none` without limits, null before its CPU and memory are rolled up
+        origin:
+          type: string
+          enum: [test, manual]
+          description: >-
+            `manual` for the dashboard's take control (listed only once its tester kept it, or in their own `recent-manual`), else `test`
         mine:
           type: boolean
           description: >-
@@ -7436,6 +7570,18 @@ components:
         nextBeforeId:
           type: [string, 'null']
           description: The last session's `id` when there are more; null at the end
+
+    RecentManualSession:
+      description: One of the caller's unkept manual sessions, with when it is purged
+      allOf:
+        - { $ref: '#/components/schemas/RunSession' }
+        - type: object
+          required: [purgeAt]
+          properties:
+            purgeAt:
+              type: [string, 'null']
+              format: date-time
+              description: Its end plus the grace period; null while it runs
 
     RunExport:
       type: object
@@ -10441,6 +10587,8 @@ components:
         - session.recording_start
         - session.recording_stop
         - session.recording_burn
+        - session.keep
+        - session.manual_purge
 
     AuditRecord:
       type: object

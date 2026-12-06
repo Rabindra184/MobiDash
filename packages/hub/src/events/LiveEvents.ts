@@ -2,6 +2,7 @@ import { createLogger } from '@xenon/core';
 import type { Principal } from '../auth/principal';
 import { NODE_STALE_MS, nodeIsUp } from '../node-gateway/health';
 import { BOOKING_SELECT } from '../booking/BookingService';
+import { UNKEPT_MANUAL_SQL } from '../session/manualSessions';
 
 const log = createLogger('LiveEvents');
 
@@ -51,6 +52,8 @@ export type LiveEvent =
       platform: string;
       status: string;
       failureReason: string | null;
+      /** `manual` for the dashboard's take control: it has no result, so it only ends. */
+      origin: 'test' | 'manual';
     }
   | {
       /**
@@ -96,6 +99,16 @@ export type LiveEvent =
       at: string;
       node: { id: string; name: string };
     };
+
+/**
+ * An event as read, before it is delivered: who it belongs to (they see it even on a hidden
+ * device) and whether only they may see it at all (an unkept manual session). Never sent.
+ */
+interface ReadEvent {
+  event: LiveEvent;
+  creator?: { type: string; id: string };
+  private?: boolean;
+}
 
 /** What a viewer may not see: udids hidden from it by team pools (ADR-0038, `TeamVisibility`). */
 export interface HiddenDevices {
@@ -293,11 +306,8 @@ export class LiveEvents {
     }
   }
 
-  private async read(
-    orgId: string,
-    poll: OrgPoll,
-  ): Promise<{ event: LiveEvent; creator?: { type: string; id: string } }[]> {
-    const out: { event: LiveEvent; creator?: { type: string; id: string } }[] = [];
+  private async read(orgId: string, poll: OrgPoll): Promise<ReadEvent[]> {
+    const out: ReadEvent[] = [];
     // A heal stamped ahead of this Hub's clock (another Hub's clock ahead, an NTP step back)
     // never moves the heal window past now, or the heals stamped in between would be skipped.
     const readAt = Date.now();
@@ -327,7 +337,7 @@ export class LiveEvents {
     const sessions: any[] = await this.db.$queryRawUnsafe(
       `SELECT s.id, s.name, s.status, s.failure_reason, s.device_udid, s.device_name,
               s.device_platform, s."startTime", s."endTime", s."updatedAt", b.name AS build,
-              r.created_by_type, r.created_by_id
+              s.origin, r.created_by_type, r.created_by_id, ${UNKEPT_MANUAL_SQL('s')} AS unkept
          FROM "Session" s
          LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
          LEFT JOIN session_requests r ON r.id = s.id
@@ -401,6 +411,8 @@ export class LiveEvents {
         s.created_by_type && s.created_by_id
           ? { type: s.created_by_type, id: s.created_by_id }
           : undefined;
+      // An unkept manual session is its tester's alone; once kept, what follows is anyone's.
+      const only = s.unkept === true;
       const base = {
         sessionId: s.id,
         name: s.name ?? null,
@@ -410,12 +422,14 @@ export class LiveEvents {
         platform: s.device_platform,
         status: s.status,
         failureReason: s.failure_reason ?? null,
+        origin: s.origin === 'manual' ? ('manual' as const) : ('test' as const),
       };
       if (!said.started && s.startTime >= poll.openedAt) {
         said.started = true;
         out.push({
           event: { type: 'session.started', at: s.startTime.toISOString(), ...base },
           creator,
+          private: only,
         });
       }
       if (!said.ended && s.endTime && s.endTime >= poll.openedAt) {
@@ -423,6 +437,7 @@ export class LiveEvents {
         out.push({
           event: { type: 'session.ended', at: s.endTime.toISOString(), ...base },
           creator,
+          private: only,
         });
       }
       poll.reported.set(s.id, said);
@@ -532,15 +547,12 @@ export class LiveEvents {
     return out;
   }
 
-  private async deliver(
-    orgId: string,
-    viewer: LiveViewer,
-    events: { event: LiveEvent; creator?: { type: string; id: string } }[],
-  ): Promise<void> {
+  private async deliver(orgId: string, viewer: LiveViewer, events: ReadEvent[]): Promise<void> {
     const p = viewer.principal;
     const hidden = (await this.visibility?.hiddenUdids(p)) ?? new Set<string>();
-    for (const { event, creator } of events) {
+    for (const { event, creator, private: only } of events) {
       const theirs = creator?.type === p.actor.type && creator?.id === p.actor.id;
+      if (only && !theirs) continue;
       // Nodes are the organisation's, like GET /v1/nodes: team pools hide devices, not Nodes.
       if ('udid' in event && hidden.has(event.udid) && !theirs) continue;
       if (!viewer.send(event)) {

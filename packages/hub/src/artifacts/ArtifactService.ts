@@ -7,6 +7,7 @@ import { can, type Principal } from '../auth/principal';
 import type { ArtifactStorageConfig } from './config';
 import type { ArtifactExpiryPolicy } from '../retention/RetentionSettings';
 import { FAILED_KEEP_DAYS, PENDING_GRACE_MS, DAY_MS } from '../retention/policy';
+import { MANUAL_NOT_KEPT_MESSAGE, type ManualSessions } from '../session/manualSessions';
 
 const log = createLogger('ArtifactService');
 
@@ -102,6 +103,8 @@ export class ArtifactService {
     private readonly config: Pick<ArtifactStorageConfig, 'maxBytes' | 'sse'> | null,
     /** Retention (docs/adr/0051); absent, an available artifact never expires. */
     private readonly retention: ArtifactExpiryPolicy | null = null,
+    /** Unkept or purged manual sessions take no uploads; absent, every session's are taken. */
+    private readonly manual: Pick<ManualSessions, 'refusesUploads'> | null = null,
   ) {}
 
   get storageConfigured(): boolean {
@@ -152,6 +155,12 @@ export class ArtifactService {
       });
       if (!lease) {
         return refuse('unknown_session', `session ${req.session_id} did not run on this device`);
+      }
+      // The Hub keeps a manual session before asking the Node for anything that uploads, so an
+      // upload for one still unkept (a log at its end, a late part) is never stored, nor one
+      // for a manual session the sweep already purged (its lease outlives it).
+      if (this.manual && (await this.manual.refusesUploads(req.session_id, organizationId))) {
+        return refuse('manual_not_kept', MANUAL_NOT_KEPT_MESSAGE);
       }
     }
 

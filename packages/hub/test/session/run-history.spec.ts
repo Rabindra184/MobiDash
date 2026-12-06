@@ -5,6 +5,7 @@ import {
   csvCell,
   exportFileName,
   runFilterFromQuery,
+  sessionsCsv,
 } from '../../src/session/RunHistory';
 
 describe('Session history filters and export', () => {
@@ -39,6 +40,19 @@ describe('Session history filters and export', () => {
     }
   });
 
+  it('reads origin test, manual or all, leaving the default (tests) unset', () => {
+    expect(runFilterFromQuery({})).to.not.have.property('origin');
+    for (const origin of ['test', 'manual', 'all']) {
+      expect(runFilterFromQuery({ origin })).to.deep.equal({ origin });
+    }
+  });
+
+  it('origin=bogus is 400: refused as a filter, like a repeated origin', () => {
+    for (const bad of [{ origin: 'bogus' }, { origin: 'Manual' }, { origin: ['test', 'all'] }]) {
+      expect(() => runFilterFromQuery(bad), JSON.stringify(bad)).to.throw(RunFilterError);
+    }
+  });
+
   it('buckets every status the legacy path or v1 writes', () => {
     expect(['success', 'passed', 'ended'].map(bucketOf)).to.deep.equal([
       'passed',
@@ -63,6 +77,30 @@ describe('Session history filters and export', () => {
     expect(csvCell('line\nbreak')).to.equal('"line\nbreak"');
     expect(csvCell(-5)).to.equal('-5');
     expect(csvCell(null)).to.equal('');
+  });
+
+  it("exports a manual session's result as other, whatever its stored status, with its origin", () => {
+    const row = (origin: 'test' | 'manual') => ({
+      id: origin,
+      name: null,
+      status: 'failed',
+      build: null,
+      startedAt: '2026-11-26T10:00:00.000Z',
+      endedAt: '2026-11-26T10:01:00.000Z',
+      failureReason: 'lease expired',
+      device: { udid: 'pixel', name: 'Pixel', platform: 'android', version: '17' },
+      recording: false,
+      tags: [],
+      origin,
+    });
+    const [header, test, manual] = sessionsCsv([row('test'), row('manual')])
+      .trim()
+      .split('\r\n');
+    expect(header.endsWith(',performance,origin')).to.equal(true);
+    expect(test).to.contain(',failed,failed,lease expired,');
+    expect(test.endsWith(',test')).to.equal(true);
+    expect(manual).to.contain(',failed,other,lease expired,');
+    expect(manual.endsWith(',manual')).to.equal(true);
   });
 
   it('names an export file without the raw build name', () => {

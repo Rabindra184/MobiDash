@@ -196,7 +196,8 @@ export interface Alert {
 
 export interface ActivityItem {
   at: number;
-  kind: 'fail' | 'heal' | 'node' | 'pass' | 'start' | 'reserve' | 'device';
+  /** `end`: a session that has no result (a manual one) ended. */
+  kind: 'fail' | 'heal' | 'node' | 'pass' | 'start' | 'end' | 'reserve' | 'device';
   msg: string;
   sub: string;
   sess?: string;
@@ -231,6 +232,10 @@ export interface V1Session {
   platform: 'android' | 'ios';
   /** The session was recorded: asked for at its start, or started mid-session (ADR-0048). */
   recording: boolean;
+  /** `manual` for the dashboard's take control: it has no result, so it only runs or ends. */
+  origin?: 'test' | 'manual';
+  /** Why it ended, when it says (history rows carry it). */
+  failureReason?: string | null;
 }
 
 /** One stored recording file of a session (a `video` artifact). */
