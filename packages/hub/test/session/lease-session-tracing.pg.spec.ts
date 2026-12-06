@@ -314,16 +314,13 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
       expect(spans('xenon.session.create')).to.have.length(1);
       expect(await hub().end(deleted.sessionId, ORG, 'tester stopped', 'failed')).to.equal(true);
 
-      const lapsed = await hub().create(
-        PERSON,
-        { platformName: 'Android' },
-        {
-          ...manual,
-          ttlMs: 150,
-        },
-      );
+      // Expired by hand: a TTL short enough to wait out can also run out before create answers.
+      const expireLeases = () =>
+        db.deviceLease.updateMany({ data: { expiresAt: new Date(Date.now() - 60_000) } });
+
+      const lapsed = await hub().create(PERSON, { platformName: 'Android' }, manual);
       expect(lapsed.status).to.equal('ALLOCATED');
-      await sleep(350);
+      await expireLeases();
       await hub().dispatch();
       expect((await db.session.findUnique({ where: { id: lapsed.sessionId } })).status).to.equal(
         'failed',
@@ -331,7 +328,7 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
 
       const recovered = await hub().create(PERSON, { platformName: 'Android' }, manual);
       expect(recovered.status).to.equal('ALLOCATED');
-      await db.deviceLease.updateMany({ data: { expiresAt: new Date(Date.now() - 60_000) } });
+      await expireLeases();
       expect(await history.recoverOrphans()).to.equal(1);
 
       expect(spans('xenon.session')).to.have.length(0);
