@@ -178,7 +178,7 @@ attempt settled is the next attempt. With no build the `not_run` stands alone.
 
 - `Content-Type: application/xml`: one JUnit XML document (10 MiB at most), or
 - `Content-Type: application/json`: `{ suite?, tests: [{ testCase, suite?, status, startedAt?,
-durationMs?, message?, attempt? }] }` (5000 tests at most), the form a reporter would send.
+durationMs?, message? }] }` (5000 tests at most), the form a reporter would send.
 
 Both take `&variant=` (CLI `--variant`): the variant of every test in that upload that names none.
 Without it, a reported test joins the only variant its test id has in the build, and is refused
@@ -196,18 +196,23 @@ The CLI wraps it: `xenon builds report <file.xml>... --build <name>`.
   nearest, within the test's duration or a minute, whichever is longer: report times are the
   framework's clock), else from the newest attempt backwards, so a report that
   holds only the final attempt of a retried test lands on the last one and the earlier failure
-  stays. No attempt left to join: a test case with no session is created; that is how skipped and
-  never-started tests appear. (Builder's call.)
+  stays. A test whose timestamp finds no attempt inside its window (a suite's timestamp inherited
+  by its tests, a zone-less time read as UTC, clock skew, a rerun's children) joins from the newest
+  attempt backwards like one without. Only when no attempt is left to join is a test case with no
+  session created; that is how skipped and never-started tests appear. (Builder's call.) When a
+  report lists a test more often than it has free attempts, the extra entries become new, higher
+  attempts, so attempt numbers can run against time for that test: a read of a test's current
+  verdict reads its newest attempt.
 - **The report's verdict wins** over anything derived, for the attempts it names. A test case the
   report does not name keeps its derived verdict.
-- Uploading the same report again changes nothing: each report is remembered by its SHA-256 per
-  build, and a known one is answered 200 with what it stored the first time. Several different
+- Uploading the same report again changes nothing: each report is remembered per build by the
+  SHA-256 of its upload variant (`?variant=`, '' when none), a NUL and its bytes, so the same file
+  sent for two variants is two reports, and a known one is answered 200 with what it stored the first time. Several different
   reports for one build (one per wdio worker, one per shard, one per platform) add up.
 - A build need not have a session yet: the upload creates the build row.
 - The body is read only after the caller's permission is checked, in UTF-8 only (another charset
   is 415), bounded while it streams; uploads are limited per organisation (30 a minute, per Hub,
-  429) and JUnit documents are read one at a time per Hub. A JSON test may name its `attempt`:
-  that attempt is set (or created under that number) whatever named it before.
+  429) and JUnit documents are read one at a time per Hub.
 - Failure text (`message`, the body of `failure`) is kept, cut to 4000 characters, and is never
   logged or audited. It is a test's own output, shown to whoever may see the build.
 

@@ -3117,11 +3117,13 @@ paths:
         A JUnit XML document (`application/xml` or `text/xml`) or the JSON form below
         (`application/json`), in UTF-8, at most 10 MiB. The build is created if it has no
         session yet. Each reported test sets the verdict of an attempt of the same build, test
-        id and variant that no report has named yet: the one it names (`attempt`, JSON only),
-        else the one that started nearest its `startedAt` within its duration or a minute
-        (report times are the framework's clock, so approximate), else the newest. A test the
-        report lists several times (a rerun's earlier tries, then its final one) fills attempts
-        from the newest backwards. No attempt left: a new attempt with no session is created.
+        id and variant that no report has named yet: the one that started nearest its
+        `startedAt` within its duration or a minute (report times are the framework's clock, so
+        approximate), else (no time, or none inside the window) the newest. A test the report
+        lists several times (a rerun's earlier tries, then its final one) fills attempts from
+        the newest backwards. Only when no attempt is left is a new attempt with no session
+        created; then attempt numbers can run against time, so a test's current verdict is its
+        newest attempt's.
         The report's verdict wins over the one worked out from sessions; a `Session` row is
         never changed. A JUnit `testcase` is `classname#name`, `testsuite@name` the suite.
 
@@ -3129,15 +3131,17 @@ paths:
         test id has in the build, else none. A test id with several variants and none named
         refuses the whole report: `409 ambiguous_variant`, naming it in `testCase`.
 
-        The same bytes again (by SHA-256, per build) are answered `repeated: true` with the
-        counts the report still holds, without reading or storing anything. Different reports
+        The same report again (per build, by the SHA-256 of the `variant` query, a NUL and the
+        bytes, so one file sent for two variants is two reports) is answered `repeated: true`
+        with the counts it still holds, without reading or storing anything. Different reports
         add up. Refused whole, nothing stored: `400 not_junit` (not a JUnit document, a DTD or
         entity, bytes that are not UTF-8), `400 too_deep` (suites nested more than 16 levels),
         `400 bad_json` / `400 invalid_report` (the JSON form, naming the field), `413
         too_large` (over 10 MiB, by `Content-Length` or while it streams), `413 too_many`
         (more than 5000 tests, or a build past 20000 test cases), `415` another content type
         or a charset other than UTF-8, `429 rate_limited` (30 uploads a minute per
-        organisation, per Hub), `429 busy` (another report has been read for 10 s), `503 busy`
+        organisation, per Hub), `429 busy` (another report has been read for 10 s; both 429s
+        carry `Retry-After`), `503 busy`
         (the build's variants kept changing; retry). Messages never repeat the report. A
         document with `testcase` elements none of which could be read stores nothing and
         answers `warning: no_tests_found`. Failure text is kept (4000 characters) and never
@@ -3191,15 +3195,8 @@ paths:
                       durationMs: { type: [integer, 'null'], minimum: 0, maximum: 2147483647 }
                       message:
                         type: [string, 'null']
-                        description: What went wrong; cut to 4000 characters
+                        description: What went wrong; cut to 4000 characters, kept only when failed
                       variant: { type: [string, 'null'], maxLength: 100 }
-                      attempt:
-                        type: integer
-                        minimum: 1
-                        maximum: 10000
-                        description: |
-                          The attempt this result is: set even if a report named it before,
-                          created under this number if the build has no such attempt
       responses:
         '200':
           description: What the report stored

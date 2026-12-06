@@ -5,7 +5,7 @@ import { requirePermission } from '../auth/middleware';
 export { parsesOwnBody } from '../http/ownBody';
 import type { RunHistory } from '../session/RunHistory';
 import type { TeamVisibility } from '../teams/TeamVisibility';
-import { buildInfoOf, type BuildInfo } from '../testcases/identity';
+import { VARIANT_MAX, buildInfoOf, type BuildInfo } from '../testcases/identity';
 import { JsonReportError, readJsonReport } from '../testcases/jsonReport';
 import { ReportError, parseJUnit, type ReportedTest } from '../testcases/junit';
 import {
@@ -18,7 +18,6 @@ import {
 const log = createLogger('BuildRouter');
 
 const MAX_TEXT = 200;
-const VARIANT_MAX = 100;
 /** A report's body, XML or JSON, refused past this while it streams. */
 export const REPORT_MAX_BYTES = 10 * 1024 * 1024;
 const BUILD_INFO_FIELDS = new Set([
@@ -87,14 +86,15 @@ class OrgRateLimit {
 
   constructor(private readonly limit: { max: number; windowMs: number }) {}
 
-  allow(orgId: string): boolean {
+  /** 0 when the upload may go ahead (and is counted), else the milliseconds until one may. */
+  wait(orgId: string): number {
     const now = Date.now();
     const recent = (this.seen.get(orgId) ?? []).filter((t) => now - t < this.limit.windowMs);
     const ok = recent.length < this.limit.max;
     if (ok) recent.push(now);
     if (recent.length > 0) this.seen.set(orgId, recent);
     else this.seen.delete(orgId);
-    return ok;
+    return ok ? 0 : Math.max(1, recent[0] + this.limit.windowMs - now);
   }
 }
 
@@ -258,9 +258,11 @@ function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
     if (Number.isFinite(declared) && declared > REPORT_MAX_BYTES) {
       return send(res, REFUSE.tooLarge);
     }
-    if (!limiter.allow(req.principal!.orgId)) {
+    const wait = limiter.wait(req.principal!.orgId);
+    if (wait > 0) {
       return res
         .status(429)
+        .set('Retry-After', String(Math.ceil(wait / 1000)))
         .json({ error: 'rate_limited', message: 'Too many reports from this organisation' });
     }
     rawBody(req, res, (err?: any) => {
@@ -287,8 +289,13 @@ function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
       // An empty body leaves the parser's `{}`: no bytes.
       const body: Buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const p = req.principal!;
-      const sha256 = createHash('sha256').update(body).digest('hex');
-      // The same bytes again: answered from what they stored, never read a second time.
+      // A report is its upload variant and its bytes (a JSON body's own `variant` is in them): the
+      // same file sent for two variants is two reports.
+      const sha256 = createHash('sha256')
+        .update(`${queryVariant ?? ''}\u0000`)
+        .update(body)
+        .digest('hex');
+      // The same report again: answered from what it stored, never read a second time.
       const repeat = await deps.testCases.repeatOf(p, name, format, sha256);
       if (repeat) {
         res.json(repeat);
@@ -306,7 +313,10 @@ function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
       let warning: string | undefined;
       if (format === 'junit') {
         if (!(await gate.acquire(parseWaitMs))) {
-          res.status(429).json({ error: 'busy', message: 'Another report is being read; retry' });
+          res
+            .status(429)
+            .set('Retry-After', String(Math.ceil(parseWaitMs / 1000)))
+            .json({ error: 'busy', message: 'Another report is being read; retry' });
           return;
         }
         let tests: ReportedTest[];

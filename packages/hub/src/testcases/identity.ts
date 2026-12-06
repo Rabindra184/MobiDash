@@ -22,7 +22,7 @@ export interface BuildInfo {
 
 export const TEST_ID_MAX = 512;
 const SUITE_MAX = 200;
-const VARIANT_MAX = 100;
+export const VARIANT_MAX = 100;
 const ROLE_MAX = 40;
 const MESSAGE_MAX = 4000;
 const BRANCH_MAX = 200;

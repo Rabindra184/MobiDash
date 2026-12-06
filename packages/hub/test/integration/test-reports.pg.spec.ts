@@ -47,6 +47,10 @@ const suite = (cases: string) => `<?xml version="1.0" encoding="UTF-8"?>
 const passed = (name: string) => `<testcase classname="Login" name="${name}" time="1.5"/>`;
 const failed = (name: string, why = 'expected true') =>
   `<testcase classname="Login" name="${name}" time="2"><failure message="${why}"/></testcase>`;
+const timed = (startedAt: Date) =>
+  JSON.stringify({
+    tests: [{ testCase: 'Login#accepts', status: 'passed', startedAt, durationMs: 1000 }],
+  });
 const skipped = (name: string) =>
   `<testcase classname="Login" name="${name}"><skipped/></testcase>`;
 
@@ -329,45 +333,89 @@ const skipped = (name: string) =>
         ]);
       });
 
-      it('matches by start time within the window when the report gives one, else adds an attempt', async () => {
+      it('matches by start time within the window when the report gives one', async () => {
         await runTest('Login#accepts', { result: 'failed' });
         await runTest('Login#accepts');
         const [first] = await cases();
-        const body = (startedAt: Date) =>
-          JSON.stringify({
-            tests: [{ testCase: 'Login#accepts', status: 'passed', startedAt, durationMs: 1000 }],
-          });
-        // Near attempt 1 (just before it, so nearer than attempt 2), though attempt 2 is newest.
-        await upload(body(new Date(first.startedAt.getTime() - 500)), { type: JSON_TYPE }).expect(
+        // Just before attempt 1, so nearer to it than to attempt 2, though attempt 2 is newest.
+        await upload(timed(new Date(first.startedAt.getTime() - 500)), { type: JSON_TYPE }).expect(
           200,
         );
-        // Far from every attempt left: a new one.
-        await upload(body(new Date(first.startedAt.getTime() - 3_600_000)), {
-          type: JSON_TYPE,
-        }).expect(200);
         expect(await summary()).to.deep.equal([
           ['Login#accepts', 'android', 1, 'passed', 'report'],
           ['Login#accepts', 'android', 2, 'passed', 'session'],
-          ['Login#accepts', 'android', 3, 'passed', 'report'],
         ]);
       });
 
-      it('a JSON test naming its attempt sets that attempt, or creates it under that number', async () => {
+      it('a timed test far outside every window joins the newest free attempt, not a new one', async () => {
         await runTest('Login#accepts', { result: 'failed' });
         await runTest('Login#accepts');
+        const [first] = await cases();
+        const res = await upload(timed(new Date(first.startedAt.getTime() - 3_600_000)), {
+          type: JSON_TYPE,
+        }).expect(200);
+        expect(res.body).to.include({ matched: 1, created: 0 });
+        expect(await summary()).to.deep.equal([
+          ['Login#accepts', 'android', 1, 'failed', 'session'],
+          ['Login#accepts', 'android', 2, 'passed', 'report'],
+        ]);
+      });
+
+      it('a timed test with no free attempt left is a new attempt', async () => {
+        await runTest('Login#accepts');
+        await upload(suite(failed('accepts'))).expect(200);
+        const res = await upload(timed(new Date(Date.now() - 3_600_000)), {
+          type: JSON_TYPE,
+        }).expect(200);
+        expect(res.body).to.include({ matched: 0, created: 1 });
+        expect(await summary()).to.deep.equal([
+          ['Login#accepts', 'android', 1, 'failed', 'report'],
+          ['Login#accepts', 'android', 2, 'passed', 'report'],
+        ]);
+      });
+
+      it("a wdio test minutes into its suite, timed by the suite's start, joins its session's attempt", async () => {
+        await runTest('Login#accepts');
+        // wdio writes the suite's start only; its tests inherit it. This one ran 5 minutes in.
+        const suiteStart = new Date(Date.now() - 5 * 60_000).toISOString();
+        const xml = `<testsuites><testsuite name="Login" timestamp="${suiteStart}" time="320">
+          <testcase classname="Login" name="accepts" time="2"><failure message="no"/></testcase>
+          </testsuite></testsuites>`;
+        const res = await upload(xml).expect(200);
+        expect(res.body).to.include({ matched: 1, created: 0 });
+        expect(await summary()).to.deep.equal([
+          ['Login#accepts', 'android', 1, 'failed', 'report'],
+        ]);
+      });
+
+      it('keeps failure text only for failed results', async () => {
         await upload(
           JSON.stringify({
             tests: [
-              { testCase: 'Login#accepts', status: 'skipped', attempt: 1 },
-              { testCase: 'Login#accepts', status: 'failed', attempt: 4, message: 'late' },
+              { testCase: 'T#skipped', status: 'skipped', message: 'not on this device' },
+              { testCase: 'T#passed', status: 'passed', message: 'all good' },
+              { testCase: 'T#failed', status: 'failed', message: 'broke' },
             ],
           }),
           { type: JSON_TYPE },
         ).expect(200);
+        expect((await cases()).map((c: any) => [c.testId, c.failureMessage])).to.deep.equal([
+          ['T#failed', 'broke'],
+          ['T#passed', null],
+          ['T#skipped', null],
+        ]);
+      });
+
+      it('ignores an attempt a JSON test names', async () => {
+        await runTest('Login#accepts', { result: 'failed' });
+        await runTest('Login#accepts');
+        await upload(
+          JSON.stringify({ tests: [{ testCase: 'Login#accepts', status: 'skipped', attempt: 1 }] }),
+          { type: JSON_TYPE },
+        ).expect(200);
         expect(await summary()).to.deep.equal([
-          ['Login#accepts', 'android', 1, 'skipped', 'report'],
-          ['Login#accepts', 'android', 2, 'passed', 'session'],
-          ['Login#accepts', 'android', 4, 'failed', 'report'],
+          ['Login#accepts', 'android', 1, 'failed', 'session'],
+          ['Login#accepts', 'android', 2, 'skipped', 'report'],
         ]);
       });
     });
@@ -428,6 +476,21 @@ const skipped = (name: string) =>
         expect(parsed).to.equal(1);
         expect(await summary()).to.deep.equal(rows);
         expect(await reports()).to.equal(1);
+      });
+
+      it('the same bytes sent for two variants are two reports', async () => {
+        await runTest('Login#accepts', { platform: 'android' });
+        await runTest('Login#accepts', { platform: 'ios' });
+        const xml = suite(failed('accepts'));
+        const android = await upload(xml, { variant: 'android' }).expect(200);
+        const ios = await upload(xml, { variant: 'ios' }).expect(200);
+        expect([android.body.repeated, ios.body.repeated]).to.deep.equal([false, false]);
+        expect((await upload(xml, { variant: 'ios' }).expect(200)).body.repeated).to.equal(true);
+        expect(await summary()).to.deep.equal([
+          ['Login#accepts', 'android', 1, 'failed', 'report'],
+          ['Login#accepts', 'ios', 1, 'failed', 'report'],
+        ]);
+        expect(await reports()).to.equal(2);
       });
 
       it('two uploads of the same bytes at once store it once, from no build at all', async () => {
@@ -673,6 +736,7 @@ const skipped = (name: string) =>
         await upload(suite(passed('b'))).expect(200);
         const res = await upload(suite(passed('c'))).expect(429);
         expect(res.body.error).to.equal('rate_limited');
+        expect(Number(res.headers['retry-after'])).to.be.within(1, 60);
         as = ENGINEER_B;
         await upload(suite(passed('c'))).expect(200);
       });
@@ -693,6 +757,7 @@ const skipped = (name: string) =>
         const second = await upload(suite(passed('b')));
         expect(second.status).to.equal(429);
         expect(second.body.error).to.equal('busy');
+        expect(second.headers['retry-after']).to.equal('1');
         release();
         expect((await first).status).to.equal(200);
       });
@@ -709,7 +774,6 @@ const skipped = (name: string) =>
           { tests: [{ testCase: 'T', status: 'passed', durationMs: -1 }] },
           { tests: [{ testCase: 'T', status: 'passed', durationMs: 1.5 }] },
           { tests: [{ testCase: 'T', status: 'passed', startedAt: 'yesterday-ish' }] },
-          { tests: [{ testCase: 'T', status: 'passed', attempt: 0 }] },
           { tests: [{ testCase: 'T', status: 'passed', suite: 's'.repeat(201) }] },
           { tests: [{ testCase: 'T', status: 'passed', variant: 'v'.repeat(101) }] },
           { tests: [{ testCase: 'T', status: 'passed', message: 5 }] },
@@ -754,6 +818,14 @@ const skipped = (name: string) =>
         const [row] = await cases();
         expect(row.testId).to.equal('Login#\ufffda');
         expect(row.failureMessage).to.equal('bad \ufffd text');
+      });
+
+      it('stores a top-level variant holding a lone surrogate, replaced', async () => {
+        await upload(
+          JSON.stringify({ variant: 'pix\ud800', tests: [{ testCase: 'T#v', status: 'passed' }] }),
+          { type: JSON_TYPE },
+        ).expect(200);
+        expect((await cases())[0].variant).to.equal('pix\ufffd');
       });
 
       it('requires a build name and refuses one with NUL or over 200 characters', async () => {

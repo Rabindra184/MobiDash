@@ -7,9 +7,10 @@
  * cut to 4000 characters like `endTest`'s, while an id, suite or variant over its limit is refused,
  * since a cut id would name another test. Unknown fields are ignored.
  */
+import { VARIANT_MAX } from './identity';
 import { MAX_TESTS, type ReportedTest } from './junit';
 
-export type JsonReportedTest = ReportedTest & { variant: string | null; attempt?: number };
+export type JsonReportedTest = ReportedTest & { variant: string | null };
 
 export class JsonReportError extends Error {
   constructor(
@@ -23,10 +24,8 @@ export class JsonReportError extends Error {
 
 const TEST_ID_MAX = 512;
 const SUITE_MAX = 200;
-const VARIANT_MAX = 100;
 const MESSAGE_MAX = 4000;
 const MAX_INT4 = 2_147_483_647;
-const MAX_ATTEMPT = 10_000;
 const STATUSES = ['passed', 'failed', 'skipped'] as const;
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -86,7 +85,6 @@ function readTest(raw: unknown, i: number, suite: string | null): JsonReportedTe
     const text = cut(noNul(t.message as string), MESSAGE_MAX);
     message = text.length > 0 ? text : null;
   }
-  const attempt = wholeNumber(t.attempt, 1, MAX_ATTEMPT, `${at}.attempt`);
   return {
     testCase: testCase!,
     suite: label(t.suite, SUITE_MAX, `${at}.suite`) ?? suite,
@@ -95,7 +93,6 @@ function readTest(raw: unknown, i: number, suite: string | null): JsonReportedTe
     durationMs: wholeNumber(t.durationMs, 0, MAX_INT4, `${at}.durationMs`) ?? null,
     message,
     variant: label(t.variant, VARIANT_MAX, `${at}.variant`),
-    ...(attempt !== undefined && { attempt }),
   };
 }
 

@@ -38,7 +38,7 @@ export type ReportInput = {
   sha256: string;
   /** The upload's variant (`?variant=`), for tests that name none. */
   variant: string | null;
-  tests: Array<ReportedTest & { variant?: string | null; attempt?: number }>;
+  tests: Array<ReportedTest & { variant?: string | null }>;
 };
 
 export type ReportResult = { stored: number; matched: number; created: number; repeated: boolean };
@@ -58,7 +58,11 @@ export class ReportRefused extends Error {
   }
 }
 
-/** A variant resolved before the locks changed by the time they were held: run it again. */
+/**
+ * A variant resolved before the locks differed once they were held: the round is rolled back and
+ * run again (a few times, then refused `busy`). The re-read narrows the gap, it does not close it:
+ * a variant a session adds after the re-read is as if added after the report.
+ */
 class VariantsMoved extends Error {}
 
 type Attempt = {
@@ -136,7 +140,11 @@ export class TestCaseService {
    */
   async report(p: Principal, buildName: string, given: ReportInput): Promise<ReportResult> {
     const buildId = buildIdFor(p.orgId, buildName);
-    const input = { ...given, tests: given.tests.map(storable) };
+    const input = {
+      ...given,
+      variant: wellFormed(given.variant),
+      tests: given.tests.map(storable),
+    };
     for (let round = 1; ; round++) {
       try {
         const result: ReportResult = await this.db.$transaction(
@@ -278,8 +286,7 @@ export class TestCaseService {
             SET status = u.status, source = 'report', report_id = $3,
                 duration_ms = COALESCE(u.duration_ms, tc.duration_ms),
                 failure_message = CASE WHEN u.status = 'failed'
-                                       THEN COALESCE(u.message, tc.failure_message)
-                                       ELSE u.message END,
+                                       THEN COALESCE(u.message, tc.failure_message) END,
                 suite = COALESCE(tc.suite, u.suite),
                 ended_at = COALESCE(tc.ended_at, ${NOW})
            FROM jsonb_to_recordset($4::jsonb)
@@ -326,7 +333,7 @@ export class TestCaseService {
             status: a.test.status,
             started_at: a.test.startedAt?.toISOString() ?? now,
             duration_ms: a.test.durationMs,
-            message: a.test.message,
+            message: a.test.status === 'failed' ? a.test.message : null,
           })),
         ),
       );
@@ -870,24 +877,24 @@ function resolveVariants(input: ReportInput, inBuild: Map<string, string[]>): st
 
 /**
  * Which attempt each reported test sets, or that it is a new one. Per test key, among attempts no
- * report has named: a test naming its attempt takes it (or creates it under that number); a test
- * with a start takes the attempt that started nearest, within its duration or a minute; the rest
- * go from the newest attempt backwards, last entry first, since a report lists a rerun's earlier
- * tries before its final one. What is left is a new attempt, numbered in report order.
- * Report times are approximate (the framework's clock), hence the window.
+ * report has named: a test with a start first takes the attempt that started nearest, within its
+ * duration or a minute. Every test still without one (no start, or none inside its window: report
+ * times are the framework's clock, a suite's timestamp is inherited by its tests) then goes from
+ * the newest attempt backwards, last entry first, since a report lists a rerun's earlier tries
+ * before its final one. Only what is left is a new attempt, numbered in report order; so when a
+ * report lists a test more often than it has free attempts, numbering can run against time.
  */
 function planReport(
   tests: ReportInput['tests'],
   variants: string[],
   rows: Attempt[],
 ): { updates: Assignment[]; creates: Assignment[] } {
-  type Group = { rows: Attempt[]; free: Attempt[]; max: number };
+  type Group = { free: Attempt[]; max: number };
   const groups = new Map<string, Group>();
   const keyFor = (testId: string, variant: string) => `${testId}\u001f${variant}`;
   for (const row of rows) {
     const key = keyFor(row.testId, row.variant);
-    const g = groups.get(key) ?? { rows: [], free: [], max: 0 };
-    g.rows.push(row);
+    const g = groups.get(key) ?? { free: [], max: 0 };
     if (row.reportId === null) g.free.push(row);
     g.max = Math.max(g.max, row.attempt);
     groups.set(key, g);
@@ -895,7 +902,7 @@ function planReport(
   const groupOf = (a: Assignment): Group => {
     const key = keyFor(a.test.testCase, a.variant);
     let g = groups.get(key);
-    if (!g) groups.set(key, (g = { rows: [], free: [], max: 0 }));
+    if (!g) groups.set(key, (g = { free: [], max: 0 }));
     return g;
   };
   const take = (g: Group, a: Assignment, row: Attempt) => {
@@ -905,17 +912,7 @@ function planReport(
 
   const plan: Assignment[] = tests.map((test, i) => ({ test, variant: variants[i], row: null }));
   for (const a of plan) {
-    if (a.test.attempt === undefined) continue;
-    const g = groupOf(a);
-    const row = g.rows.find((r) => r.attempt === a.test.attempt);
-    if (row) take(g, a, row);
-    else {
-      a.attempt = a.test.attempt;
-      g.max = Math.max(g.max, a.test.attempt);
-    }
-  }
-  for (const a of plan) {
-    if (a.test.attempt !== undefined || !a.test.startedAt) continue;
+    if (!a.test.startedAt) continue;
     const g = groupOf(a);
     const at = a.test.startedAt.getTime();
     const window = Math.max(a.test.durationMs ?? 0, MATCH_WINDOW_MS);
@@ -933,21 +930,13 @@ function planReport(
   }
   for (let i = plan.length - 1; i >= 0; i--) {
     const a = plan[i];
-    if (a.test.attempt !== undefined || a.test.startedAt) continue;
+    if (a.row) continue;
     const g = groupOf(a);
     const newest = g.free[g.free.length - 1];
     if (newest) take(g, a, newest);
   }
   for (const a of plan) {
-    if (!a.row && a.attempt === undefined) a.attempt = ++groupOf(a).max;
+    if (!a.row) a.attempt = ++groupOf(a).max;
   }
-
-  // A row or a new attempt named twice in one report: the later entry wins.
-  const updates = new Map<string, Assignment>();
-  const creates = new Map<string, Assignment>();
-  for (const a of plan) {
-    if (a.row) updates.set(a.row.id, a);
-    else creates.set(`${keyFor(a.test.testCase, a.variant)}\u001f${a.attempt}`, a);
-  }
-  return { updates: [...updates.values()], creates: [...creates.values()] };
+  return { updates: plan.filter((a) => a.row), creates: plan.filter((a) => !a.row) };
 }
