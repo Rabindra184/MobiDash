@@ -1111,6 +1111,24 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/sessions/recent-manual`,
+        kind: 'collection',
+        check: async () => {
+          const id = await sessionOfA();
+          // A's key may not start a manual session (people only): its row is made one, unkept.
+          await db.$executeRawUnsafe(`UPDATE "Session" SET origin = 'manual' WHERE id = $1`, id);
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/sessions/recent-manual`, h).expect(200)).body.sessions.map(
+              (s: any) => s.id,
+            );
+          expect(await ids(asA)).to.deep.equal([id]);
+          expect(await ids(asB)).to.deep.equal([]);
+          await endSession(id);
+          await db.$executeRawUnsafe(`UPDATE "Session" SET origin = 'test' WHERE id = $1`, id);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/sessions/performance-trends`,
         kind: 'collection',
         check: async () => {
@@ -1229,6 +1247,20 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           // The fake Node does not run device.screenshot: A reaches the Node check, B never does.
           const own = await call('post', `${V1}/sessions/${id}/screenshots`, asA, {});
           expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/keep`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/keep`, id, {});
+          // A's key started a test session: its creator reaches the rule, which is not manual.
+          const own = await call('post', `${V1}/sessions/${id}/keep`, asA, {});
+          expect(own.status, JSON.stringify(own.body)).to.equal(409);
+          expect(own.body.error).to.equal('not_manual');
           await endSession(id);
         },
       },

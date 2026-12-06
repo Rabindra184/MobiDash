@@ -308,7 +308,8 @@ export class LabService {
         orgId,
         from,
       ),
-      // A session's device is the one its lease was on, never its udid alone.
+      // A session's device is the one its lease was on, never its udid alone. Test runs only: a
+      // manual session (take control) is no result, though its hold is in the time shares.
       this.db.$queryRawUnsafe(
         `SELECT l.device_id AS "deviceId", count(*)::int AS total,
                 count(*) FILTER (WHERE s.status IN (${sqlList(STATUS_BUCKETS.passed)}))::int AS passed,
@@ -316,7 +317,7 @@ export class LabService {
            FROM "Session" s
            JOIN session_requests r ON r.id = s.id AND r.organization_id = s.organization_id
            JOIN device_leases l ON l.id = r.lease_id
-          WHERE s.organization_id = $1 AND s."startTime" >= $2
+          WHERE s.organization_id = $1 AND s."startTime" >= $2 AND s.origin = 'test'
           GROUP BY l.device_id`,
         orgId,
         from,
@@ -424,10 +425,13 @@ export class LabService {
       ),
       this.nodes(orgId),
       this.queue(orgId),
-      this.db.session.count({ where: { organizationId: orgId, status: 'running' } }),
+      // Test runs only, as the session summary counts them: manual sessions are not runs.
+      this.db.session.count({
+        where: { organizationId: orgId, status: 'running', origin: 'test' },
+      }),
       this.db.$queryRawUnsafe(
         `SELECT status, count(*)::int AS n FROM "Session"
-          WHERE organization_id = $1 AND "startTime" > $2 GROUP BY status`,
+          WHERE organization_id = $1 AND "startTime" > $2 AND origin = 'test' GROUP BY status`,
         orgId,
         since,
       ),

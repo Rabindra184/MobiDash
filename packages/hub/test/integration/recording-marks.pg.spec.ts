@@ -16,7 +16,8 @@ import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
-import { BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
+import { BOOTSTRAP_PRINCIPAL, type Principal } from '../../src/auth/principal';
+import { ManualSessions } from '../../src/session/manualSessions';
 import { mediaStartOf } from '../../src/artifacts/ArtifactService';
 import { writeZip } from '../../src/artifacts/zipStream';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
@@ -39,6 +40,14 @@ const COMMANDS = ['lease.grant', 'lease.end', 'automation.start', 'automation.st
 const ORG = 'org_default';
 const ME = { type: 'user', id: 'u-me' };
 const OTHER = { type: 'user', id: 'u-other' };
+const person = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
+  orgId: ORG,
+  actor: { type: 'user', id },
+  role,
+  platformAdmin: false,
+  scopes: 'all',
+  via: 'cookie',
+});
 const rect = (at: unknown) => ({
   at,
   shape: 'rect',
@@ -138,7 +147,8 @@ describe('recording marks: shapes and time base', () => {
     gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
     gateway.attach(server);
     timeline = new CommandTimeline(db);
-    marks = new RecordingMarks({ db, audit: { record: async (e: any) => void audited.push(e) } });
+    const audit = { record: async (e: any) => void audited.push(e) };
+    marks = new RecordingMarks({ db, audit, manual: new ManualSessions(db, audit) });
     const history = new SessionHistory(db);
     automation = new AutomationService({
       db,
@@ -267,6 +277,74 @@ describe('recording marks: shapes and time base', () => {
       ['session.mark_remove', false],
     ]);
     expect((await marks.read(ORG, sid)).marks).to.have.length(1);
+  });
+
+  /** The newest session made a manual one of ME's, as the dashboard's take control leaves it. */
+  const manualOfMe = async () => {
+    await open();
+    const sid = await newest();
+    await db.$executeRawUnsafe(`UPDATE "Session" SET origin = 'manual' WHERE id = $1`, sid);
+    await db.sessionRequest.update({
+      where: { id: sid },
+      data: { createdByType: ME.type, createdById: ME.id },
+    });
+    return sid;
+  };
+  const keptOf = async (sid: string) =>
+    (
+      (await db.$queryRawUnsafe(
+        `SELECT kept_reason, kept_by_id FROM "Session" WHERE id = $1`,
+        sid,
+      )) as any[]
+    )[0];
+
+  it('a mark or bookmark by the creator keeps with its reason in the same transaction; a failed insert keeps nothing', async () => {
+    // One device, so one session: first a bookmark whose insert fails, then a mark.
+    const sid = await manualOfMe();
+    await db.recordingBookmark.createMany({
+      data: Array.from({ length: MAX_BOOKMARKS_PER_SESSION }, (_, i) => ({
+        organizationId: ORG,
+        sessionId: sid,
+        at: new Date(),
+        label: `b${i}`,
+        source: 'user',
+        createdByType: 'user',
+        createdById: ME.id,
+      })),
+    });
+    const err: any = await marks
+      .addBookmark(ORG, ME, sid, { label: 'one more' }, 'user', person(ME.id))
+      .catch((e) => e);
+    expect([err.status, err.code]).to.deep.equal([409, 'too_many']);
+    expect(await keptOf(sid)).to.deep.equal({ kept_reason: null, kept_by_id: null });
+
+    await marks.addMark(ORG, ME, sid, rect(Date.now()), person(ME.id));
+    expect(await keptOf(sid)).to.deep.equal({ kept_reason: 'mark', kept_by_id: ME.id });
+  });
+
+  it("a creator's bookmark keeps an unkept manual session with reason bookmark", async () => {
+    const sid = await manualOfMe();
+    await marks.addBookmark(ORG, ME, sid, { label: 'now' }, 'user', person(ME.id));
+    expect(await keptOf(sid)).to.deep.equal({ kept_reason: 'bookmark', kept_by_id: ME.id });
+  });
+
+  it("someone else's mark or bookmark on an unkept manual session is 409 manual_not_kept and stores nothing", async () => {
+    const sid = await manualOfMe();
+    const admin = person(OTHER.id, 'org_admin');
+    for (const run of [
+      () => marks.addMark(ORG, OTHER, sid, rect(Date.now()), admin),
+      () => marks.addBookmark(ORG, OTHER, sid, { label: 'x' }, 'user', admin),
+    ]) {
+      const err: any = await run().catch((e) => e);
+      expect([err.status, err.code, err.message]).to.deep.equal([
+        409,
+        'manual_not_kept',
+        'the tester has not kept this session',
+      ]);
+    }
+    const view = await marks.read(ORG, sid);
+    expect([view.marks.length, view.bookmarks.length]).to.deep.equal([0, 0]);
+    expect((await keptOf(sid)).kept_reason).to.equal(null);
   });
 
   it('caps bookmarks per session', async () => {

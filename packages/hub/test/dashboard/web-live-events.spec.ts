@@ -346,6 +346,40 @@ describe('dashboard event mapping', () => {
     });
   });
 
+  it("carries a session's origin on its start and end, so a manual one only ends", () => {
+    const base = {
+      at: '2026-12-05T12:00:00.000Z',
+      sessionId: 's-m',
+      name: 'Manual control',
+      build: null,
+      udid: 'pixel',
+      deviceName: 'Pixel',
+      platform: 'android',
+      failureReason: 'lease expired',
+    };
+    expect(
+      dashboardEventOf({ type: 'session.ended', status: 'failed', origin: 'manual', ...base }),
+    ).to.deep.equal({
+      event: DashboardEvents.SESSION_STOPPED,
+      payload: { id: 's-m', status: 'failed', failure_reason: 'lease expired', origin: 'manual' },
+    });
+    expect(
+      (
+        dashboardEventOf({
+          type: 'session.started',
+          status: 'running',
+          origin: 'manual',
+          ...base,
+        }) as any
+      ).payload.origin,
+    ).to.equal('manual');
+    // An older Hub sends none: a test run.
+    expect(
+      (dashboardEventOf({ type: 'session.ended', status: 'failed', ...base }) as any).payload
+        .origin,
+    ).to.equal('test');
+  });
+
   it('ignores an event type the views do not read', () => {
     expect(dashboardEventOf({ type: 'something.new' })).to.equal(null);
   });

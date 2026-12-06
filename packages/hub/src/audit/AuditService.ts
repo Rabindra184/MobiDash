@@ -116,6 +116,8 @@ export type AuditAction =
   | 'session.recording_start'
   | 'session.recording_stop'
   | 'session.recording_burn'
+  | 'session.keep'
+  | 'session.manual_purge'
   | 'team.create'
   | 'team.update'
   | 'team.delete'
@@ -230,6 +232,8 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'session.recording_start',
   'session.recording_stop',
   'session.recording_burn',
+  'session.keep',
+  'session.manual_purge',
   'team.create',
   'team.update',
   'team.delete',
