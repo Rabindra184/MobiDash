@@ -414,7 +414,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | INT-013 | Java / Kotlin SDK                 | P1  | ⬜     |                                                                                                   |
 | INT-014 | Python SDK                        | P2  | ⬜     |                                                                                                   |
 | INT-015 | OpenAPI documentation             | P0  | 🟡     | `packages/cli/openapi/xenon-v1.yaml`, checked against the routes; not Hub-served                  |
-| INT-016 | Build-to-execution traceability   | P1  | ⬜     |                                                                                                   |
+| INT-016 | Build-to-execution traceability   | P1  | 🟡     | Hub, REST, CLI (ADR-0061); dashboard, `xenon-acceptance` hooks, real-device run ⬜                |
 | INT-017 | Private-network testing tunnel    | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜                                                          |
 | INT-018 | MCP server for AI agents          | P1  | 🟡     | `/xenon/mcp`, API keys (ADR-0030), OAuth 2.1 sign-in (ADR-0045); no on-demand recording (XEN-187) |
 | INT-019 | Xenon plugin suites run unchanged | P1  | 🟡     | capabilities, commands (ADR-0027), `xenon://<id>` apps (ADR-0060); refused ones under Prior art   |

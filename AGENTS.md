@@ -458,7 +458,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   routes, with each operation's permissions in `x-xenon-permissions`; it is a file, not served by
   the Hub. `packages/hub/test/openapi/openapi-routes.spec.ts` walks a real Hub's routes (no
   database) and fails on a route without an operation or the reverse. The CLI calls only
-  operations listed in `OPERATIONS` (`src/client.ts`), each checked against the document. Its key
+  operations listed in `OPERATIONS` (`src/client.ts`), each checked against the document
+  (`xenon builds info|report|tests` send build information and reports, ADR-0061). Its key
   comes from `XENON_API_KEY` or a 0600 key file, never the command line or the Hub address, goes
   only to the Hub's origin (no redirects, never to object storage), and neither it nor a signed
   URL is printed. The Hub's `admin` command stays separate: it works on the database, before any
@@ -509,6 +510,26 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   are SQL over the whole range; statuses go through `STATUS_BUCKETS`, since older rows written by the
   retired legacy path carry other statuses. Exports never carry capabilities; CSV cells are formula-neutralised.
   `origin` (`test` default, `manual`, `all`) brings in kept manual sessions; builds are test runs only.
+- **Test cases and build traceability** (ADR-0061, `packages/hub/src/testcases/`,
+  `routers/v1-build.router.ts`): a `Build` carries its commit, branch, pull request, repository and
+  CI run (`xenon:buildInfo` or `PUT /builds/info`); a test case (`test_cases`) is one attempt of a
+  test id and variant (default: the sessions' platform) in a build, linked to the `Session` rows it
+  used (`test_case_sessions`, a role, a window), never a copy of them. Three ways in: `xenon:testCase`
+  / `xenon:suite` / `xenon:role` / `xenon:testVariant` at a session's start (`SessionHistory`, a bad
+  value dropped and noted, never a failed start); `xenon: startTest` / `endTest` scripts
+  (`XENON_SCRIPT_KINDS`, timeline kind `test`) or `POST /sessions/:id/test-cases/start|end`; and a
+  JUnit XML or JSON report at `POST /builds/test-results` (`junit.ts`, deduped by SHA-256 of the
+  variant and bytes, limits in the ADR). A new link joins the key's newest attempt while it runs,
+  else starts the next. A report's verdict wins for the attempts it names (`source = 'report'`,
+  never settled again) and never changes a `Session`. A session in which an `endTest` said `failed`
+  ends `failed` / `test_failed` unless the test declared its own verdict or the DELETE names a
+  `result` (`TestCaseService.failedForEnd`); crashes may still re-file it (`keepsHubCategory`).
+  Every read of test cases goes through `visibleTestCases` (`RunHistory.ts`): a new surface that
+  names a test case's device or session link must ask `TeamVisibility` the same way. Lock order:
+  the `Build` row (`FOR NO KEY UPDATE`, since `FOR UPDATE` deadlocks with the foreign key's
+  `KEY SHARE`), then `Session` and link rows, then every advisory key sorted in one statement; the
+  session paths run inside `SAVEPOINT test_case`. A new route family here still needs its OpenAPI
+  operations and isolation-matrix rows.
 - **Live device logs and clipboard** (ADR-0029): `GET /xenon/api/v1/sessions/:id/device-log/live`
   (`DeviceLogService`) is a streamed NDJSON response, not a WebSocket, so it goes through the normal
   auth; `GET .../clipboard` (`ClipboardService`). Both need `devices:control`, the session's creator
