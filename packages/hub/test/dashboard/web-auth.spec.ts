@@ -10,6 +10,7 @@ import {
   parseLinkRoute,
   parseWatchRoute,
   readGatePhase,
+  signInErrorText,
   stripGateHash,
   withMediaQuery,
   type AuthState,
@@ -20,6 +21,24 @@ const key: AuthState = { mode: 'key', apiKey: 'xk_abcdefgh_secret', csrfToken: n
 const open: AuthState = { mode: 'open', apiKey: null, csrfToken: null };
 
 describe('dashboard sign-in helpers (web/src/auth)', () => {
+  describe('signInErrorText', () => {
+    it("shows the Hub's sentence rather than its code", () => {
+      const err = Object.assign(new Error('ip_not_allowed'), {
+        detail: 'Your organisation does not allow sign-in from this network address',
+      });
+      expect(signInErrorText(err)).to.equal(
+        'Your organisation does not allow sign-in from this network address',
+      );
+    });
+
+    it("keeps the error's own text when the Hub sent only that", () => {
+      expect(signInErrorText(new Error('Too many sign-in attempts'))).to.equal(
+        'Too many sign-in attempts',
+      );
+      expect(signInErrorText('boom')).to.equal('boom');
+    });
+  });
+
   describe('authHeaders', () => {
     it('sends X-Xenon-CSRF on every cookie-authenticated mutation', () => {
       for (const method of ['POST', 'put', 'PATCH', 'DELETE']) {

@@ -27,29 +27,85 @@ export const DENIED_REASONS: readonly DeniedReason[] = [
   'ip_not_allowed',
 ];
 
-const DENIED: Record<DeniedReason, string> = {
-  unavailable:
-    'Sign-in with Microsoft is not available right now. Try again in a moment, or sign in with your email and password if you have one.',
-  cancelled: 'Sign-in with Microsoft was cancelled. Start again when you are ready.',
-  bad_state:
-    'This sign-in link has expired or was opened in a different browser. Start again from the Xenon sign-in page.',
-  bad_token:
-    'Microsoft sent an answer Xenon could not accept. Start again; if it keeps happening, ask your administrator to check the SSO settings.',
-  wrong_tenant:
-    'This account belongs to a different organisation or provider than the one Xenon is set up for. Sign in with your work account.',
-  no_role:
-    "You don't have a Xenon role in Microsoft Entra. Ask your administrator to assign you one.",
-  no_email:
-    'Microsoft did not share an email address for this account, so Xenon cannot tell who you are. Ask your administrator to add one to your Entra profile.',
-  email_taken: 'An account with this email already exists. Ask your administrator to resolve it.',
-  user_disabled: 'Your Xenon account is disabled. Ask your administrator to turn it back on.',
-  ip_not_allowed:
-    'Your organisation does not allow sign-in from this network. Connect from an allowed network, or ask your administrator.',
+const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** The provider's own name, or null for none and for the placeholder. */
+export const namedProvider = (label: string | null | undefined): string | null =>
+  label && label !== 'single sign-on' ? label : null;
+
+/** How the sign-in pages name the provider, and the directory an administrator manages. */
+function providerNames(provider: string | null | undefined) {
+  // An unnamed provider is labelled "single sign-on" (the Hub's and the settings page's
+  // placeholder), which is not a name to put in these sentences.
+  const name = namedProvider(provider) ?? 'your identity provider';
+  return { name, Name: capital(name), directory: name === 'Microsoft' ? 'Microsoft Entra' : name };
+}
+
+const denied = (provider: string | null | undefined): Record<DeniedReason, string> => {
+  const { name, Name, directory } = providerNames(provider);
+  return {
+    unavailable: `Sign-in with ${name} is not available right now. Try again in a moment, or sign in with your email and password if you have one.`,
+    cancelled: `Sign-in with ${name} was cancelled. Start again when you are ready.`,
+    bad_state:
+      'This sign-in link has expired or was opened in a different browser. Start again from the Xenon sign-in page.',
+    bad_token: `${Name} sent an answer Xenon could not accept. Start again; if it keeps happening, ask your administrator to check the SSO settings.`,
+    wrong_tenant:
+      'This account belongs to a different organisation or provider than the one Xenon is set up for. Sign in with your work account.',
+    no_role: `You don't have a Xenon role in ${directory}. Ask your administrator to assign you one.`,
+    no_email: `${Name} did not share an email address for this account, so Xenon cannot tell who you are. Ask your administrator to add one to your ${directory} profile.`,
+    email_taken: 'An account with this email already exists. Ask your administrator to resolve it.',
+    user_disabled: 'Your Xenon account is disabled. Ask your administrator to turn it back on.',
+    ip_not_allowed:
+      'Your organisation does not allow sign-in from this network. Connect from an allowed network, or ask your administrator.',
+  };
 };
 
 /** A plain sentence for a person who was turned away; unknown codes read as "unavailable". */
-export function deniedMessage(reason: DeniedReason): string {
-  return DENIED[reason] ?? DENIED.unavailable;
+export function deniedMessage(reason: DeniedReason, provider?: string | null): string {
+  const all = denied(provider);
+  return all[reason] ?? all.unavailable;
+}
+
+/** What a test sign-in found, as a sentence. Nobody is signed in by a test. */
+export function testResultNote(
+  route: { role: string; email: 'ok' | 'missing' | 'taken' },
+  provider?: string | null,
+): string {
+  const { name, Name, directory } = providerNames(provider);
+  if (route.role === 'none') {
+    return `${Name} signed you in, but you don't hold any of the Xenon roles in ${directory}, so nobody could sign in with these settings. Assign yourself a role, check the role names in the settings, and test again.`;
+  }
+  if (route.email === 'missing') {
+    return `${Name} signed you in, but it sent no email address (or a user name that looks like one), so a first sign-in would be turned away. Add the email claim in ${directory} and test again.`;
+  }
+  if (route.email === 'taken') {
+    return `${Name} signed you in, but a local account already uses your address, so a first sign-in would be turned away. Change that local account's address (xenon-hub admin set-email) and test again.`;
+  }
+  return `${Name} signed you in and Xenon read your role. Nobody was signed in by this test.`;
+}
+
+/** Where a tab keeps the provider's name across the redirect (the Hub's answer names none). */
+const SSO_PROVIDER = 'xenon.ssoProvider';
+
+export function rememberSsoProvider(
+  store: { setItem(key: string, value: string): void } | null,
+  label: string,
+): void {
+  try {
+    store?.setItem(SSO_PROVIDER, label);
+  } catch {
+    /* storage off: the result page says "your identity provider" */
+  }
+}
+
+export function recalledSsoProvider(
+  store: { getItem(key: string): string | null } | null,
+): string | null {
+  try {
+    return store?.getItem(SSO_PROVIDER) || null;
+  } catch {
+    return null;
+  }
 }
 
 export const isDeniedReason = (v: unknown): v is DeniedReason =>

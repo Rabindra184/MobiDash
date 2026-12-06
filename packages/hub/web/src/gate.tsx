@@ -2,78 +2,143 @@
 // the Hub is. LoginGate keeps the logic; this file holds only presentation.
 
 import { motion, useReducedMotion } from 'framer-motion';
-import { ArrowLeft, Loader2 } from 'lucide-react';
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { AlertCircle, ArrowLeft, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
 
-const INPUT =
-  'h-11 w-full rounded-lg border border-line-strong bg-raised px-3.5 text-[14px] text-ink outline-none transition-[border-color] duration-150 placeholder:text-text-placeholder focus:border-ink';
-export const gateInput = INPUT;
+// Sizes follow docs/spec/design-system.md: 36px controls in forms, 6px radius, --line-control.
+export const gateInput =
+  'h-9 w-full rounded-control border border-line-control bg-raised px-3 text-[14px] text-ink transition-[border-color] duration-150 placeholder:text-text-placeholder hover:border-line-control-strong focus:border-ink';
+const BUTTON =
+  'flex h-9 w-full items-center justify-center gap-2 rounded-control text-[13px] font-medium disabled:cursor-not-allowed';
 
 export function GateFrame({ children }: { children: ReactNode }) {
   return (
-    <div className="grid min-h-screen bg-raised text-ink lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
-      <div className="flex min-h-screen flex-col px-6 py-6 sm:px-10">
-        <div className="flex items-center gap-2.5">
-          <span className="grid h-8 w-8 place-items-center rounded-control bg-ink text-on-primary">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M2 2L8 8M8 8L14 14M8 8L14 2M8 8L2 14"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-            </svg>
-          </span>
-          <span className="text-base font-semibold tracking-[-0.02em]">Xenon</span>
-        </div>
-        <main className="mx-auto flex w-full max-w-[380px] flex-1 flex-col justify-center py-12">
-          {children}
-        </main>
-      </div>
-      <aside className="relative hidden flex-col justify-center overflow-hidden bg-rail p-10 text-rail-ink lg:flex xl:p-14">
-        <div className="my-8 flex min-h-0 flex-1 items-center justify-center">
-          <div className="aspect-square w-full max-w-[460px]">
-            <HubIllustration />
+    // Its own scroll container: the body never scrolls (tokens.css), and a tall step (two-step
+    // enrolment on a phone, a short window, browser zoom) must stay reachable.
+    <div className="h-full overflow-y-auto bg-raised text-ink">
+      <div className="grid min-h-full lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
+        <div className="flex min-w-0 flex-col px-6 py-6 sm:px-10">
+          <div className="flex items-center gap-2.5">
+            <span className="grid h-8 w-8 place-items-center rounded-control bg-ink text-on-primary">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M2 2L8 8M8 8L14 14M8 8L14 2M8 8L2 14"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </span>
+            <span className="text-[14px] font-semibold tracking-[-0.02em]">Xenon</span>
           </div>
+          <main className="mx-auto flex w-full max-w-[380px] flex-1 flex-col justify-center py-12">
+            {children}
+          </main>
         </div>
-      </aside>
+        {/* Stays one window tall while a long form scrolls beside it. */}
+        <aside className="sticky top-0 hidden h-screen flex-col justify-center self-start overflow-hidden bg-rail p-10 text-rail-ink lg:flex xl:p-14">
+          <div className="flex min-h-0 flex-1 items-center justify-center">
+            <div className="aspect-square w-full max-w-[460px]">
+              <HubIllustration />
+            </div>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }
 
-export function Head({ title, note }: { title: string; note?: ReactNode }) {
+export function Head({
+  title,
+  note,
+  focus = false,
+}: {
+  title: string;
+  note?: ReactNode;
+  /** For a step with no field to focus: the heading takes focus, so it is read out. */
+  focus?: boolean;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (focus) heading.current?.focus();
+  }, [focus, title]);
   return (
     <div>
-      <h1 className="m-0 text-[28px] font-semibold leading-[1.15] tracking-[-0.035em] text-ink">
+      <h1
+        ref={heading}
+        tabIndex={focus ? -1 : undefined}
+        // A heading is not a control: no focus ring around it.
+        style={focus ? { outline: 'none' } : undefined}
+        className="m-0 text-[24px] font-semibold leading-8 tracking-[-0.96px] text-ink"
+      >
         {title}
       </h1>
-      {note && <p className="m-0 mt-2 text-sm leading-relaxed text-text-secondary">{note}</p>}
+      {note && <p className="m-0 mt-2 text-[14px] leading-5 text-text-secondary">{note}</p>}
     </div>
   );
+}
+
+/** What a field's input needs to be named and described by its `GateField`. */
+export interface FieldAttrs {
+  id: string;
+  'aria-describedby'?: string;
+  'aria-invalid'?: true;
 }
 
 export function GateField({
   label,
   aside,
   hint,
+  errorId,
   children,
 }: {
   label: string;
+  /** A link beside the label. Outside the `<label>`, and after the input in the tab order. */
   aside?: ReactNode;
   hint?: string;
-  children: ReactNode;
+  /** The alert that is about this field, while there is one. */
+  errorId?: string;
+  children: (field: FieldAttrs) => ReactNode;
 }) {
+  const id = useId();
+  const hintId = `${id}-hint`;
+  const describedBy = [hint ? hintId : null, errorId ?? null].filter(Boolean).join(' ');
   return (
-    <label className="block">
-      <span className="mb-1.5 flex items-baseline justify-between gap-3">
-        <span className="text-[13px] font-medium text-ink">{label}</span>
-        {aside}
-      </span>
-      {children}
+    <div className="relative">
+      <label htmlFor={id} className="mb-1.5 block text-[13px] font-medium text-ink">
+        {label}
+      </label>
+      {children({
+        id,
+        ...(describedBy ? { 'aria-describedby': describedBy } : {}),
+        ...(errorId ? { 'aria-invalid': true as const } : {}),
+      })}
+      {aside && <span className="absolute right-0 top-0 flex">{aside}</span>}
       {hint && (
-        <span className="mt-1.5 block text-[13px] leading-snug text-text-muted">{hint}</span>
+        <span id={hintId} className="mt-1.5 block text-[12px] leading-4 text-text-muted">
+          {hint}
+        </span>
       )}
-    </label>
+    </div>
+  );
+}
+
+/** A password input with a show/hide button. */
+export function PasswordInput(props: InputHTMLAttributes<HTMLInputElement>) {
+  const [show, setShow] = useState(false);
+  return (
+    <span className="relative block">
+      <input {...props} type={show ? 'text' : 'password'} className={`${gateInput} pr-10`} />
+      <button
+        type="button"
+        aria-label={show ? 'Hide password' : 'Show password'}
+        onClick={() => setShow(!show)}
+        className="absolute right-0.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-control text-text-muted transition-colors duration-150 hover:bg-inset hover:text-ink"
+      >
+        {show ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+      </button>
+    </span>
   );
 }
 
@@ -81,6 +146,7 @@ export function PrimaryButton({
   busy,
   busyLabel,
   children,
+  disabled,
   ...rest
 }: {
   busy: boolean;
@@ -91,7 +157,12 @@ export function PrimaryButton({
     <button
       type="submit"
       {...rest}
-      className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-ink text-sm font-medium text-on-primary transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+      // Disabled while busy, so a second Enter cannot send it again.
+      disabled={busy || disabled}
+      aria-busy={busy || undefined}
+      className={`${BUTTON} bg-ink text-on-primary transition-opacity duration-150 hover:opacity-90 ${
+        busy ? '' : 'disabled:opacity-50'
+      }`}
       style={{ cursor: busy ? 'wait' : undefined }}
     >
       {busy && <Loader2 size={16} className="animate-spin" aria-hidden="true" />}
@@ -109,8 +180,7 @@ export function SecondaryButton({
     <button
       type="button"
       {...rest}
-      className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-raised text-sm font-medium text-ink transition-colors duration-150 hover:bg-canvas"
-      style={{ boxShadow: 'inset 0 0 0 1px var(--line-strong)' }}
+      className={`${BUTTON} border border-line-control bg-raised text-ink transition-colors duration-150 hover:border-line-control-strong disabled:opacity-50`}
     >
       {icon}
       {children}
@@ -133,7 +203,7 @@ export function BackLink({ onClick, children }: { onClick: () => void; children:
 
 export function Divider() {
   return (
-    <div className="flex items-center gap-3 text-xs text-text-faint" aria-hidden="true">
+    <div className="flex items-center gap-3 text-[12px] text-text-muted" aria-hidden="true">
       <span className="h-px flex-1 bg-line" />
       or
       <span className="h-px flex-1 bg-line" />
@@ -141,17 +211,19 @@ export function Divider() {
   );
 }
 
-export function GateAlert({ children }: { children: ReactNode }) {
+export function GateAlert({ id, children }: { id?: string; children: ReactNode }) {
   return (
     <div
+      id={id}
       role="alert"
-      className="rounded-lg px-3.5 py-3 text-[13px] leading-snug text-ink"
+      className="flex gap-2 rounded-control px-3 py-2.5 text-[13px] leading-5 text-state-error-text"
       style={{
         background: 'color-mix(in srgb, var(--state-error) 8%, var(--surface-raised))',
         boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--state-error) 30%, var(--line))',
       }}
     >
-      {children}
+      <AlertCircle size={16} aria-hidden="true" className="mt-0.5 flex-none" />
+      <span className="min-w-0 break-words">{children}</span>
     </div>
   );
 }
@@ -160,7 +232,7 @@ export function GateNotice({ children }: { children: ReactNode }) {
   return (
     <div
       role="status"
-      className="rounded-lg bg-canvas px-3.5 py-3 text-[13px] leading-snug text-text-secondary"
+      className="rounded-control bg-canvas px-3 py-2.5 text-[13px] leading-5 text-text-secondary"
       style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
     >
       {children}
@@ -385,7 +457,7 @@ function HubIllustration() {
             width={16}
             height={26}
             rx={2.5}
-            fill={d.busy ? 'var(--state-warn)' : 'var(--state-ok)'}
+            fill={d.busy ? 'var(--state-busy)' : 'var(--state-ok)'}
             initial={{ opacity: 0.18 }}
             animate={
               reduce ? { opacity: d.busy ? 0.6 : 0.3 } : { opacity: [0.18, 0.18, 0.9, 0.5, 0.18] }
@@ -416,7 +488,7 @@ function HubIllustration() {
               cx={d.x}
               cy={d.y}
               fill="none"
-              stroke={d.busy ? 'var(--state-warn)' : 'var(--state-ok)'}
+              stroke={d.busy ? 'var(--state-busy)' : 'var(--state-ok)'}
               strokeWidth={1}
               initial={{ r: 10, opacity: 0 }}
               animate={{ r: [10, 10, 10, 30], opacity: [0, 0, 0.6, 0] }}
