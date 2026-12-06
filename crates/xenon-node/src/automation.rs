@@ -8,6 +8,7 @@
 //! screenshot when a command fails, taken before the failing reply is sent, and the device's log
 //! for the session's span, uploaded once the session's tree has stopped.
 
+use crate::apps::{Apps, SessionApp};
 use crate::artifacts::{UploadSpec, Uploads};
 use crate::evidence::{
     failure_signature, wants_shot, AppiumLog, Capture, CrashSink, DeviceLogs, EvidenceRequest,
@@ -41,6 +42,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long Appium gets after SIGTERM to delete its sessions (removing its port forwards and
 /// stopping its on-device servers) before what is left of its process group is killed.
 const STOP_GRACE: Duration = Duration::from_secs(10);
+/// How long a start may spend fetching its library build (docs/adr/0060): inside the 5 minutes
+/// the Hub adds to a start that carries one, with room left for its answer.
+const APP_FETCH_DEADLINE: Duration = Duration::from_secs(270);
 
 /// One Appium session: the tunnel task and the Appium process tree it serves.
 struct Running {
@@ -63,6 +67,9 @@ struct Running {
     capture: Option<CaptureRun>,
     /// Its CPU and memory sampler (ADR-0035), stopped first so its last batch is sent.
     metrics: Option<crate::metrics::Sampler>,
+    /// The library build Appium installs (docs/adr/0060), removed once Appium has stopped: a
+    /// reset during the session may read it again.
+    app: Option<SessionApp>,
 }
 
 /// The app a device's session runs, stopped when the session ends, so a later `noReset` session
@@ -193,6 +200,7 @@ struct Unserved {
     logs: Option<(LogCapture, Arc<Uploads>)>,
     debug_log: Option<(AppiumLog, Arc<Uploads>)>,
     net: Option<NetSession>,
+    app: Option<SessionApp>,
 }
 
 static START_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -302,6 +310,8 @@ impl Sessions {
                     }
                     // Appium first: during its grace period it can still delete its WDA session.
                     running.appium.stop().await;
+                    // Nothing reads the session's build once Appium has gone.
+                    drop(running.app);
                     // Appium has written its last line: keep its log, if the test asked for it.
                     if let Some((debug_log, uploads)) = running.debug_log {
                         debug_log.finish(uploads).await;
@@ -652,15 +662,18 @@ impl Automation {
     }
 
     pub async fn start(self: Arc<Self>, command: &Command) -> CommandResult {
-        self.start_with(command, None).await
+        self.start_with(command, None, None).await
     }
 
     /// `automation.start`, applying its `network_profile` through `profiles` before Appium
-    /// starts (ADR-0049), so the app under test never runs unshaped at the start of a session.
+    /// starts (ADR-0049), so the app under test never runs unshaped at the start of a session,
+    /// and fetching the library build its `app` names through `apps` (docs/adr/0060), so Appium
+    /// installs it from a local file.
     pub async fn start_with(
         self: Arc<Self>,
         command: &Command,
         profiles: Option<Arc<crate::network_profile::NetworkProfiles>>,
+        apps: Option<Arc<Apps>>,
     ) -> CommandResult {
         let id = &command.command_id;
         let Some(tunnel_id) = command
@@ -731,6 +744,61 @@ impl Automation {
             &command.device_udid,
             if ios { "ios" } else { "android" },
         );
+        // Inside the reserved start, so a stop or a cleanup cancels the download, and before
+        // anything is noted for the device, so a failed fetch leaves nothing behind. Nothing
+        // starts Appium after a failed fetch.
+        let wants_app = command.params.get("app").is_some_and(|a| !a.is_null());
+        let app = match apps.filter(|_| wants_app) {
+            None if wants_app => {
+                crate::telemetry::set_error(&span, "unsupported");
+                return CommandResult::error(
+                    id,
+                    "unsupported",
+                    "this Node cannot fetch a library app for a session",
+                );
+            }
+            None => None,
+            Some(apps) => {
+                let platform = if ios {
+                    xenon_proto::Platform::Ios
+                } else {
+                    xenon_proto::Platform::Android
+                };
+                let fetched = tokio::select! {
+                    fetched = apps.fetch_for_session(command, platform, APP_FETCH_DEADLINE) => fetched,
+                    () = ticket.cancelled() => {
+                        crate::telemetry::set_error(&span, "automation_failed");
+                        return CommandResult::error(
+                            id,
+                            "automation_failed",
+                            NotAdmitted::Stopped.to_string(),
+                        );
+                    }
+                };
+                match fetched {
+                    Ok(app) => app,
+                    // The Node's failure, not the device's; the message names no path or URL.
+                    Err(f) => {
+                        warn!(
+                            device = command.device_udid,
+                            code = f.code,
+                            error = f.message,
+                            "the session's library app was not fetched"
+                        );
+                        crate::telemetry::set_error(&span, f.code);
+                        return CommandResult::error(id, f.code, f.message);
+                    }
+                }
+            }
+        };
+        // The fetch can take minutes: the lease may have ended meanwhile.
+        if app.is_some() && !self.lease_current(&command.device_udid, command.fencing_token()) {
+            crate::telemetry::set_error(&span, "lease_not_current");
+            return CommandResult::error(id, "lease_not_current", "the lease has ended");
+        }
+        let app_path = app
+            .as_ref()
+            .map(|a| a.path().to_string_lossy().into_owned());
         // The app the session runs, stopped when it ends: only a plain package name or bundle id.
         let app_package = command.params.get("app_package").and_then(Value::as_str);
         // What on-phone shaping needs to know (ADR-0049): the app to put inside the VPN, and
@@ -804,6 +872,7 @@ impl Automation {
                 evidence,
                 capture.map(|c| (c, session_id)),
                 metrics,
+                app,
             )
             .instrument(span.clone())
             .await
@@ -814,6 +883,8 @@ impl Automation {
                     appium_port: port,
                     network,
                     capture: ca,
+                    // The one place the Node's path is answered: the Hub hands it to Appium only.
+                    app: app_path.map(|path| xenon_proto::StartAppAnswer { path }),
                 };
                 CommandResult::ok(id, object(serde_json::to_value(answer).unwrap_or_default()))
             }
@@ -873,6 +944,7 @@ impl Automation {
         evidence: Option<EvidenceRequest>,
         capture: Option<(crate::capture::CaptureConfig, String)>,
         metrics: Option<(crate::metrics::MetricsRequest, String)>,
+        app: Option<SessionApp>,
     ) -> Result<Started> {
         let collect = self.evidence.clone().zip(evidence);
         let capturing = capture.is_some() && !ios;
@@ -899,7 +971,9 @@ impl Automation {
         };
         let started = self
             .clone()
-            .launch(udid, ticket, ios, net, collect, &mut logs, capture, metrics)
+            .launch(
+                udid, ticket, ios, net, collect, &mut logs, capture, metrics, app,
+            )
             .await;
         // Still here only when the start failed: upload what the log caught.
         if let Some((logs, uploads)) = logs.take() {
@@ -933,6 +1007,8 @@ impl Automation {
         logs: &mut Option<(LogCapture, Arc<Uploads>)>,
         capture: Option<(crate::capture::CaptureConfig, String)>,
         metrics: Option<(crate::metrics::MetricsRequest, String)>,
+        // Dropped, with its files, on every way the start fails: after Appium has stopped.
+        app: Option<SessionApp>,
     ) -> Result<Started> {
         let tunnel_id = ticket.tunnel.as_str();
         let (node_id, credential) = self
@@ -1171,6 +1247,7 @@ impl Automation {
                     capture,
                     (ios, metrics),
                     sim_ports,
+                    app,
                 );
                 match served {
                     Ok(()) => Ok(Started { port, ca }),
@@ -1182,10 +1259,12 @@ impl Automation {
                             logs: kept,
                             debug_log,
                             net,
+                            app,
                         } = *unserved;
                         warn!(device = udid, error = %error, "stopping a start that may not go live");
                         // The tunnel socket is already dropped: the Hub sees it close.
                         appium.stop().await;
+                        drop(app);
                         keep_appium_log(debug_log).await;
                         if let Some(wda) = wda {
                             wda.stop().await;
@@ -1306,6 +1385,7 @@ impl Automation {
         capture: Option<CaptureRun>,
         (ios, metrics): (bool, Option<(crate::metrics::MetricsRequest, String)>),
         sim_ports: Option<(u16, u16)>,
+        app: Option<SessionApp>,
     ) -> Result<(), Box<Unserved>> {
         let tunnel_id = ticket.tunnel.as_str();
         // Held from the admission through the insert below, so a tunnel that ends at once still
@@ -1322,6 +1402,7 @@ impl Automation {
                 logs,
                 debug_log,
                 net,
+                app,
             }));
         }
         let metrics = self.sampler(udid, ios, metrics);
@@ -1410,6 +1491,7 @@ impl Automation {
                 net,
                 capture,
                 metrics,
+                app,
             },
         );
         Ok(())
@@ -1591,6 +1673,7 @@ mod tests {
                 net: None,
                 capture: None,
                 metrics: None,
+                app: None,
             },
         );
         // The Hub closed the tunnel: its task starts the stop (and may be aborted mid-wait).
@@ -1635,6 +1718,7 @@ mod tests {
             net: None,
             capture: None,
             metrics: None,
+            app: None,
         };
         let stop = |tunnel: &str| Command {
             command_id: "c".into(),
@@ -1732,6 +1816,7 @@ mod tests {
                 net: None,
                 capture: None,
                 metrics: None,
+                app: None,
             },
         );
         let (count, gone) = sessions.stop_where(|_, device| device == "iphone");
@@ -1755,7 +1840,7 @@ mod tests {
         let ticket = automation.reserve("t1", "iphone", 0).unwrap();
         let error = automation
             .clone()
-            .run("iphone", &ticket, true, None, None, None, None)
+            .run("iphone", &ticket, true, None, None, None, None, None)
             .await
             .unwrap_err();
         assert!(
@@ -1766,7 +1851,7 @@ mod tests {
         let ticket = automation.reserve("t2", "pixel", 0).unwrap();
         let error = automation
             .clone()
-            .run("pixel", &ticket, false, None, None, None, None)
+            .run("pixel", &ticket, false, None, None, None, None, None)
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("XENON_APPIUM"), "{error:#}");
@@ -1902,7 +1987,7 @@ mod tests {
         );
         let failed = automation
             .clone()
-            .start_with(&start, Some(profiles.clone()))
+            .start_with(&start, Some(profiles.clone()), None)
             .await;
         assert_eq!(failed.error.unwrap().code, "automation_failed");
         assert_eq!(
@@ -1919,7 +2004,10 @@ mod tests {
             json!({"tunnel_id": "t2", "platform": "android", "app_package": "com.example.app",
                    "network_profile": "3G"}),
         );
-        let refused = automation.clone().start_with(&stale, Some(profiles)).await;
+        let refused = automation
+            .clone()
+            .start_with(&stale, Some(profiles), None)
+            .await;
         let e = refused.error.unwrap();
         assert_eq!(e.code, "network_profile_failed");
         assert!(e.message.starts_with("lease_not_current"), "{}", e.message);
@@ -2036,6 +2124,193 @@ mod tests {
                 params: object(json!({ "tunnel_id": tunnel, "platform": "android" })),
             }
         }
+
+        /// A start naming the library build `app` (docs/adr/0060).
+        fn start_with_app(token: u64, tunnel: &str, app: Value) -> Command {
+            let mut start = Self::start(token, tunnel);
+            start.params.insert("app".into(), app);
+            start
+        }
+
+        /// The library's downloads, kept under the lab's directory.
+        fn apps(&self) -> Arc<crate::apps::Apps> {
+            Arc::new(
+                crate::apps::Apps::new(
+                    "/nonexistent/adb".into(),
+                    "/nonexistent/ideviceinstaller".into(),
+                    Vec::new(),
+                    self.dir.path().join("apps"),
+                    Arc::default(),
+                    Arc::default(),
+                )
+                .unwrap(),
+            )
+        }
+
+        fn session_apps(&self) -> std::path::PathBuf {
+            self.dir.path().join("apps").join("session-apps")
+        }
+    }
+
+    /// A start whose build cannot be fetched answers the fetch's own code and starts no Appium;
+    /// a Node without the library's downloads refuses such a start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_whose_app_cannot_be_fetched_answers_why_and_starts_no_appium() {
+        use crate::apps::tests::{install_params, leftovers, serve_once, sha};
+        let lab = FakeLab::new().await;
+        let automation = Arc::new(lab.automation());
+        let body = b"the apk".to_vec();
+        let url = serve_once(body.clone(), 200).await;
+        let wrong = FakeLab::start_with_app(5, "t1", install_params(&url, &body, &sha(b"other")));
+        let result = automation
+            .clone()
+            .start_with(&wrong, None, Some(lab.apps()))
+            .await;
+        assert_eq!(result.error.unwrap().code, "checksum_mismatch");
+        let right = FakeLab::start_with_app(5, "t2", install_params(&url, &body, &sha(&body)));
+        let result = automation.clone().start_with(&right, None, None).await;
+        assert_eq!(result.error.unwrap().code, "unsupported");
+        assert!(lab.pids().is_empty(), "an Appium started without its app");
+        assert_eq!(leftovers(&lab.session_apps()), 0);
+        assert!(automation.running.lock().unwrap().pending.is_empty());
+    }
+
+    /// A stop (cleanup, the Hub's automation.stop) while the build downloads ends the start at
+    /// once and removes what was written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_during_the_app_fetch_ends_the_start_and_removes_the_file() {
+        use crate::apps::tests::{install_params, leftovers, serve_stalled, sha};
+        let lab = FakeLab::new().await;
+        let automation = Arc::new(lab.automation());
+        let body = vec![1u8; 4096];
+        let url = serve_stalled(body[..1024].to_vec(), body.len()).await;
+        let start = tokio::spawn({
+            let automation = automation.clone();
+            let apps = lab.apps();
+            let start = FakeLab::start_with_app(5, "t1", install_params(&url, &body, &sha(&body)));
+            async move { automation.start_with(&start, None, Some(apps)).await }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while leftovers(&lab.session_apps()) == 0 {
+            assert!(Instant::now() < deadline, "the download never began");
+            sleep(Duration::from_millis(20)).await;
+        }
+        automation.stop_device("dev").await;
+        let result = tokio::time::timeout(Duration::from_secs(10), start)
+            .await
+            .expect("the fetch kept going after the stop")
+            .unwrap();
+        assert_eq!(result.error.unwrap().code, "automation_failed");
+        assert_eq!(leftovers(&lab.session_apps()), 0, "the partial file stayed");
+        assert!(lab.pids().is_empty());
+    }
+
+    /// A start that fetched its build and then failed (Appium would not start) removes it: no
+    /// automation.stop follows a failed start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_that_fetched_its_app_and_failed_removes_it() {
+        use crate::apps::tests::{install_params, leftovers, serve_once, sha};
+        let lab = FakeLab::new().await;
+        let automation = Arc::new(Automation::new(
+            "/nonexistent/appium".into(),
+            Vec::new(),
+            None,
+            &lab.hub_url,
+            crate::tls::HubTls::plain(),
+        ));
+        automation.set_identity("node", "secret");
+        let body = b"the apk".to_vec();
+        let url = serve_once(body.clone(), 200).await;
+        let start = FakeLab::start_with_app(5, "t1", install_params(&url, &body, &sha(&body)));
+        let result = automation
+            .clone()
+            .start_with(&start, None, Some(lab.apps()))
+            .await;
+        assert_eq!(result.error.unwrap().code, "automation_failed");
+        assert_eq!(
+            leftovers(&lab.session_apps()),
+            0,
+            "the build outlived the start"
+        );
+    }
+
+    /// The lease ends while the start launches (after its fetch): the start is not admitted, and
+    /// its build goes with its Appium.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_not_admitted_after_its_fetch_removes_its_app() {
+        use crate::apps::tests::{install_params, leftovers, serve_once, sha};
+        let lab = FakeLab::new().await;
+        let book = Arc::new(Mutex::new(crate::leases::LeaseBook::default()));
+        let mut grant = FakeLab::start(5, "t1");
+        grant.command_type = xenon_proto::CommandType::LeaseGrant;
+        book.lock().unwrap().apply(&grant);
+        let automation = Arc::new(lab.automation().with_book(book.clone()));
+        let body = b"the apk".to_vec();
+        let url = serve_once(body.clone(), 200).await;
+        let start = tokio::spawn({
+            let automation = automation.clone();
+            let apps = lab.apps();
+            let start = FakeLab::start_with_app(5, "t1", install_params(&url, &body, &sha(&body)));
+            async move { automation.start_with(&start, None, Some(apps)).await }
+        });
+        let tunnel = lab.tunnel_arrives().await;
+        assert_eq!(leftovers(&lab.session_apps()), 1, "fetched before Appium");
+        let mut end = FakeLab::start(5, "t1");
+        end.command_type = xenon_proto::CommandType::LeaseEnd;
+        book.lock().unwrap().apply(&end);
+        let _socket = tokio_tungstenite::accept_async(tunnel).await;
+        let result = tokio::time::timeout(Duration::from_secs(20), start)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            result.error.as_ref().map(|e| e.code.as_str()),
+            Some("lease_not_current"),
+            "{result:?}"
+        );
+        assert!(gone_within(lab.pids()[0], Duration::from_secs(10)).await);
+        assert_eq!(
+            leftovers(&lab.session_apps()),
+            0,
+            "the build outlived the start"
+        );
+    }
+
+    /// A started session answers where its build is, keeps it while it runs (a reset may read
+    /// it again) and removes it when it stops.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_started_session_answers_its_app_path_and_removes_the_file_when_it_stops() {
+        use crate::apps::tests::{install_params, serve_once, sha};
+        let lab = FakeLab::new().await;
+        let automation = Arc::new(lab.automation());
+        let body = b"PK the session's apk".to_vec();
+        let url = serve_once(body.clone(), 200).await;
+        let start = tokio::spawn({
+            let automation = automation.clone();
+            let apps = lab.apps();
+            let start = FakeLab::start_with_app(5, "t1", install_params(&url, &body, &sha(&body)));
+            async move { automation.start_with(&start, None, Some(apps)).await }
+        });
+        let tunnel = lab.tunnel_arrives().await;
+        let _socket = tokio_tungstenite::accept_async(tunnel).await.unwrap();
+        let result = start.await.unwrap();
+        assert!(result.error.is_none(), "{result:?}");
+        let path = result.result.unwrap()["app"]["path"]
+            .as_str()
+            .expect("the app's path")
+            .to_string();
+        assert!(path.ends_with(".apk"), "{path}");
+        assert_eq!(std::fs::read(&path).unwrap(), body, "kept while it runs");
+        automation.stop_device("dev").await;
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "the build outlived its session"
+        );
     }
 
     #[cfg(unix)]

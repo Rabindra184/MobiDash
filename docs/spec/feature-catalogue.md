@@ -178,26 +178,27 @@ engine or WDA screenshots.
 
 ## 7. App management
 
-| Id      | Feature                             | Pri | Status | Notes                                                                                                                            |
-| ------- | ----------------------------------- | --- | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest                                                          |
-| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                                                                                  |
-| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist; zipped simulator `.app` builds too (XEN-188, ADR-0039)            |
-| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111), iOS simulators by `simctl` with matching builds only (XEN-188); also via Appium |
-| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                                                                                   |
-| APP-006 | Launch and terminate                | P0  | ✅     | Node `app.launch` / `app.terminate`; iOS through instruments where a runner is configured (ADR-0019)                             |
-| APP-007 | Version management                  | P1  | ⬜     |                                                                                                                                  |
-| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                                                                              |
-| APP-009 | Installation history                | P1  | ⬜     |                                                                                                                                  |
-| APP-010 | Install several apps                | P1  | ⬜     |                                                                                                                                  |
-| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                                                                                  |
-| APP-012 | Clear app data                      | P1  | ⬜     |                                                                                                                                  |
-| APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                                  |
-| APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices           |
-| APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                                  |
-| APP-016 | Build metadata and SHA verification | P1  | 🟡     | v1 library: SHA-256 of the stored file, version read from the file (XEN-111); the legacy md5 library is gone (XEN-070)           |
-| APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                                  |
-| APP-018 | List installed apps                 | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                                       |
+| Id      | Feature                             | Pri | Status | Notes                                                                                                                                                                   |
+| ------- | ----------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest                                                                                                 |
+| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                                                                                                                         |
+| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist; zipped simulator `.app` builds too (XEN-188, ADR-0039)                                                   |
+| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111), iOS simulators by `simctl` with matching builds only (XEN-188); also via Appium                                        |
+| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                                                                                                                          |
+| APP-006 | Launch and terminate                | P0  | ✅     | Node `app.launch` / `app.terminate`; iOS through instruments where a runner is configured (ADR-0019)                                                                    |
+| APP-007 | Version management                  | P1  | ⬜     |                                                                                                                                                                         |
+| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                                                                                                                     |
+| APP-009 | Installation history                | P1  | ⬜     |                                                                                                                                                                         |
+| APP-010 | Install several apps                | P1  | ⬜     |                                                                                                                                                                         |
+| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                                                                                                                         |
+| APP-012 | Clear app data                      | P1  | ⬜     |                                                                                                                                                                         |
+| APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                                                                         |
+| APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices                                                  |
+| APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                                                                         |
+| APP-016 | Build metadata and SHA verification | P1  | 🟡     | v1 library: SHA-256 of the stored file, version read from the file (XEN-111); the legacy md5 library is gone (XEN-070)                                                  |
+| APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                                                                         |
+| APP-018 | List installed apps                 | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                                                                              |
+| APP-019 | Library app in session capabilities | P1  | 🟡     | `appium:app: xenon://<id>` on `/wd/hub`, fetched by the Node (ADR-0060); run on an Android phone and an iPhone; no large build or simulator run yet; not in `otherApps` |
 
 ## 8. Device configuration and real-world conditions
 
@@ -416,7 +417,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | INT-016 | Build-to-execution traceability   | P1  | ⬜     |                                                                                                   |
 | INT-017 | Private-network testing tunnel    | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜                                                          |
 | INT-018 | MCP server for AI agents          | P1  | 🟡     | `/xenon/mcp`, API keys (ADR-0030), OAuth 2.1 sign-in (ADR-0045); no on-demand recording (XEN-187) |
-| INT-019 | Xenon plugin suites run unchanged | P1  | 🟡     | capabilities and session commands (ADR-0027); refused ones listed under Prior art                 |
+| INT-019 | Xenon plugin suites run unchanged | P1  | 🟡     | capabilities, commands (ADR-0027), `xenon://<id>` apps (ADR-0060); refused ones under Prior art   |
 
 ## 15. Identity and access management
 
@@ -543,7 +544,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | IAM-004                   | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          | built: ADR-0038 (teams on pools); no projects                              |
 | INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          | built: ADR-0030 (keys), ADR-0045 (OAuth); no on-demand recording (XEN-187) |
 | INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  | built: ADR-0028; healing event and digest                                  |
-| INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027                                                            |
+| INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027; `xenon://` ids from Xenon's own library (ADR-0060)        |
 | SCH-008, MLT-001          | SDK leases: several phones leased with a heartbeat, sessions run on a lease   | `services/lease`, `app/routers/sdk-leases.ts`    | built: ADR-0030                                                            |
 | SCH-003                   | Device filters `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`, `iPadOnly`   | `XenonCapabilityManager`                         | built: ADR-0020 selectors                                                  |
 | DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | simulators: ADR-0039 (library builds install, XEN-188); cloud: won't build |
@@ -584,15 +585,11 @@ Counts are maintained by hand; recount when statuses change.
 | ------------------- | -------- | ------- | ------- | ------- |
 | 1 Devices           | 18       | 10      | 3       | 5       |
 | 2 Nodes             | 20       | 9       | 4       | 7       |
-| Area                | Features | ✅      | 🟡      | ⬜      |
-| ---                 | ---      | ---     | ---     | ---     |
-| 1 Devices           | 18       | 10      | 3       | 5       |
-| 2 Nodes             | 20       | 9       | 4       | 7       |
 | 3 Scheduling        | 18       | 15      | 1       | 2       |
 | 4 Streaming         | 19       | 9       | 6       | 4       |
 | 5 Control           | 17       | 9       | 4       | 4       |
 | 6 Automation engine | 34       | 2       | 20      | 12      |
-| 7 Apps              | 18       | 7       | 1       | 10      |
+| 7 Apps              | 19       | 7       | 2       | 10      |
 | 8 Configuration     | 21       | 3       | 12      | 6       |
 | 9 Execution         | 21       | 4       | 6       | 11      |
 | 10 Diagnostics      | 26       | 7       | 12      | 7       |
@@ -604,60 +601,4 @@ Counts are maintained by hand; recount when statuses change.
 | 16 Security         | 18       | 7       | 6       | 5       |
 | 17 Analytics        | 14       | 4       | 2       | 8       |
 | 18 Operations       | 16       | 1       | 8       | 7       |
-| **Total**           | **337**  | **106** | **109** | **122** |
-| 4 Streaming         | 19       | 9       | 6       | 4       |
-| 5 Control           | 17       | 9       | 4       | 4       |
-| 6 Automation engine | 34       | 2       | 20      | 12      |
-| 7 Apps              | 18       | 7       | 1       | 10      |
-| 8 Configuration     | 21       | 3       | 12      | 6       |
-| 9 Execution         | 21       | 4       | 6       | 11      |
-| Area                | Features | ✅      | 🟡      | ⬜      |
-| ---                 | ---      | ---     | ---     | ---     |
-| 1 Devices           | 18       | 10      | 3       | 5       |
-| 2 Nodes             | 20       | 9       | 4       | 7       |
-| 3 Scheduling        | 18       | 15      | 1       | 2       |
-| 4 Streaming         | 19       | 9       | 6       | 4       |
-| 5 Control           | 17       | 9       | 4       | 4       |
-| 6 Automation engine | 34       | 2       | 20      | 12      |
-| 7 Apps              | 18       | 7       | 1       | 10      |
-| 8 Configuration     | 21       | 3       | 12      | 6       |
-| 9 Execution         | 21       | 4       | 6       | 11      |
-| 10 Diagnostics      | 26       | 7       | 12      | 7       |
-| 11 Multi-device     | 15       | 1       | 9       | 5       |
-| 12 Performance      | 14       | 4       | 0       | 10      |
-| 13 Artifacts        | 13       | 3       | 5       | 5       |
-| 14 Integrations     | 19       | 3       | 5       | 11      |
-| 15 IAM              | 16       | 8       | 5       | 3       |
-| 16 Security         | 18       | 7       | 6       | 5       |
-| 17 Analytics        | 14       | 4       | 2       | 8       |
-| 18 Operations       | 16       | 1       | 8       | 7       |
-| **Total**           | **337**  | **106** | **109** | **122** |
-| 11 Multi-device     | 15       | 1       | 9       | 5       |
-| 12 Performance      | 14       | 4       | 0       | 10      |
-| 13 Artifacts        | 13       | 3       | 5       | 5       |
-| 14 Integrations     | 19       | 3       | 5       | 11      |
-| 15 IAM              | 16       | 8       | 5       | 3       |
-| 16 Security         | 18       | 7       | 6       | 5       |
-| 17 Analytics        | 14       | 4       | 2       | 8       |
-| 18 Operations       | 16       | 1       | 8       | 7       |
-| Area                | Features | ✅      | 🟡      | ⬜      |
-| ---                 | ---      | ---     | ---     | ---     |
-| 1 Devices           | 18       | 10      | 3       | 5       |
-| 2 Nodes             | 20       | 9       | 4       | 7       |
-| 3 Scheduling        | 18       | 15      | 1       | 2       |
-| 4 Streaming         | 19       | 9       | 6       | 4       |
-| 5 Control           | 17       | 9       | 4       | 4       |
-| 6 Automation engine | 34       | 2       | 20      | 12      |
-| 7 Apps              | 18       | 7       | 1       | 10      |
-| 8 Configuration     | 21       | 3       | 12      | 6       |
-| 9 Execution         | 21       | 4       | 6       | 11      |
-| 10 Diagnostics      | 26       | 7       | 12      | 7       |
-| 11 Multi-device     | 15       | 1       | 9       | 5       |
-| 12 Performance      | 14       | 4       | 0       | 10      |
-| 13 Artifacts        | 13       | 3       | 5       | 5       |
-| 14 Integrations     | 19       | 3       | 5       | 11      |
-| 15 IAM              | 16       | 8       | 5       | 3       |
-| 16 Security         | 18       | 7       | 6       | 5       |
-| 17 Analytics        | 14       | 4       | 2       | 8       |
-| 18 Operations       | 16       | 1       | 8       | 7       |
-| **Total**           | **337**  | **106** | **109** | **122** |
+| **Total**           | **338**  | **106** | **110** | **122** |

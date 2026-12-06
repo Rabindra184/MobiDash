@@ -203,6 +203,8 @@ impl Agent {
                 Arc::new(move |udid: &str| cleaner.baseline(udid))
             }),
         );
+        // What a Node that stopped mid-session left of its sessions' builds.
+        apps.clear_session_apps();
         let configure = Arc::new(
             DeviceConfig::new(
                 config.adb.clone(),
@@ -340,6 +342,7 @@ impl Agent {
                         crate::network_profile::AT_START.to_string(),
                         crate::network_profile::LOSS.to_string(),
                         crate::stream::KEYFRAME_CAPABILITY.to_string(),
+                        crate::apps::SESSION_APP.to_string(),
                     ])
                     .collect(),
             ),
@@ -629,9 +632,11 @@ impl Agent {
                             CommandType::StreamOpen => streams.open(&command).await,
                             CommandType::StreamClose => streams.close(&command),
                             CommandType::AutomationStart => {
-                                let start = automation
-                                    .clone()
-                                    .start_with(&command, Some(profiles.clone()));
+                                let start = automation.clone().start_with(
+                                    &command,
+                                    Some(profiles.clone()),
+                                    Some(apps.clone()),
+                                );
                                 start_after_grant(
                                     automation.starting(),
                                     &settling,

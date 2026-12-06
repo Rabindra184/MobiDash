@@ -46,6 +46,12 @@ export const HUB_REASONS: Readonly<Record<string, string>> = {
   network_tunnel_unsupported: NOT_STARTED_CATEGORY,
   network_capture_unsupported: NOT_STARTED_CATEGORY,
   'network profile not applied': NOT_STARTED_CATEGORY,
+  // A library app (ADR-0060): the build failed the Node's fetch or checks, or the Hub refused it
+  // after the grant (deleted, hidden, an older Node).
+  library_app_failed: NOT_STARTED_CATEGORY,
+  library_app_unavailable: NOT_STARTED_CATEGORY,
+  app_install_not_allowed: NOT_STARTED_CATEGORY,
+  performance_thresholds_unsupported: NOT_STARTED_CATEGORY,
   no_device: NOT_STARTED_CATEGORY,
 };
 

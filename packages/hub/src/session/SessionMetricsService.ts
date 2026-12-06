@@ -8,7 +8,7 @@
  */
 import { createLogger, type nodeProtocol } from '@xenon/core';
 import type { SessionPerformance } from './SessionPerformance';
-import { validPackageId } from '../apps/appIdentity';
+import { sessionApp } from './sessionApp';
 
 const log = createLogger('session-metrics');
 
@@ -211,44 +211,27 @@ export class SessionMetricsService {
 
 /**
  * What `automation.start` carries in `metrics` (docs/adr/0035): on unless the client sends
- * `xenon:metrics: false` (the plugin samples always). On Android the app is `appium:appPackage`
- * when it is a Java package name, else the Node follows the foreground app; on iOS it is
- * `appium:bundleId` when it is a bundle id, else the iPhone's device CPU only.
+ * `xenon:metrics: false` (the plugin samples always). The app is the session's (`sessionApp`);
+ * without one the Node follows the foreground app on Android, and samples the iPhone's device CPU
+ * only on iOS.
  */
 export function metricsFor(
   requested: Record<string, unknown>,
   platform = '',
 ): { app_package?: string; app_bundle_id?: string } | null {
   if (requested['xenon:metrics'] === false) return null;
-  if (platform.toLowerCase() === 'ios') {
-    const bundle = requested['appium:bundleId'];
-    return typeof bundle === 'string' && validPackageId('ios', bundle)
-      ? { app_bundle_id: bundle }
-      : {};
-  }
-  const pkg = requested['appium:appPackage'];
-  return typeof pkg === 'string' && JAVA_PACKAGE.test(pkg) && pkg.length <= 255
-    ? { app_package: pkg }
-    : {};
+  const app = sessionApp(requested, platform);
+  if (!app) return {};
+  return platform.toLowerCase() === 'ios' ? { app_bundle_id: app } : { app_package: app };
 }
 
 /**
- * The app the Node stops when the session ends: `appium:appPackage` on Android when it is a plain
- * Java package name, `appium:bundleId` on iOS when it is a bundle id; nothing else reaches a shell.
- * With none on iOS, the Node stops the app in front instead. A crash of it is the session's own
- * (docs/adr/0058).
+ * The app the Node stops when the session ends (`sessionApp`). With none on iOS, the Node stops the
+ * app in front instead. A crash of it is the session's own (docs/adr/0058).
  */
 export function sessionAppPackage(
   requested: Record<string, unknown>,
   platform: string,
 ): string | undefined {
-  if (platform.toLowerCase() === 'ios') {
-    const bundle = requested['appium:bundleId'];
-    return typeof bundle === 'string' && validPackageId('ios', bundle) ? bundle : undefined;
-  }
-  const pkg = requested['appium:appPackage'];
-  return typeof pkg === 'string' && pkg.length <= 255 && JAVA_PACKAGE.test(pkg) ? pkg : undefined;
+  return sessionApp(requested, platform);
 }
-
-/** The Node checks the same; nothing else reaches the device's shell. */
-export const JAVA_PACKAGE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;

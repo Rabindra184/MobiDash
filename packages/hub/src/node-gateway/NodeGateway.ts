@@ -73,6 +73,8 @@ export const NETWORK_AT_START_CAPABILITY = 'automation.network_profile';
 export const NETWORK_LOSS_CAPABILITY = 'network.loss';
 /** A media channel's `stream.keyframe` restarts the stream's encoder (MediaKeyframeRequest). */
 export const STREAM_KEYFRAME_CAPABILITY = 'stream.keyframe';
+/** `automation.start` takes `app`: the Node fetches a library app and answers its path (ADR-0060). */
+export const AUTOMATION_APP_CAPABILITY = 'automation.app';
 /** Batches one Node connection may have being stored; more are dropped, never queued. */
 const MAX_METRIC_BATCHES_IN_FLIGHT = 8;
 /**
@@ -357,7 +359,8 @@ export class NodeGateway extends EventEmitter {
       | typeof SESSION_METRICS_CAPABILITY
       | typeof NETWORK_AT_START_CAPABILITY
       | typeof NETWORK_LOSS_CAPABILITY
-      | typeof STREAM_KEYFRAME_CAPABILITY,
+      | typeof STREAM_KEYFRAME_CAPABILITY
+      | typeof AUTOMATION_APP_CAPABILITY,
   ): boolean {
     return this.connections.get(nodeId)?.supported.has(commandType) ?? false;
   }

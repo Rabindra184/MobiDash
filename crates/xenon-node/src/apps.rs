@@ -84,10 +84,12 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Why an app command, or a session's app fetch, failed: its error code and a message that
+/// never holds the signed URL or a local path.
 #[derive(Debug)]
-struct Failure {
-    code: &'static str,
-    message: String,
+pub struct Failure {
+    pub code: &'static str,
+    pub message: String,
 }
 
 fn fail(code: &'static str, message: impl Into<String>) -> Failure {
@@ -160,6 +162,36 @@ impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+/// The capability (in `supported_commands` and per device) of a Node that fetches a library
+/// build named in `automation.start`'s `app` for Appium (docs/adr/0060).
+pub const SESSION_APP: &str = "automation.app";
+
+/// A build fetched for one Appium session; its files go when this is dropped.
+pub struct SessionApp {
+    /// What Appium installs: the `.apk` or `.ipa`, or the unpacked `.app` on a simulator.
+    path: PathBuf,
+    /// The simulator build's unpacked tree.
+    _unpacked: Option<crate::sim_install::TempDir>,
+    _file: TempFile,
+}
+
+impl SessionApp {
+    /// The `.apk` or `.ipa`, or the unpacked `.app` on a simulator.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// A downloaded build's file name, from the command id's hash: never a name the Hub or a user
+/// chose.
+fn file_stem(command_id: &str) -> String {
+    Sha256::digest(command_id.as_bytes())
+        .iter()
+        .take(12)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// What `app.install` needs from its params.
@@ -235,10 +267,11 @@ async fn download(
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
+    // No path in the message: a session's fetch failure reaches the test.
     let mut file = options.open(dest).await.map_err(|e| {
         fail(
             "download_failed",
-            format!("cannot create {}: {e}", dest.display()),
+            format!("cannot create the app's file: {e}"),
         )
     })?;
     let mut hasher = Sha256::new();
@@ -333,6 +366,9 @@ impl Apps {
             .read_timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| anyhow::anyhow!(e.without_url().to_string()))?;
+        // A relative `XENON_NODE_STATE` puts this beside the working directory, but a session's
+        // build path is told to Appium and to the Hub, which accept only an absolute one.
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
         Ok(Apps {
             adb,
             ideviceinstaller,
@@ -432,12 +468,13 @@ impl Apps {
         }
     }
 
-    async fn install(
+    /// What `app.install` and a session's app both refuse before anything is downloaded.
+    fn refuse_build(
         &self,
-        command: &Command,
+        spec: &InstallSpec,
+        udid: &str,
         platform: Platform,
-    ) -> Result<Map<String, Value>, Failure> {
-        let spec = install_spec(&command.params)?;
+    ) -> Result<(), Failure> {
         if spec.platform != platform {
             return Err(fail("platform_mismatch", "the app is for another platform"));
         }
@@ -450,7 +487,7 @@ impl Apps {
                 format!("{} belongs to the farm", spec.package_id),
             ));
         }
-        if crate::simulator::is_simulator(&command.device_udid) {
+        if crate::simulator::is_simulator(udid) {
             if !self.simulator_installs {
                 return Err(fail(
                     "unsupported",
@@ -459,7 +496,7 @@ impl Apps {
             }
             // Replacing an app that was there before the lease would leave the session's build
             // behind: cleanup keeps what the baseline lists.
-            let baseline = self.baseline.as_ref().and_then(|b| b(&command.device_udid));
+            let baseline = self.baseline.as_ref().and_then(|b| b(udid));
             let Some(baseline) = baseline else {
                 // Without it cleanup cannot tell this install from an app that was there, and
                 // would keep it.
@@ -478,6 +515,138 @@ impl Apps {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Where builds fetched for Appium sessions are kept while their session runs.
+    fn session_dir(&self) -> PathBuf {
+        self.dir.join("session-apps")
+    }
+
+    /// Fetch the library build an `automation.start` names in `app`, for Appium to install
+    /// from a local file (docs/adr/0060). The same refusals and checked download as
+    /// `app.install`, through the same no-redirect client, bounded by `deadline`. Nothing is
+    /// installed here: Appium does that. The device is not locked: nothing here touches it.
+    pub async fn fetch_for_session(
+        &self,
+        command: &Command,
+        platform: Platform,
+        deadline: Duration,
+    ) -> Result<Option<SessionApp>, Failure> {
+        let app = match command.params.get("app") {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::Object(app)) => app,
+            Some(_) => return Err(fail("invalid_params", "app must be an object")),
+        };
+        let spec = install_spec(app)?;
+        let udid = command.device_udid.as_str();
+        self.refuse_build(&spec, udid, platform)?;
+        let dir = self.session_dir();
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        let created = builder.create(&dir).and_then(|()| {
+            // An existing directory keeps its mode; this one is private whatever it was.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+            Ok(())
+        });
+        created.map_err(|e| {
+            fail(
+                "download_failed",
+                format!("cannot create the Node's app directory: {e}"),
+            )
+        })?;
+        let simulator = crate::simulator::is_simulator(udid);
+        let extension = match platform {
+            Platform::Android => "apk",
+            Platform::Ios if simulator => "zip",
+            Platform::Ios => "ipa",
+        };
+        let name = file_stem(&command.command_id);
+        let path = dir.join(format!("{name}.{extension}"));
+        let _ = std::fs::remove_file(&path);
+        // Owned before the download creates the file: a timeout, a cancelled start or a failed
+        // check all drop it, and the file with it.
+        let file = TempFile(path);
+        let fetched = timeout(deadline, async {
+            // app.install's own codes (`download_failed`, `checksum_mismatch`), as the spec
+            // asks of a session's fetch.
+            download(&self.client, &spec.url, spec.size, &spec.sha256, &file.0).await?;
+            if !simulator {
+                return Ok(None);
+            }
+            // Appium never unpacks the zip itself: the Node checks every entry and answers the
+            // `.app` it wrote.
+            let unpacked = crate::sim_install::TempDir::create(dir.join(format!("{name}.d")))
+                .map_err(|e| fail("install_failed", format!("cannot unpack the app: {e}")))?;
+            let app = crate::sim_install::unpack(
+                &file.0,
+                unpacked.path(),
+                crate::sim_install::MAX_UNPACKED_BYTES,
+                &spec.package_id,
+            )
+            .await
+            .map_err(|r| fail(r.code, r.message))?;
+            Ok(Some((unpacked, app)))
+        })
+        .await
+        .map_err(|_| fail("download_failed", "the build did not arrive in time"))??;
+        info!(
+            device = udid,
+            package = spec.package_id,
+            bytes = spec.size,
+            "library app fetched for an Appium session"
+        );
+        Ok(Some(match fetched {
+            Some((unpacked, app)) => SessionApp {
+                path: app,
+                _unpacked: Some(unpacked),
+                _file: file,
+            },
+            None => SessionApp {
+                path: file.0.clone(),
+                _unpacked: None,
+                _file: file,
+            },
+        }))
+    }
+
+    /// At Node start: remove the builds a Node that stopped mid-session left behind.
+    pub fn clear_session_apps(&self) {
+        let Ok(listing) = std::fs::read_dir(self.session_dir()) else {
+            return;
+        };
+        let mut left = 0usize;
+        for item in listing.flatten() {
+            let path = item.path();
+            let removed = match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            };
+            if removed.is_err() {
+                left += 1;
+            }
+        }
+        if left > 0 {
+            warn!(left, "cannot remove builds an earlier session left behind");
+        }
+    }
+
+    async fn install(
+        &self,
+        command: &Command,
+        platform: Platform,
+    ) -> Result<Map<String, Value>, Failure> {
+        let spec = install_spec(&command.params)?;
+        self.refuse_build(&spec, &command.device_udid, platform)?;
         std::fs::create_dir_all(&self.dir).map_err(|e| {
             fail(
                 "download_failed",
@@ -496,12 +665,7 @@ impl Apps {
             Platform::Ios if simulator => "zip",
             Platform::Ios => "ipa",
         };
-        // Named from the command id's hash: never a name the Hub or a user chose.
-        let name: String = Sha256::digest(command.command_id.as_bytes())
-            .iter()
-            .take(12)
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let name = file_stem(&command.command_id);
         let path = self.dir.join(format!("{name}.{extension}"));
         let _ = std::fs::remove_file(&path);
         let file = TempFile(path);
@@ -783,7 +947,7 @@ fn object(value: Value) -> Map<String, Value> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
@@ -805,7 +969,7 @@ mod tests {
     }
 
     /// Serves `body` once over plain HTTP; returns the URL.
-    async fn serve_once(body: Vec<u8>, status: u16) -> String {
+    pub(crate) async fn serve_once(body: Vec<u8>, status: u16) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -846,7 +1010,7 @@ esac
         path
     }
 
-    fn sha(bytes: &[u8]) -> String {
+    pub(crate) fn sha(bytes: &[u8]) -> String {
         Sha256::digest(bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -904,7 +1068,7 @@ esac
         }
     }
 
-    fn install_params(url: &str, body: &[u8], sha256: &str) -> Value {
+    pub(crate) fn install_params(url: &str, body: &[u8], sha256: &str) -> Value {
         json!({
             "app_id": "app-1",
             "platform": "android",
@@ -915,8 +1079,26 @@ esac
         })
     }
 
-    fn leftovers(dir: &Path) -> usize {
+    pub(crate) fn leftovers(dir: &Path) -> usize {
         std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
+    }
+
+    #[test]
+    fn a_relative_state_path_still_gives_appium_an_absolute_build_path() {
+        // XENON_NODE_STATE=node.json puts the apps beside it, relative to the working directory;
+        // the Hub accepts only an absolute path from the Node.
+        let apps = Apps::new(
+            "adb".into(),
+            "/nonexistent/ideviceinstaller".into(),
+            Vec::new(),
+            PathBuf::from("node.apps"),
+            granted(),
+            Arc::default(),
+        )
+        .unwrap();
+        let dir = apps.session_dir();
+        assert!(dir.is_absolute(), "{}", dir.display());
+        assert!(dir.ends_with("node.apps/session-apps"), "{}", dir.display());
     }
 
     #[cfg(unix)]
@@ -1252,6 +1434,313 @@ esac
             "platform_mismatch"
         );
         assert!(!s.calls.exists(), "no tool ran");
+    }
+
+    /// Answers once with headers for `total` bytes and only `prefix` of them, then holds the
+    /// connection: the download has begun writing its file and never finishes.
+    pub(crate) async fn serve_stalled(prefix: Vec<u8>, total: usize) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n");
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(&prefix).await;
+                let _ = socket.flush().await;
+                tokio::time::sleep(Duration::from_secs(120)).await;
+            }
+        });
+        format!("http://127.0.0.1:{port}/orgs/o/artifacts/a?X-Amz-Signature=secret-signature")
+    }
+
+    /// Answers once with a redirect to `location`.
+    async fn serve_redirect(location: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let head = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+            }
+        });
+        format!("http://127.0.0.1:{port}/orgs/o/artifacts/a?X-Amz-Signature=secret-signature")
+    }
+
+    /// An `automation.start` on `udid` naming the library build `app`.
+    pub(crate) fn session_start(udid: &str, app: Value) -> Command {
+        let mut c = command(
+            CommandType::AutomationStart,
+            7,
+            json!({"tunnel_id": "t1", "platform": "android", "app": app}),
+        );
+        c.device_udid = udid.into();
+        c
+    }
+
+    const DEADLINE: Duration = Duration::from_secs(30);
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fetches_a_session_app_into_a_private_directory_until_it_is_dropped() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = setup(granted(), Arc::default());
+        let body = b"PK\x03\x04 the session's apk".to_vec();
+        let url = serve_once(body.clone(), 200).await;
+        let start = session_start("SER", install_params(&url, &body, &sha(&body)));
+        let app = s
+            .apps
+            .fetch_for_session(&start, Platform::Android, DEADLINE)
+            .await
+            .unwrap()
+            .expect("a build");
+        let dir = s.downloads.join("session-apps");
+        let path = app.path().to_path_buf();
+        assert_eq!(path.parent(), Some(dir.as_path()));
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let stem = name.strip_suffix(".apk").expect(name);
+        assert!(
+            stem.len() == 24 && stem.chars().all(|c| c.is_ascii_hexdigit()),
+            "{name}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), body);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&dir), 0o700);
+        drop(app);
+        assert!(!path.exists(), "dropping the session's app removes it");
+        assert_eq!(leftovers(&dir), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_without_an_app_fetches_nothing() {
+        let s = setup(granted(), Arc::default());
+        let mut start = session_start("SER", Value::Null);
+        assert!(s
+            .apps
+            .fetch_for_session(&start, Platform::Android, DEADLINE)
+            .await
+            .unwrap()
+            .is_none());
+        start.params.remove("app");
+        assert!(s
+            .apps
+            .fetch_for_session(&start, Platform::Android, DEADLINE)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(leftovers(&s.downloads), 0);
+    }
+
+    /// A wrong checksum, more bytes than declared and a redirect (to the right bytes) are all
+    /// refused with app.install's codes, with nothing left on disk and neither the URL nor a
+    /// local path in the message.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_app_that_fails_its_checks_leaves_nothing_behind() {
+        let s = setup(granted(), Arc::default());
+        let body = b"the real apk".to_vec();
+        let wrong_sha = install_params(&serve_once(body.clone(), 200).await, &body, &sha(b"x"));
+        let mut too_big = install_params(&serve_once(body.clone(), 200).await, &body, &sha(&body));
+        too_big["size_bytes"] = json!(body.len() - 1);
+        let elsewhere = serve_once(body.clone(), 200).await;
+        let redirected = install_params(&serve_redirect(elsewhere).await, &body, &sha(&body));
+        for (case, app, expected) in [
+            ("wrong sha", wrong_sha, "checksum_mismatch"),
+            ("too big", too_big, "checksum_mismatch"),
+            ("redirect", redirected, "download_failed"),
+        ] {
+            let failure = s
+                .apps
+                .fetch_for_session(&session_start("SER", app), Platform::Android, DEADLINE)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{case}: fetched"));
+            assert_eq!(failure.code, expected, "{case}: {failure:?}");
+            assert!(!failure.message.contains("secret-signature"), "{case}");
+            assert!(
+                !failure.message.contains(s.downloads.to_str().unwrap())
+                    && !failure.message.contains('/'),
+                "{case}: a path in {}",
+                failure.message
+            );
+            assert_eq!(leftovers(&s.downloads.join("session-apps")), 0, "{case}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_app_slower_than_the_deadline_is_refused_and_removed() {
+        let s = setup(granted(), Arc::default());
+        let body = vec![7u8; 4096];
+        let url = serve_stalled(body[..1024].to_vec(), body.len()).await;
+        let started = std::time::Instant::now();
+        let failure = s
+            .apps
+            .fetch_for_session(
+                &session_start("SER", install_params(&url, &body, &sha(&body))),
+                Platform::Android,
+                Duration::from_millis(500),
+            )
+            .await
+            .err()
+            .expect("fetched");
+        assert_eq!(failure.code, "download_failed");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(leftovers(&s.downloads.join("session-apps")), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_app_is_refused_as_app_install_refuses_it() {
+        let udid = "SIM-SESSION-APP";
+        crate::simulator::mark_for_test(udid);
+        let s = setup(granted(), Arc::default());
+        let code = |r: Result<Option<SessionApp>, Failure>| r.err().map(|f| f.code);
+        let never = |platform: &str, package: &str| {
+            let mut app = install_params("http://127.0.0.1:9/never", b"x", &sha(b"x"));
+            app["platform"] = json!(platform);
+            app["package_id"] = json!(package);
+            app
+        };
+        async fn fetch(
+            apps: &Apps,
+            udid: &str,
+            platform: Platform,
+            app: Value,
+        ) -> Result<Option<SessionApp>, Failure> {
+            let start = session_start(udid, app);
+            apps.fetch_for_session(&start, platform, DEADLINE).await
+        }
+        assert_eq!(
+            code(
+                fetch(
+                    &s.apps,
+                    "SER",
+                    Platform::Android,
+                    never("android", "dev.xenon.agent")
+                )
+                .await
+            ),
+            Some("protected_app")
+        );
+        assert_eq!(
+            code(
+                fetch(
+                    &s.apps,
+                    "SER",
+                    Platform::Android,
+                    never("ios", "com.example.Shop")
+                )
+                .await
+            ),
+            Some("platform_mismatch")
+        );
+        assert_eq!(
+            code(
+                fetch(
+                    &s.apps,
+                    udid,
+                    Platform::Ios,
+                    never("ios", "com.example.Shop")
+                )
+                .await
+            ),
+            Some("unsupported")
+        );
+        let opted = setup(granted(), Arc::default())
+            .apps
+            .with_simulator_installs(true)
+            .with_baseline(Arc::new(|_: &str| {
+                Some(["com.example.Shop".to_string()].into_iter().collect())
+            }));
+        assert_eq!(
+            code(
+                fetch(
+                    &opted,
+                    udid,
+                    Platform::Ios,
+                    never("ios", "com.example.Shop")
+                )
+                .await
+            ),
+            Some("baseline_app")
+        );
+        assert_eq!(leftovers(&s.downloads), 0, "nothing was downloaded");
+    }
+
+    /// On a simulator the Node unpacks the zipped `.app` and answers it, never the zip.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_simulator_session_app_is_answered_unpacked() {
+        use crate::sim_install::tests::{file, info_plist, zip};
+        let udid = "SIM-SESSION-APP-OK";
+        crate::simulator::mark_for_test(udid);
+        let s = setup(granted(), Arc::default());
+        let apps = s
+            .apps
+            .with_simulator_installs(true)
+            .with_baseline(Arc::new(|_: &str| Some(Default::default())));
+        let plist = info_plist("com.example.Tiny", "iPhoneSimulator");
+        let body = zip(&[
+            file("Tiny.app/", b""),
+            file("Tiny.app/Info.plist", &plist),
+            file("Tiny.app/Tiny", b"binary"),
+        ]);
+        let url = serve_once(body.clone(), 200).await;
+        let mut app = install_params(&url, &body, &sha(&body));
+        app["platform"] = json!("ios");
+        app["package_id"] = json!("com.example.Tiny");
+        let fetched = apps
+            .fetch_for_session(&session_start(udid, app), Platform::Ios, DEADLINE)
+            .await
+            .unwrap()
+            .unwrap();
+        let path = fetched.path().to_path_buf();
+        assert!(path.ends_with("Tiny.app") && path.is_dir(), "{path:?}");
+        assert_eq!(std::fs::read(path.join("Tiny")).unwrap(), b"binary");
+        let dir = s.downloads.join("session-apps");
+        assert!(path.starts_with(&dir));
+        drop(fetched);
+        assert_eq!(leftovers(&dir), 0, "the zip and the unpacked app both go");
+
+        // A bundle that is not the library's app: refused by the unpack's checks, with no
+        // local path in the message, and nothing left.
+        let url = serve_once(body.clone(), 200).await;
+        let mut other = install_params(&url, &body, &sha(&body));
+        other["platform"] = json!("ios");
+        other["package_id"] = json!("com.example.Other");
+        let mut start = session_start(udid, other);
+        start.command_id = "automation.start:2".into();
+        let failure = apps
+            .fetch_for_session(&start, Platform::Ios, DEADLINE)
+            .await
+            .err()
+            .expect("fetched");
+        assert!(
+            !failure.message.contains(s.downloads.to_str().unwrap()),
+            "{failure:?}"
+        );
+        assert_eq!(leftovers(&dir), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn clearing_session_apps_at_start_empties_their_directory() {
+        let s = setup(granted(), Arc::default());
+        let dir = s.downloads.join("session-apps");
+        std::fs::create_dir_all(dir.join("0123.d/Tiny.app")).unwrap();
+        std::fs::write(dir.join("0123.apk"), b"left").unwrap();
+        s.apps.clear_session_apps();
+        assert_eq!(leftovers(&dir), 0);
+        // No directory yet: nothing to do.
+        setup(granted(), Arc::default()).apps.clear_session_apps();
     }
 
     /// The iPhone as instruments sees it: what is running, and what launch and terminate did.

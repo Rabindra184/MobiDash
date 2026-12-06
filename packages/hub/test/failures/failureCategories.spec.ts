@@ -406,6 +406,10 @@ describe("the Hub's own end reasons", () => {
     ['network_tunnel_unsupported', 'SESSION_NOT_STARTED'],
     ['network_capture_unsupported', 'SESSION_NOT_STARTED'],
     ['network profile not applied', 'SESSION_NOT_STARTED'],
+    // A library app (ADR-0060): the build failed the Node's fetch or checks, or the Hub refused
+    // it after the grant. Not Appium's failure, but no session started either.
+    ['library_app_failed', 'SESSION_NOT_STARTED'],
+    ['library_app_unavailable', 'SESSION_NOT_STARTED'],
   ];
   for (const [reason, category] of cases) {
     it(`${reason} is ${category}, whatever failed before it`, () => {

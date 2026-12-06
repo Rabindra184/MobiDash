@@ -485,7 +485,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `POST /:appId/install|uninstall|launch|terminate {sessionId}` sends the Node `app.*` commands with
   the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs` (on a simulator
   `sim_install.rs` checks every entry and unpacks it itself, never through `ditto`, then runs `simctl install`; only with `XENON_SIMULATOR_APP_INSTALL=1`). Farm app ids are refused `protected_app` by both. The legacy `App`
-  table and `/xenon/api/apps` were removed (XEN-070).
+  table and `/xenon/api/apps` were removed (XEN-070). A `/wd/hub` session may name a build as
+  `appium:app: xenon://<id>` or the bare id (ADR-0060, `automation/libraryAppRef.ts`): checked
+  before the lease (`AppLibraryService.resolveForSession`; `artifacts:read`, not
+  `devices:control`), stored as the Hub's own `xenon:libraryApp` (a client's is dropped), sent
+  with a 600 s URL to a Node listing `automation.app`, which fetches it into `session-apps/`; the
+  path it answers goes to Appium and is scrubbed from every reply. `session/sessionApp.ts` is the
+  one answer to "this session's app".
 - **Device configuration** (ADR-0024): `POST /xenon/api/v1/sessions/:id/device-config`
   (`DeviceConfigService`) sends the Node `device.configure` (`crates/xenon-node/src/device_config.rs`)
   with the lease token. Each setting is a capability of its own (`device.locale`, `device.time_zone`,
