@@ -13,8 +13,13 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { AppLibraryError, AppLibraryService } from '../../src/apps/AppLibraryService';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
+import type { Principal } from '../../src/auth/principal';
 import { createHubServer } from '../../src/server';
+import { TeamVisibility } from '../../src/teams/TeamVisibility';
+import { ArtifactService } from '../../src/artifacts/ArtifactService';
+import { ArtifactStore } from '../../src/artifacts/ArtifactStore';
 import type { ArtifactStorageConfig } from '../../src/artifacts/config';
 import { ALL_COMMANDS, FakeNode } from '../support/FakeNode';
 import { apk, ipa, simulatorApp, zip } from '../support/appFixtures';
@@ -601,6 +606,288 @@ type Headers = Record<string, string>;
         where: { action: 'app.delete', targetId: id },
       });
       expect(event).to.include({ outcome: 'success' });
+    });
+
+    describe('for a session', () => {
+      let store: ArtifactStore;
+      let library: AppLibraryService;
+      /** `Device.id` by udid, for this organisation's rows seeded here. */
+      const ids: Record<string, string> = {};
+
+      const who = (extra: Partial<Principal> = {}): Principal => ({
+        orgId: ORG_A,
+        actor: { type: 'service_account', id: 'session-caller' },
+        role: 'engineer',
+        platformAdmin: false,
+        scopes: 'all',
+        via: 'key',
+        ...extra,
+      });
+
+      async function refused(
+        promise: Promise<unknown>,
+        status: number,
+        code: string,
+      ): Promise<AppLibraryError> {
+        try {
+          await promise;
+        } catch (err) {
+          expect(err).to.be.instanceOf(AppLibraryError);
+          const refusal = err as AppLibraryError;
+          expect([refusal.status, refusal.code], refusal.message).to.deep.equal([status, code]);
+          return refusal;
+        }
+        throw new Error(`expected ${status} ${code}`);
+      }
+
+      async function appOf(bytes: Buffer, fileName: string, headers = asA): Promise<any> {
+        const done = await upload(bytes, fileName, headers);
+        expect(done.status, JSON.stringify(done.body)).to.equal(201);
+        return done.body.app;
+      }
+
+      const iosApp = async (bundleId: string, devices: string[]) =>
+        (await appOf(ipa(bundleId, '1', '1', false, { devices }), 'a.ipa')).id as string;
+
+      const deviceRow = (udid: string, organizationId = ORG_A) =>
+        db.device.create({
+          data: { udid, host: `seeded-${organizationId}`, platform: 'ios', organizationId },
+        });
+
+      before(async () => {
+        store = new ArtifactStore(storage);
+        library = new AppLibraryService({
+          db,
+          artifacts: new ArtifactService(db, store, storage),
+          maxBytes: storage.maxBytes,
+          visibility: new TeamVisibility(db),
+        });
+        for (const udid of ['aaa', 'BBB', 'ccc']) ids[udid] = (await deviceRow(udid)).id;
+        // The same phone's udid in another organisation must never be picked.
+        await deviceRow('aaa', ORG_B);
+      });
+
+      after(() => store?.close());
+
+      it('answers the same 404 for an unknown app and for one the caller may not see', async () => {
+        const foreign = await appOf(apk('com.example.session.foreign'), 'f.apk', asB);
+        const teams = await appOf(apk('com.example.session.team'), 't.apk');
+        const team = await db.team.create({ data: { organizationId: ORG_A, name: 'app-team' } });
+        await db.libraryApp.update({ where: { id: teams.id }, data: { teamId: team.id } });
+        const messages = new Set<string>();
+        for (const id of [randomUUID(), foreign.id, teams.id]) {
+          messages.add(
+            (await refused(library.resolveForSession(who(), id, {}), 404, 'not_found')).message,
+          );
+          await refused(
+            library.startParams(who(), id, { id: ids.aaa, udid: 'aaa' }),
+            404,
+            'not_found',
+          );
+        }
+        expect([...messages]).to.have.length(1);
+      });
+
+      it('needs artifacts:read and sessions:create, but not devices:control', async () => {
+        const { id } = await appOf(apk('com.example.session.scopes'), 's.apk');
+        for (const [scopes, missing] of [
+          [['sessions:create'], 'artifacts:read'],
+          [['artifacts:read'], 'sessions:create'],
+        ] as const) {
+          const err = await refused(
+            library.resolveForSession(who({ scopes: [...scopes] }), id, {}),
+            403,
+            'forbidden',
+          );
+          expect(err.message).to.include(missing);
+          await refused(
+            library.startParams(who({ scopes: [...scopes] }), id, { id: ids.aaa, udid: 'aaa' }),
+            403,
+            'forbidden',
+          );
+        }
+        const agent = who({ scopes: ['sessions:create', 'artifacts:read'] });
+        expect((await library.resolveForSession(agent, id, {})).id).to.equal(id);
+      });
+
+      it("refuses the farm's own apps and an app whose file is missing", async () => {
+        const farm = await appOf(apk('dev.xenon.session.lookalike'), 'x.apk');
+        await refused(library.resolveForSession(who(), farm.id, {}), 403, 'protected_app');
+        const lost = await appOf(apk('com.example.session.lost'), 'l.apk');
+        await db.artifact.update({ where: { id: lost.artifactId }, data: { status: 'FAILED' } });
+        await refused(library.resolveForSession(who(), lost.id, {}), 409, 'app_unavailable');
+        await refused(
+          library.startParams(who(), lost.id, { id: ids.aaa, udid: 'aaa' }),
+          409,
+          'app_unavailable',
+        );
+      });
+
+      it('lets an APK run on any Android device and refuses another platform', async () => {
+        const { id } = await appOf(apk('com.example.session.apk'), 'p.apk');
+        await refused(
+          library.resolveForSession(who(), id, { platform: 'iOS' }),
+          422,
+          'platform_mismatch',
+        );
+        const resolved = await library.resolveForSession(who(), id, {
+          platform: 'Android',
+          udid: 'anything',
+        });
+        expect(resolved).to.deep.equal({
+          id,
+          packageId: 'com.example.session.apk',
+          platform: 'android',
+          deviceType: undefined,
+          deviceIds: null,
+        });
+      });
+
+      it('pins a simulator build to simulators and an IPA to real devices', async () => {
+        const sim = await appOf(simulatorApp('com.example.session.Sim'), 's.zip');
+        const resolved = await library.resolveForSession(who(), sim.id, { platform: 'ios' });
+        expect(resolved).to.include({ platform: 'ios', deviceType: 'simulator' });
+        expect(resolved.deviceIds).to.equal(null);
+        await refused(
+          library.resolveForSession(who(), sim.id, { deviceType: 'real' }),
+          409,
+          'wrong_target',
+        );
+        const device = await iosApp('com.example.session.Real', ['aaa']);
+        expect((await library.resolveForSession(who(), device, {})).deviceType).to.equal('real');
+        expect(
+          (await library.resolveForSession(who(), device, { deviceType: 'real' })).deviceType,
+        ).to.equal('real');
+        await refused(
+          library.resolveForSession(who(), device, { deviceType: 'simulator' }),
+          409,
+          'wrong_target',
+        );
+      });
+
+      it('refuses an IPA whose provisioning profile has expired', async () => {
+        const id = await iosApp('com.example.session.Expired', ['aaa']);
+        const { signing } = await db.libraryApp.findUnique({ where: { id } });
+        signing.profile.expiresAt = '2020-01-01T00:00:00.000Z';
+        await db.libraryApp.update({ where: { id }, data: { signing } });
+        await refused(library.resolveForSession(who(), id, {}), 422, 'profile_expired');
+        await refused(
+          library.startParams(who(), id, { id: ids.aaa, udid: 'aaa' }),
+          422,
+          'profile_expired',
+        );
+      });
+
+      it("narrows to the organisation's devices the profile lists, whatever their case", async () => {
+        const id = await iosApp('com.example.session.Listed', ['AAA', 'bbb']);
+        const resolved = await library.resolveForSession(who(), id, {});
+        expect([...resolved.deviceIds!].sort()).to.deep.equal([ids.aaa, ids.BBB].sort());
+
+        const nowhere = await iosApp('com.example.session.Nowhere', ['SOMEONE-ELSE']);
+        await refused(library.resolveForSession(who(), nowhere, {}), 422, 'device_not_provisioned');
+      });
+
+      it('lets an enterprise build run on any real device', async () => {
+        const id = await iosApp('com.example.session.Enterprise', ['aaa']);
+        const { signing } = await db.libraryApp.findUnique({ where: { id } });
+        signing.profile.devices = 'all';
+        await db.libraryApp.update({ where: { id }, data: { signing } });
+        const resolved = await library.resolveForSession(who(), id, { udid: 'not-in-the-lab' });
+        expect(resolved).to.include({ deviceType: 'real', deviceIds: null });
+      });
+
+      it('narrows further to the devices the test pins', async () => {
+        const id = await iosApp('com.example.session.Pinned', ['aaa', 'BBB']);
+        for (const wanted of [{ udid: 'ccc' }, { udids: ['ccc'] }]) {
+          await refused(
+            library.resolveForSession(who(), id, wanted),
+            422,
+            'device_not_provisioned',
+          );
+        }
+        for (const wanted of [{ udid: 'aaa' }, { udids: ['aaa', 'ccc'] }]) {
+          const resolved = await library.resolveForSession(who(), id, wanted);
+          expect(resolved.deviceIds).to.deep.equal([ids.aaa]);
+        }
+      });
+
+      it('leaves out a device a team pool hides from the caller', async () => {
+        const id = await iosApp('com.example.session.Hidden', ['aaa', 'BBB']);
+        const team = await db.team.create({ data: { organizationId: ORG_A, name: 'pool-team' } });
+        const pool = await db.devicePool.create({
+          data: { organizationId: ORG_A, name: 'theirs' },
+        });
+        await db.devicePoolMember.create({
+          data: { poolId: pool.id, actorType: 'team', actorId: team.id },
+        });
+        await db.devicePoolDevice.create({
+          data: { organizationId: ORG_A, udid: 'BBB', poolId: pool.id },
+        });
+        try {
+          expect((await library.resolveForSession(who(), id, {})).deviceIds).to.deep.equal([
+            ids.aaa,
+          ]);
+          await refused(
+            library.resolveForSession(who(), id, { udid: 'BBB' }),
+            422,
+            'device_not_provisioned',
+          );
+          const admin = await library.resolveForSession(who({ role: 'org_admin' }), id, {});
+          expect(admin.deviceIds).to.have.length(2);
+        } finally {
+          await db.devicePool.delete({ where: { id: pool.id } });
+        }
+      });
+
+      it('answers what the Node needs to download the build, signed for 600 s', async () => {
+        const bytes = ipa('com.example.session.Start', '1', '1', false, { devices: ['AAA'] });
+        const app = await appOf(bytes, 'start.ipa');
+        const device = { id: ids.aaa, udid: 'aaa' };
+
+        await refused(
+          library.startParams(who(), app.id, { id: ids.ccc, udid: 'ccc' }),
+          422,
+          'device_not_provisioned',
+        );
+
+        await db.device.update({
+          where: { id: ids.aaa },
+          data: { reportedCapabilities: JSON.stringify(['screen.input']) },
+        });
+        await refused(library.startParams(who(), app.id, device), 501, 'unsupported');
+        // A device of another organisation is never read as one that may be asked.
+        const foreign = await db.device.findFirst({
+          where: { udid: 'aaa', organizationId: ORG_B },
+        });
+        await refused(
+          library.startParams(who(), app.id, { id: foreign.id, udid: 'aaa' }),
+          501,
+          'unsupported',
+        );
+        await db.device.update({
+          where: { id: ids.aaa },
+          data: { reportedCapabilities: JSON.stringify(['app.install']) },
+        });
+
+        const before = Date.now();
+        const params = await library.startParams(who(), app.id, device);
+        const { download, ...rest } = params;
+        expect(rest).to.deep.equal({
+          app_id: app.id,
+          platform: 'ios',
+          package_id: 'com.example.session.Start',
+          size_bytes: bytes.length,
+          sha256: sha256(bytes),
+        });
+        expect(new URL(download.url).searchParams.get('X-Amz-Expires')).to.equal('600');
+        const lifetime = Date.parse(download.expires_at) - before;
+        expect(lifetime).to.be.within(595_000, 605_000);
+        const fetched = Buffer.from(await (await fetch(download.url)).arrayBuffer());
+        expect(sha256(fetched)).to.equal(sha256(bytes));
+
+        await call('delete', `${V1}/apps/${app.id}`, asA).expect(204);
+        await refused(library.startParams(who(), app.id, device), 404, 'not_found');
+      });
     });
   },
 );

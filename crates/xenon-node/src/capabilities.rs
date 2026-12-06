@@ -2,6 +2,7 @@
 //! and the Node's configuration only: no probing of the device. The same table answers the Hub's
 //! inventory and the Node's own `unsupported` refusals, so the two cannot disagree.
 
+use crate::apps::SESSION_APP;
 use crate::config::Config;
 use xenon_proto::{Platform, ReportedDevice};
 
@@ -80,6 +81,7 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
             RECORDING,
             SCREENSHOT,
             APP_INSTALL,
+            SESSION_APP,
             APP_UNINSTALL,
             APP_LAUNCH,
             APP_TERMINATE,
@@ -99,7 +101,7 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
             if developer_services(features) {
                 all.push(SCREENSHOT);
             }
-            all.extend([APP_INSTALL, APP_UNINSTALL]);
+            all.extend([APP_INSTALL, SESSION_APP, APP_UNINSTALL]);
             if developer_services(features) {
                 all.extend([APP_LAUNCH, APP_TERMINATE]);
             }
@@ -107,8 +109,13 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
     }
     // Android's logcat and the iPhone's syslog relay need nothing configured.
     all.push(LOGS);
-    // Through Appium Settings' input method; iOS gives the clipboard only to the app in front.
-    if platform == Platform::Android && features.android_settings {
+    // Android through Appium Settings' input method; an iPhone through CoreDevice, which needs
+    // Developer Mode (`ios_pasteboard.rs`; `stamp` leaves it off an iOS too old for it).
+    let clipboard = match platform {
+        Platform::Android => features.android_settings,
+        Platform::Ios => developer_services(features),
+    };
+    if clipboard {
         all.push(CLIPBOARD);
     }
     all.push(CLEANUP);
@@ -143,7 +150,7 @@ pub fn of_simulator() -> Vec<&'static str> {
         LOCATION,
     ];
     if crate::sim_install::installs_enabled() {
-        all.push(APP_INSTALL);
+        all.extend([APP_INSTALL, SESSION_APP]);
     }
     all
 }
@@ -227,6 +234,7 @@ pub fn is_capability(name: &str) -> bool {
         RECORDING,
         SCREENSHOT,
         APP_INSTALL,
+        SESSION_APP,
         APP_UNINSTALL,
         APP_LAUNCH,
         APP_TERMINATE,
@@ -248,14 +256,24 @@ pub fn supports_on(platform: Platform, udid: &str, features: Features, capabilit
     of_device(platform, udid, features).contains(&capability)
 }
 
+/// Whether lockdown offers CoreDeviceProxy, the way to CoreDevice services: iOS 17.4 and later.
+fn has_core_device(os_version: &str) -> bool {
+    let mut parts = os_version.split('.').map(|p| p.parse::<u32>().ok());
+    let major = parts.next().flatten();
+    let minor = parts.next().flatten().unwrap_or(0);
+    major.is_some_and(|major| (major, minor) >= (17, 4))
+}
+
 /// The inventory as the Hub should see it: each device with its capabilities.
 pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDevice> {
     devices
         .into_iter()
         .map(|mut d| {
+            let old_iphone = d.platform == Platform::Ios && !has_core_device(&d.os_version);
             d.capabilities = Some(
                 of_device(d.platform, &d.udid, features)
                     .iter()
+                    .filter(|c| !(old_iphone && **c == CLIPBOARD))
                     .chain(
                         crate::network_profile::capabilities_of(d.platform, &d.udid, &d.os_version)
                             .iter(),
@@ -293,8 +311,11 @@ mod tests {
         // simulator cannot do is offered.
         // Only on a Node that opted in (XENON_SIMULATOR_APP_INSTALL=1, docs/adr/0039).
         assert!(!sim.contains(&APP_INSTALL) && sim.contains(&APP_UNINSTALL));
+        // A session's library build (docs/adr/0060) under the same opt-in.
+        assert!(!sim.contains(&SESSION_APP));
         crate::sim_install::enable_installs(true);
-        assert!(of_device(Platform::Ios, "SIM-1", none).contains(&APP_INSTALL));
+        let opted = of_device(Platform::Ios, "SIM-1", none);
+        assert!(opted.contains(&APP_INSTALL) && opted.contains(&SESSION_APP));
         crate::sim_install::enable_installs(false);
         assert!(!sim.contains(&CLIPBOARD));
         assert!(supports_on(Platform::Ios, "SIM-1", none, LOCATION));
@@ -375,6 +396,15 @@ mod tests {
         }
     }
 
+    /// A library build named in a session's capabilities (docs/adr/0060): wherever the library
+    /// may install one (a simulator's opt-in is checked with the rest of its list above).
+    #[test]
+    fn session_apps_go_where_library_installs_go() {
+        assert!(of_device(Platform::Android, "SER", NONE).contains(&SESSION_APP));
+        assert!(of_device(Platform::Ios, "REAL-1", ALL).contains(&SESSION_APP));
+        assert!(is_capability(SESSION_APP));
+    }
+
     #[test]
     fn ios_webdriver_sessions_need_the_nodes_webdriveragent() {
         assert!(!supports(Platform::Ios, NONE, AUTOMATION));
@@ -432,6 +462,7 @@ mod tests {
             stamped[1].capabilities.as_deref().unwrap(),
             [
                 "app.install",
+                "automation.app",
                 "app.uninstall",
                 "device.logs.open",
                 "device.cleanup",
@@ -479,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn logs_everywhere_and_the_clipboard_only_on_android_with_appium_settings() {
+    fn logs_everywhere_and_the_clipboard_where_it_can_be_read() {
         for p in [Platform::Android, Platform::Ios] {
             assert!(supports(p, NONE, LOGS));
             assert!(!supports(p, NONE, CLIPBOARD));
@@ -492,9 +523,35 @@ mod tests {
         assert!(of(Platform::Android, NONE).contains(&PASTE));
         assert!(!of(Platform::Ios, ALL).contains(&PASTE));
         assert!(!of_simulator().contains(&PASTE));
-        assert!(!supports(Platform::Ios, ALL, CLIPBOARD));
+        // An iPhone's through CoreDevice, which needs Developer Mode, as a runner implies.
+        assert!(supports(Platform::Ios, ALL, CLIPBOARD));
+        assert!(!of_simulator().contains(&CLIPBOARD));
         assert!(is_capability(CLIPBOARD) && is_capability(LOGS));
         assert!(!is_capability("device.logs.close"));
+    }
+
+    #[test]
+    fn an_iphone_older_than_ios_17_4_is_not_offered_the_clipboard() {
+        let iphone = |os: &str| -> ReportedDevice {
+            serde_json::from_value(serde_json::json!({
+                "udid": format!("IPHONE-{os}"),
+                "platform": "ios",
+                "os_version": os,
+                "ready": true,
+            }))
+            .unwrap()
+        };
+        let offered = |os: &str| {
+            let stamped = stamp(vec![iphone(os)], ALL);
+            let capabilities = stamped[0].capabilities.clone().unwrap();
+            capabilities.contains(&CLIPBOARD.to_string())
+        };
+        for os in ["17.4", "17.5.1", "18.0", "27.2.1"] {
+            assert!(offered(os), "{os}");
+        }
+        for os in ["16.7", "17.0", "17.3.1", "", "unknown"] {
+            assert!(!offered(os), "{os}");
+        }
     }
 
     #[test]

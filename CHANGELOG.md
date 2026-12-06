@@ -35,6 +35,25 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - **A manual session's end writes no `xenon.session` span** and is not counted in
   `xenon.sessions.ended` (OTLP): it never passed or failed. Its `xenon.session.create` span and
   start count stay, since they record how the request settled.
+- **A bare UUID in `appium:app` is now a library app reference** (ADR-0060): it is refused when
+  the library does not hold it, or the Hub has no app library, instead of being passed to Appium
+  as a file name.
+- **A session's app is read in every spelling Appium reads**: `appPackage` / `bundleId` bare or
+  prefixed, at the top level or inside `appium:options` or `options` (only `appium:appPackage` and
+  `appium:bundleId` at the top level before). Metrics, `appCpu` / `appMemMb` limits, crash filing
+  and the app the Node stops at the end now see an app named those ways.
+- **Every `/wd/hub` start renews its lease** every 60 s until Appium has the session; a lease lost
+  meanwhile ends the create (500 `session not created`).
+- **A failed test fails its session** (ADR-0061): a session in which a test's last
+  `xenon: endTest` (or `POST /xenon/api/v1/sessions/:id/test-cases/end`) said `failed` ends
+  `failed` with reason `test_failed`, unless the test set the session's own verdict
+  (`xenon: status` / `setSessionStatus`) or the lease-only `DELETE` names a `result`. A test that
+  failed and then passed on a retry in the same session does not fail it. It is filed `UNKNOWN`, and an app
+  crash or ANR during it still re-files it. A suite that sends none of this ends as before.
+- **Build reads gain `info` and `tests`** (`GET /xenon/api/v1/builds`, `/builds/by-name`): both
+  `null` for a build with no information or test cases. `/builds/by-name` now also finds a build
+  that has only test cases or information (from a report or `PUT /builds/info`). `GET /builds`
+  now also lists them, ordered by their newest test case's start.
 
 ### Added
 
@@ -44,6 +63,47 @@ version, set from the release tag (`.github/workflows/release.yml`).
   a Rotate button on the dashboard's device screen. The answer carries
   `orientation {requested, current}`; an iPhone with no running input runner is refused
   `no_runner`.
+
+- **Test results on the History page** (INT-016): a build's page shows its commit, branch, pull
+  request, repository and CI run, its test counts and a Tests list (verdict per variant, attempts,
+  flaky, suite; filter, search, paging); a test expands to its sessions side by side by role, each
+  opening the session's timeline at the test's start; earlier attempts with their failure text.
+  Timeline entries of kind `test` read as a test's start and end.
+
+- **Test cases and build traceability** (ADR-0061, INT-016): a build knows its commit, branch, pull
+  request, repository and CI run (`xenon:buildInfo` on any session, or
+  `PUT /xenon/api/v1/builds/info?name=`), and lists its test cases, each attempt with a verdict and
+  the sessions it used, side by side by role. A test names itself with `xenon:testCase`,
+  `xenon:suite`, `xenon:role`, `xenon:testVariant` at a session's start, or with the scripts
+  `xenon: startTest` / `xenon: endTest` during a session (REST
+  `POST /xenon/api/v1/sessions/:id/test-cases/start|end`); a JUnit XML or JSON report uploaded to
+  `POST /xenon/api/v1/builds/test-results?name=` sets the real verdicts and adds the tests that never
+  opened a session (10 MiB, 5000 tests, 30 uploads a minute per organisation per Hub; the same file
+  again changes nothing). A test with several variants and none named is left out and named in
+  `ambiguous`, the rest stored; a build that ran on more than one platform uploads once per
+  platform with `--variant`. Writing a report or build information to a build whose sessions are
+  all hidden from the caller (team pools) is 404, as reading it. Reads: `GET /xenon/api/v1/builds/test-cases` and
+  `GET /xenon/api/v1/sessions/:id/test-cases`; `xenon_build_report` (MCP) adds test counts and failed
+  test ids. Timeline entries of kind `test`; audit actions `build.report` and `build.info`. CLI:
+  `xenon builds info [--from-ci]`, `xenon builds report <file>...`, `xenon builds tests`. Migrations
+  `20261206100000_test_cases` (three tables, six nullable `Build` columns, no backfill) and
+  `20261206200000_test_report_ambiguous` (one column). Not run on a real device (no device I/O
+  changed).
+
+- **Name a library app in an Appium session's capabilities** (ADR-0060): `appium:app:
+  xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the caller cannot see or
+  use (`artifacts:read`, not `devices:control`), or one that cannot run where the test asks, before
+  a phone is leased; narrows the choice of device to what the build runs on; and sends the phone's
+  Node a signed URL, which never reaches Appium, the test, a log or the database. The Node fetches
+  and checks the build and gives Appium its local path, which the Hub replaces with the reference
+  in every reply. **Needs upgraded Nodes**: a request naming a library app waits for a device whose
+  Node lists `automation.app` (a simulator only with `XENON_SIMULATOR_APP_INSTALL=1`). Not in
+  `otherApps`, `mobile: installApp` or lease-only sessions. Not yet run on a real device.
+- **Read an iPhone's clipboard** from Remote control and
+  `GET /xenon/api/v1/sessions/:id/clipboard` (iOS 17.4 or later, on a Node with an iOS runner
+  configured; ADR-0029, amended). **The Node now empties such an iPhone's clipboard every time a
+  lease starts**, so a read does not return what was there before the lease; if it cannot, that
+  lease reads nothing.
 - **More of the keyboard, the wheel and paste in Remote control** (Android): arrows, Tab, Escape,
   forward Delete, Home, End and paging keys are sent to the phone (Shift+Tab still leaves the
   screen); the mouse wheel and trackpad scroll it; Ctrl or Cmd+V pastes text of up to 5,000
@@ -57,6 +117,17 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 
 ### Fixed
+
+- **An iPhone session could run on another WebDriverAgent** (`crates/xenon-node/src/wda.rs`): the
+  Node took the first ready `/status` on the phone's port as its own runner, so one left running
+  there carried the session even while the phone refused the Node's. A WebDriverAgent or input
+  runner is now ready only once its own `xcodebuild` output says it is serving that port, and an
+  untrusted developer certificate is named as the reason.
+- **A verbose Node log held what the Node carried**: with `RUST_LOG=trace`, every message to the
+  Hub was written to the log, the Node's credential, clipboard text and device log lines among
+  them; at `debug`, so were an iPhone's messages. `RUST_LOG` now cannot take the WebSocket library
+  (`tungstenite`) or the iPhone library (`idevice`) below `info`. Delete logs from a
+  Node that ran verbose; if others could read them, enroll that Node again.
 
 - **An AI agent could start a phone session but not drive it** (ADR-0030): appium-mcp's WebDriver
   library sends the URL's credential with the create only, so finds, screenshots and the session

@@ -116,6 +116,7 @@ export async function run(argv: string[], runtime: Runtime): Promise<number> {
       client: new HubClient(config.hub, config.apiKey, `xenon-cli/${version()}`),
       args,
       io,
+      env: runtime.env,
       json: args.booleans.json === true,
       now: runtime.now ?? Date.now,
       sleep: runtime.sleep ?? ((ms) => sleepUnless(runtime.signal, ms)),

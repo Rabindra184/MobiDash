@@ -8,6 +8,7 @@ import {
   pluginVerdict,
   translatePluginCapabilities,
   xenonScript,
+  xenonScriptKind,
 } from '../../src/automation/pluginCompat';
 import {
   airplaneArgument,
@@ -245,6 +246,16 @@ describe('Capabilities written for the Xenon plugin', () => {
 });
 
 describe('Execute commands written for the Xenon plugin', () => {
+  it("answers a test's own start and end itself, under xenon: and xe:", () => {
+    expect(xenonScriptKind('xenon: startTest')).to.equal('startTest');
+    expect(xenonScriptKind('xe:endTest')).to.equal('endTest');
+    expect(
+      xenonScript(JSON.stringify({ script: 'xenon: startTest', args: [{ testCase: 'A#b' }] })),
+    ).to.deep.equal({ kind: 'startTest', args: [{ testCase: 'A#b' }] });
+    // Only the name alone after its prefix.
+    expect(xenonScriptKind('xenon: startTests')).to.equal(null);
+  });
+
   it("answers the plugin's vision scripts itself, under xe: and xenon: (ADR-0041)", () => {
     const script = (s: string) => JSON.stringify({ script: s, args: [{ text: 'OK' }] });
     expect(xenonScript(script('xe:smartTap'))).to.deep.equal({

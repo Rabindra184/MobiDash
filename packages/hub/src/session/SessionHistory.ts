@@ -6,6 +6,15 @@ import type { AuditSink } from '../audit/AuditService';
 import { SYSTEM_ACTOR } from '../audit/context';
 import { enqueueWebhook, sessionEventPayload } from '../webhooks/v1/enqueue';
 import { ATTR, countSessionEnd, recordLeaseSession, traceIdOfParent } from '../telemetry/tracing';
+import {
+  buildColumnsOf,
+  buildInfoOf,
+  ignoredCapabilities,
+  testRefOf,
+  type TestRef,
+} from '../testcases/identity';
+// A type only: TestCaseService reads RunHistory, which reads this module.
+import { TEST_CASE_LOCK_TIMEOUT, type TestCaseService } from '../testcases/TestCaseService';
 
 const log = createLogger('SessionHistory');
 
@@ -71,7 +80,15 @@ export class SessionHistory {
   /** Where startup recovery records the sessions it ends (`recoverOrphans`). */
   audit?: AuditSink;
 
-  constructor(private readonly db: any) {}
+  /** Sessions that name a test become its test cases; without it, none do. */
+  private readonly testCases?: Pick<TestCaseService, 'linkSession' | 'sessionEnded'>;
+
+  constructor(
+    private readonly db: any,
+    deps: { testCases?: Pick<TestCaseService, 'linkSession' | 'sessionEnded'> } = {},
+  ) {
+    this.testCases = deps.testCases;
+  }
 
   async started(
     sessionId: string,
@@ -93,6 +110,8 @@ export class SessionHistory {
       manual?: boolean;
       /** A manual session kept from its start (`recording`: it asked to be recorded). */
       keptReason?: 'recording' | null;
+      /** A session group member's role (ADR-0022): its test role when it names none. */
+      groupRole?: string | null;
     } = {},
   ): Promise<void> {
     const { device } = granted;
@@ -163,9 +182,101 @@ export class SessionHistory {
               false,
             ),
           );
+          // Last: it takes the test case's lock (and the Build row's, without waiting), after
+          // every other row this transaction writes.
+          if (this.testCases) await this.startTestCase(tx, row, capabilities, options.groupRole);
         }
       });
     });
+  }
+
+  /**
+   * A test session's build information and test case, in the transaction that wrote its row
+   * (never a manual one's). A value that cannot be read is left out, named by capability only.
+   * A session that names neither writes nothing here, as before test cases.
+   */
+  private async startTestCase(
+    tx: any,
+    row: { id: string; organizationId: string; buildId: string | null; devicePlatform: string },
+    capabilities: Record<string, unknown>,
+    groupRole: string | null | undefined,
+  ): Promise<void> {
+    const ignored = ignoredCapabilities(capabilities);
+    if (ignored.length > 0) log.info(`Session ${row.id}: ignored ${ignored.join(', ')}`);
+    const { info } = buildInfoOf(capabilities['xenon:buildInfo']);
+    const { ref } = testRefOf(capabilities);
+    // Given fields replace the stored ones; a field not given is kept.
+    const buildData = buildColumnsOf(info);
+    const mergeBuild = row.buildId !== null && Object.keys(buildData).length > 0;
+    // Two steps, so a Build row a report holds costs only the information, never the link. The
+    // link takes only test keys (its inserts' foreign keys take KEY SHARE on the Build row, which
+    // a report's NO KEY UPDATE allows). The merge comes after and takes the row with NOWAIT: a
+    // report holds the row and then waits for keys, so a merge that waited on the row while this
+    // transaction holds a key would close a cycle (the deadlock detector, at 1 s, inside the 2 s
+    // lock timeout, could pick the report). Never waiting there leaves no wait edge from this
+    // transaction to a report, so no cycle; the price is that the information is skipped
+    // whenever the row is locked at that instant (a report, build information, another
+    // session's merge), logged.
+    if (ref)
+      await this.testCaseStep(tx, row.id, 'test case start', () =>
+        this.link(tx, row, ref, groupRole),
+      );
+    if (mergeBuild) {
+      await this.testCaseStep(tx, row.id, 'build information', async () => {
+        await tx.$queryRawUnsafe(
+          `SELECT 1 FROM "Build" WHERE id = $1 FOR NO KEY UPDATE NOWAIT`,
+          row.buildId,
+        );
+        await tx.build.update({ where: { id: row.buildId }, data: buildData });
+      });
+    }
+  }
+
+  private async link(
+    tx: any,
+    row: { id: string; organizationId: string; buildId: string | null; devicePlatform: string },
+    ref: TestRef,
+    groupRole: string | null | undefined,
+  ): Promise<void> {
+    await this.testCases!.linkSession(
+      tx,
+      {
+        orgId: row.organizationId,
+        sessionId: row.id,
+        buildId: row.buildId,
+        platform: row.devicePlatform,
+      },
+      { ...ref, role: ref.role ?? groupRole ?? null },
+    );
+  }
+
+  /**
+   * Test-case work (or a session's build information) inside a history transaction, behind a
+   * savepoint: a failure there is undone on its own and logged by its code, never losing the
+   * session's row or its end with it. A lock it waits on (a test key another transaction holds)
+   * gives up after `TEST_CASE_LOCK_TIMEOUT` (55P03), well inside the transaction's own timeout, so
+   * the session's row still commits and the test case is left to recovery. The timeout is undone
+   * after the step: `SET LOCAL` outlives a released savepoint.
+   */
+  private async testCaseStep(
+    tx: any,
+    sessionId: string,
+    what: string,
+    step: () => Promise<void>,
+  ): Promise<void> {
+    await tx.$executeRawUnsafe('SAVEPOINT test_case');
+    try {
+      await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${TEST_CASE_LOCK_TIMEOUT}'`);
+      await step();
+      await tx.$executeRawUnsafe('SET LOCAL lock_timeout = DEFAULT');
+      await tx.$executeRawUnsafe('RELEASE SAVEPOINT test_case');
+    } catch (err) {
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT test_case');
+      // A raw query's Postgres code (55P03 for a lock timeout) is under `meta`, Prisma's outside.
+      const e = err as { code?: string; meta?: { code?: string } };
+      const code = e.meta?.code ?? e.code ?? (err as Error).name;
+      log.warn(`Session ${sessionId}: could not record its ${what} (${code})`);
+    }
   }
 
   async ended(
@@ -177,13 +288,14 @@ export class SessionHistory {
     await this.record(sessionId, 'end', async () => {
       // Set only once the transaction commits: a rolled-back end must write no span.
       closed = await this.db.$transaction(async (tx: any) => {
+        const endTime = new Date();
         // Only a running row is closed: a late or repeated end never rewrites a result, and the
         // session's end is announced once.
         const { count } = await tx.session.updateMany({
           where: { id: sessionId, status: 'running' },
           data: {
             status: result,
-            endTime: new Date(),
+            endTime,
             failureReason: result === 'failed' ? reason : null,
           },
         });
@@ -214,6 +326,12 @@ export class SessionHistory {
                 select: { traced: true },
               })
             )?.traced === true;
+        // With the close, after the row's lock: its test cases settle on this result.
+        if (this.testCases && row.origin !== 'manual') {
+          await this.testCaseStep(tx, sessionId, 'test case end', () =>
+            this.testCases!.sessionEnded(tx, row.organizationId, sessionId, result, endTime),
+          );
+        }
         return { ...row, traced };
       });
     });
@@ -232,8 +350,9 @@ export class SessionHistory {
    * pass closes it as `lease expired`. Legacy rows, which never had a lease, and
    * sessions whose lease ran out while the Hub was down are closed like any failed end: their
    * allocated request EXPIRED, their webhooks queued in the same transaction, then analysed
-   * (`onFailed`) and audited as the Hub's. A manual session is closed, expired and audited the
-   * same way, but queues no webhooks and is never analysed. Returns how many were failed.
+   * (`onFailed`) and audited as the Hub's, and their test cases settled. A manual session is
+   * closed, expired and audited the same way, but queues no webhooks and is never analysed.
+   * Returns how many were failed.
    */
   async recoverOrphans(): Promise<number> {
     const rows: any[] = await this.db.$transaction(async (tx: any) => {
@@ -292,6 +411,7 @@ export class SessionHistory {
         log.warn(`Session ${row.id}: could not audit recovery (${(err as Error).message})`);
       }
       if (row.origin === 'manual') continue;
+      if (this.testCases) await this.settleRecovered(row);
       try {
         this.onFailed?.(row.id);
       } catch (err) {
@@ -299,6 +419,37 @@ export class SessionHistory {
       }
     }
     return rows.length;
+  }
+
+  /**
+   * Settles the test cases of a session recovery failed. Its own transaction per session, after
+   * recovery's commit: settling takes test case locks once per transaction, and recovery closes
+   * many rows in one. The row is locked first, as every settling path locks it.
+   */
+  private async settleRecovered(row: {
+    id: string;
+    organizationId: string;
+    endTime: Date | null;
+  }): Promise<void> {
+    try {
+      await this.db.$transaction(async (tx: any) => {
+        await tx.$queryRawUnsafe(
+          `SELECT 1 FROM "Session" WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+          row.id,
+          row.organizationId,
+        );
+        await this.testCases!.sessionEnded(
+          tx,
+          row.organizationId,
+          row.id,
+          'failed',
+          row.endTime ?? new Date(),
+        );
+      });
+    } catch (err) {
+      const code = (err as { code?: string }).code ?? (err as Error).name;
+      log.warn(`Session ${row.id}: could not settle its test cases after recovery (${code})`);
+    }
   }
 
   /**

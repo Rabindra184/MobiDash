@@ -458,7 +458,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   routes, with each operation's permissions in `x-xenon-permissions`; it is a file, not served by
   the Hub. `packages/hub/test/openapi/openapi-routes.spec.ts` walks a real Hub's routes (no
   database) and fails on a route without an operation or the reverse. The CLI calls only
-  operations listed in `OPERATIONS` (`src/client.ts`), each checked against the document. Its key
+  operations listed in `OPERATIONS` (`src/client.ts`), each checked against the document
+  (`xenon builds info|report|tests` send build information and reports, ADR-0061). Its key
   comes from `XENON_API_KEY` or a 0600 key file, never the command line or the Hub address, goes
   only to the Hub's origin (no redirects, never to object storage), and neither it nor a signed
   URL is printed. The Hub's `admin` command stays separate: it works on the database, before any
@@ -485,7 +486,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `POST /:appId/install|uninstall|launch|terminate {sessionId}` sends the Node `app.*` commands with
   the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs` (on a simulator
   `sim_install.rs` checks every entry and unpacks it itself, never through `ditto`, then runs `simctl install`; only with `XENON_SIMULATOR_APP_INSTALL=1`). Farm app ids are refused `protected_app` by both. The legacy `App`
-  table and `/xenon/api/apps` were removed (XEN-070).
+  table and `/xenon/api/apps` were removed (XEN-070). A `/wd/hub` session may name a build as
+  `appium:app: xenon://<id>` or the bare id (ADR-0060, `automation/libraryAppRef.ts`): checked
+  before the lease (`AppLibraryService.resolveForSession`; `artifacts:read`, not
+  `devices:control`), stored as the Hub's own `xenon:libraryApp` (a client's is dropped), sent
+  with a 600 s URL to a Node listing `automation.app`, which fetches it into `session-apps/`; the
+  path it answers goes to Appium and is scrubbed from every reply. `session/sessionApp.ts` is the
+  one answer to "this session's app".
 - **Device configuration** (ADR-0024): `POST /xenon/api/v1/sessions/:id/device-config`
   (`DeviceConfigService`) sends the Node `device.configure` (`crates/xenon-node/src/device_config.rs`)
   with the lease token. Each setting is a capability of its own (`device.locale`, `device.time_zone`,
@@ -509,13 +516,47 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   are SQL over the whole range; statuses go through `STATUS_BUCKETS`, since older rows written by the
   retired legacy path carry other statuses. Exports never carry capabilities; CSV cells are formula-neutralised.
   `origin` (`test` default, `manual`, `all`) brings in kept manual sessions; builds are test runs only.
+  A build's page shows its source (`info`) and, when `tests` is not null, a Tests list read from
+  `GET /xenon/api/v1/builds/test-cases`, each test opening its sessions at its window
+  (`SessionEvidence` `at`); `GET /builds` also lists builds with only test cases or information.
+- **Test cases and build traceability** (ADR-0061, `packages/hub/src/testcases/`,
+  `routers/v1-build.router.ts`): a `Build` carries its commit, branch, pull request, repository and
+  CI run (`xenon:buildInfo` or `PUT /builds/info`); a test case (`test_cases`) is one attempt of a
+  test id and variant (default: the sessions' platform) in a build, linked to the `Session` rows it
+  used (`test_case_sessions`, a role, a window), never a copy of them. Three ways in: `xenon:testCase`
+  / `xenon:suite` / `xenon:role` / `xenon:testVariant` at a session's start (`SessionHistory`, a bad
+  value dropped and noted, never a failed start); `xenon: startTest` / `endTest` scripts
+  (`XENON_SCRIPT_KINDS`, timeline kind `test`) or `POST /sessions/:id/test-cases/start|end`; and a
+  JUnit XML or JSON report at `POST /builds/test-results` (`junit.ts`, deduped by SHA-256 of the
+  variant and bytes, limits in the ADR; a test with several variants and none named is left out
+  and answered in `ambiguous`, the rest stored; only a testcase's own timestamp is matched). A new
+  link joins the key's newest attempt while it runs, else starts the next; one naming no variant
+  first joins a running attempt of its test id under another variant (`lockVariant`). A report's
+  verdict wins for the attempts it names (`source = 'report'`, never settled again) and never
+  changes a `Session`; writing one (or build information) to a build whose sessions the caller
+  cannot see is 404. A session in which a test's last `endTest` (per test id and variant) said
+  `failed` ends `failed` / `test_failed` unless the test declared its own verdict or the DELETE
+  names a `result` (`TestCaseService.failedForEnd`); crashes may still re-file it
+  (`keepsHubCategory`). Text from a test goes through `testcases/text.ts` (NUL, surrogates, cuts).
+  Every read of test cases goes through `visibleTestCases` (`RunHistory.ts`): a new surface that
+  names a test case's device or session link must ask `TeamVisibility` the same way. Lock order:
+  the `Build` row (`FOR NO KEY UPDATE`, since `FOR UPDATE` deadlocks with the foreign key's
+  `KEY SHARE`), then `Session` and link rows, then every advisory key sorted in one statement; the
+  session paths run inside `SAVEPOINT test_case` with `lock_timeout` 2 s, so a held key never
+  holds up a session's start or end. A session's start links first and merges `xenon:buildInfo`
+  last, taking the `Build` row `NOWAIT` (a wait there, holding a key, deadlocks with a report), so
+  that information is skipped while the row is held. `notRun` sets the same timeout and writes
+  nothing without a build. A new route family here still needs its OpenAPI
+  operations and isolation-matrix rows.
 - **Live device logs and clipboard** (ADR-0029): `GET /xenon/api/v1/sessions/:id/device-log/live`
   (`DeviceLogService`) is a streamed NDJSON response, not a WebSocket, so it goes through the normal
   auth; `GET .../clipboard` (`ClipboardService`). Both need `devices:control`, the session's creator
   and its lease token (`device.logs.open`, `device.clipboard`); the Hub re-checks a live view every
   2 s and the Node ends a lease's views at the next grant, the lease's end or cleanup
   (`crates/xenon-node/src/live_logs.rs`, `clipboard.rs`). Filters run on the Node. Lines and
-  clipboard text are never stored, logged or audited. iOS clipboard: unsupported.
+  clipboard text are never stored, logged or audited. An iPhone's (iOS 17.4+, a Node with a
+  runner configured) is read through CoreDevice (`ios_pasteboard.rs`), only under a lease the Node
+  emptied it for at the grant, so it survives no lease.
   Remote control also pastes (Android, a stream input event): the Node writes the device to
   `<state>.pasted.json` before sending, and cleanup overwrites
   its clipboard and reads that back or fails (`crates/xenon-node/src/pasted.rs`; a keyboard's own

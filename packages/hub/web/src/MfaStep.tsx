@@ -4,8 +4,8 @@
 // The secret and the codes live only in this component's state: never in localStorage, a URL or a
 // log. The QR code is drawn in the browser (`qrcode`), never by an outside service.
 
-import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { FormEvent, InputHTMLAttributes } from 'react';
 import { Copy, ShieldCheck } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
@@ -55,7 +55,7 @@ export function EnrollmentPanel({ offer }: { offer: MfaEnrollment }) {
       className="flex flex-col items-center gap-4 rounded-card bg-canvas p-4 sm:flex-row sm:items-start"
       style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
     >
-      <div className="grid h-[176px] w-[176px] flex-none place-items-center rounded-lg bg-white">
+      <div className="grid h-[176px] w-[176px] flex-none place-items-center rounded-control bg-white">
         {qr ? (
           <img src={qr} width={176} height={176} alt="QR code for your authenticator app" />
         ) : (
@@ -81,27 +81,43 @@ export function EnrollmentPanel({ offer }: { offer: MfaEnrollment }) {
 
 /** The ten recovery codes, shown once, with a copy button. */
 export function RecoveryCodes({ codes }: { codes: string[] }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'yes' | 'failed' | null>(null);
+  // No clipboard on a plain-HTTP page: say so rather than do nothing.
+  const copy = () => {
+    const written = navigator.clipboard?.writeText(codes.join('\n'));
+    if (!written) setCopied('failed');
+    else
+      written.then(
+        () => setCopied('yes'),
+        () => setCopied('failed'),
+      );
+  };
   return (
     <div className="space-y-3">
       <ol
-        className="mono m-0 grid list-none grid-cols-2 gap-x-6 gap-y-1.5 rounded-card bg-canvas p-4 text-[13px] text-ink"
+        // One column on a phone: a code broken over two lines is copied down wrong.
+        className="mono m-0 grid list-none grid-cols-1 justify-items-center gap-x-6 gap-y-1.5 rounded-card bg-canvas p-4 text-[13px] text-ink sm:grid-cols-2"
         style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
       >
         {codes.map((c) => (
-          <li key={c}>{c}</li>
+          <li key={c} className="whitespace-nowrap">
+            {c}
+          </li>
         ))}
       </ol>
       <button
         type="button"
-        onClick={() => {
-          void navigator.clipboard?.writeText(codes.join('\n')).then(() => setCopied(true));
-        }}
-        className="inline-flex items-center gap-1.5 text-[13px] font-medium text-text-secondary transition-colors duration-150 hover:text-ink"
+        onClick={copy}
+        className="inline-flex h-8 items-center gap-1.5 rounded-control border border-line-control bg-raised px-3 text-[13px] font-medium text-ink transition-colors duration-150 hover:border-line-control-strong"
       >
-        <Copy size={14} aria-hidden="true" />
-        {copied ? 'Copied' : 'Copy codes'}
+        <Copy size={16} aria-hidden="true" />
+        {copied === 'yes' ? 'Copied' : 'Copy codes'}
       </button>
+      {copied === 'failed' && (
+        <p role="alert" className="m-0 text-[12px] leading-4 text-state-error-text">
+          Could not copy. Select the codes and copy them yourself.
+        </p>
+      )}
     </div>
   );
 }
@@ -111,13 +127,15 @@ export function CodeInput({
   value,
   onChange,
   autoFocus = true,
+  ...rest
 }: {
   value: string;
   onChange: (v: string) => void;
   autoFocus?: boolean;
-}) {
+} & Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'>) {
   return (
     <input
+      {...rest}
       autoFocus={autoFocus}
       required
       inputMode="numeric"
@@ -159,7 +177,10 @@ export function SecondStepForm({
   const [offer, setOffer] = useState<MfaEnrollment | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The code itself was wrong, not the request (a rate limit, a lost connection).
+  const [wrong, setWrong] = useState(false);
   const [busy, setBusy] = useState(false);
+  const errorId = useId();
 
   // The parents pass `onRestart` inline; a ref keeps a re-render from asking for the secret again.
   const restartRef = useRef(onRestart);
@@ -179,6 +200,7 @@ export function SecondStepForm({
     return (
       <div className="space-y-6">
         <Head
+          focus
           title="Save your recovery codes"
           note="Each code signs you in once if you lose your phone. They are shown only now."
         />
@@ -201,6 +223,7 @@ export function SecondStepForm({
     if (useRecovery ? !recovery.trim() : code.length !== 6) return;
     setBusy(true);
     setError(null);
+    setWrong(false);
     try {
       const res = await loginSecondStep(mfa.challenge, answer);
       if (res.recoveryCodes?.length) {
@@ -216,6 +239,7 @@ export function SecondStepForm({
         return;
       }
       setError(x.message);
+      setWrong((err as ApiError)?.status === 401);
       setCode('');
       setBusy(false);
     }
@@ -235,27 +259,39 @@ export function SecondStepForm({
               : 'Enter the six-digit code from your authenticator app.'
         }
       />
-      {error && <GateAlert>{error}</GateAlert>}
       {enroll && !offer && !error && <GateNotice>Preparing your key…</GateNotice>}
       {enroll && offer && <EnrollmentPanel offer={offer} />}
       {useRecovery ? (
-        <GateField label="Recovery code">
-          <input
-            autoFocus
-            required
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="XXXX-XXXX-XXXX-XXXX"
-            value={recovery}
-            onChange={(e) => setRecovery(e.target.value)}
-            className={`${gateInput} mono`}
-          />
+        <GateField
+          key="recovery"
+          label="Recovery code"
+          hint="None left? Ask an administrator to reset your two-step sign-in."
+          errorId={wrong ? errorId : undefined}
+        >
+          {(field) => (
+            <input
+              {...field}
+              autoFocus
+              required
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="XXXX-XXXX-XXXX-XXXX"
+              value={recovery}
+              onChange={(e) => setRecovery(e.target.value)}
+              className={`${gateInput} mono`}
+            />
+          )}
         </GateField>
       ) : (
-        <GateField label={enroll ? 'Code from the app' : 'Code'}>
-          <CodeInput value={code} onChange={setCode} />
+        <GateField
+          key="code"
+          label={enroll ? 'Code from the app' : 'Code'}
+          errorId={wrong ? errorId : undefined}
+        >
+          {(field) => <CodeInput {...field} value={code} onChange={setCode} />}
         </GateField>
       )}
+      {error && <GateAlert id={errorId}>{error}</GateAlert>}
       <PrimaryButton busy={busy} busyLabel="Checking…" disabled={enroll && !offer}>
         {enroll ? 'Turn on and sign in' : 'Sign in'}
       </PrimaryButton>
@@ -265,6 +301,7 @@ export function SecondStepForm({
           onClick={() => {
             setUseRecovery(!useRecovery);
             setError(null);
+            setWrong(false);
           }}
         >
           {useRecovery ? 'Use a code from the app' : 'Use a recovery code'}

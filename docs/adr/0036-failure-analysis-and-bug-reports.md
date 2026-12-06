@@ -5,6 +5,7 @@ Status: accepted, 2026-11-28
 Superseded in part by XEN-070 (2026-11-29): the legacy path and its AI providers are removed;
 `Session` rows it wrote keep their old statuses. Its provider choice and tenancy are superseded by
 ADR-0043 (marked below). Amended 2026-11-29: a slice cuts the recording ("Cutting the recording").
+Amended 2026-12-06: the library-app end reasons of ADR-0060 are the Hub's own.
 
 ## Context
 
@@ -24,7 +25,9 @@ first, and matched whole, are the reasons the Hub itself ends a failed session w
 - `device connection lost`, `lease lost` → `SESSION_LOST`;
 - `lease expired` → `TIMEOUT` (the client stopped sending commands);
 - `appium_start_failed`, `appium_session_failed`, `network_tunnel_unsupported`,
-  `network_capture_unsupported`, `network profile not applied` → **`SESSION_NOT_STARTED`**, a
+  `network_capture_unsupported`, `network profile not applied`, `no_device`, `library_app_failed`
+  (the Node's fetch or checks refused the build) and `library_app_unavailable` (the Hub refused it
+  after the grant, ADR-0060) → **`SESSION_NOT_STARTED`**, a
   new id. The plugin's ids are a contract: added to, never renamed.
 
 **When.** `SessionHistory.ended` tells `FailureAnalysis` after a failed end is committed, never

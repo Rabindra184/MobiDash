@@ -7,6 +7,7 @@ import {
   categorizeFailure,
   categorizeWithCrashes,
   hubReasonCategory,
+  keepsHubCategory,
   type CrashFact,
   type CommandError,
 } from '../../src/failures/failureCategories';
@@ -406,6 +407,13 @@ describe("the Hub's own end reasons", () => {
     ['network_tunnel_unsupported', 'SESSION_NOT_STARTED'],
     ['network_capture_unsupported', 'SESSION_NOT_STARTED'],
     ['network profile not applied', 'SESSION_NOT_STARTED'],
+    // A library app (ADR-0060): the build failed the Node's fetch or checks, or the Hub refused
+    // it after the grant. Not Appium's failure, but no session started either.
+    ['library_app_failed', 'SESSION_NOT_STARTED'],
+    ['library_app_unavailable', 'SESSION_NOT_STARTED'],
+    // A test of the session said it failed (`xenon: endTest`): filed as a test's own failure is
+    // (`failed_by_test`), since there is no category for a failed assertion.
+    ['test_failed', 'UNKNOWN'],
   ];
   for (const [reason, category] of cases) {
     it(`${reason} is ${category}, whatever failed before it`, () => {
@@ -416,6 +424,10 @@ describe("the Hub's own end reasons", () => {
 
   it('is matched whole: a test that writes the same words inside its own reason is not', () => {
     expect(categorizeFailure('my lease expired early', [])).to.equal('UNKNOWN');
+  });
+
+  it("knows a failed test as the Hub's own end reason, in the category a test's own failure gets before any crash", () => {
+    expect(hubReasonCategory('test_failed')).to.equal(categorizeFailure('failed_by_test', []));
   });
 
   it('files every reason under a category the analysis writes', () => {
@@ -464,16 +476,31 @@ describe('a failed session and the crashes the Node saw (ADR-0058)', () => {
     expect(categorizeWithCrashes('x', 'UNKNOWN', [])).to.equal('UNKNOWN');
   });
 
-  it("keeps a category the Hub's own end reason gave", () => {
-    for (const reason of [...Object.keys(HUB_REASONS), 'Hub shutdown', ' Lease Lost ']) {
+  it("keeps a category the Hub's own end reason gave, except a failed test's", () => {
+    const kept = Object.keys(HUB_REASONS).filter((r) => r !== 'test_failed');
+    for (const reason of [...kept, 'Hub shutdown', ' Lease Lost ']) {
       const category = categorizeFailure(reason, []);
       expect(hubReasonCategory(reason), reason).to.equal(category);
+      expect(keepsHubCategory(reason), reason).to.equal(true);
       expect(categorizeWithCrashes(reason, category, [c({})]), reason).to.equal(category);
     }
     // A test's own reason that a rule files as Session lost is not the Hub's.
     expect(hubReasonCategory('Session heartbeat timeout')).to.equal(undefined);
     expect(categorizeWithCrashes('Session heartbeat timeout', 'SESSION_LOST', [c({})])).to.equal(
       'APP_CRASH',
+    );
+  });
+
+  it('lets a crash of its app re-file a session a failed test ended (ADR-0058)', () => {
+    expect(keepsHubCategory('test_failed')).to.equal(false);
+    expect(keepsHubCategory(' Test_Failed ')).to.equal(false);
+    expect(categorizeWithCrashes('test_failed', 'UNKNOWN', [c({})])).to.equal('APP_CRASH');
+    expect(categorizeWithCrashes('test_failed', 'UNKNOWN', [c({ kind: 'anr' })])).to.equal(
+      'APP_NOT_RESPONDING',
+    );
+    // Another app's crash still says nothing about it.
+    expect(categorizeWithCrashes('test_failed', 'UNKNOWN', [c({ app: false })])).to.equal(
+      'UNKNOWN',
     );
   });
 });

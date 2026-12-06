@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="outer" timestamp="2026-12-06T09:00:00Z">
+    <testcase name="outerOnly" time="1"/>
+    <testsuite name="inner" timestamp="2026-12-06T09:05:00Z">
+      <testcase classname="pkg.Inner" name="innerCase" time="0.5"/>
+      <testsuite>
+        <testcase name="unnamedSuiteCase" time="0.25"/>
+      </testsuite>
+    </testsuite>
+    <testcase name="afterInner" time="2"/>
+  </testsuite>
+</testsuites>

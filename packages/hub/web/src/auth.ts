@@ -102,6 +102,15 @@ export function failureText(status: number, statusText: string, rawBody: string)
   return errorMessage(status, statusText, rawBody);
 }
 
+/**
+ * The sentence to show on a sign-in page for a failed request: the Hub's `message` when it sent
+ * one beside a code (`ip_not_allowed`), else the error's own text.
+ */
+export function signInErrorText(err: unknown): string {
+  const e = err as { detail?: string; message?: string } | null | undefined;
+  return e?.detail || e?.message || String(err);
+}
+
 export function parseJson(raw: string): unknown {
   if (!raw) return null;
   try {

@@ -244,10 +244,11 @@ export interface TimelineEntry {
   id: string;
   seq: number;
   /**
-   * `command` (a WebDriver command), `step` (`xenon: step`), `status` (a verdict, an end) or
-   * `note` (a line the test wrote with `xenon: debug`).
+   * `command` (a WebDriver command), `step` (`xenon: step`), `status` (a verdict, an end),
+   * `note` (a line the test wrote with `xenon: debug`) or `test` (a test's start, named by its id,
+   * or end, named by its verdict: `xenon: startTest` / `endTest`).
    */
-  kind: 'command' | 'step' | 'status' | 'note' | 'heal';
+  kind: 'command' | 'step' | 'status' | 'note' | 'heal' | 'test';
   at: string;
   durationMs: number;
   method: string | null;
@@ -264,6 +265,54 @@ export interface TimelineEntry {
     tunnelRequestId: number | null;
     clientRequestId: string | null;
   };
+}
+
+/**
+ * A build's test results (`GET /v1/builds/test-cases`, the Hub's `TestCaseReads`): one row per
+ * test id, a verdict per variant and every attempt under it.
+ */
+export interface TestSessionLink {
+  sessionId: string;
+  role: string | null;
+  device: { name: string | null; platform: string | null };
+  /** The test's window on the session; both null for a whole-session link. */
+  from: string | null;
+  to: string | null;
+  status: string;
+}
+
+export interface TestAttempt {
+  id: string;
+  attempt: number;
+  status: string;
+  /** `session` or `report`: where its verdict came from. */
+  source: string;
+  startedAt: string;
+  durationMs: number | null;
+  /** The failure text a test or report gave, at most 4000 characters. */
+  message: string | null;
+  sessions: TestSessionLink[];
+}
+
+export interface TestVariant {
+  /** '' when the test has none. */
+  variant: string;
+  /** Its newest attempt's. */
+  status: string;
+  flaky: boolean;
+  /** Oldest first. */
+  attempts: TestAttempt[];
+}
+
+export interface TestRow {
+  testCase: string;
+  suite: string | null;
+  variants: TestVariant[];
+}
+
+export interface TestPage {
+  tests: TestRow[];
+  next: string | null;
 }
 
 /** A file stored for a session: a screenshot or a device log. */

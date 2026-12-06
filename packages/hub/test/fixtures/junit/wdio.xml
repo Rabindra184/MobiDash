@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="wdio" time="12.4" tests="3" failures="1" errors="0">
+  <testsuite name="Login flow" timestamp="2026-12-06T10:00:00.000Z" time="9.1" tests="3" failures="1" errors="0" skipped="1">
+    <properties>
+      <property name="capabilities" value="platformName=Android"/>
+    </properties>
+    <testcase classname="login.accepts_valid_credentials" name="Login flow accepts valid credentials" time="3.25"/>
+    <testcase classname="login.rejects_bad_password" name="Login flow rejects a bad password" time="5.5">
+      <failure message="expected 'Welcome' to equal 'Invalid password'">AssertionError: expected 'Welcome' to equal 'Invalid password'
+    at Context.&lt;anonymous&gt; (login.e2e.ts:42:30)</failure>
+    </testcase>
+    <testcase classname="login.remembers_user" name="Login flow remembers the user" time="0">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>

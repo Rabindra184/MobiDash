@@ -20,7 +20,15 @@ import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
+import { endVerdictFromArgs, ignoredCapabilities, testRefFromArgs } from '../testcases/identity';
+import { cut } from '../testcases/text';
 import {
+  MAX_TEST_CASES_PER_BUILD,
+  MAX_WINDOWS_PER_SESSION,
+  type TestCaseService,
+} from '../testcases/TestCaseService';
+import {
+  AUTOMATION_APP_CAPABILITY,
   CommandError,
   NETWORK_TUNNEL_CAPABILITY,
   type NodeGateway,
@@ -149,6 +157,15 @@ import {
   type Thresholds,
 } from '../session/SessionPerformance';
 import { parseCapabilities } from '../device/capabilities';
+import { readLibraryAppRef, scrubAppPath, withApp } from './libraryAppRef';
+import {
+  LIBRARY_APP_CAPABILITY,
+  libraryAppOf,
+  type LibraryAppBinding,
+} from '../session/sessionApp';
+// Types only: the library (and the object store behind it) loads with artifact storage, and
+// /wd/hub must load without it.
+import type { AppLibraryError, AppLibraryService } from '../apps/AppLibraryService';
 
 export { sessionAppPackage };
 
@@ -266,7 +283,24 @@ const CA_REASONS: ReadonlySet<string> = new Set([
  * wait) are unaffected: only a slow start of a simulator is waited on longer.
  */
 export const SIMULATOR_SETTLE_ALLOWANCE_MS = 180_000;
+
+/**
+ * Listed by a Node, and by each device it can do it for, that fetches a library app inside
+ * `automation.start` and answers its path (ADR-0060).
+ */
+export const AUTOMATION_APP = AUTOMATION_APP_CAPABILITY;
+/**
+ * What a start that carries an app gets beyond the usual: the Node's fetch is bounded at 270 s,
+ * and Appium installs the build in `POST /session` after it.
+ */
+export const APP_START_ALLOWANCE_MS = 300_000;
+/**
+ * How often a session being created renews its lease. Only a test's commands renew it once it
+ * runs, and a start (a simulator's allowances, an app's fetch and install) can outlast it.
+ */
+export const START_RENEW_INTERVAL_MS = 60_000;
 import type { AuditSink } from '../audit/AuditService';
+import { actorOf } from '../audit/context';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
 import type { HealingDefaults } from '../healing/HealingSettings';
 
@@ -335,6 +369,18 @@ export interface AutomationOptions {
   /** One WebDriver command, end to end. Appium session creation can take minutes. */
   requestTimeoutMs?: number;
   sweepIntervalMs?: number;
+  /**
+   * The app library (ADR-0060): a session naming `xenon://<app id>` in `appium:app` gets that
+   * build. Without it, such a session is refused (artifact storage is not configured).
+   */
+  apps?: Pick<AppLibraryService, 'resolveForSession' | 'startParams'>;
+  /** How often a session being created renews its lease, from the grant until it is active. */
+  startRenewIntervalMs?: number;
+  /**
+   * `xenon: startTest` / `xenon: endTest`, and a failed test failing its session at the quit.
+   * Without it the two scripts are refused and a quit ends as it always did.
+   */
+  testCases?: Pick<TestCaseService, 'openWindow' | 'closeWindow' | 'failedForEnd'>;
 }
 
 interface Tunnel {
@@ -346,6 +392,123 @@ interface Tunnel {
   rejectConnected: (err: Error) => void;
   nextId: number;
   pending: Map<number, { resolve: (r: WebDriverReply) => void; timer: NodeJS.Timeout }>;
+  /**
+   * The library app's file on the Node and the reference the client wrote (ADR-0060). Every
+   * reply on the tunnel shows the reference instead of the path: the create's, a test's later
+   * commands', and the Hub's own requests (healing, vision, the inspector).
+   */
+  app: TunnelApp | null;
+}
+
+interface TunnelApp {
+  path: string;
+  /** The path as it appears inside a JSON string. */
+  escaped: string;
+  written: string;
+}
+
+/** A reply body with the Node's path of the session's app replaced by the client's reference. */
+function withoutAppPath(body: string, app: TunnelApp | null): string {
+  if (!app || typeof body !== 'string') return body;
+  // Replies can be large (a page source, a screenshot): copied only when the path is in them.
+  if (!body.includes(app.path) && !body.includes(app.escaped)) return body;
+  return scrubAppPath(body, app.path, app.written);
+}
+
+/**
+ * A library app a create names (ADR-0060), and what its `app.install` audit event says. Filled in
+ * as the create goes, and recorded once when it answers, whichever way it ends.
+ */
+interface CreateApp {
+  appId: string | null;
+  written: string;
+  packageId?: string;
+  sessionId?: string;
+  deviceId?: string;
+  udid?: string;
+  /** Set once Appium's session exists: the build was handed to it. */
+  provided: boolean;
+  /** Why it was not, as a code: never Appium's or the Node's words. */
+  reason?: string;
+}
+
+/** What a create shares with `newSession`, which settles it however the create ends. */
+interface Starting {
+  /** The v1 session, from the grant until the create answers. */
+  id?: string;
+  /** Renews the lease from the grant until the session is active. */
+  renewal?: { lost: boolean; stop(): void };
+  app?: CreateApp;
+}
+
+/**
+ * The Node's refusals of a library app it was asked to fetch (the codes of `app.install`): only
+ * the codes nothing else in an `automation.start` answers (crates/xenon-node `apps.rs`
+ * `fetch_for_session`, `sim_install.rs`). Not `unsupported` or `invalid_params`, which a start
+ * also answers for a tunnel or capture it cannot serve: the Hub checks the app's own
+ * `unsupported` cases (`automation.app`, `app.install`) before the start.
+ */
+const APP_FETCH_CODES: ReadonlySet<string> = new Set([
+  'download_failed',
+  'checksum_mismatch',
+  'platform_mismatch',
+  'protected_app',
+  'baseline_app',
+  'baseline_unknown',
+  'wrong_target',
+  'invalid_app',
+  'install_failed',
+]);
+
+/** Shortest and longest local path of a library app the Hub believes from a Node. */
+const APP_PATH_MIN = 8;
+const APP_PATH_MAX = 4096;
+
+/**
+ * The Node's path of a session's library app, or null when it is not one: every reply on the
+ * tunnel has it replaced, so a short or relative value could rewrite unrelated text.
+ */
+function readableAppPath(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length < APP_PATH_MIN || value.length > APP_PATH_MAX) return null;
+  // POSIX, or a Windows drive path.
+  return value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) ? value : null;
+}
+
+function isAppLibraryError(err: unknown): err is AppLibraryError {
+  return err instanceof Error && err.name === 'AppLibraryError' && 'status' in err;
+}
+
+/** What a client is told about a library app the Hub refused (same words for hidden and gone). */
+function appRefusal(err: AppLibraryError): string {
+  return err.code === 'not_found' ? 'unknown app' : err.message;
+}
+
+const text = (value: unknown): string | undefined =>
+  typeof value === 'string' && value !== '' ? value : undefined;
+
+/** `xenon:capabilities` as a list: an array, or a comma-separated string. */
+function capabilityList(listed: unknown): unknown[] {
+  return Array.isArray(listed)
+    ? listed
+    : typeof listed === 'string'
+      ? listed.split(',').map((c) => c.trim())
+      : [];
+}
+
+/** The Hub's own record, deleted wherever Appium would read a client's copy of it. */
+function withoutLibraryApp(caps: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...caps };
+  delete out[LIBRARY_APP_CAPABILITY];
+  for (const key of ['appium:options', 'options']) {
+    const options = out[key];
+    if (options && typeof options === 'object' && !Array.isArray(options)) {
+      const copy = { ...(options as Record<string, unknown>) };
+      delete copy[LIBRARY_APP_CAPABILITY];
+      out[key] = copy;
+    }
+  }
+  return out;
 }
 
 interface AutomationSession {
@@ -528,6 +691,17 @@ function unreachable(reply: WebDriverReply): boolean {
   return reply.status === 502 || reply.status === 504;
 }
 
+/** What a test is answered when `xenon: startTest` cannot open its window. */
+const TEST_START_REFUSALS: Record<
+  'too_many' | 'unknown_session' | 'manual' | 'not_running',
+  string
+> = {
+  too_many: `too many tests: a session opens at most ${MAX_WINDOWS_PER_SESSION}, a build holds at most ${MAX_TEST_CASES_PER_BUILD}`,
+  unknown_session: 'this session has no history to keep tests in',
+  manual: 'a manual session is never a test case',
+  not_running: 'this session has ended',
+};
+
 /** A `/elements` answer that found nothing: 200 with an empty list. */
 function isEmptyList(reply: WebDriverReply): boolean {
   if (reply.status !== 200) return false;
@@ -574,7 +748,8 @@ export function capabilitiesForDevice(
   device: AllocatedSession['device'],
 ): Record<string, unknown> {
   const platform = (device.platform ?? '').toLowerCase();
-  const caps = withoutPinned(requested);
+  // The Hub's own record of a library app is never Appium's (ADR-0060).
+  const caps = withoutPinned(withoutLibraryApp(requested));
   // Appium lifts what is inside `appium:options` to the top level, over what is already there.
   const options = caps['appium:options'];
   if (options && typeof options === 'object' && !Array.isArray(options)) {
@@ -655,6 +830,9 @@ export class AutomationService {
   private readonly healing: AutomationOptions['healing'] | null;
   private readonly vision: VisionCommands | null;
   private readonly audit: AuditSink | null;
+  private readonly apps: AutomationOptions['apps'] | null;
+  private readonly testCases: AutomationOptions['testCases'] | null;
+  private readonly startRenewIntervalMs: number;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly tunnels = new Map<string, Tunnel>();
   private readonly active = new Map<string, AutomationSession>();
@@ -715,6 +893,9 @@ export class AutomationService {
     this.healing = options.healing ?? null;
     this.vision = options.vision ?? null;
     this.audit = options.audit ?? null;
+    this.apps = options.apps ?? null;
+    this.testCases = options.testCases ?? null;
+    this.startRenewIntervalMs = options.startRenewIntervalMs ?? START_RENEW_INTERVAL_MS;
   }
 
   /** Record a timeline entry; returns the headers that name it to the client. */
@@ -823,7 +1004,7 @@ export class AutomationService {
     create.setAttribute(ATTR.ORG_ID, principal.orgId);
     const began = Date.now();
     let reply: WebDriverReply;
-    const starting: { id?: string } = {};
+    const starting: Starting = {};
     try {
       // The Node's spans for Appium's start join the create's (docs/adr/0040).
       reply = await this.createSession(principal, body, context, nodeTraceOf(create), starting);
@@ -831,8 +1012,11 @@ export class AutomationService {
       endWithReply(create, 500, 'session not created');
       throw err;
     } finally {
-      // Started (now in `active`) or failed (its lease ended): either way no longer starting.
+      // Started (now in `active`, renewed by its commands) or failed (its lease ended): either
+      // way no longer starting.
+      starting.renewal?.stop();
       if (starting.id) this.starting.delete(starting.id);
+      if (starting.app) await this.auditApp(principal, starting.app);
     }
     const appiumId = reply.status < 400 ? sessionIdOf(reply) : null;
     const session = appiumId ? this.active.get(appiumId) : undefined;
@@ -868,7 +1052,7 @@ export class AutomationService {
     body: any,
     context: CommandContext = {},
     trace: NodeTraceContext | null = null,
-    starting: { id?: string } = {},
+    starting: Starting = {},
   ): Promise<WebDriverReply> {
     const orgId = principal.orgId;
     const startedAt = new Date();
@@ -880,7 +1064,13 @@ export class AutomationService {
     if (translated.ignored.length > 0) {
       log.info(`New session: plugin capabilities with no effect: ${translated.ignored.join('; ')}`);
     }
-    const requested = translated.capabilities;
+    // A client's `xenon:libraryApp` is dropped before anything reads it: only the Hub says which
+    // library app a session runs (ADR-0060).
+    const requested = withoutLibraryApp(translated.capabilities);
+    // A library app is resolved first: it fills in the platform the checks below read.
+    const library = await this.resolveLibraryApp(principal, requested, starting);
+    if ('refused' in library) return library.refused;
+    const libraryApp = library.app;
     // A network profile is checked before any device is leased (docs/adr/0032).
     const profile = requestedProfile(requested);
     if (profile && typeof profile === 'object') {
@@ -994,8 +1184,13 @@ export class AutomationService {
         queueTimeoutMs,
         waitMs: queueTimeoutMs,
         webdriver: true,
+        ...(libraryApp ? { libraryApp: libraryApp.binding } : {}),
       });
     } catch (err) {
+      if (starting.app) {
+        starting.app.reason =
+          err instanceof SdkLeaseError ? err.code : (err as Error)?.name || 'refused';
+      }
       if (err instanceof ReservationOwnerError || err instanceof PoolAccessError) {
         return webdriverError(403, 'session not created', err.message);
       }
@@ -1013,6 +1208,9 @@ export class AutomationService {
     }
     // The session's creation is the first entry of its timeline, failed or not.
     const cursor = this.timeline?.cursor(orgId, outcome.sessionId) ?? null;
+    // A test identity or build information it cannot read never fails the start: dropped, and
+    // said so by name only.
+    const ignoredIdentity = ignoredCapabilities(requested);
     const started = (reply: WebDriverReply, extra: Partial<TimelineEntry> = {}): WebDriverReply => {
       if (!cursor) return reply;
       const failure = errorOf(reply.status, reply.body);
@@ -1029,6 +1227,16 @@ export class AutomationService {
         clientRequestId: context.clientRequestId,
         ...extra,
       });
+      if (ignoredIdentity.length > 0) {
+        // A note, never a status: the dashboard reads every status entry as a verdict.
+        this.record(cursor, {
+          kind: 'note',
+          name: 'test identity ignored',
+          detail: ignoredIdentity.splice(0).join(', '),
+          startedAt: new Date(),
+          durationMs: 0,
+        });
+      }
       return { ...reply, headers: { ...reply.headers, ...headers } };
     };
     if (outcome.status !== 'ALLOCATED') {
@@ -1038,6 +1246,11 @@ export class AutomationService {
           : `${outcome.status.toLowerCase()}: ${'reason' in outcome ? outcome.reason : ''}`;
       if (outcome.status === 'QUEUED')
         await this.sessions.end(outcome.sessionId, orgId, 'no_device');
+      if (starting.app) {
+        starting.app.sessionId = outcome.sessionId;
+        starting.app.reason =
+          outcome.status === 'QUEUED' ? 'no_device' : outcome.status.toLowerCase();
+      }
       const reply = started(
         webdriverError(500, 'session not created', `Xenon could not allocate a device: ${why}`),
       );
@@ -1047,6 +1260,16 @@ export class AutomationService {
     // From here the session holds a device: an Appium session's, even before Appium answers.
     this.starting.add(outcome.sessionId);
     starting.id = outcome.sessionId;
+    // Only a test's commands renew a running session's lease; until it runs, the Hub does, since
+    // a start (a simulator's allowances, an app's fetch and install) can outlast the lease.
+    starting.renewal = this.renewWhileStarting(outcome.sessionId, orgId);
+    if (starting.app) {
+      Object.assign(starting.app, {
+        sessionId: outcome.sessionId,
+        deviceId: outcome.device.id,
+        udid: outcome.device.udid,
+      });
+    }
 
     // The device must be able to serve the tunnel; it never runs silently without it.
     let channel: { channelId: string; connected: Promise<void> } | null = null;
@@ -1082,6 +1305,22 @@ export class AutomationService {
       });
     }
 
+    // Its device reported fetching library apps, but its Node must still list it now: one that
+    // reconnected as an older version would ignore the app and start Appium on the reference.
+    if (libraryApp && this.gateway.supports?.(outcome.device.nodeId, AUTOMATION_APP) !== true) {
+      if (channel) this.networkTunnels!.closeChannel(channel.channelId, 'session not started');
+      await this.sessions.end(outcome.sessionId, orgId, 'library_app_unavailable', 'failed');
+      starting.app!.reason = 'not_supported_by_node';
+      const reply = started(
+        webdriverError(
+          500,
+          'session not created',
+          "Xenon could not install the library app: the device's Node cannot install a library app; upgrade it",
+        ),
+      );
+      await this.timeline?.flush();
+      return reply;
+    }
     // A simulator app runs as its Node's macOS user: Appium installs one only on a Node that
     // opted in, which its device then lists as `app.install` (docs/adr/0039).
     const appInstalls = await this.appInstallsAllowed(outcome.device.id);
@@ -1140,6 +1379,33 @@ export class AutomationService {
       await this.timeline?.flush();
       return reply;
     }
+    // The library app is read again (the request may have waited while it was deleted or
+    // hidden) and its download URL minted for the Node only, just before the start.
+    let appParams: Awaited<ReturnType<AppLibraryService['startParams']>> | null = null;
+    if (libraryApp) {
+      try {
+        appParams = await this.apps!.startParams(principal, libraryApp.appId, {
+          id: outcome.device.id,
+          udid: outcome.device.udid,
+        });
+      } catch (err) {
+        // The session holds a device: whatever went wrong, it is ended rather than left to expire.
+        const known = isAppLibraryError(err);
+        if (!known) log.warn(`Library app for session ${outcome.sessionId} not read: ${err}`);
+        if (channel) this.networkTunnels!.closeChannel(channel.channelId, 'session not started');
+        await this.sessions.end(outcome.sessionId, orgId, 'library_app_unavailable', 'failed');
+        starting.app!.reason = known ? err.code : 'internal_error';
+        const reply = started(
+          webdriverError(
+            500,
+            'session not created',
+            `Xenon could not install the library app: ${known ? appRefusal(err) : 'internal error'}`,
+          ),
+        );
+        await this.timeline?.flush();
+        return reply;
+      }
+    }
     // The organisation's healing default is read while Appium starts, so keeping the session
     // below waits on nothing new (a tunnel close or shutdown in between would race it). Never
     // rejects.
@@ -1174,7 +1440,9 @@ export class AutomationService {
         timeoutMs:
           (outcome.device.deviceType === 'simulator'
             ? this.startTimeoutMs + SIMULATOR_SETTLE_ALLOWANCE_MS
-            : this.startTimeoutMs) + (startProfile ? NETWORK_TIMEOUT_MS : 0),
+            : this.startTimeoutMs) +
+          (startProfile ? NETWORK_TIMEOUT_MS : 0) +
+          (appParams ? APP_START_ALLOWANCE_MS : 0),
         params: {
           tunnel_id: appiumTunnel.id,
           platform: outcome.device.platform,
@@ -1203,11 +1471,27 @@ export class AutomationService {
             : {}),
           // Only to the Node, never to a client; an older Node ignores it.
           ...(trace ? { trace } : {}),
+          // Only to a Node that lists AUTOMATION_APP. Its URL is a bearer secret: never logged.
+          ...(appParams ? { app: appParams } : {}),
         },
       });
       const startAnswer = nodeProtocol.parseAutomationStartResult(startResult);
       captureAnswer = startAnswer?.capture;
       startNetwork = startProfile ? startAnswer?.network : undefined;
+      if (libraryApp) {
+        // Without the file's path Appium would be handed the reference itself. Never quoted:
+        // nothing scrubs it from the reply yet.
+        const path = readableAppPath(startAnswer?.app?.path);
+        if (!path) {
+          throw new Error("the device's Node answered no readable path for the library app");
+        }
+        // Set before any request goes down the tunnel, so no reply is read unscrubbed.
+        appiumTunnel.app = {
+          path,
+          escaped: JSON.stringify(path).slice(1, -1),
+          written: libraryApp.written,
+        };
+      }
       await withTimeout(
         appiumTunnel.connected,
         this.startTimeoutMs,
@@ -1221,20 +1505,40 @@ export class AutomationService {
         );
       }
     } catch (err) {
-      this.closeTunnel(appiumTunnel, (err as Error).message);
+      // A Node that quotes its download URL in an error must not pass it on.
+      const why = appParams
+        ? scrubAppPath((err as Error).message, appParams.download.url, '[download URL]')
+        : (err as Error).message;
+      this.closeTunnel(appiumTunnel, why);
       if (channel) {
         this.networkTunnels!.closeChannel(channel.channelId, 'session not started');
-        // The Node may have started Appium and changed the phone's proxy: undo both.
-        await this.stopOnNode(outcome, appiumTunnel);
       }
+      // The Node may have started Appium and changed the phone's proxy: undo both. With an app,
+      // it drops the fetch and the file, failed or timed out (ADR-0060).
+      if (channel || appParams) await this.stopOnNode(outcome, appiumTunnel);
       // The Node refused the profile before starting Appium (docs/adr/0049): as when it is
       // refused once Appium is up, no session rather than one on the wrong network.
       const profileRefused =
         err instanceof CommandError && err.nodeCode === 'network_profile_failed';
+      // The Node's refusal of the app (its fetch or its checks): the Node's failure, never the
+      // device's, so nothing counts towards quarantine (only a refused grant does).
+      const appRefused =
+        appParams && err instanceof CommandError && APP_FETCH_CODES.has(err.nodeCode ?? '')
+          ? err.nodeCode!
+          : null;
+      if (starting.app) {
+        starting.app.reason =
+          appRefused ?? (profileRefused ? 'network_profile_failed' : 'appium_start_failed');
+      }
+      // A build that failed the Node's fetch or checks is not Appium failing (ADR-0036).
       await this.sessions.end(
         outcome.sessionId,
         orgId,
-        profileRefused ? 'network profile not applied' : 'appium_start_failed',
+        profileRefused
+          ? 'network profile not applied'
+          : appRefused
+            ? 'library_app_failed'
+            : 'appium_start_failed',
         'failed',
       );
       const reply = started(
@@ -1242,8 +1546,10 @@ export class AutomationService {
           500,
           'session not created',
           profileRefused
-            ? `Xenon could not apply the network profile ${startProfile}: ${(err as Error).message.slice(0, 300)}`
-            : `Appium did not start on the device's Node: ${(err as Error).message}`,
+            ? `Xenon could not apply the network profile ${startProfile}: ${why.slice(0, 300)}`
+            : appRefused
+              ? `Xenon could not install the library app ${libraryApp!.written}: ${why}`
+              : `Appium did not start on the device's Node: ${why}`,
         ),
         device,
       );
@@ -1251,7 +1557,23 @@ export class AutomationService {
       return reply;
     }
 
-    const caps = capabilitiesForDevice(requested, outcome.device);
+    // The renewal failed while the Node started Appium: the device may already be another's.
+    if (starting.renewal?.lost) {
+      return this.leaseLostWhileStarting(
+        outcome,
+        orgId,
+        appiumTunnel,
+        channel,
+        null,
+        starting,
+        started,
+      );
+    }
+    // Appium is given the Node's file wherever the test named the reference.
+    const caps = capabilitiesForDevice(
+      appiumTunnel.app ? withApp(requested, appiumTunnel.app.path) : requested,
+      outcome.device,
+    );
     const { reply, requestId } = await this.forward(
       appiumTunnel,
       'POST',
@@ -1268,6 +1590,7 @@ export class AutomationService {
       this.closeTunnel(appiumTunnel, 'appium refused the session');
       await this.stopOnNode(outcome, appiumTunnel);
       await this.sessions.end(outcome.sessionId, orgId, 'appium_session_failed', 'failed');
+      if (starting.app) starting.app.reason = 'appium_session_failed';
       const refused = started(
         reply.status >= 400
           ? reply
@@ -1277,6 +1600,19 @@ export class AutomationService {
       await this.timeline?.flush();
       return refused;
     }
+    if (starting.renewal?.lost) {
+      return this.leaseLostWhileStarting(
+        outcome,
+        orgId,
+        appiumTunnel,
+        channel,
+        appiumId,
+        starting,
+        started,
+      );
+    }
+    // Appium has the session, so it was given the build (with noReset it may install nothing).
+    if (starting.app) starting.app.provided = true;
     const answered = started(reply, {
       ...device,
       tunnelRequestId: requestId,
@@ -1398,6 +1734,182 @@ export class AutomationService {
       `Automation session ${appiumId} on ${outcome.device.udid} (lease ${outcome.sessionId})`,
     );
     return answered;
+  }
+
+  /**
+   * The library app a create names in `appium:app` (ADR-0060), resolved before any device is
+   * leased: refused here when it cannot be used, else it fills in what the lease reads (the
+   * platform, an iOS build's kind of device, a device whose Node can fetch it) and the Hub's own
+   * `xenon:libraryApp`, so every reader of the session's app sees it. Appium never gets that.
+   */
+  private async resolveLibraryApp(
+    principal: Principal,
+    requested: Record<string, unknown>,
+    starting: Starting,
+  ): Promise<
+    | { refused: WebDriverReply }
+    | { app: { appId: string; written: string; binding: LibraryAppBinding } | null }
+  > {
+    const ref = readLibraryAppRef(requested);
+    if (!ref) return { app: null };
+    if ('refusal' in ref) {
+      starting.app = { appId: null, written: '', provided: false, reason: 'invalid_reference' };
+      return { refused: webdriverError(400, 'invalid argument', ref.refusal) };
+    }
+    const app: CreateApp = { appId: ref.appId, written: ref.written, provided: false };
+    starting.app = app;
+    const refuse = (status: number, reason: string, message: string) => {
+      app.reason = reason;
+      return {
+        refused: webdriverError(
+          status,
+          status === 400 ? 'invalid argument' : 'session not created',
+          message,
+        ),
+      };
+    };
+    if (!this.apps) {
+      return refuse(
+        400,
+        'no_app_library',
+        'appium:app names a library app, but this Hub has no app library (artifact storage is not configured)',
+      );
+    }
+    if (!can(principal, 'artifacts:read')) {
+      return refuse(403, 'forbidden', 'Missing permission artifacts:read for a library app');
+    }
+    // Only well-formed pins narrow the choice: the lease's own reading refuses the rest.
+    const udids = requested['xenon:udids'];
+    let resolved;
+    try {
+      resolved = await this.apps.resolveForSession(principal, ref.appId, {
+        platform: text(requested.platformName) ?? text(requested['appium:platformName']),
+        deviceType: text(requested['xenon:deviceType']),
+        udid: text(requested['appium:udid']),
+        udids:
+          Array.isArray(udids) && udids.every((u) => typeof u === 'string') ? udids : undefined,
+      });
+    } catch (err) {
+      if (!isAppLibraryError(err)) throw err;
+      return refuse(
+        err.status >= 500 ? 500 : err.status === 403 ? 403 : 400,
+        err.code,
+        `appium:app names a library app Xenon cannot use: ${appRefusal(err)}`,
+      );
+    }
+    app.packageId = resolved.packageId;
+    if (!text(requested.platformName)) {
+      requested.platformName = resolved.platform === 'ios' ? 'iOS' : 'Android';
+    }
+    // `null` reads as absent everywhere else (the lease too), so it is no choice of its own.
+    if (resolved.deviceType && requested['xenon:deviceType'] == null) {
+      requested['xenon:deviceType'] = resolved.deviceType;
+    }
+    // Only a device whose Node can fetch the app is chosen, as capture adds its own. Any other
+    // kind of value is left for the lease to refuse, as it would without a library app.
+    const listed = requested['xenon:capabilities'];
+    if (listed == null || Array.isArray(listed) || typeof listed === 'string') {
+      requested['xenon:capabilities'] = [...new Set([...capabilityList(listed), AUTOMATION_APP])];
+    }
+    // Absent `devices`: any device (resolveForSession answers null for that, never an empty list).
+    const binding: LibraryAppBinding = {
+      id: resolved.id,
+      packageId: resolved.packageId,
+      ...(resolved.deviceIds ? { devices: resolved.deviceIds } : {}),
+    };
+    requested[LIBRARY_APP_CAPABILITY] = binding;
+    return { app: { appId: resolved.id, written: ref.written, binding } };
+  }
+
+  /**
+   * Renews a session's lease every `startRenewIntervalMs` while it starts. A renewal that finds
+   * no lease marks it lost, and the create gives up at its next step; one that fails otherwise
+   * (the database) is tried again at the next tick.
+   */
+  private renewWhileStarting(sessionId: string, orgId: string): Starting['renewal'] {
+    let busy = false;
+    const renewal = {
+      lost: false,
+      stop: () => clearInterval(timer),
+    };
+    const timer = setInterval(() => {
+      if (busy || renewal.lost) return;
+      busy = true;
+      this.sessions
+        .renew(sessionId, orgId, this.leaseTtlMs)
+        .then((expiresAt) => {
+          if (!expiresAt) renewal.lost = true;
+        })
+        // The session id only: the error could name a path or an address.
+        .catch(() => log.warn(`Lease of starting session ${sessionId} not renewed; trying again`))
+        .finally(() => {
+          busy = false;
+        });
+    }, this.startRenewIntervalMs);
+    timer.unref?.();
+    return renewal;
+  }
+
+  /** A create whose lease ended while Appium started: nothing of it may stay on the device. */
+  private async leaseLostWhileStarting(
+    outcome: AllocatedSession,
+    orgId: string,
+    tunnel: Tunnel,
+    channel: { channelId: string } | null,
+    appiumId: string | null,
+    starting: Starting,
+    started: (reply: WebDriverReply, extra?: Partial<TimelineEntry>) => WebDriverReply,
+  ): Promise<WebDriverReply> {
+    if (appiumId) {
+      // Appium's session would go on running on a device that may already be another's.
+      await this.forward(
+        tunnel,
+        'DELETE',
+        `/session/${encodeURIComponent(appiumId)}`,
+        undefined,
+        false,
+        null,
+        30_000,
+      );
+    }
+    if (channel) this.networkTunnels!.closeChannel(channel.channelId, 'session not started');
+    this.closeTunnel(tunnel, 'lease lost');
+    await this.stopOnNode(outcome, tunnel);
+    await this.sessions.end(outcome.sessionId, orgId, 'lease lost', 'failed');
+    if (starting.app) starting.app.reason = 'lease_lost';
+    const reply = started(
+      webdriverError(
+        500,
+        'session not created',
+        'The device lease for this session ended while Appium was starting',
+      ),
+      { detail: outcome.device.udid, tunnelId: tunnel.id },
+    );
+    await this.timeline?.flush();
+    return reply;
+  }
+
+  /**
+   * One `app.install` event per create that named a library app (ADR-0060): success once
+   * Appium's session exists, else a failure with a code. Never the download URL or the path.
+   */
+  private async auditApp(principal: Principal, app: CreateApp): Promise<void> {
+    const detail: Record<string, string> = { via: 'capability' };
+    for (const key of ['packageId', 'sessionId', 'deviceId', 'udid'] as const) {
+      const value = app[key];
+      if (value) detail[key] = value;
+    }
+    await this.audit
+      ?.record({
+        orgId: principal.orgId,
+        action: 'app.install',
+        actor: actorOf(principal),
+        target: app.appId ? { type: 'app', id: app.appId } : null,
+        outcome: app.provided ? 'success' : 'failure',
+        ...(app.provided ? {} : { reason: app.reason ?? 'session_not_created' }),
+        detail,
+      })
+      .catch(() => undefined);
   }
 
   /**
@@ -1630,7 +2142,13 @@ export class AutomationService {
       );
     }
     if (method === 'DELETE' && rest === '') {
-      const declared = session.declared;
+      // The test's own verdict for the session always stands; else a test that said it failed
+      // fails the session.
+      const declared =
+        session.declared ??
+        ((await this.failedByTest(session))
+          ? { result: 'failed' as const, reason: 'test_failed' }
+          : null);
       await this.finish(
         session,
         declared?.result === 'failed' ? (declared.reason ?? 'failed_by_test') : 'ended_by_client',
@@ -1639,6 +2157,90 @@ export class AutomationService {
       );
     }
     return { ...reply, headers: { ...reply.headers, ...headers } };
+  }
+
+  /**
+   * Whether a test of this session said it failed, so the quit fails the session
+   * (`TestCaseService.failedForEnd`, which also closes a test still open with no verdict). A read
+   * that fails keeps today's result: the quit must still end the session and its lease.
+   */
+  private async failedByTest(session: AutomationSession): Promise<boolean> {
+    if (!this.testCases) return false;
+    const { sessionId } = session.leaseSession;
+    try {
+      return await this.testCases.failedForEnd(session.orgId, sessionId);
+    } catch (err: any) {
+      log.warn(`Session ${sessionId}: its tests' verdicts were not read (${err?.code ?? 'error'})`);
+      return false;
+    }
+  }
+
+  /**
+   * `xenon: startTest` (`{ testCase, suite?, role?, variant? }` or the id alone) opens a test's
+   * window on this session, closing an open one with no verdict; `xenon: endTest`
+   * (`{ status: passed | failed | skipped, message? }` or the status alone) closes it. Both answer
+   * `{ testCaseId }`. The failure message is kept on the test case only: never on the timeline,
+   * which bug reports and the AI diagnosis read, nor in a log.
+   */
+  private async testCaseScript(
+    session: AutomationSession,
+    kind: 'startTest' | 'endTest',
+    args: unknown[],
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    const refuse = (message: string) =>
+      this.noteFailure(
+        session,
+        kind === 'startTest' ? 'test start refused' : 'test end refused',
+        startedAt,
+        correlation,
+        webdriverError(400, 'invalid argument', `xenon: ${kind}: ${message}`),
+      );
+    if (!this.testCases) return refuse('test cases are not available');
+    const { orgId } = session;
+    const { sessionId } = session.leaseSession;
+    const testCases = this.testCases;
+    let testCaseId: string;
+    let name: string;
+    let detail: string | null = null;
+    try {
+      if (kind === 'startTest') {
+        const ref = testRefFromArgs(args[0] ?? null);
+        if (typeof ref === 'string') return refuse(ref);
+        const opened = await testCases.openWindow(orgId, sessionId, ref, startedAt);
+        if ('refused' in opened) return refuse(TEST_START_REFUSALS[opened.refused]);
+        testCaseId = opened.testCaseId;
+        name = cut(ref.testCase, 200);
+        detail = ref.suite;
+      } else {
+        const verdict = endVerdictFromArgs(args[0] ?? null);
+        if (typeof verdict === 'string') return refuse(verdict);
+        const closed = await testCases.closeWindow(orgId, sessionId, verdict, startedAt);
+        if (!closed) return refuse('no test is open on this session');
+        testCaseId = closed.testCaseId;
+        name = verdict.status;
+      }
+    } catch (err: any) {
+      // The error code only: a message could repeat the test's id or its failure text.
+      log.warn(`Session ${sessionId}: xenon: ${kind} not kept (${err?.code ?? 'error'})`);
+      return this.noteFailure(
+        session,
+        kind === 'startTest' ? 'test start refused' : 'test end refused',
+        startedAt,
+        correlation,
+        webdriverError(500, 'unknown error', `xenon: ${kind}: not kept, try again`),
+      );
+    }
+    const headers = this.record(session.timeline, {
+      kind: 'test',
+      name,
+      detail,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    return { status: 200, body: JSON.stringify({ value: { testCaseId } }), headers };
   }
 
   /**
@@ -1710,6 +2312,9 @@ export class AutomationService {
     }
     if (script.kind === 'assertPerformance') {
       return this.assertPerformance(session, script.args, startedAt, correlation);
+    }
+    if (script.kind === 'startTest' || script.kind === 'endTest') {
+      return this.testCaseScript(session, script.kind, script.args, startedAt, correlation);
     }
     if (script.kind !== 'step' && script.kind !== 'status') {
       return this.pluginCommand(session, script.kind, script.args, startedAt, correlation);
@@ -1972,6 +2577,8 @@ export class AutomationService {
       | 'assertPerformance'
       | 'setAutowaitProperties'
       | 'getAutowaitProperties'
+      | 'startTest'
+      | 'endTest'
       | CaptureScript
     >,
     args: unknown[],
@@ -2068,7 +2675,7 @@ export class AutomationService {
         sessionId: outcome.sessionId,
         appiumId,
         platform,
-        appId: appIdOf(answered, requested),
+        appId: appIdOf(answered, requested) || libraryAppOf(requested)?.packageId || '',
         deviceUdid: outcome.device.udid,
         enabled: true,
         tiers: sessionTiers(requested),
@@ -2922,6 +3529,7 @@ export class AutomationService {
       rejectConnected,
       nextId: 0,
       pending: new Map(),
+      app: null,
     };
     this.tunnels.set(tunnel.id, tunnel);
     return tunnel;
@@ -3055,7 +3663,7 @@ export class AutomationService {
           if (reply.type !== 'http.response' || !pending) return;
           clearTimeout(pending.timer);
           tunnel.pending.delete(reply.id);
-          pending.resolve({ status: reply.status, body: reply.body });
+          pending.resolve({ status: reply.status, body: withoutAppPath(reply.body, tunnel.app) });
         });
         ws.on('close', () => {
           const session = [...this.active.values()].find((s) => s.tunnel === tunnel);

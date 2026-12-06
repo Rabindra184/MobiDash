@@ -203,6 +203,8 @@ impl Agent {
                 Arc::new(move |udid: &str| cleaner.baseline(udid))
             }),
         );
+        // What a Node that stopped mid-session left of its sessions' builds.
+        apps.clear_session_apps();
         let configure = Arc::new(
             DeviceConfig::new(
                 config.adb.clone(),
@@ -340,6 +342,7 @@ impl Agent {
                         crate::network_profile::AT_START.to_string(),
                         crate::network_profile::LOSS.to_string(),
                         crate::stream::KEYFRAME_CAPABILITY.to_string(),
+                        crate::apps::SESSION_APP.to_string(),
                     ])
                     .collect(),
             ),
@@ -629,9 +632,11 @@ impl Agent {
                             CommandType::StreamOpen => streams.open(&command).await,
                             CommandType::StreamClose => streams.close(&command),
                             CommandType::AutomationStart => {
-                                let start = automation
-                                    .clone()
-                                    .start_with(&command, Some(profiles.clone()));
+                                let start = automation.clone().start_with(
+                                    &command,
+                                    Some(profiles.clone()),
+                                    Some(apps.clone()),
+                                );
                                 start_after_grant(
                                     automation.starting(),
                                     &settling,
@@ -703,6 +708,8 @@ impl Agent {
                             CommandType::DeviceLogsOpen => live_logs.open(&command, platform).await,
                             CommandType::DeviceLogsClose => live_logs.close(&command),
                             CommandType::DeviceClipboard => {
+                                // A capture starting or stopping cuts an iPhone's connections.
+                                crate::ios_usb::wait_settled(&command.device_udid).await;
                                 let busy = automation.runs_on(&command.device_udid);
                                 clipboard.run(&command, platform, busy).await
                             }
@@ -841,6 +848,28 @@ impl Agent {
                                         holder.open(&command.device_udid, lease_id).await;
                                     }
                                     recorder.start(&command).await;
+                                    // An iPhone's clipboard is emptied for the new lease
+                                    // (docs/adr/0029). Its place in line is taken before the grant
+                                    // is answered, so a read waits for it; emptied once the phone
+                                    // stays put.
+                                    if platform == Some(Platform::Ios)
+                                        && !simulator
+                                        && capabilities::supports_on(
+                                            Platform::Ios,
+                                            &command.device_udid,
+                                            features,
+                                            capabilities::CLIPBOARD,
+                                        )
+                                    {
+                                        let udid = command.device_udid.clone();
+                                        let token = command.fencing_token();
+                                        let emptying = clipboard.begin_grant(&udid).await;
+                                        let clipboard = clipboard.clone();
+                                        tokio::spawn(async move {
+                                            crate::ios_usb::wait_settled(&udid).await;
+                                            clipboard.clear_for_grant(&udid, token, emptying).await;
+                                        });
+                                    }
                                     // Off the reply path: listing apps can be slow (an iPhone with a
                                     // live capture), and the Hub is waiting for this grant.
                                     let udid = command.device_udid.clone();

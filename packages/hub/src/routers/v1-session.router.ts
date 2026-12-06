@@ -53,6 +53,9 @@ import {
   sessionsCsv,
   type RunHistory,
 } from '../session/RunHistory';
+import type { TestCaseReads } from '../testcases/TestCaseReads';
+import type { TestCaseService } from '../testcases/TestCaseService';
+import { endVerdictFromArgs, testRefFromArgs } from '../testcases/identity';
 import { createLogger } from '@xenon/core';
 
 const log = createLogger('V1SessionRouter');
@@ -113,8 +116,13 @@ const optionalNumber = (value: unknown): number | undefined =>
  *                            (devices:control, the session's creator, lease held; ADR-0048)
  *   GET    /:sessionId/recording/burned?part=N  that part as MP4 with its marks burned in
  *                            (artifacts:read; 501 without ffmpeg; ADR-0048)
+ *   GET    /:sessionId/test-cases  the tests it served, in the order they began on it
+ *   POST   /:sessionId/test-cases/start { testCase, suite?, role?, variant? }: a test starts
+ *                            inside the running session (as `xenon: startTest`); { testCaseId }
+ *   POST   /:sessionId/test-cases/end { status: passed|failed|skipped, message? }: it ends
  *   DELETE /:sessionId       cancel a queued request or end an allocated session
- *                            (?result=failed&reason=... records a failed run)
+ *                            (?result=failed&reason=... records a failed run; with no result, a
+ *                            test that ended failed fails it, reason test_failed)
  *
  * Creating, renewing and ending need `sessions:create`; reading needs only membership of the
  * session's organisation, so a viewer can follow a run. Renewing and ending are bound to the
@@ -153,6 +161,13 @@ export function makeV1SessionRouter(
     inspector?: SessionInspector;
     /** Manual sessions (take control) become history only when their tester keeps them. */
     manual?: Pick<ManualSessions, 'keep' | 'keptOf' | 'purgeAt' | 'graceMs'>;
+    /** Tests started and ended inside a session, and a failed one failing its end. */
+    testCases?: Pick<
+      TestCaseService,
+      'openWindow' | 'closeWindow' | 'failedForEnd' | 'sessionState'
+    >;
+    /** The tests a session served, for the session page. */
+    testCaseReads?: Pick<TestCaseReads, 'forSession'>;
   },
 ): Router {
   const router = Router();
@@ -174,6 +189,21 @@ export function makeV1SessionRouter(
   const scopeOf = async (req: Request) => (await visibility?.runScope(req.principal!)) ?? null;
   const canCreate = requirePermission('sessions:create');
   const canControl = requirePermission('devices:control');
+
+  /**
+   * Whether a test of the session said it failed (`TestCaseService.failedForEnd`, which also
+   * closes a test still open with no verdict). A read that fails ends the session as today.
+   */
+  async function failedByTest(orgId: string, sessionId: string): Promise<boolean> {
+    const testCases = live?.testCases;
+    if (!testCases) return false;
+    try {
+      return await testCases.failedForEnd(orgId, sessionId);
+    } catch (err: any) {
+      log.warn(`Session ${sessionId}: its tests' verdicts were not read (${err?.code ?? 'error'})`);
+      return false;
+    }
+  }
 
   /** Answers 404 or 403 and returns false unless the caller may act on this session. */
   async function mayAct(req: Request, res: Response): Promise<boolean> {
@@ -885,13 +915,94 @@ export function makeV1SessionRouter(
     inspect((s, req) => s.find(req.principal!, req.params.sessionId, req.body ?? {})),
   );
 
+  // The tests the session served, readable like the session itself (a viewer follows a run).
+  router.get('/:sessionId/test-cases', async (req, res) => {
+    const reads = live?.testCaseReads;
+    if (!reads) {
+      return res.status(503).json({ error: 'test_cases_unavailable', message: 'not configured' });
+    }
+    try {
+      const testCases = await reads.forSession(
+        req.principal!.orgId,
+        req.params.sessionId,
+        await scopeOf(req),
+      );
+      if (!testCases) return res.status(404).json({ error: 'unknown session' });
+      res.json({ testCases });
+    } catch (err: any) {
+      log.error(
+        `Reading the tests of session ${req.params.sessionId} failed: ${err?.code ?? 'error'}`,
+      );
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  // A test inside a session (as `xenon: startTest` / `endTest`): the session's creator, or a role
+  // that acts on others' sessions, while it runs. A manual session is never a test case.
+  router.post('/:sessionId/test-cases/start', canCreate, async (req, res) => {
+    try {
+      // Who may act first: an unknown or hidden session answers the same either way.
+      if (!(await mayAct(req, res))) return;
+      const testCases = live?.testCases;
+      if (!testCases) {
+        return res.status(503).json({ error: 'test_cases_unavailable', message: 'not configured' });
+      }
+      const ref = testRefFromArgs(req.body ?? null);
+      if (typeof ref === 'string') return res.status(400).json({ error: ref });
+      const opened = await testCases.openWindow(req.principal!.orgId, req.params.sessionId, ref);
+      if ('refused' in opened) {
+        // The request exists (checked above): no history row yet means it has not started.
+        const code = opened.refused === 'unknown_session' ? 'not_running' : opened.refused;
+        return res.status(409).json({ error: code });
+      }
+      res.json({ testCaseId: opened.testCaseId });
+    } catch (err: any) {
+      log.error(
+        `Starting a test on session ${req.params.sessionId} failed: ${err?.code ?? 'error'}`,
+      );
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  router.post('/:sessionId/test-cases/end', canCreate, async (req, res) => {
+    try {
+      // Who may act first: an unknown or hidden session answers the same either way.
+      if (!(await mayAct(req, res))) return;
+      const testCases = live?.testCases;
+      if (!testCases) {
+        return res.status(503).json({ error: 'test_cases_unavailable', message: 'not configured' });
+      }
+      const verdict = endVerdictFromArgs(req.body ?? null);
+      if (typeof verdict === 'string') return res.status(400).json({ error: verdict });
+      const orgId = req.principal!.orgId;
+      const sessionId = req.params.sessionId;
+      const closed = await testCases.closeWindow(orgId, sessionId, verdict);
+      if (closed) return res.json({ testCaseId: closed.testCaseId });
+      // Nothing was open. The session's end closes an open test, so read why only now.
+      const state = await testCases.sessionState(orgId, sessionId);
+      const code =
+        state === 'running' ? 'no_open_test' : state === 'manual' ? 'manual' : 'not_running';
+      res.status(409).json({ error: code });
+    } catch (err: any) {
+      log.error(`Ending a test on session ${req.params.sessionId} failed: ${err?.code ?? 'error'}`);
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
   router.delete('/:sessionId', canCreate, async (req, res) => {
     try {
       if (!(await mayAct(req, res))) return;
+      const orgId = req.principal!.orgId;
+      const sessionId = req.params.sessionId;
       // ?result=failed&reason=... lets a test runner record its outcome in session history.
-      const result = req.query.result === 'failed' ? 'failed' : 'success';
-      const reason = typeof req.query.reason === 'string' ? req.query.reason : 'ended_by_client';
-      const ended = await sessions.end(req.params.sessionId, req.principal!.orgId, reason, result);
+      let result: 'success' | 'failed' = req.query.result === 'failed' ? 'failed' : 'success';
+      let reason = typeof req.query.reason === 'string' ? req.query.reason : 'ended_by_client';
+      // A result the caller names always stands; else a test that said it failed fails the run.
+      if (req.query.result === undefined && (await failedByTest(orgId, sessionId))) {
+        result = 'failed';
+        reason = 'test_failed';
+      }
+      const ended = await sessions.end(sessionId, orgId, reason, result);
       res.status(ended ? 204 : 404).end();
     } catch (err: any) {
       res.status(500).json({ error: err.message });

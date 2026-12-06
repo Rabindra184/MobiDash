@@ -34,7 +34,8 @@
 //!   XENON_SIMULATOR_APP_INSTALL  1 lets the Hub's app library install builds on this Node's iOS
 //!                            simulators (ADR-0039); off by default, since a simulator app runs as
 //!                            the Node's macOS user: run such a Node under a dedicated user
-//!   RUST_LOG                 log filter, default "info"
+//!   RUST_LOG                 log filter, default "info"; never lets the WebSocket or iPhone
+//!                            library below "info" (they would log what they carry)
 //!   OTEL_EXPORTER_OTLP_ENDPOINT  export OpenTelemetry spans of Appium sessions, commands,
 //!                            cleanups and uploads over OTLP HTTP/protobuf to this collector (e.g.
 //!                            http://collector:4318), joined to the Hub's traces (docs/adr/0040).

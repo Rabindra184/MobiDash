@@ -349,10 +349,13 @@ The clipboard of the device the session holds, as plain text: `200 { text, trunc
 most 64 KiB (`truncated` when it was cut), `Cache-Control: no-store`. Needs `devices:control` and is
 bound to the creator like renew; the command carries the lease's fencing token. `404` unknown or
 another organisation's session, `403` someone else's, `409 lease_not_held` once the session holds
-no device, `409 busy` while an Appium session runs on the device (read it through Appium),
-`501 unsupported` for a device whose Node does not offer it (every iPhone; Android without the
-Appium Settings APK) or `501 not_supported_by_node`, `503` with the Node offline, `502` when the
-read failed. The text is never stored or logged; the audit trail records the read and its length.
+no device, `409 busy` while an Appium session runs on an Android device (read it through Appium),
+`501 unsupported` for a device whose Node does not offer it (Android without the Appium Settings
+APK; an iPhone older than iOS 17.4 or on a Node with no iOS runner configured; a simulator) or
+`501 not_supported_by_node`, `503` with the Node offline, `502` when the read failed. An iPhone's
+clipboard is emptied when its lease starts; if that failed, reads answer `502 clipboard_failed`
+for the whole lease. The text is never stored or logged; the audit trail records the read and its
+length.
 
 ### `GET /:sessionId/inspect/source`, `GET /:sessionId/inspect/window`, `POST /:sessionId/inspect/find` (AUT-005, ADR-0042)
 

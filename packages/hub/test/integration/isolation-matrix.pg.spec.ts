@@ -1192,6 +1192,12 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(await names(asA)).to.include('matrix-build');
           expect(await names(asB)).to.not.include('matrix-build');
           await endSession(res.body.sessionId);
+          // A build with only information and no session is listed too, in its organisation only.
+          await call('put', `${V1}/builds/info?name=matrix-build-info`, asA, {
+            branch: 'main',
+          }).expect(200);
+          expect(await names(asA)).to.include('matrix-build-info');
+          expect(await names(asB)).to.not.include('matrix-build-info');
         },
       },
       {
@@ -1211,6 +1217,103 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await call('get', `${V1}/builds/by-name?name=matrix-build-2`, asA).expect(200);
           await call('get', `${V1}/builds/by-name?name=matrix-build-2`, asB).expect(404);
           await endSession(res.body.sessionId);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/builds/test-cases`,
+        kind: 'by-id',
+        check: async () => {
+          const res = await call('post', `${V1}/sessions`, asA, {
+            capabilities: {
+              platformName: 'Android',
+              'appium:udid': 'pixel-a',
+              'xenon:build': 'matrix-build-tc',
+              'xenon:testCase': 'Matrix#listed',
+            },
+            waitMs: 10_000,
+          });
+          expect(res.status, JSON.stringify(res.body)).to.equal(201);
+          const own = await call('get', `${V1}/builds/test-cases?name=matrix-build-tc`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          expect(own.body.tests.map((t: any) => t.testCase)).to.deep.equal(['Matrix#listed']);
+          await expectHiddenFromB(
+            'get',
+            (x) => `${V1}/builds/test-cases?name=${encodeURIComponent(x)}`,
+            'matrix-build-tc',
+          );
+          await endSession(res.body.sessionId);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/test-cases`,
+        kind: 'by-id',
+        check: async () => {
+          const res = await call('post', `${V1}/sessions`, asA, {
+            capabilities: {
+              platformName: 'Android',
+              'appium:udid': 'pixel-a',
+              'xenon:testCase': 'Matrix#served',
+            },
+            waitMs: 10_000,
+          });
+          expect(res.status, JSON.stringify(res.body)).to.equal(201);
+          const id = res.body.sessionId;
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/test-cases`, id);
+          const own = await call('get', `${V1}/sessions/${id}/test-cases`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          expect(own.body.testCases.map((t: any) => t.testCase)).to.deep.equal(['Matrix#served']);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/builds/test-results`,
+        kind: 'create',
+        check: async () => {
+          const xml =
+            '<testsuite name="m"><testcase classname="Matrix" name="report"/></testsuite>';
+          const upload = (h: Headers) =>
+            (request(server) as any)
+              .post(`${V1}/builds/test-results?name=matrix-report`)
+              .set(h)
+              .set('Content-Type', 'application/xml')
+              .send(xml);
+          await upload(asA).expect(200);
+          // The same bytes under the same name in B: B's own report, never "A's repeated".
+          expect((await upload(asB).expect(200)).body.repeated).to.equal(false);
+          const rows = await db.testCase.findMany({
+            where: { testId: 'Matrix#report' },
+            select: { organizationId: true, buildId: true },
+          });
+          expect(rows.map((r: any) => r.organizationId).sort()).to.deep.equal(
+            [ORG_A, ORG_B].sort(),
+          );
+          for (const r of rows) expect(r.buildId).to.contain(r.organizationId);
+          expect(await db.testReport.count({ where: { organizationId: ORG_A } })).to.equal(1);
+        },
+      },
+      {
+        method: 'put',
+        path: `${V1}/builds/info`,
+        kind: 'create',
+        check: async () => {
+          await call('put', `${V1}/builds/info?name=matrix-info`, asA, { branch: 'a' }).expect(200);
+          const asOrgB = await call('put', `${V1}/builds/info?name=matrix-info`, asB, {
+            branch: 'b',
+          }).expect(200);
+          expect(asOrgB.body.info).to.deep.equal({ branch: 'b' });
+          const builds = await db.build.findMany({
+            where: { name: 'matrix-info' },
+            select: { organizationId: true, branch: true },
+          });
+          expect(builds.map((b: any) => [b.organizationId, b.branch]).sort()).to.deep.equal(
+            [
+              [ORG_A, 'a'],
+              [ORG_B, 'b'],
+            ].sort(),
+          );
         },
       },
       {
@@ -1261,6 +1364,38 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           const own = await call('post', `${V1}/sessions/${id}/keep`, asA, {});
           expect(own.status, JSON.stringify(own.body)).to.equal(409);
           expect(own.body.error).to.equal('not_manual');
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/test-cases/start`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          const body = { testCase: 'Matrix#start' };
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/test-cases/start`, id, body);
+          const own = await call('post', `${V1}/sessions/${id}/test-cases/start`, asA, body);
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          const row = await db.testCase.findUnique({ where: { id: own.body.testCaseId } });
+          expect(row.organizationId).to.equal(ORG_A);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/test-cases/end`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await call('post', `${V1}/sessions/${id}/test-cases/start`, asA, {
+            testCase: 'Matrix#end',
+          }).expect(200);
+          const body = { status: 'passed' };
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/test-cases/end`, id, body);
+          // B's attempt closed nothing: A's test is still open for A to end.
+          const own = await call('post', `${V1}/sessions/${id}/test-cases/end`, asA, body);
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
           await endSession(id);
         },
       },

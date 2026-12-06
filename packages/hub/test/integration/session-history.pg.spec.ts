@@ -212,6 +212,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         )
       ).map((r: { event: string }) => r.event);
 
+    // Expired by hand: a TTL short enough to wait out can also run out before create answers.
+    const expireLeases = () =>
+      db.deviceLease.updateMany({ data: { expiresAt: new Date(Date.now() - 60_000) } });
+
     /** A Hub that has just restarted: a fresh history over the same database. */
     const restartedHub = (): SessionHistory => {
       const fresh = new SessionHistory(db);
@@ -223,7 +227,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const created = await sessions.create(
         ME_BY_COOKIE,
         { platformName: 'Android', 'xenon:name': 'Manual control' },
-        { ttlMs: 150, manual: true },
+        { manual: true },
       );
       expect(created.status).to.equal('ALLOCATED');
       const row = await db.session.findUnique({ where: { id: created.sessionId } });
@@ -231,7 +235,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(await deliveriesFor(created.sessionId)).to.deep.equal([]);
 
       // A closed tab: renewals stop and the lease lapses, ended failed / lease expired.
-      await sleep(350);
+      await expireLeases();
       expect((await sessions.get(created.sessionId, ORG))!.status).to.equal('EXPIRED');
       const ended = await db.session.findUnique({ where: { id: created.sessionId } });
       expect(ended).to.include({ status: 'failed', failureReason: 'lease expired' });
@@ -242,10 +246,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const created = await sessions.create(
         ME_BY_COOKIE,
         { platformName: 'Android' },
-        { ttlMs: 150, manual: true },
+        { manual: true },
       );
       // Overdue but not swept: the lease row is still ACTIVE, as after a Hub that was down.
-      await sleep(350);
+      await expireLeases();
       const audited: any[] = [];
       const fresh = restartedHub();
       fresh.audit = { record: async (event: any) => void audited.push(event) };
@@ -285,9 +289,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const orphan = await sessions.create(
         ME_BY_COOKIE,
         { platformName: 'Android' },
-        { ttlMs: 150, manual: true },
+        { manual: true },
       );
-      await sleep(350);
+      await expireLeases();
       expect(await restartedHub().recoverOrphans()).to.equal(1);
       expect(failed).to.deep.equal([]);
 

@@ -5,17 +5,18 @@ Throwaway experiments for phase 0 of the standalone device farm
 code: no tests, not part of the pnpm workspace, not linted. Results are written up as ADRs in
 `docs/adr/`; the code is rewritten, not promoted.
 
-| Spike | Question                                                                  | Directory              |
-| ----- | ------------------------------------------------------------------------- | ---------------------- |
-| S2    | Can an iPhone screen be captured at 30 FPS without WebDriverAgent?        | `ios-capture/`         |
-| S3    | Can manual input reach an iPhone separately from the automation session?  | `ios-input/`           |
-| S1    | Can Rust drive scrcpy video and control sockets directly?                 | `android-scrcpy/`      |
-| S4    | Can speech said on one phone be verified as heard on another in a call?   | `call-audio/`          |
-| S5    | What can a Mac clear and reset on an iPhone after a lease?                | `ios-cleanup/`         |
-| S6    | Which device settings can a Mac set on an iPhone, and put back?           | `device-config/`       |
-| S7    | Can an iPhone launch, stop apps and take stills without WDA or devicectl? | `ios-dev-services/`    |
-| S8    | Can a VpnService on the phone shape an app's traffic without the lab?     | `android-vpn-shaping/` |
-| S9    | Can an emulator trust the capture CA without `adb root` or a remount?     | `emulator-ca/`         |
+| Spike | Question                                                                  | Directory                    |
+| ----- | ------------------------------------------------------------------------- | ---------------------------- |
+| S2    | Can an iPhone screen be captured at 30 FPS without WebDriverAgent?        | `ios-capture/`               |
+| S3    | Can manual input reach an iPhone separately from the automation session?  | `ios-input/`                 |
+| S1    | Can Rust drive scrcpy video and control sockets directly?                 | `android-scrcpy/`            |
+| S4    | Can speech said on one phone be verified as heard on another in a call?   | `call-audio/`                |
+| S5    | What can a Mac clear and reset on an iPhone after a lease?                | `ios-cleanup/`               |
+| S6    | Which device settings can a Mac set on an iPhone, and put back?           | `device-config/`             |
+| S7    | Can an iPhone launch, stop apps and take stills without WDA or devicectl? | `ios-dev-services/`          |
+| S8    | Can a VpnService on the phone shape an app's traffic without the lab?     | `android-vpn-shaping/`       |
+| S9    | Can an emulator trust the capture CA without `adb root` or a remount?     | `emulator-ca/`               |
+| S10   | Can a Mac use an iPhone's clipboard and device conditions with `idevice`? | `ios-pasteboard-conditions/` |
 
 ## Status
 
@@ -79,3 +80,6 @@ open -W -n $APP --stdout out.json --stderr err.log --args measure --seconds 20
   apps, and an unmount undoes it; adbd is not restarted. The API 34 Play Store image has no root.
   `make.sh` builds the CA and probe, `install.sh` mounts, `probe.sh <serial>` checks. Results in
   the amendment of `docs/adr/0034-network-capture.md`.
+- **S10**: the iPhone pasteboard reads and writes over CoreDevice, and matched Safari's own copy and
+  paste. Device conditions report active but only total loss was seen to act, and they
+  outlive the connection that enabled them. Results in `ios-pasteboard-conditions/README.md`.

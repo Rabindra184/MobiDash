@@ -20,6 +20,7 @@ import type { RecordingMark, RecordingView, V1Session } from '../types';
 import { formatSize } from './SessionEvidence';
 import { SideBySide } from './SideBySide';
 import { failureWords } from '../manualSessionModel';
+import { partAt } from '../timelineModel';
 
 type Tool = 'none' | 'rect' | 'circle' | 'arrow';
 const TOOLS: { tool: Tool; label: string }[] = [
@@ -91,7 +92,14 @@ export function Shape({ mark, w, h }: { mark: RecordingMark; w: number; h: numbe
   }
 }
 
-export function Player({ session }: { session: V1Session }) {
+export function Player({
+  session,
+  startAt,
+}: {
+  session: V1Session;
+  /** A moment on the Hub's clock to open at (a test's start), applied once. */
+  startAt?: string | null;
+}) {
   const [view, setView] = useState<RecordingView | null>(null);
   const [part, setPart] = useState(0);
   const [src, setSrc] = useState<string | null>(null);
@@ -143,6 +151,28 @@ export function Player({ session }: { session: V1Session }) {
     };
   }, [file?.artifactId]);
 
+  // Opening at a moment. `seek` cannot do it before the first metadata, so this sets what the
+  // file effect and onLoadedMetadata carry. It must stay after the file effect: on the render
+  // where `view` arrives that effect resets `resumeAt` for part 0, and this then overrides it.
+  // Once only: `view` is fetched again after every mark or bookmark.
+  const startedAt = useRef(false);
+  useEffect(() => {
+    if (startedAt.current || !startAt || !view) return;
+    const target = partAt(view.parts, startAt);
+    if (!target) return;
+    startedAt.current = true;
+    resumeAt.current = target.offset;
+    if (target.index !== part) {
+      // Only when the part changes: the new part's file effect consumes it. Left set on the same
+      // part, a later click on another part would open at this offset.
+      seekTo.current = target.offset;
+      setPart(target.index);
+    } else if (video.current && video.current.readyState >= 1) {
+      video.current.currentTime = target.offset;
+      setPosition(target.offset);
+    }
+  }, [view, startAt]);
+
   useEffect(() => {
     const onResize = () => setLayout((n) => n + 1);
     window.addEventListener('resize', onResize);
@@ -180,12 +210,9 @@ export function Player({ session }: { session: V1Session }) {
   /** Seek to a moment on the Hub's clock, switching part if another one shows it. */
   const seek = (at: string) => {
     if (!view) return;
-    const t = Date.parse(at);
-    let index = 0;
-    view.parts.forEach((p, i) => {
-      if (Date.parse(p.startedAt) <= t) index = i;
-    });
-    const offset = Math.max(0, (t - Date.parse(view.parts[index]!.startedAt)) / 1000);
+    const target = partAt(view.parts, at);
+    if (!target) return;
+    const { index, offset } = target;
     if (index === part && video.current) {
       video.current.currentTime = offset;
       setPosition(offset);

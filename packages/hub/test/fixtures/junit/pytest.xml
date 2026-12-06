@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+  <testsuite name="pytest" errors="1" failures="0" skipped="1" tests="3" time="2.345" timestamp="2026-12-06T12:00:00.123456" hostname="ci-1">
+    <testcase classname="tests.test_search.TestSearch" name="test_finds_phone" time="0.812"/>
+    <testcase classname="tests.test_search.TestSearch" name="test_empty_query" time="0.001">
+      <skipped type="pytest.skip" message="needs a keyboard">tests/test_search.py:21: needs a keyboard</skipped>
+    </testcase>
+    <testcase classname="tests.test_cart" name="test_adds_item" time="1.5">
+      <error message="failed on setup with &quot;RuntimeError: no device&quot;">tests/conftest.py:9: RuntimeError: no device</error>
+    </testcase>
+  </testsuite>
+</testsuites>

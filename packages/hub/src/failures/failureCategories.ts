@@ -46,7 +46,16 @@ export const HUB_REASONS: Readonly<Record<string, string>> = {
   network_tunnel_unsupported: NOT_STARTED_CATEGORY,
   network_capture_unsupported: NOT_STARTED_CATEGORY,
   'network profile not applied': NOT_STARTED_CATEGORY,
+  // A library app (ADR-0060): the build failed the Node's fetch or checks, or the Hub refused it
+  // after the grant (deleted, hidden, an older Node).
+  library_app_failed: NOT_STARTED_CATEGORY,
+  library_app_unavailable: NOT_STARTED_CATEGORY,
+  app_install_not_allowed: NOT_STARTED_CATEGORY,
+  performance_thresholds_unsupported: NOT_STARTED_CATEGORY,
   no_device: NOT_STARTED_CATEGORY,
+  // A test of the session said it failed (`xenon: endTest`, a test-case end over REST). Filed as
+  // a test's own verdict is (`failed_by_test`): no rule names a failed assertion.
+  test_failed: UNMATCHED_CATEGORY,
 };
 
 export const FAILURE_RULES: readonly FailureRule[] = [
@@ -294,6 +303,22 @@ export function hubReasonCategory(reason: string | null | undefined): string | u
   return HUB_REASONS[r];
 }
 
+/**
+ * The Hub's own end reasons a crash of the session's app may still re-file (docs/adr/0058): the
+ * Hub ended the session on the test's word, not knowing why the test failed, so the crash says
+ * more.
+ */
+const CRASH_MAY_REFILE: ReadonlySet<string> = new Set(['test_failed']);
+
+/**
+ * Whether a session's category stays as its end reason filed it whatever crashed: one of the
+ * Hub's own reasons, except those a crash may still re-file. Both crash-filing sites ask this.
+ */
+export function keepsHubCategory(reason: string | null | undefined): boolean {
+  const r = (reason ?? '').trim().toLowerCase();
+  return hubReasonCategory(r) !== undefined && !CRASH_MAY_REFILE.has(r);
+}
+
 /** What a crash the Node saw needs to be for filing (`session_crashes`, docs/adr/0058). */
 export interface CrashFact {
   kind: 'crash' | 'anr';
@@ -307,8 +332,8 @@ export interface CrashFact {
 }
 
 /**
- * A failed session's category once its crashes are known: the Hub's own end reasons keep theirs;
- * otherwise the earliest crash of the session's named app files it under
+ * A failed session's category once its crashes are known: the Hub's own end reasons keep theirs
+ * (`keepsHubCategory`: a failed test's does not); otherwise the earliest crash of the session's named app files it under
  * APP_CRASH or APP_NOT_RESPONDING. A crash of another process, or any crash of a session naming no
  * app, never counts (it is still recorded and shown).
  */
@@ -317,7 +342,7 @@ export function categorizeWithCrashes(
   category: string,
   crashes: readonly CrashFact[],
 ): string {
-  if (hubReasonCategory(reason)) return category;
+  if (keepsHubCategory(reason)) return category;
   const id = (c: CrashFact) => BigInt(/^\d+$/.test(c.id) ? c.id : '0');
   const first = crashes
     .filter((c) => c.app === true)
