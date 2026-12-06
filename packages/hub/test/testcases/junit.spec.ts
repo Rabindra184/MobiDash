@@ -255,4 +255,65 @@ describe('parseJUnit limits and refusals', () => {
     expect(codeOf(() => parseJUnit(xml))).to.equal('not_junit');
     expect(Number(process.hrtime.bigint() - start) / 1e6).to.be.lessThan(100);
   });
+
+  it('refuses 5001 testcases before building a document', () => {
+    // Not well-formed on purpose: only the pre-scan can answer too_many for it.
+    const xml = '<testsuite>' + '<testcase name="t"/>'.repeat(5001) + '<';
+    expect(codeOf(() => parseJUnit(xml))).to.equal('too_many');
+  });
+
+  it('refuses a deep nest by its tags alone', () => {
+    const xml = '<testsuite name="x">'.repeat(17) + '<';
+    expect(codeOf(() => parseJUnit(xml))).to.equal('too_deep');
+  });
+
+  it('counts depth through a testsuites root and ignores self-closing suites', () => {
+    expect(parseJUnit('<testsuites>' + nest(16) + '</testsuites>')).to.have.length(1);
+    expect(codeOf(() => parseJUnit('<testsuites>' + nest(17) + '</testsuites>'))).to.equal(
+      'too_deep',
+    );
+    const flat = '<testsuite name="a"/>'.repeat(40) + nest(16);
+    expect(parseJUnit(`<testsuites>${flat}</testsuites>`)).to.have.length(1);
+  });
+
+  it('refuses a document of hundreds of thousands of tags quickly', () => {
+    const xml = '<testsuite>' + '<a/>'.repeat(200_001) + '</testsuite>';
+    const start = process.hrtime.bigint();
+    expect(codeOf(() => parseJUnit(xml))).to.equal('not_junit');
+    expect(Number(process.hrtime.bigint() - start) / 1e6).to.be.lessThan(200);
+  });
+
+  it('keeps reruns in document order even after an own failure', () => {
+    // Surefire may write the first attempt as the own result; the contract is reruns first.
+    const xml =
+      '<testsuite><testcase name="a"><failure message="own"/><rerunFailure message="r1"/><rerunFailure message="r2"/></testcase></testsuite>';
+    expect(parseJUnit(xml).map((t) => t.message)).to.deep.equal(['r1', 'r2', 'own']);
+  });
+});
+
+describe('parseJUnit storable values', () => {
+  it('strips NUL from ids, suites and messages', () => {
+    const xml =
+      '<testsuite name="s&#0;x"><testcase classname="c&#0;" name="n&#0;"><failure message="m&#0;m"/></testcase></testsuite>';
+    expect(parseJUnit(xml)[0]).to.include({ testCase: 'c#n', suite: 'sx', message: 'mm' });
+  });
+
+  it('gives no duration beyond int4', () => {
+    const xml =
+      '<testsuite><testcase name="a" time="1e300"/><testcase name="b" time="2147483.647"/><testcase name="c" time="2147483.648"/></testsuite>';
+    expect(parseJUnit(xml).map((t) => t.durationMs)).to.deep.equal([null, 2147483647, null]);
+  });
+
+  it('skips a testcase with neither name nor classname and uses either alone', () => {
+    const xml =
+      '<testsuite><testcase time="1"/><testcase classname="C"/><testcase name="n"/></testsuite>';
+    expect(parseJUnit(xml).map((t) => t.testCase)).to.deep.equal(['C', 'n']);
+  });
+
+  it('cuts an over-long name to 512 and suite to 200 without splitting a pair', () => {
+    const xml = `<testsuite name="${'s'.repeat(199)}\u{1F600}"><testcase name="${'n'.repeat(511)}\u{1F600}"/></testsuite>`;
+    const [t] = parseJUnit(xml);
+    expect(t.testCase).to.equal('n'.repeat(511));
+    expect(t.suite).to.equal('s'.repeat(199));
+  });
 });

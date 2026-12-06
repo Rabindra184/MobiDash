@@ -2,6 +2,10 @@
  * Reads a JUnit XML report (wdio, Surefire, pytest, ...) into the tests it reports. Pure: no I/O.
  * The byte-size limit of an upload belongs to the route; this module bounds what a document can
  * make it do (entries, nesting) and refuses anything that could expand entities.
+ *
+ * Everything returned is storable as is: no NUL, bounded lengths, durations that fit an int4.
+ * Report timestamps are the framework's clock (zone-less ones read as UTC, a testcase without its
+ * own takes its suite's), so a caller must treat them as approximate.
  */
 // Loaded without its type declarations: they pull in the browser's DOM library, which changes
 // how the whole program reads `fetch` and `Buffer` (the same as healing/locatorMatch.ts).
@@ -34,14 +38,22 @@ const MAX_MESSAGE = 4000;
 
 const RERUN_TAGS = new Set(['flakyFailure', 'flakyError', 'rerunFailure', 'rerunError']);
 
-function cutMessage(text: string): string {
-  if (text.length <= MAX_MESSAGE) return text;
-  let end = MAX_MESSAGE;
-  // A cut between the halves of a surrogate pair would leave a lone high surrogate.
-  const last = text.charCodeAt(end - 1);
+const MAX_TEST_ID = 512;
+const MAX_SUITE = 200;
+const MAX_TAGS = 200_000;
+const MAX_INT4 = 2_147_483_647;
+
+/** Without NUL (Postgres text refuses it), cut to `max` UTF-16 units, never mid surrogate pair. */
+function clean(text: string, max: number): string {
+  const t = text.includes('\u0000') ? text.split('\u0000').join('') : text;
+  if (t.length <= max) return t;
+  let end = max;
+  const last = t.charCodeAt(end - 1);
   if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return text.slice(0, end);
+  return t.slice(0, end);
 }
+
+const cutMessage = (text: string) => clean(text, MAX_MESSAGE);
 
 /** The element's `message` attribute, else its text; null when it has neither. */
 function messageOf(el: any): string | null {
@@ -54,7 +66,7 @@ function messageOf(el: any): string | null {
 function millisOf(value: string | null | undefined): number | null {
   if (value == null || !/^\s*\d+(\.\d+)?([eE][+-]?\d+)?\s*$/.test(value)) return null;
   const ms = Math.round(Number(value) * 1000);
-  return Number.isFinite(ms) ? ms : null;
+  return Number.isFinite(ms) && ms <= MAX_INT4 ? ms : null;
 }
 
 function dateOf(value: string | null | undefined): Date | null {
@@ -75,6 +87,50 @@ function children(el: any): any[] {
   return out;
 }
 
+const RERUN_PREFIXES = ['flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'];
+
+/**
+ * One linear pass over the raw text, before a DOM exists, so a hostile document costs a scan and
+ * not a tree: entries, nesting and tag count are bounded here. Approximate (a `>` inside an
+ * attribute can fool it); the walk below checks again on the real tree.
+ */
+function prescan(xml: string): void {
+  let tags = 0;
+  let entries = 0;
+  let depth = 0;
+  for (let i = xml.indexOf('<'); i !== -1; i = xml.indexOf('<', i + 1)) {
+    if (++tags > MAX_TAGS) throw new ReportError('not_junit', 'The report has too many elements');
+    const open = i + 1;
+    if (xml.startsWith('testcase', open)) {
+      const c = xml.charCodeAt(open + 8);
+      if (!(c >= 65 && c <= 122)) entries++;
+    } else if (xml.startsWith('testsuite', open)) {
+      const c = xml.charCodeAt(open + 9);
+      if (!(c >= 65 && c <= 122)) {
+        const end = xml.indexOf('>', open);
+        if (end !== -1 && xml.charCodeAt(end - 1) !== 47) {
+          if (++depth > MAX_DEPTH) {
+            throw new ReportError('too_deep', `Test suites nest at most ${MAX_DEPTH} levels`);
+          }
+        }
+      }
+    } else if (xml.startsWith('/testsuite', open)) {
+      const c = xml.charCodeAt(open + 10);
+      if (!(c >= 65 && c <= 122) && depth > 0) depth--;
+    } else {
+      for (const p of RERUN_PREFIXES) {
+        if (xml.startsWith(p, open)) {
+          entries++;
+          break;
+        }
+      }
+    }
+    if (entries > MAX_TESTS) {
+      throw new ReportError('too_many', `A report may hold at most ${MAX_TESTS} test results`);
+    }
+  }
+}
+
 export function parseJUnit(xml: string): ReportedTest[] {
   if (typeof xml !== 'string' || xml.trim() === '') {
     throw new ReportError('not_junit', 'The report is not text');
@@ -83,6 +139,8 @@ export function parseJUnit(xml: string): ReportedTest[] {
   if (/<!\s*(doctype|entity)/i.test(xml)) {
     throw new ReportError('not_junit', 'A JUnit report with a DOCTYPE or ENTITY is refused');
   }
+
+  prescan(xml);
 
   let broken = false;
   let doc: any;
@@ -115,9 +173,14 @@ export function parseJUnit(xml: string): ReportedTest[] {
   };
 
   const readCase = (el: any, suite: string | null, suiteStart: Date | null) => {
-    const name = el.getAttribute('name') ?? '';
-    const classname = el.getAttribute('classname');
-    const testCase = classname ? `${classname}#${name}` : name;
+    const name = clean(el.getAttribute('name') ?? '', MAX_TEST_ID);
+    const classname = clean(el.getAttribute('classname') ?? '', MAX_TEST_ID);
+    // A test with no name and no classname cannot be told from any other.
+    if (!name && !classname) return;
+    const testCase = clean(
+      name && classname ? `${classname}#${name}` : name || classname,
+      MAX_TEST_ID,
+    );
     const startedAt = dateOf(el.getAttribute('timestamp')) ?? suiteStart;
     const base = { testCase, suite, startedAt };
 
@@ -149,7 +212,8 @@ export function parseJUnit(xml: string): ReportedTest[] {
       throw new ReportError('too_deep', `Test suites nest at most ${MAX_DEPTH} levels`);
     }
     // An unnamed suite keeps the nearest named one; its own timestamp still wins for its cases.
-    const suite = el.getAttribute('name') || outer;
+    const own = clean(el.getAttribute('name') ?? '', MAX_SUITE);
+    const suite = own || outer;
     const start = dateOf(el.getAttribute('timestamp')) ?? outerStart;
     for (const child of children(el)) {
       if (child.tagName === 'testsuite') enterSuite(child, levels + 1, suite, start);
