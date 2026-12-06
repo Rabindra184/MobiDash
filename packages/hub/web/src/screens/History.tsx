@@ -464,10 +464,16 @@ function SessionTable({
   stickyHeader,
   onInspect,
   openId: linkedId,
+  openAt,
   onOpenChange,
   refresh,
 }: {
   filter: RunFilter;
+  /**
+   * A moment to open the session's evidence at (a test's start): its timeline marks the entry
+   * there and its recording starts there.
+   */
+  openAt?: string | null;
   /** Changing it loads the list again (a manual session was just kept). */
   refresh?: number;
   /** The session whose evidence is open, when the address bar holds it (`#/sessions/<id>`). */
@@ -516,10 +522,12 @@ function SessionTable({
     <>
       {open && (
         <SessionEvidence
-          key={open.id}
+          // A new moment on the same session opens it afresh there.
+          key={`${open.id}@${openAt ?? ''}`}
           session={open}
+          at={openAt}
           onClose={() => setOpenId(null)}
-          recording={open.recording ? <Player session={open} /> : undefined}
+          recording={open.recording ? <Player session={open} startAt={openAt} /> : undefined}
           onInspect={onInspect}
         />
       )}
