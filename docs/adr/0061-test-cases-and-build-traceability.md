@@ -273,8 +273,9 @@ their creation).
 
 - **No real-device run.** No device I/O changed: no Node, protocol or Appium path. The dashboard
   (build header, Tests list) is done
-  (`docs/superpowers/plans/2026-12-07-test-results-dashboard.md`), checked against seeded data
-  only; the `xenon-acceptance` hooks and workflow are a separate plan, and the first
+  (`docs/superpowers/plans/2026-12-07-test-results-dashboard.md`), checked in a browser against seeded data
+  only (375 px, 768 px and desktop, light and dark; not checked: the recording's first-load seek,
+  `not_run` rows, keyboard use beyond native buttons); the `xenon-acceptance` hooks and workflow are a separate plan, and the first
   `xenon-acceptance` run remains the acceptance check.
 - **`notRun` mixes clocks**: `queued_at` is the database's, attempts' `ended_at` the Hub's (or, for a
   report, the CI's). A database-stamped settle time would need a migration.
