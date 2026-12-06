@@ -26,7 +26,8 @@ capabilities: { 'xenon:actionEffect': true }
 
 `xenon:actionEffect` is `true`, `false` or `{ enabled, settleMs }`; `settleMs` is a whole number
 from 0 to 3000 and defaults to 1000. Any other value refuses the session with
-`400 invalid argument`, as `xenon:autowait` does. A session without it sends no extra tunnel
+`400 invalid argument`, as `xenon:autowait` does; `null` counts as absent, and the capability
+inside `appium:options` or `options` is refused the same way (the Hub reads the top level only). A session without it sends no extra tunnel
 request and its timeline rows hold nulls.
 
 ### Three approaches
@@ -104,7 +105,7 @@ element at the point acted on; otherwise it becomes `unknown`/`blind`.
   `unknown`/`blind`. Key-only actions and `back` have no point and skip the rule.
 - The deepest element under the point is the witness. The tree is blind there if no element is
   under the point, or if the witness is a childless element covering more than a quarter of the
-  screen. The quarter is a starting value. A large childless image therefore also reads blind,
+  screen, or if the screen has zero area (nothing can be judged). The quarter is a starting value. A large childless image therefore also reads blind,
   which errs toward `unknown`, never toward a false `no_effect`.
 
 ### The typed check
@@ -114,7 +115,9 @@ After a successful `POST /element/:id/value` the Hub reads the field (`attribute
 
 - `matched`: the field's text contains the sent text. `mismatch`: it is readable and does not.
 - `unreadable`: a secure field (Android `password="true"`, iOS `XCUIElementTypeSecureTextField`),
-  text with WebDriver special keys (U+E000 to U+F8FF, such as Enter), or a failed read.
+  text with WebDriver special keys (U+E000 to U+F8FF, such as Enter), sent text that cannot be
+  parsed out of the request, no node in the before-tree at the field's exact rect, or a failed
+  read.
 - Hint rule: an empty field may answer its hint (Android `hint`, iOS `placeholderValue`) as its
   text. Text equal to the hint counts as empty, so a hint never gives a false `matched`; when the
   hint itself contains the typed text, the check says `unreadable`.
@@ -129,7 +132,11 @@ before-read differs from it, the screen changed after the settle time with no ac
 so the earlier row is rewritten to `unknown`/`late`. A screen-changing command that is not checked
 in between clears the remembered signature, so a false `late` is not written. The header already
 sent is not corrected: the timeline is the record. The last action of a session cannot be
-corrected. Under load a correction can be lost; it fails safe.
+corrected. Under load a correction can be lost; it fails safe. Screen changes made outside `/wd/hub` or by
+a path that only marks the timeline (an app-library launch, device configuration, network control,
+remote-control input, `setAirplaneMode` and `setNetworkProfile`) do not call
+`noteUncheckedAction`, so a `no_effect` may later be corrected to `unknown`/`late` by a change
+that was not late at all; this too fails safe, toward `unknown`.
 
 ### The signature
 
@@ -176,8 +183,15 @@ before the failure.
   still be running the read, and a command sent behind it may queue on the driver. The Hub never
   changes driver settings (`waitForIdleTimeout`, snapshot limits) to make reads faster, because
   that would change how the test's own commands behave.
-- **A checked command that fails keeps its before-read time in `duration_ms`.** A failed command
-  gets no result (`effect` is null), so nothing is subtracted.
+- **A failed checked command has no `effect`, but its `duration_ms` still leaves out the
+  check's time** (its before-reads): the checker reports the time even without a verdict, so the
+  stored `effect_ms` is null while the duration excludes the reads. The command span and the
+  command metrics leave it out too.
+- **The read-budget clamp excludes act time.** The 8 s budget counts the check's own time (reads
+  and waits), not the action's, so a slow action never shortens the reads.
+- **`xenon:debugLog` may keep field text.** With it on, Appium's own log can hold the read-back
+  field text and page-source dumps, since the Node masks only some lines. Unverified against a
+  real log; do not combine it with typing secrets.
 - **Queue wait stays in `duration_ms`.** A command that waits behind an earlier command's check
   has that wait in its wall time; only the check's own time is subtracted.
 - **The Android status bar clock is not excluded** from the signature (only iOS's is). This has
@@ -189,7 +203,7 @@ before the failure.
 
 ## Measured
 
-No real-device measurement has been made yet; it is Task 8 of this change. The expected cost is
+No real-device measurement has been made yet; a real-device run is still to be done. The expected cost is
 a few hundred milliseconds per checked action on Android and possibly seconds on a heavy iPhone
 screen. Both are estimates. This section is to be replaced with numbers, and with a statement of
 what the one Android phone and one iPhone showed (a dead tap reads `no_effect`, a normal tap
