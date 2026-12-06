@@ -47,6 +47,7 @@ import type { FilterPillOption } from './Sessions';
 import { Page, sectionStyle } from './Account';
 import { ReserveDialog, runBulk } from './Reservations';
 import { shortWhen } from '../bookingModel';
+import { notReadyMessage } from '../notReady';
 import type { BulkResult } from './Reservations';
 import { BulkResults, TagDialog } from './Other';
 import { DeviceDetailBody } from './DeviceDetail';
@@ -104,6 +105,8 @@ const issuesOf = (d: DashboardDevice): string[] => {
   const out: string[] = [];
   const note = connectionNote(d);
   if (note) out.push(note.label);
+  const why = notReadyMessage(d.connection, d.not_ready_reason);
+  if (why) out.push(why);
   if (d.identity_conflict) out.push('Same UDID on another Node');
   for (const w of d.health_warnings ?? []) out.push(warningLabel(w));
   if (d.status === 'offline' && out.length === 0) out.push('Not reachable');
@@ -275,6 +278,8 @@ const Activity = ({ d }: { d: DashboardDevice }) => {
         )}
       </span>
     );
+  // Plugged in but not usable is not disconnected: the status column already says what it is.
+  if (d.connection === 'NOT_READY') return <span className="text-text-muted">—</span>;
   if (d.status === 'offline') return <span className="text-text-muted">Disconnected</span>;
   return <span className="text-text-muted">Idle</span>;
 };
@@ -823,6 +828,7 @@ export const DevicesScreen = ({
                 {rows.map((d) => {
                   const s = primaryStatus(d);
                   const note = connectionNote(d);
+                  const why = notReadyMessage(d.connection, d.not_ready_reason);
                   return (
                     <tr
                       key={d.id}
@@ -876,6 +882,11 @@ export const DevicesScreen = ({
                         {note && (
                           <div className="text-xs" style={{ color: 'var(--state-warn-text)' }}>
                             {note.label}
+                          </div>
+                        )}
+                        {why && (
+                          <div className="text-xs" style={{ color: 'var(--state-warn-text)' }}>
+                            {why}
                           </div>
                         )}
                         {d.identity_conflict && (

@@ -108,6 +108,7 @@ export class DeviceRegistry {
           nodeId: node.id,
           ...organization,
           reportedReady: reported.ready,
+          notReadyReason: reported.ready ? null : (reported.not_ready_reason ?? null),
           // Written on every report, null included, so a downgraded Node leaves no stale list.
           reportedCapabilities: reported.capabilities
             ? JSON.stringify(reported.capabilities)

@@ -464,6 +464,7 @@ mod tests {
             name: Some("iPhone".into()),
             device_type: None,
             ready: true,
+            not_ready_reason: None,
             audio: None,
             capabilities: None,
         }])

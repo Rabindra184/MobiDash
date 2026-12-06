@@ -5,6 +5,7 @@ import { Btn, Dialog, Status } from '../primitives';
 import type { DashboardDevice } from '../types';
 import { formatBytes, relTime } from '../format';
 import { THERMAL, warningLabel } from '../health';
+import { notReadyMessage } from '../notReady';
 import { connectionState, deviceState } from './RemoteControl';
 
 const caption = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' } as const;
@@ -178,6 +179,9 @@ export const DeviceDetailBody = ({ device: d }: { device: DashboardDevice }) => 
             <Status tone={connectionState(d.connection).tone} size="sm">
               {connectionState(d.connection).label}
             </Status>
+            {notReadyMessage(d.connection, d.not_ready_reason) && (
+              <div style={caption}>{notReadyMessage(d.connection, d.not_ready_reason)}</div>
+            )}
           </Row>
         )}
         <Row label="Model">
