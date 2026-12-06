@@ -2699,7 +2699,7 @@ eval "$*"
             "location": {"latitude": 35.0, "longitude": 139.0},
         }));
         let result = config
-            .run(&command, Some(Platform::Android), &|| false, None)
+            .run(&command, Some(Platform::Android), &|| false, &|| None)
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         // Dark mode is not offered, but a session can still change it (Appium, by hand).
@@ -2754,7 +2754,7 @@ eval "$*"
         command.fencing_token = "7".into();
         command.params = object(json!({"screen_lock": {"pin": "424242"}}));
         let result = config
-            .run(&command, Some(Platform::Android), &|| false, None)
+            .run(&command, Some(Platform::Android), &|| false, &|| None)
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(device.get("pin").as_deref(), Some("424242"));

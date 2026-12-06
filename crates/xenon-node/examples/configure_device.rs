@@ -99,7 +99,7 @@ async fn main() -> anyhow::Result<()> {
             &command(CommandType::DeviceConfigure, &udid, params),
             Some(platform),
             &|| false,
-            None,
+            &|| None,
         )
         .await;
     println!(

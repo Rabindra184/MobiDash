@@ -1005,7 +1005,7 @@ impl DeviceConfig {
         command: &Command,
         platform: Option<Platform>,
         busy: &(dyn Fn() -> bool + Send + Sync),
-        runner: Option<Arc<dyn Runner>>,
+        runner: &(dyn Fn() -> Option<Arc<dyn Runner>> + Send + Sync),
     ) -> CommandResult {
         let id = &command.command_id;
         let udid = &command.device_udid;
@@ -1035,6 +1035,8 @@ impl DeviceConfig {
             return CommandResult::error(id, "lease_not_current", "the lease has ended");
         }
         let busy = busy();
+        // Looked up under the lock, so a runner is never held while this waited for it.
+        let runner = runner();
         let mut applied = Vec::new();
         let mut shown = None;
         let outcome = match platform {
@@ -1272,12 +1274,13 @@ impl DeviceConfig {
         for name in request.names() {
             match name {
                 "orientation" => {
-                    let runner = runner.as_ref().expect("checked above");
-                    let seen = runner
-                        .set_orientation(request.orientation.unwrap())
-                        .await
-                        .map_err(|e| fail("configure_failed", format!("{e:#}")))?;
-                    *shown = Some(seen);
+                    if let (Some(to), Some(runner)) = (request.orientation, runner.as_ref()) {
+                        let seen = runner
+                            .set_orientation(to)
+                            .await
+                            .map_err(|e| fail("configure_failed", format!("{e:#}")))?;
+                        *shown = Some(seen);
+                    }
                 }
                 "locale" => {
                     self.ios_locale(udid, request.locale.as_ref().unwrap(), busy)
@@ -1478,7 +1481,7 @@ pub(crate) mod tests {
                 &configure(json!({ "orientation": orientation }), 7),
                 Some(Platform::Android),
                 &|| false,
-                None,
+                &|| None,
             )
             .await
     }
@@ -1710,7 +1713,7 @@ pub(crate) mod tests {
                 ),
                 Some(Platform::Android),
                 &|| false,
-                None,
+                &|| None,
             )
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
@@ -1735,7 +1738,7 @@ pub(crate) mod tests {
                 &configure(json!({"location": null}), 7),
                 Some(Platform::Android),
                 &|| false,
-                None,
+                &|| None,
             )
             .await;
         assert_eq!(stop.status, xenon_proto::CommandStatus::Ok, "{stop:?}");
@@ -1753,7 +1756,7 @@ pub(crate) mod tests {
                 &configure(json!({"time_zone": "UTC"}), 6),
                 Some(Platform::Android),
                 &|| false,
-                None,
+                &|| None,
             )
             .await;
         assert_eq!(stale.error.as_ref().unwrap().code, "lease_not_current");
@@ -1763,7 +1766,7 @@ pub(crate) mod tests {
                 &configure(json!({"time_zone": "UTC", "locale": "de-DE"}), 7),
                 Some(Platform::Ios),
                 &|| false,
-                None,
+                &|| None,
             )
             .await;
         let error = ios.error.unwrap();
@@ -1791,7 +1794,7 @@ pub(crate) mod tests {
                 &configure(json!({"appearance": "dark"}), 7),
                 Some(Platform::Android),
                 &|| false,
-                None,
+                &|| None,
             )
             .await;
         assert_eq!(result.error.unwrap().code, "unsupported");
@@ -1863,7 +1866,7 @@ pub(crate) mod tests {
                 &configure(params, 7),
                 Some(Platform::Ios),
                 &|| false,
-                runner,
+                &move || runner.clone(),
             )
             .await;
         let asked = asked.lock().unwrap().clone();
@@ -2002,11 +2005,15 @@ pub(crate) mod tests {
         .with_language_settle(Duration::ZERO);
         let de = configure(json!({"locale": "de-DE"}), 7);
         // A runner or WebDriver session is up: the language would kill it.
-        let busy = config.run(&de, Some(Platform::Ios), &|| true, None).await;
+        let busy = config
+            .run(&de, Some(Platform::Ios), &|| true, &|| None)
+            .await;
         assert_eq!(busy.error.unwrap().code, "device_busy");
         assert!(writes.lock().unwrap().is_empty());
         // Free: region first, then the language the phone lists (de, not de-DE).
-        let ok = config.run(&de, Some(Platform::Ios), &|| false, None).await;
+        let ok = config
+            .run(&de, Some(Platform::Ios), &|| false, &|| None)
+            .await;
         assert_eq!(ok.status, xenon_proto::CommandStatus::Ok, "{ok:?}");
         assert_eq!(
             *writes.lock().unwrap(),
@@ -2021,7 +2028,7 @@ pub(crate) mod tests {
                 &configure(json!({"locale": "xx-QQ"}), 7),
                 Some(Platform::Ios),
                 &|| false,
-                None,
+                &|| None,
             )
             .await;
         assert_eq!(bad.error.unwrap().code, "invalid_params");
@@ -2032,7 +2039,7 @@ pub(crate) mod tests {
                 &configure(json!({"locale": "de-DE"}), 7),
                 Some(Platform::Ios),
                 &|| true,
-                None,
+                &|| None,
             )
             .await;
         assert_eq!(unchanged.status, xenon_proto::CommandStatus::Ok);
@@ -2085,7 +2092,9 @@ pub(crate) mod tests {
             let session = session.clone();
             async move {
                 let busy = move || session.load(std::sync::atomic::Ordering::SeqCst);
-                config.run(&command, Some(Platform::Ios), &busy, None).await
+                config
+                    .run(&command, Some(Platform::Ios), &busy, &|| None)
+                    .await
             }
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2110,7 +2119,7 @@ pub(crate) mod tests {
             .unwrap()
             .clone();
         let result = config
-            .run(&command, Some(Platform::Ios), &|| false, None)
+            .run(&command, Some(Platform::Ios), &|| false, &|| None)
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(sim.get("AppleLocale").as_deref(), Some("de_DE\n"));
@@ -2128,7 +2137,7 @@ pub(crate) mod tests {
         // A second change keeps the first value as the one to put back.
         command.params = json!({"locale": "fr-FR"}).as_object().unwrap().clone();
         let result = config
-            .run(&command, Some(Platform::Ios), &|| false, None)
+            .run(&command, Some(Platform::Ios), &|| false, &|| None)
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(
@@ -2146,7 +2155,7 @@ pub(crate) mod tests {
         let store = Arc::new(SettingsStore::in_memory());
         let (config, command) = simulator_config(udid, Arc::default(), store.clone());
         let result = config
-            .run(&command, Some(Platform::Ios), &|| false, None)
+            .run(&command, Some(Platform::Ios), &|| false, &|| None)
             .await;
         assert_eq!(result.error.unwrap().code, "configure_failed");
         assert_eq!(sim.get("AppleLocale").as_deref(), Some("en_US"));
@@ -2155,7 +2164,7 @@ pub(crate) mod tests {
             crate::simulator::insert_locale(r, crate::simulator::SimLocale::default())
         });
         let result = config
-            .run(&command, Some(Platform::Ios), &|| false, None)
+            .run(&command, Some(Platform::Ios), &|| false, &|| None)
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(sim.get("AppleLocale").as_deref(), Some("de_DE\n"));
@@ -2178,7 +2187,7 @@ pub(crate) mod tests {
                         &configure(params, 7),
                         Some(Platform::Android),
                         &|| false,
-                        None,
+                        &|| None,
                     )
                     .await
             }
@@ -2243,7 +2252,7 @@ pub(crate) mod tests {
                 &configure(json!({"screen_lock": {"pin": "8642"}}), 7),
                 Some(Platform::Ios),
                 &|| false,
-                None,
+                &|| None,
             )
             .await;
         assert_eq!(ios.error.unwrap().code, "unsupported");

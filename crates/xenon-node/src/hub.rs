@@ -677,17 +677,22 @@ impl Agent {
                             CommandType::DeviceConfigure => {
                                 let udid = command.device_udid.clone();
                                 crate::ios_usb::wait_settled(&udid).await;
-                                // The stream's input runner, if one runs: iPhone rotation goes
-                                // through it.
-                                let runner = streams
-                                    .ios_runner(&udid)
-                                    .map(|r| r as std::sync::Arc<dyn crate::cleanup::Runner>);
                                 // Asked once configure holds the device's lock (docs/adr/0039).
-                                let busy = move || {
-                                    automation.runs_or_starts_on(&udid)
-                                        || streams.ios_runner(&udid).is_some()
+                                let busy = {
+                                    let (streams, udid) = (streams.clone(), udid.clone());
+                                    move || {
+                                        automation.runs_or_starts_on(&udid)
+                                            || streams.ios_runner(&udid).is_some()
+                                    }
                                 };
-                                configure.run(&command, platform, &busy, runner).await
+                                // iPhone rotation goes through the stream's input runner; held
+                                // only once configure has the lock.
+                                let runner = move || {
+                                    streams
+                                        .ios_runner(&udid)
+                                        .map(|r| r as std::sync::Arc<dyn crate::cleanup::Runner>)
+                                };
+                                configure.run(&command, platform, &busy, &runner).await
                             }
                             // No device lock: a screenshot changes nothing on the device.
                             CommandType::DeviceScreenshot => {
