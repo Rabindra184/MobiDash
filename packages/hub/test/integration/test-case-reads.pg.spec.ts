@@ -435,6 +435,75 @@ type Link = { session: string; role?: string; from?: number; to?: number; status
       await ensureBuild(A, 'empty');
       expect(await runs.build(A, 'empty')).to.equal(null);
     });
+
+    /**
+     * `plain` (sessions, newest started at minute 5), `report-only` (a report's test started at
+     * minute 30, no session) and `info-only` (build information alone: keyed by its creation,
+     * now, after both).
+     */
+    async function threeKinds() {
+      await plain();
+      const service = new TestCaseService({ db });
+      await service.report(teammate, 'report-only', {
+        format: 'json',
+        sha256: 'b'.repeat(64),
+        variant: null,
+        tests: [
+          {
+            testCase: 'Api#ok',
+            suite: 'Api',
+            status: 'passed',
+            startedAt: at(30),
+            durationMs: 5,
+            message: null,
+          },
+        ],
+      });
+      await service.setBuildInfo(teammate, 'info-only', { branch: 'release' });
+    }
+
+    it('lists a build that has only a report or information, with no sessions, as by-name reads it', async () => {
+      await threeKinds();
+      const { builds } = await runs.builds(A, { scope: await scopeOf(outsider) });
+      expect(builds.map((b) => b.name)).to.deep.equal(['info-only', 'report-only', 'plain']);
+      const { devices: _d, ...one } = (await runs.build(A, 'report-only'))!;
+      expect(builds[1]).to.deep.equal(one);
+      expect(builds[1]).to.include({ total: 0, status: 'other' });
+      expect(builds[0].info).to.deep.equal({ branch: 'release' });
+      expect(builds[0].tests).to.equal(null);
+      expect((await runs.builds(B)).builds.map((b) => b.name)).to.not.include('report-only');
+    });
+
+    it('keeps out a build whose sessions are all hidden, whatever its reports say, and an empty row', async () => {
+      await session('only-hidden', { build: 'secret', udid: HIDDEN, minute: 0 });
+      await testCase({ build: 'secret', testId: 'S#reported', status: 'passed' });
+      await ensureBuild(A, 'empty');
+      const names = async (p: Principal) =>
+        (await runs.builds(A, { scope: await scopeOf(p) })).builds.map((b) => b.name);
+      const seen = await names(outsider);
+      expect(seen).to.not.include('secret');
+      expect(seen).to.not.include('empty');
+      expect((await names(teammate)).filter((n) => n === 'secret')).to.have.length(1);
+    });
+
+    it('pages and filters session-less builds and the others by one key', async () => {
+      await threeKinds();
+      const seen: string[] = [];
+      let cursor: { before?: Date; beforeName?: string } = {};
+      for (let i = 0; i < 4; i++) {
+        const page = await runs.builds(A, { limit: 1, ...cursor });
+        seen.push(...page.builds.map((b) => b.name));
+        if (!page.nextBefore) break;
+        cursor = { before: new Date(page.nextBefore), beforeName: page.nextBeforeName! };
+      }
+      expect(seen).to.deep.equal(['info-only', 'report-only', 'plain']);
+      expect((await runs.builds(A, { q: 'report' })).builds.map((b) => b.name)).to.deep.equal([
+        'report-only',
+      ]);
+      expect((await runs.builds(A, { since: at(31) })).builds.map((b) => b.name)).to.deep.equal([
+        'info-only',
+      ]);
+    });
   });
 
   describe('the Tests list', () => {

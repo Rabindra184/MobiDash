@@ -34,6 +34,9 @@ import { NetworkPanel } from './NetworkPanel';
 import { SessionPerformance } from './SessionPerformance';
 import { BugReportButtons, SessionFailure } from './SessionFailure';
 import { DeviceLogViewer } from './DeviceLogViewer';
+import { entryIndexAt, isVerdictEntry, testEntryLabels } from '../timelineModel';
+import type { TestEntryLabel } from '../timelineModel';
+import { verdictOf } from '../testResultsModel';
 
 const POLL_MS = 3_000;
 
@@ -64,14 +67,24 @@ const offset = (at: string, start: number) => {
 };
 
 const failed = (e: TimelineEntry) =>
-  (e.kind === 'command' && (e.status ?? 0) >= 400) || (e.kind === 'status' && e.name === 'failed');
+  (e.kind === 'command' && (e.status ?? 0) >= 400) || (isVerdictEntry(e) && e.name === 'failed');
 
 /** Result of one entry: a dot and a word, never color alone. */
-function Result({ entry }: { entry: TimelineEntry }) {
+function Result({ entry, label }: { entry: TimelineEntry; label?: TestEntryLabel }) {
   if (entry.kind === 'step') return <span style={{ color: 'var(--text-muted)' }}>Step</span>;
   if (entry.kind === 'note') return <span style={{ color: 'var(--text-muted)' }}>Note</span>;
-  // A test's start or end: its verdict is the entry's name, never read as the session's.
-  if (entry.kind === 'test') return <span style={{ color: 'var(--text-muted)' }}>Test</span>;
+  // A test's end carries that test's verdict, never the session's; a start has none.
+  if (entry.kind === 'test') {
+    if (label?.phase === 'end' && label.verdict) {
+      const v = verdictOf(label.verdict);
+      return (
+        <Status tone={v.tone} size="sm">
+          {v.word}
+        </Status>
+      );
+    }
+    return <span style={{ color: 'var(--text-muted)' }}>Test</span>;
+  }
   if (entry.kind === 'heal')
     return (
       <Status tone="warn" size="sm">
@@ -544,8 +557,14 @@ export function SessionEvidence({
   onClose,
   recording,
   onInspect,
+  at,
 }: {
   session: V1Session & { build?: string | null; version?: string; mine?: boolean };
+  /**
+   * A moment on the Hub's clock (a test's start): the panel opens on the timeline with the
+   * entry at or after it marked, and scrolled to once.
+   */
+  at?: string | null;
   onClose: () => void;
   /** The recording player, when the session was recorded. */
   recording?: ReactNode;
@@ -567,7 +586,7 @@ export function SessionEvidence({
   const [failure, setFailure] = useState<string | null>(null);
   const [onlyFailures, setOnlyFailures] = useState(false);
   const [openShot, setOpenShot] = useState<string | null>(null);
-  const [tab, setTab] = useState('summary');
+  const [tab, setTab] = useState(at ? 'timeline' : 'summary');
   const running = session.status === 'running';
   const { can, me } = useMe();
   // As the Hub decides (mayInspectSession): the test's creator, or an admin with devices:control.
@@ -616,6 +635,18 @@ export function SessionEvidence({
     () => (entries ?? []).filter((e) => !onlyFailures || failed(e) || e.kind !== 'command'),
     [entries, onlyFailures],
   );
+  // Over every entry, not the filtered ones: an end takes its test from the start before it.
+  const labels = useMemo(() => testEntryLabels(entries ?? []), [entries]);
+  const atIndex = useMemo(() => entryIndexAt(entries ?? [], at ?? null), [entries, at]);
+  const atId = entries && atIndex >= 0 ? entries[atIndex].id : null;
+  const atRow = useRef<HTMLTableRowElement>(null);
+  // The moment's row is scrolled to when the timeline first loads, not on a running session's polls.
+  const scrolledToAt = useRef(false);
+  useEffect(() => {
+    if (!at || scrolledToAt.current || entries === null) return;
+    scrolledToAt.current = true;
+    atRow.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
+  }, [at, entries]);
   const failures = (entries ?? []).filter((e) => e.kind === 'command' && failed(e)).length;
   const firstFailed = (entries ?? []).find((e) => e.kind === 'command' && failed(e));
   // A log viewer opens on its own, once; Hide then keeps it shut.
@@ -788,94 +819,148 @@ export function SessionEvidence({
                         </tr>
                       </thead>
                       <tbody>
-                        {shown.map((e) => (
-                          <Fragment key={e.id}>
-                            <tr title={`Command id ${e.id}`}>
-                              <td className="num tabnum" style={{ color: 'var(--text-muted)' }}>
-                                {e.seq}
-                              </td>
-                              <td className="mono" style={{ whiteSpace: 'nowrap' }}>
-                                {offset(e.at, start)}
-                              </td>
-                              <td>
-                                <span
-                                  style={{
-                                    color: 'var(--text-primary)',
-                                    fontWeight: e.kind === 'step' ? 600 : 400,
-                                    whiteSpace: 'nowrap',
-                                  }}
-                                >
-                                  {e.kind === 'status' && e.name !== 'session ended'
-                                    ? 'Test verdict'
-                                    : e.name}
-                                </span>
-                                {e.detail && (
-                                  <span
-                                    className="mono"
-                                    style={{ color: 'var(--text-secondary)', marginLeft: 8 }}
-                                  >
-                                    {e.detail}
-                                  </span>
-                                )}
-                                {e.message && (
-                                  <div
-                                    className="mono"
-                                    style={{
-                                      color: 'var(--text-muted)',
-                                      fontSize: 12,
-                                      marginTop: 2,
-                                      whiteSpace: 'pre-wrap',
-                                      wordBreak: 'break-word',
-                                      maxWidth: 640,
-                                    }}
-                                  >
-                                    {e.message}
-                                  </div>
-                                )}
-                                {failed(e) && e.kind === 'command' && (
-                                  <div
-                                    style={{
-                                      color: 'var(--text-muted)',
-                                      fontSize: 12,
-                                      marginTop: 2,
-                                    }}
-                                  >
-                                    Command id{' '}
-                                    <span className="mono" style={{ userSelect: 'all' }}>
-                                      {e.id}
+                        {shown.map((e) => {
+                          const label = labels.get(e.id);
+                          const current = e.id === atId;
+                          return (
+                            <Fragment key={e.id}>
+                              <tr
+                                title={`Command id ${e.id}`}
+                                ref={current ? atRow : undefined}
+                                aria-current={current ? 'true' : undefined}
+                                style={current ? { background: 'var(--surface-inset)' } : undefined}
+                              >
+                                <td className="num tabnum" style={{ color: 'var(--text-muted)' }}>
+                                  {e.seq}
+                                </td>
+                                <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                                  {offset(e.at, start)}
+                                </td>
+                                <td>
+                                  {label ? (
+                                    <>
+                                      <span
+                                        style={{
+                                          color: 'var(--text-primary)',
+                                          whiteSpace: 'nowrap',
+                                        }}
+                                      >
+                                        {label.phase === 'start' ? 'Test started' : 'Test ended'}
+                                      </span>
+                                      {label.testCase && (
+                                        // A test id may be hundreds of characters: one line, cut,
+                                        // with the whole id on hover, never widening the table.
+                                        <div
+                                          className="mono"
+                                          title={label.testCase}
+                                          style={{
+                                            color: 'var(--text-secondary)',
+                                            wordBreak: 'break-all',
+                                            display: '-webkit-box',
+                                            WebkitBoxOrient: 'vertical',
+                                            WebkitLineClamp: 1,
+                                            overflow: 'hidden',
+                                          }}
+                                        >
+                                          {label.testCase}
+                                        </div>
+                                      )}
+                                      {label.suite && (
+                                        <div
+                                          style={{
+                                            color: 'var(--text-muted)',
+                                            fontSize: 12,
+                                            overflowWrap: 'anywhere',
+                                          }}
+                                        >
+                                          {label.suite}
+                                        </div>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <span
+                                      style={{
+                                        color: 'var(--text-primary)',
+                                        fontWeight: e.kind === 'step' ? 600 : 400,
+                                        whiteSpace: 'nowrap',
+                                      }}
+                                    >
+                                      {e.kind === 'status' && e.name !== 'session ended'
+                                        ? 'Test verdict'
+                                        : e.name}
                                     </span>
-                                  </div>
-                                )}
-                              </td>
-                              <td style={{ whiteSpace: 'nowrap' }}>
-                                <Result entry={e} />
-                              </td>
-                              <td className="num tabnum" style={{ whiteSpace: 'nowrap' }}>
-                                {e.kind === 'command' ? `${e.durationMs} ms` : '—'}
-                              </td>
-                              <td className="actions">
-                                {e.screenshotArtifactId && (
-                                  <Btn
-                                    variant="outline"
-                                    size="sm"
-                                    active={openShot === e.id}
-                                    aria-expanded={openShot === e.id}
-                                    onClick={() => setOpenShot(openShot === e.id ? null : e.id)}
-                                  >
-                                    Screenshot
-                                  </Btn>
-                                )}
-                              </td>
-                            </tr>
-                            {openShot === e.id && e.screenshotArtifactId && (
-                              <tr>
-                                <td colSpan={6} style={{ background: 'var(--surface-inset)' }}>
-                                  <Shot id={e.screenshotArtifactId} label={`Screen at ${e.name}`} />
+                                  )}
+                                  {!label && e.detail && (
+                                    <span
+                                      className="mono"
+                                      style={{ color: 'var(--text-secondary)', marginLeft: 8 }}
+                                    >
+                                      {e.detail}
+                                    </span>
+                                  )}
+                                  {e.message && (
+                                    <div
+                                      className="mono"
+                                      style={{
+                                        color: 'var(--text-muted)',
+                                        fontSize: 12,
+                                        marginTop: 2,
+                                        whiteSpace: 'pre-wrap',
+                                        wordBreak: 'break-word',
+                                        maxWidth: 640,
+                                      }}
+                                    >
+                                      {e.message}
+                                    </div>
+                                  )}
+                                  {failed(e) && e.kind === 'command' && (
+                                    <div
+                                      style={{
+                                        color: 'var(--text-muted)',
+                                        fontSize: 12,
+                                        marginTop: 2,
+                                      }}
+                                    >
+                                      Command id{' '}
+                                      <span className="mono" style={{ userSelect: 'all' }}>
+                                        {e.id}
+                                      </span>
+                                    </div>
+                                  )}
+                                </td>
+                                <td style={{ whiteSpace: 'nowrap' }}>
+                                  <Result entry={e} label={label} />
+                                </td>
+                                <td className="num tabnum" style={{ whiteSpace: 'nowrap' }}>
+                                  {e.kind === 'command' ? `${e.durationMs} ms` : '—'}
+                                </td>
+                                <td className="actions">
+                                  {e.screenshotArtifactId && (
+                                    <Btn
+                                      variant="outline"
+                                      size="sm"
+                                      active={openShot === e.id}
+                                      aria-expanded={openShot === e.id}
+                                      onClick={() => setOpenShot(openShot === e.id ? null : e.id)}
+                                    >
+                                      Screenshot
+                                    </Btn>
+                                  )}
                                 </td>
                               </tr>
-                            )}
-                          </Fragment>
-                        ))}
+                              {openShot === e.id && e.screenshotArtifactId && (
+                                <tr>
+                                  <td colSpan={6} style={{ background: 'var(--surface-inset)' }}>
+                                    <Shot
+                                      id={e.screenshotArtifactId}
+                                      label={`Screen at ${e.name}`}
+                                    />
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

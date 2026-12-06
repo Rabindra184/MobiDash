@@ -606,8 +606,13 @@ export class RunHistory {
   }
 
   /**
-   * Builds with at least one session, most recently active first. `before` and `beforeName`
-   * continue from the previous page's last build.
+   * Builds with at least one session, or with none but test cases or information, most recently
+   * active first; `before` and `beforeName` continue from the previous page's last build. A build
+   * with sessions is keyed by its newest session's start and seen when one of its sessions is
+   * (so one whose sessions are all hidden is in no page, whatever its reports say). A build with
+   * no test session at all, under any row of its name, is keyed by its newest test case's start
+   * (else its creation), seen by any member, and answered as `build()` answers it: zero counts,
+   * status `other`.
    */
   async builds(
     orgId: string,
@@ -627,32 +632,62 @@ export class RunHistory {
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 200);
     // Builds are test runs: no origin is asked for, so no manual session is in one.
     const where = new Where(orgId).scoped(options.scope).origin('test');
-    if (options.q) where.add('b.name ILIKE ?', `%${likeLiteral(options.q)}%`);
-    const having: string[] = [];
+    // Name, range and cursor apply to both kinds of build through one key; `where` starts with
+    // the organisation as $1, which the session-less branch shares.
+    const params = where.params;
+    const outer: string[] = [];
+    if (options.q) {
+      params.push(`%${likeLiteral(options.q)}%`);
+      outer.push(`u.name ILIKE $${params.length}`);
+    }
     if (options.since) {
-      where.params.push(options.since);
-      having.push(`max(s."startTime") >= $${where.params.length}`);
+      params.push(options.since);
+      outer.push(`u.key >= $${params.length}`);
     }
     if (options.before && options.beforeName !== undefined) {
-      where.params.push(options.before, options.beforeName);
-      const n = where.params.length;
-      having.push(`(max(s."startTime"), b.name) < ($${n - 1}, $${n})`);
+      params.push(options.before, options.beforeName);
+      const n = params.length;
+      outer.push(`(u.key, u.name) < ($${n - 1}, $${n})`);
     } else if (options.before) {
-      where.params.push(options.before);
-      having.push(`max(s."startTime") < $${where.params.length}`);
+      params.push(options.before);
+      outer.push(`u.key < $${params.length}`);
     }
+    // Every column is TIMESTAMP(3), so the millisecond cursor is exact in both branches.
     const rows: any[] = await this.db.$queryRawUnsafe(
-      `SELECT b.id AS build_id, b.name, min(s."startTime") AS started,
-              max(s."startTime") AS last_start,
-              max(coalesce(s."endTime", s."startTime")) AS last_activity, ${COUNTS}
-         FROM "Session" s
-         JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
-        WHERE ${where.sql}
-        GROUP BY b.id, b.name
-        ${having.length ? `HAVING ${having.join(' AND ')}` : ''}
-        ORDER BY max(s."startTime") DESC, b.name DESC
-        LIMIT ${limit + 1}`,
-      ...where.params,
+      `SELECT u.* FROM (
+         SELECT b.id AS build_id, b.name, min(s."startTime") AS started,
+                max(s."startTime") AS key,
+                max(coalesce(s."endTime", s."startTime")) AS last_activity, ${COUNTS}
+           FROM "Session" s
+           JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+          WHERE ${where.sql}
+          GROUP BY b.id, b.name
+         UNION ALL
+         SELECT b.id, b.name, coalesce(t.first_start, b."createdAt"),
+                coalesce(t.last_start, b."createdAt"),
+                greatest(coalesce(t.first_start, b."createdAt"), t.last_end, b."updatedAt"),
+                0, 0, 0, 0, 0
+           FROM "Build" b
+           LEFT JOIN LATERAL (
+             SELECT count(*) AS n, min(tc.started_at) AS first_start,
+                    max(tc.started_at) AS last_start,
+                    max(coalesce(tc.ended_at, tc.started_at)) AS last_end
+               FROM test_cases tc
+              WHERE tc.organization_id = b.organization_id AND tc.build_id = b.id
+           ) t ON true
+          WHERE b.organization_id = $1 AND b.name IS NOT NULL
+            -- No test session under any row of the name, whoever may see it, as build() checks.
+            AND NOT EXISTS (SELECT 1 FROM "Build" ob
+                              JOIN "Session" os ON os.build_id = ob.id
+                                               AND os.organization_id = ob.organization_id
+                             WHERE ob.organization_id = b.organization_id AND ob.name = b.name
+                               AND os.origin = 'test')
+            AND (t.n > 0 OR num_nonnulls(${INFO_COLUMNS}) > 0)
+       ) u
+       ${outer.length ? `WHERE ${outer.join(' AND ')}` : ''}
+       ORDER BY u.key DESC, u.name DESC
+       LIMIT ${limit + 1}`,
+      ...params,
     );
     const page = rows.slice(0, limit);
     const last = rows.length > limit ? page[page.length - 1] : null;
@@ -668,7 +703,7 @@ export class RunHistory {
         info: info.get(r.build_id) ?? null,
         tests: tests.get(r.build_id) ?? null,
       })),
-      nextBefore: last ? last.last_start.toISOString() : null,
+      nextBefore: last ? last.key.toISOString() : null,
       nextBeforeName: last ? last.name : null,
     };
   }

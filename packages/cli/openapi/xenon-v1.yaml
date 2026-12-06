@@ -3098,8 +3098,9 @@ paths:
       tags: [Session history]
       summary: List the organisation's builds, most recently active first
       description: |
-        Sessions grouped by their build (`xenon:build`), with their counts; only builds with at
-        least one session. Any member. For the next page pass the previous page's `nextBefore`
+        Sessions grouped by their build (`xenon:build`), with their counts: builds with at least
+        one session, and builds with none that have test cases or build information (status
+        `other`, zero counts; visible to any member). Any member. For the next page pass the previous page's `nextBefore`
         as `before` and `nextBeforeName` as `beforeName`. `400` when `q`, `since` or `before` is
         repeated, longer than 200 characters or (for the times) not a timestamp, or for a
         `limit` that is not a positive whole number.
@@ -3112,7 +3113,9 @@ paths:
         - name: since
           in: query
           schema: { type: string, format: date-time }
-          description: Builds with a session started at or after this time
+          description: >-
+            Builds active at or after this time: a session started then, or, for a build with no
+            session, its newest test case started (else it was created)
         - name: limit
           in: query
           schema: { type: integer, minimum: 1 }

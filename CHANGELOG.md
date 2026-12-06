@@ -48,9 +48,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
   crash or ANR during it still re-files it. A suite that sends none of this ends as before.
 - **Build reads gain `info` and `tests`** (`GET /xenon/api/v1/builds`, `/builds/by-name`): both
   `null` for a build with no information or test cases. `/builds/by-name` now also finds a build
-  that has only test cases or information (from a report or `PUT /builds/info`).
+  that has only test cases or information (from a report or `PUT /builds/info`). `GET /builds`
+  now also lists them, ordered by their newest test case's start.
 
 ### Added
+
+- **Test results on the History page** (INT-016): a build's page shows its commit, branch, pull
+  request, repository and CI run, its test counts and a Tests list (verdict per variant, attempts,
+  flaky, suite; filter, search, paging); a test expands to its sessions side by side by role, each
+  opening the session's timeline at the test's start; earlier attempts with their failure text.
+  Timeline entries of kind `test` read as a test's start and end.
 
 - **Test cases and build traceability** (ADR-0061, INT-016): a build knows its commit, branch, pull
   request, repository and CI run (`xenon:buildInfo` on any session, or
@@ -69,8 +76,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
   test ids. Timeline entries of kind `test`; audit actions `build.report` and `build.info`. CLI:
   `xenon builds info [--from-ci]`, `xenon builds report <file>...`, `xenon builds tests`. Migrations
   `20261206100000_test_cases` (three tables, six nullable `Build` columns, no backfill) and
-  `20261206200000_test_report_ambiguous` (one column). No
-  dashboard yet; not run on a real device (no device I/O changed).
+  `20261206200000_test_report_ambiguous` (one column). Not run on a real device (no device I/O
+  changed).
 
 - **Name a library app in an Appium session's capabilities** (ADR-0060): `appium:app:
   xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the caller cannot see or

@@ -30,6 +30,8 @@ import { FilterPill, stickyTh } from './Sessions';
 import { SessionEvidence } from './SessionEvidence';
 import { Player } from './RecordingPlayer';
 import { PerformanceTrend } from './PerformanceTrend';
+import { BuildSource } from './BuildSource';
+import { TestsPanel } from './BuildTests';
 import {
   downloadRuns,
   fetchFailedRuns,
@@ -464,10 +466,16 @@ function SessionTable({
   stickyHeader,
   onInspect,
   openId: linkedId,
+  openAt,
   onOpenChange,
   refresh,
 }: {
   filter: RunFilter;
+  /**
+   * A moment to open the session's evidence at (a test's start): its timeline marks the entry
+   * there and its recording starts there.
+   */
+  openAt?: string | null;
   /** Changing it loads the list again (a manual session was just kept). */
   refresh?: number;
   /** The session whose evidence is open, when the address bar holds it (`#/sessions/<id>`). */
@@ -516,10 +524,12 @@ function SessionTable({
     <>
       {open && (
         <SessionEvidence
-          key={open.id}
+          // A new moment on the same session opens it afresh there.
+          key={`${open.id}@${openAt ?? ''}`}
           session={open}
+          at={openAt}
           onClose={() => setOpenId(null)}
-          recording={open.recording ? <Player session={open} /> : undefined}
+          recording={open.recording ? <Player session={open} startAt={openAt} /> : undefined}
           onInspect={onInspect}
         />
       )}
@@ -1651,6 +1661,13 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
   const [q, setQ] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
+  // The session whose evidence is open, and the moment to open it at (a test's start, from the
+  // Tests list); a row of the sessions table opens it plainly.
+  const [open, setOpen] = useState<{ id: string; at: string | null } | null>(null);
+  const onOpenChange = useCallback(
+    (id: string | null) => setOpen(id ? { id, at: null } : null),
+    [],
+  );
   useEffect(() => {
     let live = true;
     fetchV1Build(name)
@@ -1772,6 +1789,8 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
         </div>
       )}
 
+      {build && <BuildSource info={build.info} tests={build.tests} />}
+
       {build && (
         <section
           aria-label="Progress"
@@ -1838,6 +1857,11 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
         </section>
       )}
 
+      {/* Only a build with test results (an older Hub sends no `tests`) asks for its tests. */}
+      {build?.tests ? (
+        <TestsPanel build={name} onOpenSession={(id, at) => setOpen({ id, at })} />
+      ) : null}
+
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
         <Panel noPad style={{ ...sectionStyle, minWidth: 0 }}>
           <StatusTabs
@@ -1878,6 +1902,9 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
             filter={filter}
             onTag={setTag}
             hideBuild
+            openId={open?.id ?? null}
+            openAt={open?.at ?? null}
+            onOpenChange={onOpenChange}
             empty={<EmptyState icon={IconSessions} title="No sessions match" compact />}
           />
         </Panel>
