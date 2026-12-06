@@ -138,6 +138,15 @@ export class FakeNode {
   readonly startProfiles: string[] = [];
   /** More fields of a successful automation.start's result, e.g. `capture` (XEN-136). */
   automationStartExtra: Record<string, unknown> = {};
+  /** The `app` param of each automation.start that carried one (a library app), in order. */
+  readonly startApps: Record<string, any>[] = [];
+  /**
+   * How a start carrying an app fails, as the real Node answers a fetch or check it refuses
+   * (`download_failed`, `checksum_mismatch`, `platform_mismatch`, ...); null: it succeeds and
+   * answers `app: { path: '/fake/session-apps/<app_id>.apk' }`. `{url}` in the message is replaced
+   * by the download URL, as a careless Node would quote it.
+   */
+  startAppError: { code: string; message: string } | null = null;
   /** Open fake Appium tunnels, by tunnel id; and every request they received. */
   readonly tunnels = new Map<string, WebSocket>();
   readonly tunnelRequests: nodeProtocol.TunnelRequest[] = [];
@@ -788,6 +797,22 @@ export class FakeNode {
       });
       return;
     }
+    // A library app is fetched before Appium starts; a refused fetch starts nothing.
+    const app = command.params.app as Record<string, any> | undefined;
+    if (app) {
+      this.startApps.push(app);
+      if (this.startAppError) {
+        this.send('command.result', {
+          command_id: command.command_id,
+          status: 'error',
+          error: {
+            code: this.startAppError.code,
+            message: this.startAppError.message.replace('{url}', String(app.download?.url)),
+          },
+        });
+        return;
+      }
+    }
     const network = command.params.network as Record<string, any> | undefined;
     if (network) {
       this.netParams.push(network);
@@ -868,6 +893,7 @@ export class FakeNode {
         tunnel_id: tunnelId,
         appium_port: 4799,
         ...(startNetwork ? { network: startNetwork } : {}),
+        ...(app ? { app: { path: `/fake/session-apps/${app.app_id}.apk` } } : {}),
         ...this.automationStartExtra,
       },
     });

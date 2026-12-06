@@ -926,6 +926,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         marks: recordingMarks,
         performance: sessionPerformance,
         recording: recordingControl,
+        // `appium:app: xenon://<id>` (ADR-0060); without artifact storage such a session is refused.
+        apps: appLibrary,
       });
       // Notes of starts and stops from the API and MCP go on the Appium session's own timeline.
       recordingControl.note = (orgId, sessionId, name, detail) =>
