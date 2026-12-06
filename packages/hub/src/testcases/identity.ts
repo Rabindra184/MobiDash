@@ -153,6 +153,20 @@ export function buildInfoOf(value: unknown): { info: BuildInfo; refused: string[
   return { info, refused };
 }
 
+/**
+ * What a session's capabilities say about its test and build that cannot be read, by capability
+ * name only: `xenon:buildInfo` when it is not an object, else `xenon:buildInfo.<field>`.
+ */
+export function ignoredCapabilities(caps: Record<string, unknown>): string[] {
+  const { refused } = buildInfoOf(caps['xenon:buildInfo']);
+  return [
+    ...testRefOf(caps).dropped,
+    ...refused.map((field) =>
+      field === 'buildInfo' ? 'xenon:buildInfo' : `xenon:buildInfo.${field}`,
+    ),
+  ];
+}
+
 /** The variant a test gets when it names none: its device's platform. */
 export function defaultVariant(platform: string | null): string {
   const p = platform?.toLowerCase();

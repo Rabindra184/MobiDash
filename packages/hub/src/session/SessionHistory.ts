@@ -6,7 +6,7 @@ import type { AuditSink } from '../audit/AuditService';
 import { SYSTEM_ACTOR } from '../audit/context';
 import { enqueueWebhook, sessionEventPayload } from '../webhooks/v1/enqueue';
 import { ATTR, countSessionEnd, recordLeaseSession, traceIdOfParent } from '../telemetry/tracing';
-import { buildInfoOf, testRefOf } from '../testcases/identity';
+import { buildInfoOf, ignoredCapabilities, testRefOf, type TestRef } from '../testcases/identity';
 // A type only: TestCaseService reads RunHistory, which reads this module.
 import type { TestCaseService } from '../testcases/TestCaseService';
 
@@ -177,11 +177,7 @@ export class SessionHistory {
             ),
           );
           // Last: it takes the test case's lock, after every row this transaction writes.
-          if (this.testCases) {
-            await this.testCaseStep(tx, sessionId, 'start', () =>
-              this.startTestCase(tx, row, capabilities, options.groupRole),
-            );
-          }
+          if (this.testCases) await this.startTestCase(tx, row, capabilities, options.groupRole);
         }
       });
     });
@@ -190,6 +186,7 @@ export class SessionHistory {
   /**
    * A test session's build information and test case, in the transaction that wrote its row
    * (never a manual one's). A value that cannot be read is left out, named by capability only.
+   * A session that names neither writes nothing here, as before test cases.
    */
   private async startTestCase(
     tx: any,
@@ -197,25 +194,33 @@ export class SessionHistory {
     capabilities: Record<string, unknown>,
     groupRole: string | null | undefined,
   ): Promise<void> {
-    const { info, refused } = buildInfoOf(capabilities['xenon:buildInfo']);
-    const { ref, dropped } = testRefOf(capabilities);
-    const ignored = [...dropped, ...refused.map((field) => `xenon:buildInfo.${field}`)];
+    const ignored = ignoredCapabilities(capabilities);
     if (ignored.length > 0) log.info(`Session ${row.id}: ignored ${ignored.join(', ')}`);
-    if (row.buildId) {
-      // Given fields replace the stored ones; a field not given is kept.
-      const data = {
-        ...(info.commit !== undefined && { commitSha: info.commit }),
-        ...(info.branch !== undefined && { branch: info.branch }),
-        ...(info.pullRequest !== undefined && { pullRequest: info.pullRequest }),
-        ...(info.repository !== undefined && { repository: info.repository }),
-        ...(info.runUrl !== undefined && { runUrl: info.runUrl }),
-        ...(info.provider !== undefined && { ciProvider: info.provider }),
-      };
-      if (Object.keys(data).length > 0) {
-        await tx.build.update({ where: { id: row.buildId }, data });
-      }
-    }
-    if (!ref) return;
+    const { info } = buildInfoOf(capabilities['xenon:buildInfo']);
+    const { ref } = testRefOf(capabilities);
+    // Given fields replace the stored ones; a field not given is kept.
+    const buildData = {
+      ...(info.commit !== undefined && { commitSha: info.commit }),
+      ...(info.branch !== undefined && { branch: info.branch }),
+      ...(info.pullRequest !== undefined && { pullRequest: info.pullRequest }),
+      ...(info.repository !== undefined && { repository: info.repository }),
+      ...(info.runUrl !== undefined && { runUrl: info.runUrl }),
+      ...(info.provider !== undefined && { ciProvider: info.provider }),
+    };
+    const mergeBuild = row.buildId !== null && Object.keys(buildData).length > 0;
+    if (!mergeBuild && !ref) return;
+    await this.testCaseStep(tx, row.id, 'start', async () => {
+      if (mergeBuild) await tx.build.update({ where: { id: row.buildId }, data: buildData });
+      if (ref) await this.link(tx, row, ref, groupRole);
+    });
+  }
+
+  private async link(
+    tx: any,
+    row: { id: string; organizationId: string; buildId: string | null; devicePlatform: string },
+    ref: TestRef,
+    groupRole: string | null | undefined,
+  ): Promise<void> {
     await this.testCases!.linkSession(
       tx,
       {

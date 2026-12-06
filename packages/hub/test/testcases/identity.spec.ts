@@ -3,6 +3,7 @@ import {
   buildInfoOf,
   defaultVariant,
   endVerdictFromArgs,
+  ignoredCapabilities,
   testRefFromArgs,
   testRefOf,
 } from '../../src/testcases/identity';
@@ -177,5 +178,22 @@ describe('defaultVariant', () => {
     expect(defaultVariant('Android')).to.equal('android');
     expect(defaultVariant(null)).to.equal('');
     expect(defaultVariant('tvOS')).to.equal('');
+  });
+});
+
+describe('ignoredCapabilities', () => {
+  it('names what cannot be read by capability, a build field by its path', () => {
+    expect(
+      ignoredCapabilities({
+        'xenon:testCase': 'Login#ok',
+        'xenon:role': 'r'.repeat(100),
+        'xenon:buildInfo': { commit: 'abc1234', runUrl: 'http://ci.example.test/1' },
+      }),
+    ).to.deep.equal(['xenon:role', 'xenon:buildInfo.runUrl']);
+  });
+
+  it('names a build information that is not an object once, as itself', () => {
+    expect(ignoredCapabilities({ 'xenon:buildInfo': 'main' })).to.deep.equal(['xenon:buildInfo']);
+    expect(ignoredCapabilities({ 'xenon:build': 'nightly' })).to.deep.equal([]);
   });
 });

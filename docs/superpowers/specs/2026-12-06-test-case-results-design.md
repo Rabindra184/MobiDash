@@ -164,6 +164,12 @@ refused, cancelled) leaves a `not_run` attempt with no link, written where the r
 request still waiting shows nothing. A later grant for the same test is the next attempt.
 (Builder's call.)
 
+The `not_run` is written only when nothing is running for the test case key (build, test id,
+variant) and no attempt of that key ended after the request began waiting; otherwise the request
+was part of that attempt and nothing is written. So the two phones of one test that never get a
+device are one `not_run`, a group's members count once, and a request asked for after the last
+attempt settled is the next attempt. With no build the `not_run` stands alone.
+
 ## The report (B)
 
 `POST /xenon/api/v1/builds/test-results?name=<build>` with either

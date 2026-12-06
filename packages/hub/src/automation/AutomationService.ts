@@ -20,7 +20,7 @@ import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
-import { testRefOf } from '../testcases/identity';
+import { ignoredCapabilities } from '../testcases/identity';
 import {
   AUTOMATION_APP_CAPABILITY,
   CommandError,
@@ -1184,8 +1184,9 @@ export class AutomationService {
     }
     // The session's creation is the first entry of its timeline, failed or not.
     const cursor = this.timeline?.cursor(orgId, outcome.sessionId) ?? null;
-    // A test identity it cannot read never fails the start: dropped, and said so by name only.
-    const ignoredIdentity = testRefOf(requested).dropped;
+    // A test identity or build information it cannot read never fails the start: dropped, and
+    // said so by name only.
+    const ignoredIdentity = ignoredCapabilities(requested);
     const started = (reply: WebDriverReply, extra: Partial<TimelineEntry> = {}): WebDriverReply => {
       if (!cursor) return reply;
       const failure = errorOf(reply.status, reply.body);
@@ -1203,9 +1204,11 @@ export class AutomationService {
         ...extra,
       });
       if (ignoredIdentity.length > 0) {
+        // A note, never a status: the dashboard reads every status entry as a verdict.
         this.record(cursor, {
-          kind: 'status',
-          name: `test identity ignored: ${ignoredIdentity.splice(0).join(', ')}`,
+          kind: 'note',
+          name: 'test identity ignored',
+          detail: ignoredIdentity.splice(0).join(', '),
           startedAt: new Date(),
           durationMs: 0,
         });

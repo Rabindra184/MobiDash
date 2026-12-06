@@ -519,16 +519,55 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
           where: { sessionId: row.id },
           orderBy: { seq: 'asc' },
         });
+        // A note, not a status: the dashboard reads every status entry as a verdict.
         expect(entries.map((e: any) => [e.kind, e.name])).to.deep.equal([
           ['command', 'new session'],
-          ['status', 'test identity ignored: xenon:role'],
+          ['note', 'test identity ignored'],
         ]);
+        expect(entries[1].detail).to.equal('xenon:role');
         // The rest of the identity still counts.
         const rows = await cases();
         expect(rows.map((r: any) => [r.testId, r.status])).to.deep.equal([
           ['Login#works', 'running'],
         ]);
         expect(rows[0].sessions[0].role).to.equal(null);
+        await request(server)
+          .delete(`/wd/hub/session/${created.body.value.sessionId}`)
+          .set('Authorization', BASIC)
+          .expect(200);
+      });
+
+      it('build information it cannot read is noted by field, and the rest is kept', async () => {
+        const created = await request(server)
+          .post('/wd/hub/session')
+          .set('Authorization', BASIC)
+          .send({
+            capabilities: {
+              alwaysMatch: {
+                platformName: 'Android',
+                'xenon:build': 'nightly',
+                'xenon:buildInfo': {
+                  commit: 'abc1234',
+                  branch: 'main',
+                  runUrl: 'http://ci.example.test/run/1',
+                },
+              },
+            },
+          })
+          .expect(200);
+        await timeline.flush();
+        const row = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+        const entries = await db.sessionCommand.findMany({
+          where: { sessionId: row.id },
+          orderBy: { seq: 'asc' },
+        });
+        expect(entries.map((e: any) => [e.kind, e.name])).to.deep.equal([
+          ['command', 'new session'],
+          ['note', 'test identity ignored'],
+        ]);
+        expect(entries[1].detail).to.equal('xenon:buildInfo.runUrl');
+        const build = await db.build.findUnique({ where: { id: buildIdFor(ORG, 'nightly') } });
+        expect(build).to.include({ commitSha: 'abc1234', branch: 'main', runUrl: null });
         await request(server)
           .delete(`/wd/hub/session/${created.body.value.sessionId}`)
           .set('Authorization', BASIC)
