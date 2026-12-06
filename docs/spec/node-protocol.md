@@ -105,7 +105,7 @@ The Hub keeps the newest values and derives a Node's `degraded` state from `host
 | `recording.start`   | `lease_id`, `owner_id`, `recording` (below; ADR-0048); answers `state` (`started`, `already_recording`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | token must equal the device's **current** lease        |
 | `recording.stop`    | `lease_id`; answers `state` (`stopped`, `not_recording`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | token must equal the device's **current** lease        |
 
-`automation.start` answers `{ tunnel_id, appium_port, network?, capture? }`
+`automation.start` answers `{ tunnel_id, appium_port, network?, capture?, app? }`
 (`AutomationStartResult`). A start goes live only if its lease is still current once Appium and
 its tunnel are up (else the Node stops Appium and answers `lease_not_current`) and no
 `automation.stop` for its tunnel, `device.cleanup` or disconnect stopped the device meanwhile
@@ -128,6 +128,13 @@ restarting adbd; `reason` is `real_device`, `android_14_or_later`, `no_root` or
 `install_failed`). The capture runs either way; a Hub reads an answer without it (an older Node)
 as not installed. An emulator the Node probed able at attach lists the device capability
 `network.capture.ca` in its inventory.
+
+`app` on `automation.start` (ADR-0060): `{ app_id, platform, package_id, size_bytes, sha256,
+download { url, expires_at } }`, as `app.install`'s params. The Node fetches the build, checks its
+size and SHA-256, keeps it until the session stops and answers its local path in
+`AutomationStartResult.app`: `{ path }`. A fetch or check that fails fails the start with
+`app.install`'s codes and starts no Appium. The Hub sends it only to a Node that lists
+`automation.app` in `supported_commands`; an older Node ignores it.
 
 `recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds, bit_rate? }`, with
 `bit_rate` in bits per second for an Android recording's encoder (250 000 to 20 000 000; a Node

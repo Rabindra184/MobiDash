@@ -91,6 +91,23 @@ fn reads_the_udp_loss_of_automation_starts_network_answer() {
 }
 
 #[test]
+fn reads_the_app_answer_of_automation_start() {
+    use xenon_proto::AutomationStartResult;
+    let fixture = fixtures("valid.json")
+        .into_iter()
+        .find(|m| m["payload"]["command_id"] == "cmd-automation-app")
+        .unwrap();
+    let result: AutomationStartResult =
+        serde_json::from_value(fixture["payload"]["result"].clone()).unwrap();
+    let app = result.app.clone().unwrap();
+    assert_eq!(app.path, "/var/xenon/session-apps/0a1b2c.apk");
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        fixture["payload"]["result"]
+    );
+}
+
+#[test]
 fn rejects_every_invalid_fixture() {
     for fixture in fixtures("invalid.json") {
         let why = fixture["why"].as_str().unwrap();

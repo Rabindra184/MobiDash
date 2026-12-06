@@ -298,6 +298,15 @@ pub struct AutomationStartResult {
     /// Only when the start carried `capture` (docs/adr/0034); absent from older Nodes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<CaptureStartAnswer>,
+    /// Only when the start carried `app` (docs/adr/0060); absent from older Nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<StartAppAnswer>,
+}
+
+/// Where the Node keeps the app library build it fetched for the start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartAppAnswer {
+    pub path: String,
 }
 
 /// Whether the Node put its capture CA in the device's system trust store (XEN-136).

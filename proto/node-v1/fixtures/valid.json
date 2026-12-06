@@ -1104,6 +1104,22 @@
   },
   {
     "protocol_version": 1,
+    "seq": 74,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-automation-app",
+      "status": "ok",
+      "result": {
+        "tunnel_id": "tun-9a41",
+        "appium_port": 4803,
+        "app": {
+          "path": "/var/xenon/session-apps/0a1b2c.apk"
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 62,
     "type": "command",
     "payload": {

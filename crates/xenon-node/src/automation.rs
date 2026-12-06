@@ -814,6 +814,7 @@ impl Automation {
                     appium_port: port,
                     network,
                     capture: ca,
+                    app: None,
                 };
                 CommandResult::ok(id, object(serde_json::to_value(answer).unwrap_or_default()))
             }
