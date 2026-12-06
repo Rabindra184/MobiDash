@@ -20,6 +20,7 @@ import { RunHistory } from '../../src/session/RunHistory';
 import { SessionCrashService } from '../../src/session/SessionCrashService';
 import { TeamService } from '../../src/teams/TeamService';
 import { TeamVisibility } from '../../src/teams/TeamVisibility';
+import { TestCaseReads } from '../../src/testcases/TestCaseReads';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -243,6 +244,7 @@ const at = (minutes: number) => new Date(T0 + minutes * 60_000);
       crashes: new SessionCrashService({ db }),
       artifacts: new ArtifactService(db, null, null),
       healing: new SelectorHealthService({ db }),
+      testCases: new TestCaseReads(db),
     };
   });
 
@@ -358,6 +360,85 @@ const at = (minutes: number) => new Date(T0 + minutes * 60_000);
       expect(build.sessions[0].failure?.crashes).to.deep.equal({ crash: 1, anr: 0 });
 
       expect((await sessionReport(readers, engineer, 'a-own')).id).to.equal('a-own');
+    });
+  });
+
+  describe('test cases', () => {
+    /** One attempt in a build as the readers find it (its row's id, whatever its form). */
+    async function attempt(
+      orgId: string,
+      buildName: string,
+      testId: string,
+      status: string,
+      o: { attempt?: number; session?: string; message?: string } = {},
+    ) {
+      const id = randomUUID();
+      await db.testCase.create({
+        data: {
+          id,
+          organizationId: orgId,
+          buildId: `${orgId}:${buildName}`,
+          testId,
+          variant: 'android',
+          attempt: o.attempt ?? 1,
+          status,
+          source: o.session ? 'session' : 'report',
+          startedAt: at(0),
+          endedAt: at(1),
+          failureMessage: o.message ?? null,
+        },
+      });
+      if (o.session) {
+        await db.testCaseSession.create({
+          data: { id: randomUUID(), organizationId: orgId, testCaseId: id, sessionId: o.session },
+        });
+      }
+    }
+
+    it('adds the test counts and the failed test ids, never their messages', async () => {
+      await run('a-tests', admin, { build: 'tests-build', minute: 60 });
+      for (let i = 0; i < 55; i++) {
+        await attempt(ORG_A, 'tests-build', `Fail#t${String(i).padStart(2, '0')}`, 'failed', {
+          message: 'secret failure text',
+        });
+      }
+      await attempt(ORG_A, 'tests-build', 'Flaky#t', 'failed', { session: 'a-tests' });
+      await attempt(ORG_A, 'tests-build', 'Flaky#t', 'passed', { attempt: 2, session: 'a-tests' });
+
+      const report = await buildReport(readers, admin, 'tests-build');
+      expect(report.tests).to.deep.include({
+        total: 56,
+        passed: 1,
+        failed: 55,
+        skipped: 0,
+        notRun: 0,
+        running: 0,
+        unknown: 0,
+        flaky: 1,
+        failedIdsTruncated: true,
+      });
+      expect(report.tests!.failedIds).to.have.length(50);
+      expect(report.tests!.failedIds[0]).to.equal('Fail#t00');
+      expect(JSON.stringify(report)).to.not.contain('secret failure text');
+      // Nothing else in the report moved.
+      expect(report.totals).to.include({ total: 1, passed: 1, failed: 0 });
+    });
+
+    it('says tests null for a build with no test case', async () => {
+      expect((await buildReport(readers, admin, 'open-build')).tests).to.equal(null);
+    });
+
+    it('leaves out a test made only of a session the caller may not see', async () => {
+      await attempt(ORG_A, BUILD, 'Hidden#t', 'failed', { session: 'a-hidden-failed' });
+      expect((await buildReport(readers, engineer, BUILD)).tests).to.equal(null);
+      expect((await buildReport(readers, teammate, BUILD)).tests).to.deep.include({
+        total: 1,
+        failed: 1,
+        failedIds: ['Hidden#t'],
+        failedIdsTruncated: false,
+      });
+      await db.testCaseSession.deleteMany({ where: { sessionId: 'a-hidden-failed' } });
+      await db.testCase.deleteMany({ where: { testId: 'Hidden#t' } });
     });
   });
 

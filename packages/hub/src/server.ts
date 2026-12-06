@@ -618,6 +618,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       // Sessions that name a test become its test cases: linked and settled by the history,
       // `not_run` where a request settles without a device.
       const testCases = new TestCaseService({ db, audit });
+      const { TestCaseReads } = await import('./testcases/TestCaseReads');
+      const testCaseReads = new TestCaseReads(db);
       const leases = new LeaseService(db as any, { bookingQuietMs });
       // Pools and groups (ADR-0020): kept here, enforced by the lease query.
       const deviceSets = new DeviceSetService(db, audit);
@@ -981,6 +983,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
                     crashes: sessionCrashes,
                     artifacts: artifactService,
                     healing: selectorHealth,
+                    testCases: testCaseReads,
                   }
                 : null,
               tokens: streamTokens,
@@ -1119,10 +1122,14 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
           visibility,
           manual: manualSessions,
           testCases,
+          testCaseReads,
         }),
       );
       // Reports and build information write test cases (sessions:create); reads are the runs'.
-      app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs, visibility, { testCases }));
+      app.use(
+        '/xenon/api/v1/builds',
+        makeV1BuildRouter(runs, visibility, { testCases }, testCaseReads),
+      );
       // What happens in the organisation, as it happens (ADR-0040): device states and sessions,
       // without what team pools hide from the viewer (ADR-0038).
       const { LiveEvents } = await import('./events/LiveEvents');

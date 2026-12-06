@@ -502,6 +502,55 @@ paths:
         - { ApiKey: [] }
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/sessions/{sessionId}/test-cases:
+    get:
+      operationId: listSessionTestCases
+      tags: [Sessions]
+      summary: The tests a session served
+      description: |
+        In the order they began on it (a whole-session test first), so the session page can mark
+        where each began: each with its test case's id, test id, suite, variant, attempt and
+        verdict, and this session's role and window. Any member, like the session.
+
+        Errors: `404` an unknown session, another organisation's, or one a team pool hides from
+        the caller; `503` when test cases are not configured.
+      x-xenon-permissions: []
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The session's tests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [testCases]
+                properties:
+                  testCases:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        [testCaseId, testCase, suite, variant, attempt, status, role, from, to]
+                      properties:
+                        testCaseId: { type: string }
+                        testCase: { type: string, description: The test id }
+                        suite: { type: [string, 'null'] }
+                        variant: { type: string }
+                        attempt: { type: integer, minimum: 1 }
+                        status:
+                          allOf: [{ $ref: '#/components/schemas/TestVerdict' }]
+                          description: The test case's verdict (all its sessions and any report)
+                        role: { type: [string, 'null'] }
+                        from:
+                          type: [string, 'null']
+                          format: date-time
+                          description: The test's window on this session; null for the whole session
+                        to: { type: [string, 'null'], format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
   /xenon/api/v1/sessions/{sessionId}/test-cases/start:
     post:
       operationId: startSessionTestCase
@@ -3090,7 +3139,9 @@ paths:
         A build is addressed by its name in the query, never in the path (names may hold `/` or
         `%`). Its sessions, totals and export are `GET /sessions`, `/sessions/summary` and
         `/sessions/export` with `?build=`. Any member. `400` when `name` is missing, repeated or
-        longer than 200 characters; `404` when the organisation has no session in that build.
+        longer than 200 characters; `404` when the caller may see no session of that build (a
+        team pool hides what ran on its devices) or, for a build with no session at all, when it
+        has neither test cases nor build information.
       x-xenon-permissions: []
       parameters:
         - name: name
@@ -3104,6 +3155,65 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RunBuild' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /xenon/api/v1/builds/test-cases:
+    get:
+      operationId: listBuildTestCases
+      tags: [Session history]
+      summary: List a build's tests, failed first
+      description: |
+        One row per test id with a verdict per variant (the variant's newest attempt, by attempt
+        number) and every attempt under it, each with the sessions it used (role, device, the
+        test's window). Ordered failed first, then no verdict (`unknown`) or `not_run`, then by
+        test id. `status` keeps the tests with a variant of that verdict, all their variants
+        shown; `q` is text in the test id (case-insensitive). For the next page pass the previous
+        page's `next` as `cursor`. A session hidden from the caller by a team pool is left out,
+        and so is a test all of whose sessions are; a test no session ran (a report's, a
+        `not_run`) is shown to anyone who may read the build. Any member, like the build.
+
+        Errors: `400` a missing name, an unknown `status`, a `q` over 100 characters, a `limit`
+        that is not a positive whole number, a parameter given twice, or a cursor this list did
+        not give; `404` when `GET /builds/by-name` would answer 404.
+      x-xenon-permissions: []
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+          description: The build name, exactly
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/TestVerdict' }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 100 }
+          description: Text in the test id
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1 }
+          description: Page size, default 50; values above 200 are treated as 200
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: The previous page's `next`
+      responses:
+        '200':
+          description: One page of tests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tests, next]
+                properties:
+                  tests:
+                    type: array
+                    items: { $ref: '#/components/schemas/TestCaseRow' }
+                  next:
+                    type: [string, 'null']
+                    description: Pass as `cursor` for the next page; null at the end
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -7975,24 +8085,59 @@ components:
     RunBuild:
       type: object
       description: A build (`BuildSummary`)
-      required: [name, status, total, passed, failed, running, other, startedAt, lastActivityAt]
+      required:
+        [
+          name,
+          status,
+          total,
+          passed,
+          failed,
+          running,
+          other,
+          startedAt,
+          lastActivityAt,
+          info,
+          tests,
+        ]
       properties:
         name: { type: string }
         status:
           type: string
           enum: [running, failed, passed, other]
           description: >-
-            `running` while a session runs, else `failed` if any failed, else `passed`, else `other`
+            From its sessions: `running` while a session runs, else `failed` if any failed, else
+            `passed`, else `other` (also for a build with no session, only test cases or
+            information)
         total: { type: integer }
         passed: { type: integer }
         failed: { type: integer }
         running: { type: integer }
         other: { type: integer }
-        startedAt: { type: string, format: date-time, description: Its first session's start }
+        startedAt:
+          type: string
+          format: date-time
+          description: >-
+            Its first session's start; with no session, its first test case's (or when the build
+            was first named)
         lastActivityAt:
           type: string
           format: date-time
-          description: The latest end (or start, while running) of its sessions
+          description: >-
+            The latest end (or start, while running) of its sessions; with no session, of its test
+            cases or its information
+        info:
+          description: What the build said about its source; null when nothing
+          oneOf:
+            - $ref: '#/components/schemas/BuildInfo'
+            - type: 'null'
+        tests:
+          description: >-
+            Its tests the caller may see, one per test id and variant by its newest attempt (by
+            attempt number); null when it has none. A test all of whose sessions are hidden by a
+            team pool is not counted.
+          oneOf:
+            - $ref: '#/components/schemas/TestCounts'
+            - type: 'null'
         devices:
           type: array
           description: >-
@@ -8010,6 +8155,90 @@ components:
               failed: { type: integer }
               running: { type: integer }
               other: { type: integer }
+
+    TestCounts:
+      type: object
+      required: [total, passed, failed, skipped, notRun, running, unknown, flaky]
+      properties:
+        total: { type: integer, description: Tests, one per test id and variant }
+        passed: { type: integer }
+        failed: { type: integer }
+        skipped: { type: integer }
+        notRun: { type: integer, description: Asked for a device and never got one }
+        running: { type: integer }
+        unknown: { type: integer, description: Ran with no verdict }
+        flaky:
+          type: integer
+          description: Newest attempt passed after an earlier one failed (also counted in `passed`)
+
+    TestVerdict:
+      type: string
+      enum: [passed, failed, skipped, not_run, running, unknown]
+
+    TestCaseRow:
+      type: object
+      description: One test id of a build, with a verdict per variant
+      required: [testCase, suite, variants]
+      properties:
+        testCase: { type: string, description: The test id }
+        suite: { type: [string, 'null'] }
+        variants:
+          type: array
+          items:
+            type: object
+            required: [variant, status, flaky, attempts]
+            properties:
+              variant: { type: string, description: "'' when the test has none" }
+              status:
+                allOf: [{ $ref: '#/components/schemas/TestVerdict' }]
+                description: Its newest attempt's (by attempt number)
+              flaky:
+                type: boolean
+                description: The newest attempt passed and an earlier one failed
+              attempts:
+                type: array
+                description: Oldest first
+                items:
+                  type: object
+                  required: [id, attempt, status, source, startedAt, durationMs, message, sessions]
+                  properties:
+                    id: { type: string }
+                    attempt: { type: integer, minimum: 1 }
+                    status: { $ref: '#/components/schemas/TestVerdict' }
+                    source: { type: string, enum: [session, report] }
+                    startedAt: { type: string, format: date-time }
+                    durationMs: { type: [integer, 'null'] }
+                    message:
+                      type: [string, 'null']
+                      description: The failure text the test or report gave (at most 4000 characters)
+                    sessions:
+                      type: array
+                      description: >-
+                        The sessions it used that the caller may see; empty for a test only a
+                        report named, or one that never got a device
+                      items:
+                        type: object
+                        required: [sessionId, role, device, from, to, status]
+                        properties:
+                          sessionId: { type: string }
+                          role: { type: [string, 'null'] }
+                          device:
+                            type: object
+                            required: [name, platform]
+                            properties:
+                              name: { type: [string, 'null'] }
+                              platform: { type: [string, 'null'] }
+                          from:
+                            type: [string, 'null']
+                            format: date-time
+                            description: The test's window on the session; null for the whole session
+                          to: { type: [string, 'null'], format: date-time }
+                          status:
+                            type: string
+                            enum: [passed, failed, skipped, running, unknown]
+                            description: >-
+                              What this session said for the test: a window's verdict (`running`
+                              while open), or how a whole-session link's session ended
 
     RunBuildList:
       type: object

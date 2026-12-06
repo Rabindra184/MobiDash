@@ -92,8 +92,8 @@ Build            + commit, branch, pull request, CI run URL, repository
 - Verdicts: `passed`, `failed`, `skipped`, `not_run` (asked for a device and never got one),
   `running`, and `unknown` (it ran and nothing said how it went). `unknown` counts as neither
   passed nor failed and is shown as "no verdict".
-- A build shows a test id as **flaky** when, within that build, an attempt failed and a later one
-  passed. Nothing else is derived.
+- A build shows a test id as **flaky** (per variant) when, within that build, its newest attempt
+  passed and an earlier one failed. Nothing else is derived.
 
 ## Approaches considered
 
@@ -234,7 +234,9 @@ ever rendered as a link (`rel="noopener noreferrer"`); the Hub never fetches it.
 ## Reading
 
 - `GET /xenon/api/v1/builds/by-name?name=` and the list gain `info` and test counts
-  (`tests: { total, passed, failed, skipped, notRun, running, flaky }`).
+  (`tests: { total, passed, failed, skipped, notRun, running, unknown, flaky }`, one per test id
+  and variant by its newest attempt; `null` when the build has no test case the caller may see).
+  A build with no session but test cases or information is found by name.
 - `GET /xenon/api/v1/builds/test-cases?name=&status=&q=&cursor=`: the build's test cases, failed
   first, each with its attempts and each attempt's links (session id, role, device name and
   platform, window).

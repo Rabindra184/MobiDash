@@ -930,10 +930,20 @@ const skipped = (name: string) =>
         expect(await summary(ORG_B)).to.deep.equal([['Login#accepts', '', 1, 'passed', 'report']]);
         const a = await db.build.findUnique({ where: { id: buildIdFor(ORG, 'nightly') } });
         expect(a.branch).to.equal(null);
-        // Reading A's build back as B: not found.
-        await request(base).get('/xenon/api/v1/builds/by-name?name=nightly').expect(404);
+        // Reading the name back as B: B's own build, made by its report, never A's session.
+        const asB = await request(base)
+          .get('/xenon/api/v1/builds/by-name?name=nightly')
+          .expect(200);
+        expect(asB.body).to.include({ total: 0, status: 'other' });
+        expect(asB.body.info).to.deep.equal({ branch: 'b-branch' });
+        expect(asB.body.tests).to.include({ total: 1, passed: 1, failed: 0 });
         as = ENGINEER;
-        await request(base).get('/xenon/api/v1/builds/by-name?name=nightly').expect(200);
+        const asA = await request(base)
+          .get('/xenon/api/v1/builds/by-name?name=nightly')
+          .expect(200);
+        expect(asA.body).to.include({ total: 1 });
+        expect(asA.body.info).to.equal(null);
+        expect(asA.body.tests).to.include({ total: 1, failed: 1 });
       });
     });
 

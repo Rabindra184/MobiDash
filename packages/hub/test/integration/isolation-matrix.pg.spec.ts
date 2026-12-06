@@ -1214,6 +1214,54 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'get',
+        path: `${V1}/builds/test-cases`,
+        kind: 'by-id',
+        check: async () => {
+          const res = await call('post', `${V1}/sessions`, asA, {
+            capabilities: {
+              platformName: 'Android',
+              'appium:udid': 'pixel-a',
+              'xenon:build': 'matrix-build-tc',
+              'xenon:testCase': 'Matrix#listed',
+            },
+            waitMs: 10_000,
+          });
+          expect(res.status, JSON.stringify(res.body)).to.equal(201);
+          const own = await call('get', `${V1}/builds/test-cases?name=matrix-build-tc`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          expect(own.body.tests.map((t: any) => t.testCase)).to.deep.equal(['Matrix#listed']);
+          await expectHiddenFromB(
+            'get',
+            (x) => `${V1}/builds/test-cases?name=${encodeURIComponent(x)}`,
+            'matrix-build-tc',
+          );
+          await endSession(res.body.sessionId);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/test-cases`,
+        kind: 'by-id',
+        check: async () => {
+          const res = await call('post', `${V1}/sessions`, asA, {
+            capabilities: {
+              platformName: 'Android',
+              'appium:udid': 'pixel-a',
+              'xenon:testCase': 'Matrix#served',
+            },
+            waitMs: 10_000,
+          });
+          expect(res.status, JSON.stringify(res.body)).to.equal(201);
+          const id = res.body.sessionId;
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/test-cases`, id);
+          const own = await call('get', `${V1}/sessions/${id}/test-cases`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          expect(own.body.testCases.map((t: any) => t.testCase)).to.deep.equal(['Matrix#served']);
+          await endSession(id);
+        },
+      },
+      {
         method: 'post',
         path: `${V1}/builds/test-results`,
         kind: 'create',

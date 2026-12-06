@@ -53,6 +53,7 @@ import {
   sessionsCsv,
   type RunHistory,
 } from '../session/RunHistory';
+import type { TestCaseReads } from '../testcases/TestCaseReads';
 import type { TestCaseService } from '../testcases/TestCaseService';
 import { endVerdictFromArgs, testRefFromArgs } from '../testcases/identity';
 import { createLogger } from '@xenon/core';
@@ -115,6 +116,7 @@ const optionalNumber = (value: unknown): number | undefined =>
  *                            (devices:control, the session's creator, lease held; ADR-0048)
  *   GET    /:sessionId/recording/burned?part=N  that part as MP4 with its marks burned in
  *                            (artifacts:read; 501 without ffmpeg; ADR-0048)
+ *   GET    /:sessionId/test-cases  the tests it served, in the order they began on it
  *   POST   /:sessionId/test-cases/start { testCase, suite?, role?, variant? }: a test starts
  *                            inside the running session (as `xenon: startTest`); { testCaseId }
  *   POST   /:sessionId/test-cases/end { status: passed|failed|skipped, message? }: it ends
@@ -164,6 +166,8 @@ export function makeV1SessionRouter(
       TestCaseService,
       'openWindow' | 'closeWindow' | 'failedForEnd' | 'sessionState'
     >;
+    /** The tests a session served, for the session page. */
+    testCaseReads?: Pick<TestCaseReads, 'forSession'>;
   },
 ): Router {
   const router = Router();
@@ -910,6 +914,28 @@ export function makeV1SessionRouter(
     '/:sessionId/inspect/find',
     inspect((s, req) => s.find(req.principal!, req.params.sessionId, req.body ?? {})),
   );
+
+  // The tests the session served, readable like the session itself (a viewer follows a run).
+  router.get('/:sessionId/test-cases', async (req, res) => {
+    const reads = live?.testCaseReads;
+    if (!reads) {
+      return res.status(503).json({ error: 'test_cases_unavailable', message: 'not configured' });
+    }
+    try {
+      const testCases = await reads.forSession(
+        req.principal!.orgId,
+        req.params.sessionId,
+        await scopeOf(req),
+      );
+      if (!testCases) return res.status(404).json({ error: 'unknown session' });
+      res.json({ testCases });
+    } catch (err: any) {
+      log.error(
+        `Reading the tests of session ${req.params.sessionId} failed: ${err?.code ?? 'error'}`,
+      );
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
 
   // A test inside a session (as `xenon: startTest` / `endTest`): the session's creator, or a role
   // that acts on others' sessions, while it runs. A manual session is never a test case.

@@ -1,4 +1,5 @@
 import type { RunScope } from '../teams/TeamVisibility';
+import type { BuildInfo } from '../testcases/identity';
 import { UNKEPT_MANUAL_SQL } from './manualSessions';
 import { parseTags, type SessionSummary } from './SessionHistory';
 
@@ -134,7 +135,7 @@ export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
 }
 
 /** `%`, `_` and `\` taken literally in an ILIKE pattern. */
-const likeLiteral = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+export const likeLiteral = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /** SQL conditions on `s` (Session) and `b` (Build, left-joined), with their parameters. */
 export class Where {
@@ -252,14 +253,98 @@ export interface BuildDevice extends RunCounts {
   platform: string;
 }
 
+/**
+ * A build's tests, one per test id and variant, each by its newest attempt (by attempt number:
+ * a report can number attempts against time, and the newest number is the current verdict).
+ * `flaky`: the newest passed and an earlier attempt failed.
+ */
+export interface TestCounts {
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  notRun: number;
+  running: number;
+  unknown: number;
+  flaky: number;
+}
+
 export interface BuildSummary extends RunCounts {
   name: string;
-  /** `running` while a session runs, else `failed` if any failed, else `passed` (or `other`). */
+  /**
+   * From its sessions: `running` while one runs, else `failed` if any failed, else `passed` (or
+   * `other`, also for a build that has no session, only test cases or information).
+   */
   status: 'running' | 'failed' | 'passed' | 'other';
+  /** Its first session's start; with no session, its first test case's (or the row's creation). */
   startedAt: string;
   lastActivityAt: string;
   /** Only for one build (`build()`): its devices, most sessions first. A test on several phones has several. */
   devices?: BuildDevice[];
+  /** What the build said about its source (commit, branch, CI run); null when nothing. */
+  info: BuildInfo | null;
+  /** Its test cases the caller may see; null when it has none. */
+  tests: TestCounts | null;
+}
+
+/**
+ * The test cases of the builds `ids` the caller may see, as two CTEs: `cases`, every visible
+ * attempt, and `newest`, each (build, test id, variant)'s newest visible attempt with `flaky`.
+ * An attempt with no link (a report's, a `not_run`) is always visible; one with links is visible
+ * when one of its sessions is, by the same rule as the session lists (`Where.scoped`). So a test
+ * case all of whose sessions are hidden is left out of every count and list built on these.
+ * Its parameters start at $1 (the organisation); add more after `params.length`.
+ */
+export function visibleTestCases(
+  orgId: string,
+  ids: string[],
+  scope: RunScope | null | undefined,
+): { sql: string; params: unknown[] } {
+  const where = new Where(orgId).scoped(scope);
+  const params = where.params;
+  params.push(ids);
+  const idsAt = params.length;
+  const hiding = !!scope && scope.hidden.length > 0;
+  const linkVisible = hiding
+    ? `AND (NOT EXISTS (SELECT 1 FROM test_case_sessions l
+                         WHERE l.test_case_id = tc.id AND l.organization_id = tc.organization_id)
+            OR EXISTS (SELECT 1 FROM test_case_sessions l
+                         JOIN "Session" s ON s.id = l.session_id
+                                          AND s.organization_id = l.organization_id
+                        WHERE l.test_case_id = tc.id AND l.organization_id = tc.organization_id
+                          AND ${where.sql}))`
+    : '';
+  return {
+    params,
+    sql: `cases AS (
+        SELECT tc.* FROM test_cases tc
+         WHERE tc.organization_id = $1 AND tc.build_id = ANY($${idsAt}::text[]) ${linkVisible}
+      ), newest AS (
+        SELECT DISTINCT ON (c.build_id, c.test_id, c.variant) c.*,
+               (c.status = 'passed' AND EXISTS (
+                  SELECT 1 FROM cases e
+                   WHERE e.build_id = c.build_id AND e.test_id = c.test_id
+                     AND e.variant = c.variant AND e.attempt < c.attempt
+                     AND e.status = 'failed')) AS flaky
+          FROM cases c
+         ORDER BY c.build_id, c.test_id, c.variant, c.attempt DESC
+      )`,
+  };
+}
+
+/** The `Build` columns a build's information is read from. */
+const INFO_COLUMNS = `b.commit_sha, b.branch, b.pull_request, b.repository, b.run_url, b.ci_provider`;
+
+function infoOf(row: any): BuildInfo | null {
+  const info: BuildInfo = {
+    ...(row.commit_sha != null && { commit: row.commit_sha }),
+    ...(row.branch != null && { branch: row.branch }),
+    ...(row.pull_request != null && { pullRequest: row.pull_request }),
+    ...(row.repository != null && { repository: row.repository }),
+    ...(row.run_url != null && { runUrl: row.run_url }),
+    ...(row.ci_provider != null && { provider: row.ci_provider }),
+  };
+  return Object.keys(info).length > 0 ? info : null;
 }
 
 const counts = (row: any): RunCounts => ({
@@ -537,7 +622,8 @@ export class RunHistory {
       having.push(`max(s."startTime") < $${where.params.length}`);
     }
     const rows: any[] = await this.db.$queryRawUnsafe(
-      `SELECT b.name, min(s."startTime") AS started, max(s."startTime") AS last_start,
+      `SELECT b.id AS build_id, b.name, min(s."startTime") AS started,
+              max(s."startTime") AS last_start,
               max(coalesce(s."endTime", s."startTime")) AS last_activity, ${COUNTS}
          FROM "Session" s
          JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
@@ -550,18 +636,33 @@ export class RunHistory {
     );
     const page = rows.slice(0, limit);
     const last = rows.length > limit ? page[page.length - 1] : null;
+    // One read each for the page, not one per build.
+    const ids = page.map((r) => r.build_id);
+    const [info, tests] = await Promise.all([
+      this.infoByBuild(orgId, ids),
+      this.testsByBuild(orgId, ids, options.scope),
+    ]);
     return {
-      builds: page.map(buildOf),
+      builds: page.map((r) => ({
+        ...buildOf(r),
+        info: info.get(r.build_id) ?? null,
+        tests: tests.get(r.build_id) ?? null,
+      })),
       nextBefore: last ? last.last_start.toISOString() : null,
       nextBeforeName: last ? last.name : null,
     };
   }
 
-  /** One build by name, or null when this organisation has no session in it. */
+  /**
+   * One build by name, or null. Found when the caller may see one of its sessions (as in the
+   * list), or, when it has no test session at all, when it has test cases or information (a
+   * report or `PUT /builds/info` before any session): then any member sees it. A build whose
+   * sessions are all hidden from the caller is null, whatever its reports say.
+   */
   async build(orgId: string, name: string, scope?: RunScope | null): Promise<BuildSummary | null> {
     const where = new Where(orgId).add('b.name = ?', name).scoped(scope).origin('test');
     const [row]: any[] = await this.db.$queryRawUnsafe(
-      `SELECT b.name, min(s."startTime") AS started,
+      `SELECT b.id AS build_id, b.name, min(s."startTime") AS started,
               max(coalesce(s."endTime", s."startTime")) AS last_activity, ${COUNTS}
          FROM "Session" s
          JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
@@ -569,7 +670,8 @@ export class RunHistory {
         GROUP BY b.id, b.name`,
       ...where.params,
     );
-    if (!row) return null;
+    const ids = await this.buildIds(orgId, name);
+    if (!row) return this.sessionless(orgId, name, ids);
     const perDevice: any[] = await this.db.$queryRawUnsafe(
       `SELECT s.device_udid AS udid, max(s.device_name) AS name, max(s.device_platform) AS platform,
               ${COUNTS}
@@ -580,6 +682,10 @@ export class RunHistory {
         ORDER BY count(*) DESC, s.device_udid`,
       ...where.params,
     );
+    const [info, tests] = await Promise.all([
+      this.infoByBuild(orgId, [row.build_id]),
+      this.testsOf(orgId, ids, scope),
+    ]);
     return {
       ...buildOf(row),
       devices: perDevice.map((d) => {
@@ -591,11 +697,152 @@ export class RunHistory {
           ...c,
         };
       }),
+      info: info.get(row.build_id) ?? null,
+      tests,
     };
+  }
+
+  /** The ids of the organisation's `Build` rows of this name (one, as SessionHistory writes them). */
+  async buildIds(orgId: string, name: string): Promise<string[]> {
+    const rows: Array<{ id: string }> = await this.db.$queryRawUnsafe(
+      `SELECT id FROM "Build" WHERE organization_id = $1 AND name = $2 ORDER BY id`,
+      orgId,
+      name,
+    );
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * A build with no test session at all, whoever asks, known only by its test cases or its
+   * information: no session counts, no devices. Null when it has neither.
+   */
+  private async sessionless(
+    orgId: string,
+    name: string,
+    ids: string[],
+  ): Promise<BuildSummary | null> {
+    if (ids.length === 0) return null;
+    const [ran]: any[] = await this.db.$queryRawUnsafe(
+      `SELECT EXISTS (SELECT 1 FROM "Session" s
+                       WHERE s.organization_id = $1 AND s.build_id = ANY($2::text[])
+                         AND s.origin = 'test') AS ran`,
+      orgId,
+      ids,
+    );
+    if (ran.ran) return null;
+    // No session, so no link: every test case is visible to any member.
+    const [tests, rows] = await Promise.all([
+      this.testsOf(orgId, ids, null),
+      this.db.$queryRawUnsafe(
+        `SELECT b.id, ${INFO_COLUMNS}, b."createdAt" AS created, b."updatedAt" AS updated,
+                (SELECT min(tc.started_at) FROM test_cases tc
+                  WHERE tc.organization_id = b.organization_id AND tc.build_id = b.id) AS first_test,
+                (SELECT max(coalesce(tc.ended_at, tc.started_at)) FROM test_cases tc
+                  WHERE tc.organization_id = b.organization_id AND tc.build_id = b.id) AS last_test
+           FROM "Build" b
+          WHERE b.organization_id = $1 AND b.id = ANY($2::text[])
+          ORDER BY b.id`,
+        orgId,
+        ids,
+      ) as Promise<any[]>,
+    ]);
+    const info = rows.map(infoOf).find((i) => i !== null) ?? null;
+    if (!tests && !info) return null;
+    const ms = (values: Array<Date | null>) =>
+      values.filter((d): d is Date => d instanceof Date).map((d) => d.getTime());
+    const started = Math.min(...ms(rows.map((r) => r.first_test ?? r.created)));
+    const last = Math.max(
+      started,
+      ...ms(rows.map((r) => r.last_test)),
+      ...ms(rows.map((r) => r.updated)),
+    );
+    return {
+      ...buildOf({
+        name,
+        total: 0,
+        passed: 0,
+        failed: 0,
+        running: 0,
+        over_limit: 0,
+        started: new Date(started),
+        last_activity: new Date(last),
+      }),
+      devices: [],
+      info,
+      tests,
+    };
+  }
+
+  /** Each build's information, by build id; a build that said nothing is left out. */
+  private async infoByBuild(orgId: string, ids: string[]): Promise<Map<string, BuildInfo>> {
+    if (ids.length === 0) return new Map();
+    const rows: any[] = await this.db.$queryRawUnsafe(
+      `SELECT b.id, ${INFO_COLUMNS} FROM "Build" b
+        WHERE b.organization_id = $1 AND b.id = ANY($2::text[])`,
+      orgId,
+      ids,
+    );
+    const out = new Map<string, BuildInfo>();
+    for (const r of rows) {
+      const info = infoOf(r);
+      if (info) out.set(r.id, info);
+    }
+    return out;
+  }
+
+  /** The test counts of each build the caller may see a test case of, by build id. */
+  private async testsByBuild(
+    orgId: string,
+    ids: string[],
+    scope: RunScope | null | undefined,
+  ): Promise<Map<string, TestCounts>> {
+    if (ids.length === 0) return new Map();
+    const cte = visibleTestCases(orgId, ids, scope);
+    const rows: any[] = await this.db.$queryRawUnsafe(
+      `WITH ${cte.sql} SELECT build_id, ${TEST_COUNTS} FROM newest GROUP BY build_id`,
+      ...cte.params,
+    );
+    return new Map(rows.map((r) => [r.build_id, testCountsOf(r)]));
+  }
+
+  /** The test counts over all of `ids` (one build name's rows); null when none is visible. */
+  private async testsOf(
+    orgId: string,
+    ids: string[],
+    scope: RunScope | null | undefined,
+  ): Promise<TestCounts | null> {
+    if (ids.length === 0) return null;
+    const cte = visibleTestCases(orgId, ids, scope);
+    const [row]: any[] = await this.db.$queryRawUnsafe(
+      `WITH ${cte.sql} SELECT ${TEST_COUNTS} FROM newest`,
+      ...cte.params,
+    );
+    return row && row.total > 0 ? testCountsOf(row) : null;
   }
 }
 
-function buildOf(row: any): BuildSummary {
+const TEST_COUNTS = `
+  count(*)::int AS total,
+  count(*) FILTER (WHERE status = 'passed')::int AS passed,
+  count(*) FILTER (WHERE status = 'failed')::int AS failed,
+  count(*) FILTER (WHERE status = 'skipped')::int AS skipped,
+  count(*) FILTER (WHERE status = 'not_run')::int AS not_run,
+  count(*) FILTER (WHERE status = 'running')::int AS running,
+  count(*) FILTER (WHERE status = 'unknown')::int AS unknown,
+  count(*) FILTER (WHERE flaky)::int AS flaky`;
+
+const testCountsOf = (r: any): TestCounts => ({
+  total: r.total,
+  passed: r.passed,
+  failed: r.failed,
+  skipped: r.skipped,
+  notRun: r.not_run,
+  running: r.running,
+  unknown: r.unknown,
+  flaky: r.flaky,
+});
+
+function buildOf(row: any): Omit<BuildSummary, 'info' | 'tests'> {
   const c = counts(row);
   return {
     name: row.name,

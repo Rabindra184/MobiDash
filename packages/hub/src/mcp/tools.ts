@@ -13,6 +13,7 @@ import {
   ARTIFACTS_MAX,
   HEALS_MAX,
   buildReport,
+  FAILED_TESTS_MAX,
   FAILURE_DETAIL_MAX,
   RECENT_COMMANDS,
   SESSIONS_MAX,
@@ -588,14 +589,19 @@ function reportTools(readers: ReportReaders): McpTool[] {
     permission: 'artifacts:read',
     description:
       'How one build (a suite run, named by its xenon:build capability, matched exactly) went. ' +
-      'Returns {build,totals,running,complete,devices,sessions,truncated,failuresTruncated}. ' +
+      'Returns {build,totals,running,complete,devices,sessions,truncated,failuresTruncated,tests}. ' +
       'complete means only that no session is running now (also between two tests and while others ' +
       'wait for a device), not that the suite has finished. A session that never got a device (such ' +
       "as one that timed out in the queue) is not counted, so compare with the test runner's own " +
       'result. Each session status is passed, failed, running or other. sessions are newest first, at most ' +
       `${SESSIONS_MAX} (truncated when there are more); failure {reason,category,likelyCause} is ` +
       `given for the ${FAILURE_DETAIL_MAX} newest failed ones (failuresTruncated when there are ` +
-      'more), with crash and ANR counts. Errors: not_found.',
+      'more), with crash and ANR counts. tests is null unless the suite named its tests ' +
+      '(xenon:testCase, xenon:startTest or an uploaded JUnit report); else ' +
+      '{total,passed,failed,skipped,notRun,running,unknown,flaky,failedIds,failedIdsTruncated}, ' +
+      'one per test id and variant by its newest attempt (notRun: asked for a device and never ' +
+      'got one; unknown: ran with no verdict; flaky: failed, then passed on a retry), and the ids ' +
+      `of failed tests (at most ${FAILED_TESTS_MAX}, ids only). Errors: not_found.`,
     params: z.object({
       authToken: AUTH_TOKEN,
       // As long as a report returns text; a session's xenon:build is stored at any length.

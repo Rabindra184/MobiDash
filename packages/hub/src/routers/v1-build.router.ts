@@ -8,6 +8,7 @@ import type { TeamVisibility } from '../teams/TeamVisibility';
 import { VARIANT_MAX, buildInfoOf, type BuildInfo } from '../testcases/identity';
 import { JsonReportError, readJsonReport } from '../testcases/jsonReport';
 import { ReportError, parseJUnit, type ReportedTest } from '../testcases/junit';
+import { TEST_QUERY_MAX, TestCaseQueryError, type TestCaseReads } from '../testcases/TestCaseReads';
 import {
   ReportRefused,
   type ReportInput,
@@ -157,7 +158,9 @@ function buildNameOf(req: Request): string | null {
  * `xenon:build` capability, with their counts. Any member may read, as with sessions.
  *
  *   GET /              builds, most recently active first (?q=&since=&limit=&before=&beforeName=)
- *   GET /by-name       one build (?name=); 404 when this organisation has no session in it
+ *   GET /by-name       one build (?name=), with its CI information and test counts; 404 when
+ *                      the caller may see no session of it (or, with none, no test or info)
+ *   GET /test-cases    its tests, failed first (?name=&status=&q=&limit=&cursor=)
  *   POST /test-results a JUnit XML or JSON report of the build's tests (?name=&variant=)
  *   PUT /info          what the build says about its source: commit, branch, CI run (?name=)
  *
@@ -169,6 +172,7 @@ export function makeV1BuildRouter(
   runs: RunHistory,
   visibility?: TeamVisibility,
   reports?: BuildReportDeps,
+  reads?: Pick<TestCaseReads, 'forBuild'>,
 ): Router {
   const router = Router();
 
@@ -205,6 +209,59 @@ export function makeV1BuildRouter(
       res.status(500).json({ error: 'internal error' });
     }
   });
+
+  if (reads) {
+    // The build's tests, readable like the build itself: what `by-name` finds (tenancy and team
+    // pools included) is what may be listed; anything else is the same 404.
+    router.get('/test-cases', async (req, res) => {
+      const name = buildNameOf(req);
+      if (name === null) {
+        return res.status(400).json({ error: 'name is required, at most 200 characters' });
+      }
+      const once = (key: string): string | undefined | null => {
+        const v = req.query[key];
+        if (v === undefined) return undefined;
+        return typeof v === 'string' ? v : null;
+      };
+      const status = once('status');
+      const q = once('q');
+      const cursor = once('cursor');
+      const limitText = once('limit');
+      if (status === null || q === null || cursor === null || limitText === null) {
+        return res
+          .status(400)
+          .json({ error: 'status, q, limit and cursor must each be given once' });
+      }
+      if (q !== undefined && q.length > TEST_QUERY_MAX) {
+        return res.status(400).json({ error: `q is longer than ${TEST_QUERY_MAX}` });
+      }
+      const limit = limitText === undefined ? undefined : Number(limitText);
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+        return res.status(400).json({ error: 'limit must be a positive whole number' });
+      }
+      try {
+        const scope = (await visibility?.runScope(req.principal!)) ?? null;
+        const orgId = req.principal!.orgId;
+        if (!(await runs.build(orgId, name, scope))) {
+          return res.status(404).json({ error: 'unknown build' });
+        }
+        res.json(
+          await reads.forBuild(orgId, name, {
+            ...(status !== undefined && status !== '' && { status }),
+            ...(q !== undefined && q.trim() !== '' && { q: q.trim() }),
+            ...(cursor !== undefined && cursor !== '' && { cursor }),
+            limit,
+            scope,
+          }),
+        );
+      } catch (err) {
+        if (err instanceof TestCaseQueryError) {
+          return res.status(400).json({ error: err.message });
+        }
+        res.status(500).json({ error: 'internal error' });
+      }
+    });
+  }
 
   router.get('/by-name', async (req, res) => {
     const name = typeof req.query.name === 'string' ? req.query.name : undefined;
