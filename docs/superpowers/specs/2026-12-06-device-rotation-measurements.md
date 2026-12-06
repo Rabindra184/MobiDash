@@ -31,6 +31,30 @@ the one asked for; otherwise answer the last shape read. No `cur=` found: `unkno
 
 Emulator (API 33): not measured yet; done in the final device runs (plan Task 9).
 
-## iPhone
+## iPhone: iPhone 14 Plus (iPhone14,8, iOS 27.2.1), 2026-12-06
 
-Pending (plan Task 1 Steps 2 and 3).
+Input runner started as the Node starts it (`xcodebuild test-without-building` with the input
+runner's xctestrun, device port 8200, `iproxy`). The iPhone 17 Pro Max was not attached.
+
+Routes: `GET /orientation` answers without a session and `GET`/`POST
+/session/<id>/orientation` with one (the runner's session, as the Node's `session_call` opens).
+Values `PORTRAIT`, `LANDSCAPE`.
+
+| In front | `POST LANDSCAPE` answers | `GET` after | `window/size` after |
+| --- | --- | --- | --- |
+| Home screen | `value: null` | `LANDSCAPE` | 926×428 (this Plus model's home screen turns) |
+| Settings (portrait only) | error `unknown error`, message `Unable To Rotate Device` | `PORTRAIT` | 428×926 |
+| Safari | `value: null` | `LANDSCAPE` | 926×428 |
+
+So an app that does not follow is an error reply with message `Unable To Rotate Device`; the
+read-back (`GET`) then says what is shown.
+
+**Persistence:** Safari set to landscape, then xcodebuild and iproxy stopped. A runner started
+again found `LANDSCAPE`, Safari still 926×428. Home kept the home screen landscape; Notes then
+opened portrait. Setting `PORTRAIT` through the runner put the home screen back. The phone lay
+flat on a desk throughout (no sensor input). Appium's WebDriverAgent sets orientation through
+the same XCUIDevice call, so an Appium rotation is expected to persist the same way; not run
+separately.
+
+**Consequences:** plan Task 5 is built (every iPhone cleanup puts the phone back to portrait),
+and ADR-0013's "Home leaves the phone in portrait" is wrong for this model.
