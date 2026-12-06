@@ -15,8 +15,6 @@ import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 const ORG = DEFAULT_ORG_ID;
 const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 (TEST_DATABASE_URL ? describe : describe.skip)(
   'SessionHistory.recoverOrphans (real Postgres)',
   function () {
@@ -148,8 +146,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     });
 
     it('closes a session whose lease ran out with nobody polling it, on a dispatch pass', async () => {
-      const lapsed = await sessions.create(ME, { platformName: 'Android' }, { ttlMs: 150 });
-      await sleep(350);
+      const lapsed = await sessions.create(ME, { platformName: 'Android' });
+      expect(lapsed.status).to.equal('ALLOCATED');
       await db.device.create({
         data: {
           udid: 'pixel-8',
@@ -162,9 +160,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
           connectionState: 'CONNECTED',
         },
       });
-      // The first device is in cleanup with its lease gone, so this one takes the other.
       const live = await sessions.create(ME, { platformName: 'Android' });
       expect(live.status).to.equal('ALLOCATED');
+
+      // Expired only now: create() runs a pass of its own, which would close it first.
+      await db.deviceLease.updateMany({
+        where: { ownerId: lapsed.sessionId },
+        data: { expiresAt: new Date(Date.now() - 60_000) },
+      });
 
       // No get(), no sweep of leases: only the periodic pass.
       await sessions.dispatch();
