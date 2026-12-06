@@ -230,3 +230,37 @@ value to set. After a set, Settings showed Automatic off, and switching it back 
 left the runner reading `light`, so the Node can neither tell an Automatic phone from one fixed on
 light, nor put Automatic back. `device.appearance` therefore stays unoffered on phones (CFG-018
 stays partial: simulators only).
+
+## Amendment: orientation (2026-12-06)
+
+`orientation` joins the settings of `POST /xenon/api/v1/sessions/:id/device-config` (CFG-004,
+CTRL-007): `portrait` or `landscape`, nothing else. Measurements and the design are in
+`docs/superpowers/specs/2026-12-06-device-rotation-design.md` and `...-measurements.md`.
+
+- **Capability** `device.orientation`: every Android device; a real iPhone only when the Node has
+  the input runner configured (`XENON_IOS_INPUT_XCTESTRUN`). Not iPads (the runner's orientation
+  was measured on an iPhone only) and not simulators.
+- **Android**: the Node turns auto-rotate off (`accelerometer_rotation 0`) and sets
+  `user_rotation`, chosen from the display's natural shape (`wm size`, physical size), so a
+  natural-landscape tablet gets the right index. It then reads back the shape the display shows
+  (`dumpsys window displays`, the first `cur=WxH`: wider than tall is landscape), polling every
+  200 ms for up to 2 s until it is the one asked for. No `cur=` found, or the read fails:
+  `unknown`. Both settings were already recorded at the grant and put back by cleanup.
+- **iPhone**: through the stream's input runner (`/session/<id>/orientation`), so the phone must be
+  open in Remote control. With no runner the Node answers `no_runner` (409), before applying
+  anything else in the request. WebDriverAgent answers `Unable To Rotate Device` when the app in
+  front keeps its own orientation (Settings); that is read back, not failed.
+- **The answer** carries `orientation {requested, current}`: `requested` is the request's own
+  value, never the Node's echo; `current` is what the device shows, `portrait`, `landscape` or
+  `unknown`. A device that turned while the app did not follow answers `current` different from
+  `requested`, a success.
+- **Appium sessions** are refused `409 appium_session` for `orientation` only (the driver has its
+  own orientation command and would undo ours); every other setting is unchanged.
+- **Dashboard**: Remote control has a Rotate button, shown when the viewer holds control and the
+  device offers `device.orientation`. It asks for the other orientation of the picture on screen
+  and says so when the app did not follow.
+- **Known limit**: on an iPhone, a language change and an orientation change cannot both succeed
+  in one request. Rotation needs the input runner; with a runner up, a language change is
+  `device_busy` (it restarts every app, the runner included).
+
+Cleanup puts an iPhone back to portrait: see ADR-0013.

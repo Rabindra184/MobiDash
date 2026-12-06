@@ -211,8 +211,15 @@ phone:
   `automatic`, so there is nothing to record and put back. Not covered.
 - Wi-Fi, Bluetooth, airplane mode, text size, wallpaper, notification settings, accounts and
   everything else in the Settings app are not reachable from the Mac. Not covered.
-- Orientation is not restored: an iPhone's home screen is portrait only, so Home is expected to
-  leave the phone in portrait. Not measured, and not true of an iPad.
+- Orientation (measured 2026-12-06, iPhone 14 Plus, iOS 27.2.1): an orientation set through an
+  XCTest runner survives the runner stopping, and Home keeps a Plus model's home screen
+  landscape, so Home does not put the phone back. Every real-iPhone cleanup therefore turns it
+  to portrait through the input runner, starting one if none is running, and reads it back: a
+  phone that stays landscape fails the cleanup; a read that cannot be made is noted, not failed.
+  With no input runner configured the step is skipped. The cost is the runner start on every
+  real-iPhone cleanup, and a runner that cannot start (an expired free-team profile, say) now
+  fails every one of them. Android is unchanged: `accelerometer_rotation` and `user_rotation`
+  were already recorded at the grant and restored.
 
 Xenon's own helpers are never touched: `dev.xenon.*`, `io.appium.*`, WebDriverAgent and
 `*.xctrunner`, plus `XENON_CLEANUP_KEEP` (comma-separated package or bundle ids) for anything an
