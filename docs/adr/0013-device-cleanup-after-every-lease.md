@@ -213,12 +213,15 @@ phone:
   everything else in the Settings app are not reachable from the Mac. Not covered.
 - Orientation (measured 2026-12-06, iPhone 14 Plus, iOS 27.2.1): an orientation set through an
   XCTest runner survives the runner stopping, and Home keeps a Plus model's home screen
-  landscape, so Home does not put the phone back. Every real-iPhone cleanup therefore turns it
-  to portrait through the input runner, starting one if none is running, and reads it back: a
-  phone that stays landscape fails the cleanup; a read that cannot be made is noted, not failed.
-  With no input runner configured the step is skipped. The cost is the runner start on every
-  real-iPhone cleanup, and a runner that cannot start (an expired free-team profile, say) now
-  fails every one of them. Android is unchanged: `accelerometer_rotation` and `user_rotation`
+  landscape, so Home does not put the phone back. Every real iPhone's cleanup therefore presses
+  Home (WebDriverAgent judges rotation by the app in front, so a landscape-only app left there
+  would refuse to turn) and then turns it to portrait through the input runner, starting one if
+  none is running, and reads it back: a phone that stays landscape fails the cleanup; a read that
+  cannot be made is noted, not failed. With no input runner configured the step is skipped. A
+  runner that cannot start (an expired free-team profile, say) skips both the home and the
+  orientation step with the reason and a warning, and does not fail the cleanup; the cost is the
+  runner start on every real-iPhone cleanup, and a phone left as the session had it when the
+  runner cannot start. iPads are not touched: the capability is iPhone only. Android is unchanged: `accelerometer_rotation` and `user_rotation`
   were already recorded at the grant and restored. Run on a Galaxy S9+ and an API 33 emulator
   (rotated, released, back to portrait with auto-rotate on) and on an iPhone 14 Plus (Safari
   opens in portrait after a session that left it landscape). That an Appium rotation survives

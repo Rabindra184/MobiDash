@@ -103,7 +103,7 @@ describe('dashboard: device settings during a session', () => {
 
   it('words the rotation refusals', () => {
     expect(configErrorText('no_runner')).to.equal(
-      "The iPhone's input is still starting. Try again in a moment.",
+      "The iPhone's input isn't running. Open its screen again, or try in a moment.",
     );
     expect(configErrorText('appium_session')).to.equal(
       'A test is driving this device; rotate it from the test.',

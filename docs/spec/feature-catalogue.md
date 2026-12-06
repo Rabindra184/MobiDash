@@ -250,7 +250,9 @@ CFG-020 so far: after every lease the Node removes session-installed apps, clear
 back the settings it read at the grant: animation scales, stay-awake, don't-keep-activities, screen
 timeout, rotation, font scale, show touches, pointer location and keyboards, and everything
 `device.configure` can change (locale, time zone, clock and its automatic switches, density, dark
-mode, a mock location; ADR-0024); on iOS it clears the data of development-signed apps, puts back
+mode, a mock location; ADR-0024); on iOS it presses Home and turns an iPhone back to portrait
+through the input runner (skipped with a warning if the runner cannot start; a phone that stays
+landscape fails the cleanup), clears the data of development-signed apps, puts back
 five accessibility switches (AssistiveTouch, Invert Colours, Mono Audio, VoiceOver, Zoom), the
 language and region, and ends a simulated location. Not reset: Wi-Fi, airplane mode and accounts
 on either platform, an Android language list beyond its first entry, and on iOS every other

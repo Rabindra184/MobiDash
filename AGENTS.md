@@ -499,8 +499,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   phone (`emulatorOnlyScript`); biometrics, camera injection and permissions are Appium's.
   `orientation` (`device.orientation`, CFG-004): on Android adb turns auto-rotate off, sets
   `user_rotation` from the natural display shape and reads the shape back; on a real iPhone it goes
-  through the stream's input runner (`no_runner` when none is up; WebDriverAgent's `Unable To
-Rotate Device` is read back, not failed). The answer's `orientation {requested, current}` says
+  through the stream's input runner (`no_runner` when none is up; WebDriverAgent's
+  `Unable To Rotate Device` is read back, not failed). The answer's `orientation {requested, current}` says
   what the device shows. An Appium session is refused `appium_session`, and every real-iPhone
   cleanup puts the phone back to portrait (ADR-0013).
 - **Session history** (XEN-184, `session/RunHistory.ts`): the Sessions and Builds pages read

@@ -7,6 +7,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Behaviour changes
 
+- **Every real-iPhone cleanup presses Home and turns the phone back to portrait** (ADR-0013,
+  CFG-004) through the input runner, starting one if none is running. A runner that cannot start
+  is skipped with a warning (the cleanup still succeeds); a phone that stays landscape fails the
+  cleanup. iPads are left as they are.
 - **Manual sessions send no session webhooks** (ADR-0059, amends ADR-0028): a person's take
   control on the dashboard (cookie sign-in or their own key) is now a manual session and queues
   no `session_started`, `session_failed` or `session_stopped`, kept or not. No event or field is
@@ -34,6 +38,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **`orientation` device setting** (`portrait` or `landscape`, CFG-004, CTRL-007): in
+  `POST /xenon/api/v1/sessions/:id/device-config` and `device.configure`, with the Node capability
+  `device.orientation` (Android through adb, a real iPhone through the stream's input runner) and
+  a Rotate button on the dashboard's device screen. The answer carries
+  `orientation {requested, current}`; an iPhone with no running input runner is refused
+  `no_runner`.
 - **More of the keyboard, the wheel and paste in Remote control** (Android): arrows, Tab, Escape,
   forward Delete, Home, End and paging keys are sent to the phone (Shift+Tab still leaves the
   screen); the mouse wheel and trackpad scroll it; Ctrl or Cmd+V pastes text of up to 5,000

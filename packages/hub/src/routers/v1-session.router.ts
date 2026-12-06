@@ -94,7 +94,7 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   POST   /:sessionId/network { profile, packetLoss? } | { airplane }: a held device's network
  *                            (devices:control; not an Appium session's, docs/adr/0032)
  *   POST   /:sessionId/device-config { locale?, timeZone?, appearance?, fontScale?,
- *                            displayDensity?, time?, location? }: set them on the session's
+ *                            displayDensity?, time?, location?, screenLock?, orientation? }: set them on the session's
  *                            device until the lease ends (ADR-0024)
  *   GET    /:sessionId/commands     the timeline of an Appium session (?after=<seq>&limit=)
  *   GET    /:sessionId/crashes      its app crashes and ANRs, oldest first (artifacts:read;

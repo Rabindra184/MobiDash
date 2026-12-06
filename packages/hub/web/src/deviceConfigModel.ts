@@ -186,7 +186,7 @@ export function configErrorText(code: string, unsupported?: string[]): string {
     case 'node_disconnected':
       return "The device's Node cannot be reached right now.";
     case 'no_runner':
-      return "The iPhone's input is still starting. Try again in a moment.";
+      return "The iPhone's input isn't running. Open its screen again, or try in a moment.";
     case 'appium_session':
       return 'A test is driving this device; rotate it from the test.';
     case 'device_config_unavailable':
