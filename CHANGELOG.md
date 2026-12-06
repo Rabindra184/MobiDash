@@ -48,6 +48,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **A verbose Node log held what the Node carried**: with `RUST_LOG=trace`, every message to the
+  Hub was written to the log, the Node's credential, clipboard text and device log lines among
+  them; at `debug`, so were an iPhone's messages. `RUST_LOG` now cannot take the WebSocket library
+  (`tungstenite`) or the iPhone library (`idevice`) below `info`. Delete logs from a
+  Node that ran verbose; if others could read them, enroll that Node again.
+
 - **An AI agent could start a phone session but not drive it** (ADR-0030): appium-mcp's WebDriver
   library sends the URL's credential with the create only, so finds, screenshots and the session
   delete were refused 401. A create made with `xenon_session_capabilities`' token now answers
