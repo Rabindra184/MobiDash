@@ -12,7 +12,7 @@ import { createLogger } from '@xenon/core';
 import {
   categorizeFailure,
   categorizeWithCrashes,
-  hubReasonCategory,
+  keepsHubCategory,
   type CommandError,
   type CrashFact,
 } from './failureCategories';
@@ -193,7 +193,7 @@ export class FailureAnalysis {
    * a crash being stored is committed and then writes after a filing that saw it.
    */
   private async fileByCrashes(sessionId: string, reason: string | null): Promise<string | null> {
-    if (!this.crashFiling || hubReasonCategory(reason)) return null;
+    if (!this.crashFiling || keepsHubCategory(reason)) return null;
     return this.db.$transaction(async (tx: any) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`session_crashes:${sessionId}`}))`;
       const rows: any[] = await tx.sessionCrash.findMany({

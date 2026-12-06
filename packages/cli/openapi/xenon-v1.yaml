@@ -484,7 +484,11 @@ paths:
         - name: result
           in: query
           schema: { type: string, enum: [failed] }
-          description: Record the run as failed in session history; anything else records success
+          description: |
+            Record the run as failed in session history; any other value records success. A
+            result given always stands. With none, a session in which a test ended `failed`
+            (`POST /sessions/{sessionId}/test-cases/end`, `xenon: endTest`) ends failed with reason
+            `test_failed`, and a test still open is closed with no verdict.
         - name: reason
           in: query
           schema: { type: string }
@@ -494,6 +498,173 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/sessions/{sessionId}/test-cases:
+    get:
+      operationId: listSessionTestCases
+      tags: [Sessions]
+      summary: The tests a session served
+      description: |
+        In the order they began on it (a whole-session test first), so the session page can mark
+        where each began: each with its test case's id, test id, suite, variant, attempt and
+        verdict, and this session's role and window. Any member, like the session.
+
+        Errors: `404` an unknown session, another organisation's, or one a team pool hides from
+        the caller; `503` when test cases are not configured.
+      x-xenon-permissions: []
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The session's tests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [testCases]
+                properties:
+                  testCases:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        [testCaseId, testCase, suite, variant, attempt, status, role, from, to]
+                      properties:
+                        testCaseId: { type: string }
+                        testCase: { type: string, description: The test id }
+                        suite: { type: [string, 'null'] }
+                        variant: { type: string }
+                        attempt: { type: integer, minimum: 1 }
+                        status:
+                          allOf: [{ $ref: '#/components/schemas/TestVerdict' }]
+                          description: The test case's verdict (all its sessions and any report)
+                        role: { type: [string, 'null'] }
+                        from:
+                          type: [string, 'null']
+                          format: date-time
+                          description: The test's window on this session; null for the whole session
+                        to: { type: [string, 'null'], format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /xenon/api/v1/sessions/{sessionId}/test-cases/start:
+    post:
+      operationId: startSessionTestCase
+      tags: [Sessions]
+      summary: Start a test inside a running session
+      description: |
+        The REST form of `xenon: startTest`, for a session that serves several tests one after
+        another. Opens the test's window on the session, closing an open one with no verdict of
+        its own. The test joins the build's running attempt of the same test id and variant, or
+        starts the next attempt. With no `variant` it takes the device's platform, unless the
+        build already has a running attempt of the test id under another variant only (the
+        second phone of a test, on another platform), which it joins. At most 200 tests per
+        session and 20000 test cases per build. Bound to the session's creator like ending it:
+        someone else's session is 403 unless the caller's role may act on others' sessions.
+
+        Errors: `400` a missing or too long test id, suite, role or variant, or one holding NUL,
+        `403` another actor's session, `404` an unknown session or another organisation's, `409
+        not_running` a session that has not started or has ended, `409 manual` a manual session
+        (never a test case), `409 too_many` past 200 tests in the session or 20000 test cases in
+        the build, `503` when test cases are not configured.
+      x-xenon-permissions: ['sessions:create']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [testCase]
+              properties:
+                testCase:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: The test's stable id, such as `<class or file>#<test name>`
+                suite: { type: [string, 'null'], maxLength: 200 }
+                role:
+                  type: [string, 'null']
+                  maxLength: 40
+                  description: This session's part in the test, such as `sender`
+                variant:
+                  type: [string, 'null']
+                  maxLength: 100
+                  description: Which flavour of the test; the device's platform when absent
+      responses:
+        '200':
+          description: The test case the window belongs to
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [testCaseId]
+                properties:
+                  testCaseId: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/sessions/{sessionId}/test-cases/end:
+    post:
+      operationId: endSessionTestCase
+      tags: [Sessions]
+      summary: End the test open on a running session
+      description: |
+        The REST form of `xenon: endTest`: closes the open test with its verdict. A test whose
+        last verdict in the session is `failed` fails its session when the session ends, unless
+        the session's own verdict was given (`xenon: status`, or `result` on `DELETE
+        /sessions/{sessionId}`); a test that failed and then passed on a retry in the same
+        session does not. The message is kept on the test case (NUL removed, 4000 characters at
+        most), shown to whoever may see the build, and never logged.
+
+        Errors: `400` a status other than passed, failed or skipped, or a message that is not a
+        string, `403` another actor's session, `404` an unknown session or another
+        organisation's, `409 no_open_test` no test is open, `409 not_running` a session that has
+        not started or has ended, `409 manual` a manual session, `503` when test cases are not
+        configured.
+      x-xenon-permissions: ['sessions:create']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [passed, failed, skipped] }
+                message:
+                  type: [string, 'null']
+                  description: What went wrong; cut to 4000 characters
+      responses:
+        '200':
+          description: The test case the closed window belonged to
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [testCaseId]
+                properties:
+                  testCaseId: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
       security:
         - { ApiKey: [] }
         - { BearerKey: [] }
@@ -585,7 +756,8 @@ paths:
       summary: Read the command timeline of an Appium session
       description: |
         One entry per WebDriver command (never its body), plus the steps, statuses and notes the
-        test wrote and the finds the Hub healed. Oldest first; pass `next` back as `after`.
+        test wrote, its tests' starts and ends (`test`: named by the test id, then by the
+        verdict) and the finds the Hub healed. Oldest first; pass `next` back as `after`.
       x-xenon-permissions: []
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -2971,7 +3143,9 @@ paths:
         A build is addressed by its name in the query, never in the path (names may hold `/` or
         `%`). Its sessions, totals and export are `GET /sessions`, `/sessions/summary` and
         `/sessions/export` with `?build=`. Any member. `400` when `name` is missing, repeated or
-        longer than 200 characters; `404` when the organisation has no session in that build.
+        longer than 200 characters; `404` when the caller may see no session of that build (a
+        team pool hides what ran on its devices) or, for a build with no session at all, when it
+        has neither test cases nor build information.
       x-xenon-permissions: []
       parameters:
         - name: name
@@ -2988,6 +3162,287 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+
+  /xenon/api/v1/builds/test-cases:
+    get:
+      operationId: listBuildTestCases
+      tags: [Session history]
+      summary: List a build's tests, failed first
+      description: |
+        One row per test id with a verdict per variant (the variant's newest attempt, by attempt
+        number) and every attempt under it, each with the sessions it used (role, device, the
+        test's window). Ordered failed first, then no verdict (`unknown`) or `not_run`, then by
+        test id. `status` keeps the tests with a variant of that verdict, all their variants
+        shown; `q` is text in the test id (case-insensitive). For the next page pass the previous
+        page's `next` as `cursor`. A session hidden from the caller by a team pool is left out,
+        and so is a test all of whose sessions are; a test no session ran (a report's, a
+        `not_run`) is shown to anyone who may read the build. A caller limited by a team pool
+        sees the verdicts of the attempts they may see only: when a newer attempt ran only on
+        hidden sessions, the older visible attempt is the variant's status. Any member, like the
+        build.
+
+        Errors: `400` a missing name, an unknown `status`, a `q` over 100 characters, a `limit`
+        that is not a positive whole number, a parameter given twice, or a cursor this list did
+        not give; `404` when `GET /builds/by-name` would answer 404.
+      x-xenon-permissions: []
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+          description: The build name, exactly
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/TestVerdict' }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 100 }
+          description: Text in the test id
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1 }
+          description: Page size, default 50; values above 200 are treated as 200
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: The previous page's `next`
+      responses:
+        '200':
+          description: One page of tests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tests, next]
+                properties:
+                  tests:
+                    type: array
+                    items: { $ref: '#/components/schemas/TestCaseRow' }
+                  next:
+                    type: [string, 'null']
+                    description: Pass as `cursor` for the next page; null at the end
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /xenon/api/v1/builds/test-results:
+    post:
+      operationId: uploadBuildTestResults
+      tags: [Session history]
+      summary: Upload a test report for a build
+      description: |
+        A JUnit XML document (`application/xml` or `text/xml`) or the JSON form below
+        (`application/json`), in UTF-8, at most 10 MiB. The build is created if it has no
+        session yet. Each reported test sets the verdict of an attempt of the same build, test
+        id and variant that no report has named yet: the one that started nearest its
+        `startedAt` within its duration or a minute (report times are the framework's clock, so
+        approximate), else (no time, or none inside the window) the newest. A test the report
+        lists several times (a rerun's earlier tries, then its final one) fills attempts from
+        the newest backwards. Only when no attempt is left is a new attempt with no session
+        created; then attempt numbers can run against time, so a test's current verdict is its
+        newest attempt's.
+        The report's verdict wins over the one worked out from sessions; a `Session` row is
+        never changed. A JUnit `testcase` is `classname#name`, `testsuite@name` the suite.
+
+        A JUnit `testcase` is matched by its own `timestamp` only: one without it (a wdio
+        report, whose tests carry only their suite's) is matched from the newest attempt
+        backwards, and a test case the report creates for it starts at its suite's timestamp.
+
+        Variant: the test's own (JSON), else `variant` (query or body), else the only variant the
+        test id has in the build, else none. A test id with several variants and none named is
+        left out, nothing of it stored, and named in `ambiguous` (at most 50 ids); the rest of
+        the report is stored and `stored` counts only those. For a build that ran on more than
+        one platform, upload each platform's report on its own with `variant` from the start: sending
+        a whole file again with `variant` stores the tests the first upload already stored as new
+        attempts (the report differs, and those attempts are no longer free). To finish a partial
+        upload, send a file holding only the `ambiguous` tests with `variant`.
+
+        Writing to a build that has sessions needs the caller to be able to read it: one whose
+        sessions are all hidden from the caller (team pools) is `404`, as reading it is. A new
+        build, or one with no session, may be written by anyone with the permission.
+
+        The same report again (per build, by the SHA-256 of the `variant` query, a NUL and the
+        bytes, so one file sent for two variants is two reports) is answered `repeated: true`
+        with the counts it still holds, without reading or storing anything. Different reports
+        add up. Refused whole, nothing stored: `400 not_junit` (not a JUnit document, a DTD or
+        entity, bytes that are not UTF-8), `400 too_deep` (suites nested more than 16 levels),
+        `400 bad_json` / `400 invalid_report` (the JSON form, naming the field), `413
+        too_large` (over 10 MiB, by `Content-Length` or while it streams), `413 too_many`
+        (more than 5000 tests, or a build past 20000 test cases), `415` another content type
+        or a charset other than UTF-8, `429 rate_limited` (30 uploads a minute per
+        organisation, per Hub), `429 busy` (another report has been read for 10 s; both 429s
+        carry `Retry-After`), `503 busy`
+        (the build's variants kept changing; retry). Messages never repeat the report. A
+        document with `testcase` elements none of which could be read stores nothing and
+        answers `warning: no_tests_found`. Failure text is kept (4000 characters) and never
+        logged or audited; the audit records the build name, format and counts.
+      x-xenon-permissions: ['sessions:create']
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+          description: The build name, exactly
+        - name: variant
+          in: query
+          schema: { type: string, maxLength: 100 }
+          description: The variant of every test in this upload that names none
+      requestBody:
+        required: true
+        content:
+          application/xml:
+            schema: { type: string, description: 'A JUnit `testsuites` or `testsuite` document' }
+          text/xml:
+            schema: { type: string, description: 'A JUnit `testsuites` or `testsuite` document' }
+          application/json:
+            schema:
+              type: object
+              required: [tests]
+              properties:
+                format: { type: string, enum: [json] }
+                variant:
+                  type: [string, 'null']
+                  maxLength: 100
+                  description: As the `variant` query; both given must agree
+                suite:
+                  type: [string, 'null']
+                  maxLength: 200
+                  description: The suite of every test that names none
+                tests:
+                  type: array
+                  maxItems: 5000
+                  items:
+                    type: object
+                    required: [testCase, status]
+                    properties:
+                      testCase: { type: string, minLength: 1, maxLength: 512 }
+                      suite: { type: [string, 'null'], maxLength: 200 }
+                      status: { type: string, enum: [passed, failed, skipped] }
+                      startedAt:
+                        type: [string, 'null']
+                        format: date-time
+                        description: With its zone
+                      durationMs: { type: [integer, 'null'], minimum: 0, maximum: 2147483647 }
+                      message:
+                        type: [string, 'null']
+                        description: What went wrong; cut to 4000 characters, kept only when failed
+                      variant: { type: [string, 'null'], maxLength: 100 }
+      responses:
+        '200':
+          description: What the report stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stored, matched, created, repeated]
+                properties:
+                  stored: { type: integer, description: Attempts the report set or created }
+                  matched: { type: integer, description: Existing attempts it set }
+                  created: { type: integer, description: Attempts it created }
+                  repeated: { type: boolean, description: The same bytes were stored before }
+                  warning: { type: string, enum: [no_tests_found] }
+                  ambiguous:
+                    type: array
+                    maxItems: 50
+                    items: { type: string }
+                    description: |
+                      Present only when some were: the test ids left out, each once, because they
+                      have several variants in the build and none was named. Send a file holding
+                      only these with `variant`. A repeat of the same report answers the same list.
+                  ambiguousCount:
+                    type: integer
+                    minimum: 1
+                    description: |
+                      Present with `ambiguous`: how many tests were left out, which is more than
+                      the list holds when it was cut at 50.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: A build whose sessions the caller may not see (`unknown build`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Over 10 MiB (`too_large`), or too many tests (`too_many`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415':
+          description: Not XML or JSON, or not UTF-8
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/builds/info:
+    put:
+      operationId: setBuildInfo
+      tags: [Session history]
+      summary: Set what a build says about its source
+      description: |
+        Commit, branch, pull request, repository, CI run link and provider. Fields merge: a value
+        given replaces the stored one, a field not given is kept. The build is created if it has
+        no session yet. The same object as the `xenon:buildInfo` capability. `runUrl` must be
+        https, without a user name or password, at most 2000 characters (trimmed); it is only
+        ever shown as a link, never fetched, and kept out of the audit trail. `400
+        invalid_build_info` names every refused or unknown field in `refused` (never their
+        values) and stores nothing; `404` a build whose sessions are all hidden from the caller
+        (as reading it); `415` for a body that is not JSON.
+      x-xenon-permissions: ['sessions:create']
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+          description: The build name, exactly
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BuildInfo' }
+      responses:
+        '200':
+          description: The build's information as now stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, info]
+                properties:
+                  name: { type: string }
+                  info: { $ref: '#/components/schemas/BuildInfo' }
+        '400':
+          description: Refused fields, named; nothing stored
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Error' }
+                  - type: object
+                    properties:
+                      refused: { type: array, items: { type: string } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: A build whose sessions the caller may not see (`unknown build`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415':
+          description: Not JSON
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
 
   /xenon/api/v1/session-groups:
     post:
@@ -7308,7 +7763,7 @@ components:
       properties:
         id: { type: string }
         seq: { type: integer }
-        kind: { type: string, enum: [command, step, status, note, heal] }
+        kind: { type: string, enum: [command, step, status, note, heal, test] }
         at: { type: string, format: date-time }
         durationMs: { type: integer }
         method: { type: [string, 'null'] }
@@ -7651,27 +8106,73 @@ components:
               category: { type: string }
               count: { type: integer }
 
+    BuildInfo:
+      type: object
+      description: Where a build came from; every field optional
+      additionalProperties: false
+      properties:
+        commit: { type: string, pattern: '^[0-9a-fA-F]{7,64}$' }
+        branch: { type: string, minLength: 1, maxLength: 200 }
+        pullRequest: { type: integer, minimum: 1 }
+        repository: { type: string, minLength: 1, maxLength: 200, description: '`owner/name`' }
+        runUrl: { type: string, format: uri, maxLength: 2000, description: https only }
+        provider: { type: string, minLength: 1, maxLength: 40 }
     RunBuild:
       type: object
       description: A build (`BuildSummary`)
-      required: [name, status, total, passed, failed, running, other, startedAt, lastActivityAt]
+      required:
+        [
+          name,
+          status,
+          total,
+          passed,
+          failed,
+          running,
+          other,
+          startedAt,
+          lastActivityAt,
+          info,
+          tests,
+        ]
       properties:
         name: { type: string }
         status:
           type: string
           enum: [running, failed, passed, other]
           description: >-
-            `running` while a session runs, else `failed` if any failed, else `passed`, else `other`
+            From its sessions: `running` while a session runs, else `failed` if any failed, else
+            `passed`, else `other` (also for a build with no session, only test cases or
+            information)
         total: { type: integer }
         passed: { type: integer }
         failed: { type: integer }
         running: { type: integer }
         other: { type: integer }
-        startedAt: { type: string, format: date-time, description: Its first session's start }
+        startedAt:
+          type: string
+          format: date-time
+          description: >-
+            Its first session's start; with no session, its first test case's (or when the build
+            was first named)
         lastActivityAt:
           type: string
           format: date-time
-          description: The latest end (or start, while running) of its sessions
+          description: >-
+            The latest end (or start, while running) of its sessions; with no session, of its test
+            cases or its information
+        info:
+          description: What the build said about its source; null when nothing
+          oneOf:
+            - $ref: '#/components/schemas/BuildInfo'
+            - type: 'null'
+        tests:
+          description: >-
+            Its tests the caller may see, one per test id and variant by its newest attempt (by
+            attempt number); null when it has none. A test all of whose sessions are hidden by a
+            team pool is not counted.
+          oneOf:
+            - $ref: '#/components/schemas/TestCounts'
+            - type: 'null'
         devices:
           type: array
           description: >-
@@ -7689,6 +8190,94 @@ components:
               failed: { type: integer }
               running: { type: integer }
               other: { type: integer }
+
+    TestCounts:
+      type: object
+      required: [total, passed, failed, skipped, notRun, running, unknown, flaky]
+      properties:
+        total: { type: integer, description: Tests, one per test id and variant }
+        passed: { type: integer }
+        failed: { type: integer }
+        skipped: { type: integer }
+        notRun: { type: integer, description: Asked for a device and never got one }
+        running: { type: integer }
+        unknown: { type: integer, description: Ran with no verdict }
+        flaky:
+          type: integer
+          description: >-
+            Tests with an attempt that failed and a later one that passed, whatever the newest
+            attempt says (also counted under the newest attempt's verdict)
+
+    TestVerdict:
+      type: string
+      enum: [passed, failed, skipped, not_run, running, unknown]
+
+    TestCaseRow:
+      type: object
+      description: One test id of a build, with a verdict per variant
+      required: [testCase, suite, variants]
+      properties:
+        testCase: { type: string, description: The test id }
+        suite: { type: [string, 'null'] }
+        variants:
+          type: array
+          items:
+            type: object
+            required: [variant, status, flaky, attempts]
+            properties:
+              variant: { type: string, description: "'' when the test has none" }
+              status:
+                allOf: [{ $ref: '#/components/schemas/TestVerdict' }]
+                description: Its newest attempt's (by attempt number)
+              flaky:
+                type: boolean
+                description: >-
+                  An attempt failed and a later one passed; the status is still the newest
+                  attempt's
+              attempts:
+                type: array
+                description: Oldest first
+                items:
+                  type: object
+                  required: [id, attempt, status, source, startedAt, durationMs, message, sessions]
+                  properties:
+                    id: { type: string }
+                    attempt: { type: integer, minimum: 1 }
+                    status: { $ref: '#/components/schemas/TestVerdict' }
+                    source: { type: string, enum: [session, report] }
+                    startedAt: { type: string, format: date-time }
+                    durationMs: { type: [integer, 'null'] }
+                    message:
+                      type: [string, 'null']
+                      description: The failure text the test or report gave (at most 4000 characters)
+                    sessions:
+                      type: array
+                      description: >-
+                        The sessions it used that the caller may see; empty for a test only a
+                        report named, or one that never got a device
+                      items:
+                        type: object
+                        required: [sessionId, role, device, from, to, status]
+                        properties:
+                          sessionId: { type: string }
+                          role: { type: [string, 'null'] }
+                          device:
+                            type: object
+                            required: [name, platform]
+                            properties:
+                              name: { type: [string, 'null'] }
+                              platform: { type: [string, 'null'] }
+                          from:
+                            type: [string, 'null']
+                            format: date-time
+                            description: The test's window on the session; null for the whole session
+                          to: { type: [string, 'null'], format: date-time }
+                          status:
+                            type: string
+                            enum: [passed, failed, skipped, running, unknown]
+                            description: >-
+                              What this session said for the test: a window's verdict (`running`
+                              while open), or how a whole-session link's session ended
 
     RunBuildList:
       type: object

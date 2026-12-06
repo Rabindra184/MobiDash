@@ -244,10 +244,11 @@ export interface TimelineEntry {
   id: string;
   seq: number;
   /**
-   * `command` (a WebDriver command), `step` (`xenon: step`), `status` (a verdict, an end) or
-   * `note` (a line the test wrote with `xenon: debug`).
+   * `command` (a WebDriver command), `step` (`xenon: step`), `status` (a verdict, an end),
+   * `note` (a line the test wrote with `xenon: debug`) or `test` (a test's start, named by its id,
+   * or end, named by its verdict: `xenon: startTest` / `endTest`).
    */
-  kind: 'command' | 'step' | 'status' | 'note' | 'heal';
+  kind: 'command' | 'step' | 'status' | 'note' | 'heal' | 'test';
   at: string;
   durationMs: number;
   method: string | null;

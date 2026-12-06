@@ -4,11 +4,17 @@
  * cut, so a report is always small enough to put in a model's context.
  */
 import type { Principal } from '../auth/principal';
-import { bucketOf, type BuildSummary, type RunHistory } from '../session/RunHistory';
+import {
+  bucketOf,
+  type BuildSummary,
+  type RunHistory,
+  type TestCounts,
+} from '../session/RunHistory';
 import type { CommandTimeline } from '../automation/CommandTimeline';
 import type { SessionCrashService } from '../session/SessionCrashService';
 import { hiddenKindsFor, type ArtifactService } from '../artifacts/ArtifactService';
 import type { TeamVisibility } from '../teams/TeamVisibility';
+import type { TestCaseReads } from '../testcases/TestCaseReads';
 import { ToolRefusal } from './refusal';
 
 export const TEXT_MAX = 1_000;
@@ -18,6 +24,7 @@ export const RECENT_COMMANDS = 30;
 export const ARTIFACTS_MAX = 50;
 // SelectorHealthService.events answers 200 at most, so one more than this can be asked for.
 export const HEALS_MAX = 100;
+export const FAILED_TESTS_MAX = 50;
 
 export interface ReportReaders {
   runs: Pick<RunHistory, 'build' | 'list'>;
@@ -45,6 +52,8 @@ export interface ReportReaders {
   healing?: {
     events(orgId: string, o: { sessionId: string; limit: number }): Promise<{ events: any[] }>;
   } | null;
+  /** The build's failed test ids; absent, a report gives the counts and no ids. */
+  testCases?: Pick<TestCaseReads, 'failedTestIds'> | null;
 }
 
 export interface Failure {
@@ -81,6 +90,16 @@ export interface BuildReport {
   }[];
   truncated: boolean;
   failuresTruncated: boolean;
+  /**
+   * The build's tests, one per test id and variant by its newest attempt; null when it has none.
+   * `failedIds`: test ids only (never their failure text), at most `FAILED_TESTS_MAX`.
+   */
+  tests:
+    | (TestCounts & {
+        failedIds: string[];
+        failedIdsTruncated: boolean;
+      })
+    | null;
 }
 
 export interface Command {
@@ -204,6 +223,21 @@ export async function buildReport(
     out.push(entry);
   }
 
+  // Never the build's information: its run URL would be a URL in the report.
+  const counts = summary.tests ?? null;
+  let tests: BuildReport['tests'] = null;
+  if (counts) {
+    const failed =
+      counts.failed > 0 && r.testCases
+        ? await r.testCases.failedTestIds(p.orgId, build, scope, FAILED_TESTS_MAX)
+        : { ids: [], truncated: counts.failed > 0 };
+    tests = {
+      ...counts,
+      failedIds: failed.ids.map((id) => cut(id) as string),
+      failedIdsTruncated: failed.truncated,
+    };
+  }
+
   return {
     build: cut(summary.name) as string,
     totals: {
@@ -229,6 +263,7 @@ export async function buildReport(
     truncated: nextBefore !== null,
     // Also true when failed sessions lie beyond the listed ones.
     failuresTruncated: summary.failed > detailed.size,
+    tests,
   };
 }
 

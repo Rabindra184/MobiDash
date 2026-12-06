@@ -952,4 +952,404 @@ describe('xenon commands against a fake Hub', () => {
       ).to.contain('XENON_API_KEY');
     });
   });
+
+  describe("build information, test reports and a build's tests", () => {
+    const write = (name: string, data: string) => {
+      const file = join(dir, name);
+      writeFileSync(file, data);
+      return file;
+    };
+    const STORED = { stored: 2, matched: 1, created: 1, repeated: false };
+    const variantRow = (testCase: string, status: string, extra: any = {}) => ({
+      testCase,
+      suite: 's',
+      variants: [
+        {
+          variant: '',
+          status,
+          flaky: false,
+          attempts: [
+            {
+              id: 'a1',
+              attempt: 1,
+              status,
+              source: 'session',
+              startedAt: '2026-12-06T10:00:00.000Z',
+              durationMs: 10,
+              message: null,
+              sessions: [
+                { sessionId: 's1', role: null, device: { name: 'Pixel 8', platform: 'android' } },
+                { sessionId: 's2', role: 'b', device: { name: 'Pixel 8', platform: 'android' } },
+                { sessionId: 's3', role: 'c', device: { name: 'iPhone 15', platform: 'ios' } },
+              ],
+            },
+          ],
+          ...extra,
+        },
+      ],
+    });
+
+    it('sends build info with the flag winning over --from-ci, field by field', async () => {
+      hub.on('PUT', `${V1}/builds/info`, (req) => ({ body: { name: 'b1', info: req.body } }));
+      const r = await xenon(
+        hub.url,
+        ['builds', 'info', '--build', 'b1', '--from-ci', '--branch', 'x', '--pr', '5'],
+        {
+          GITHUB_ACTIONS: 'true',
+          GITHUB_HEAD_REF: 'ci-branch',
+          GITHUB_SHA: 'abcdef1',
+          GITHUB_REPOSITORY: 'a/b',
+        },
+      );
+      expect(r.code, r.err).to.equal(0);
+      const [seen] = hub.calls('PUT', `${V1}/builds/info`);
+      expect(seen.query.get('name')).to.equal('b1');
+      expect(seen.headers['content-type']).to.equal('application/json');
+      expect(seen.body).to.deep.equal({
+        provider: 'github',
+        commit: 'abcdef1',
+        branch: 'x',
+        pullRequest: 5,
+        repository: 'a/b',
+      });
+    });
+
+    it('sends only the flags given, and refuses nothing to send or a bad --pr with exit 2', async () => {
+      hub.on('PUT', `${V1}/builds/info`, (req) => ({ body: { name: 'b1', info: req.body } }));
+      expect(
+        (await xenon(hub.url, ['builds', 'info', '--build', 'b1', '--commit', 'abcdef1'])).code,
+      ).to.equal(0);
+      expect(hub.calls('PUT', `${V1}/builds/info`)[0].body).to.deep.equal({ commit: 'abcdef1' });
+      hub.seen.length = 0;
+      const none = await xenon(hub.url, ['builds', 'info', '--build', 'b1', '--from-ci'], {});
+      expect(none.code).to.equal(2);
+      const bad = await xenon(hub.url, ['builds', 'info', '--build', 'b1', '--pr', 'abc']);
+      expect(bad.code).to.equal(2);
+      const zero = await xenon(hub.url, ['builds', 'info', '--build', 'b1', '--pr', '0']);
+      expect(zero.code).to.equal(2);
+      expect(hub.seen).to.have.length(0);
+    });
+
+    it('takes the build from XENON_BUILD, and needs one', async () => {
+      hub.on('PUT', `${V1}/builds/info`, (req) => ({ body: { name: 'envb', info: req.body } }));
+      const ok = await xenon(hub.url, ['builds', 'info', '--branch', 'm'], { XENON_BUILD: 'envb' });
+      expect(ok.code, ok.err).to.equal(0);
+      expect(hub.calls('PUT', `${V1}/builds/info`)[0].query.get('name')).to.equal('envb');
+      const missing = await xenon(hub.url, ['builds', 'info', '--branch', 'm']);
+      expect(missing.code).to.equal(2);
+      const missing2 = await xenon(hub.url, ['builds', 'report', 'x.xml']);
+      expect(missing2.code).to.equal(2);
+      const missing3 = await xenon(hub.url, ['builds', 'tests']);
+      expect(missing3.code).to.equal(2);
+    });
+
+    it('sends each report file raw with its content type, prints counts, never the content', async () => {
+      hub.on('POST', `${V1}/builds/test-results`, { body: STORED });
+      const xml = write('a.xml', '<testsuite SECRETBODY="1"/>');
+      const js = write('b.json', '{"tests":[],"marker":"SECRETJSON"}');
+      const r = await xenon(hub.url, [
+        'builds',
+        'report',
+        xml,
+        js,
+        '--build',
+        'b1',
+        '--variant',
+        'pixel',
+      ]);
+      expect(r.code, r.err).to.equal(0);
+      const calls = hub.calls('POST', `${V1}/builds/test-results`);
+      expect(calls).to.have.length(2);
+      expect(calls[0].headers['content-type']).to.equal('application/xml');
+      expect(calls[1].headers['content-type']).to.equal('application/json');
+      expect(calls[0].raw.toString()).to.equal('<testsuite SECRETBODY="1"/>');
+      expect(calls[0].query.get('name')).to.equal('b1');
+      expect(calls[0].query.get('variant')).to.equal('pixel');
+      expect(r.out).to.contain('a.xml').and.to.contain('matched 1').and.to.contain('created 1');
+      for (const text of [r.out, r.err]) {
+        expect(text).to.not.contain('SECRET');
+        expect(text).to.not.contain(KEY);
+      }
+    });
+
+    it('names the ambiguous tests of each file, says to pass --variant, and exits 1', async () => {
+      hub.on('POST', `${V1}/builds/test-results`, (req) =>
+        req.query.get('variant') === null && req.raw.toString().includes('android')
+          ? { body: { ...STORED, ambiguous: ['Login#accepts', 'Login#rejects'] } }
+          : { body: STORED },
+      );
+      const a = write('junit-android.xml', '<testsuite name="android"/>');
+      const b = write('junit-other.xml', '<testsuite name="other"/>');
+      const r = await xenon(hub.url, ['builds', 'report', a, b, '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      expect(r.out).to.contain('junit-android.xml: matched 1, created 1, ambiguous 2');
+      expect(r.out).to.contain('junit-other.xml: matched 1, created 1\n');
+      expect(r.err).to.contain('Login#accepts').and.to.contain('Login#rejects');
+      expect(r.err).to.contain('--variant <name>');
+      expect(r.err).to.contain('one report file per platform');
+      expect(r.err).to.contain('only the listed tests');
+      expect(r.err).to.contain('duplicates tests already stored');
+      expect(r.err).to.not.contain('?variant=');
+
+      const json = await xenon(hub.url, ['builds', 'report', a, '--build', 'b1', '--json']);
+      expect(json.code).to.equal(1);
+      expect(JSON.parse(json.out)[0].ambiguous).to.deep.equal(['Login#accepts', 'Login#rejects']);
+
+      const named = await xenon(hub.url, ['builds', 'report', b, '--build', 'b1']);
+      expect(named.code, named.err).to.equal(0);
+    });
+
+    it('says how many were left out when the Hub cut the list at 50', async () => {
+      const ids = Array.from({ length: 50 }, (_, i) => `T#${i}`);
+      hub.on('POST', `${V1}/builds/test-results`, {
+        body: { ...STORED, ambiguous: ids, ambiguousCount: 61 },
+      });
+      const r = await xenon(hub.url, ['builds', 'report', write('a.xml', '<x/>'), '--build', 'b1']);
+      expect(r.out).to.contain('ambiguous 61 (first 50 listed)');
+      // A Hub with no total: the list's length, still flagged as cut.
+      hub.on('POST', `${V1}/builds/test-results`, { body: { ...STORED, ambiguous: ids } });
+      const old = await xenon(hub.url, [
+        'builds',
+        'report',
+        write('b.xml', '<y/>'),
+        '--build',
+        'b1',
+      ]);
+      expect(old.out).to.contain('ambiguous 50 (first 50 listed)');
+    });
+
+    it("words an older Hub's ambiguous_variant refusal with --variant", async () => {
+      hub.on('POST', `${V1}/builds/test-results`, {
+        status: 409,
+        body: {
+          error: 'ambiguous_variant',
+          testCase: 'Login#accepts',
+          message: 'The test has several variants in this build; name one with ?variant=',
+        },
+      });
+      const r = await xenon(hub.url, ['builds', 'report', write('a.xml', '<x/>'), '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      expect(r.err).to.contain('Login#accepts').and.to.contain('--variant <name>');
+      expect(r.err).to.not.contain('?variant=');
+    });
+
+    it('does not follow a redirect with the key', async () => {
+      hub.on('POST', `${V1}/builds/test-results`, {
+        status: 302,
+        headers: { Location: `${storage.url}/steal` },
+      });
+      const r = await xenon(hub.url, ['builds', 'report', write('a.xml', '<x/>'), '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      expect(storage.seen).to.have.length(0);
+    });
+
+    it('waits Retry-After on 429 (at most 60 s) and retries the file up to 3 times', async () => {
+      let n = 0;
+      hub.on('POST', `${V1}/builds/test-results`, () =>
+        ++n < 3
+          ? {
+              status: 429,
+              headers: { 'Retry-After': n === 1 ? '7' : '500' },
+              body: { error: 'rate_limited' },
+            }
+          : { body: STORED },
+      );
+      const r = await xenon(hub.url, ['builds', 'report', write('a.xml', '<x/>'), '--build', 'b1']);
+      expect(r.code, r.err).to.equal(0);
+      expect(hub.calls('POST', `${V1}/builds/test-results`)).to.have.length(3);
+    });
+
+    it('records the sleeps: 7 s then the 60 s cap', async () => {
+      let n = 0;
+      hub.on('POST', `${V1}/builds/test-results`, () =>
+        ++n < 3
+          ? {
+              status: 429,
+              headers: { 'Retry-After': n === 1 ? '7' : '500' },
+              body: { error: 'rate_limited' },
+            }
+          : { body: STORED },
+      );
+      const { run } = await import('../src/index');
+      const sleeps: number[] = [];
+      const code = await run(['builds', 'report', write('a.xml', '<x/>'), '--build', 'b1'], {
+        env: { XENON_HUB_URL: hub.url, XENON_API_KEY: KEY },
+        io: { out: () => {}, err: () => {} },
+        sleep: async (ms) => void sleeps.push(ms),
+      });
+      expect(code).to.equal(0);
+      expect(sleeps).to.deep.equal([7000, 60000]);
+    });
+
+    it('gives up on a file after 3 retries, and tries the rest first', async () => {
+      hub.on('POST', `${V1}/builds/test-results`, (req) =>
+        req.headers['content-type'] === 'application/xml'
+          ? { status: 429, headers: { 'Retry-After': '1' }, body: { error: 'rate_limited' } }
+          : { body: STORED },
+      );
+      const r = await xenon(hub.url, [
+        'builds',
+        'report',
+        write('a.xml', '<x/>'),
+        write('b.json', '{"tests":[]}'),
+        '--build',
+        'b1',
+      ]);
+      expect(r.code).to.equal(1);
+      expect(hub.calls('POST', `${V1}/builds/test-results`)).to.have.length(5);
+      expect(r.err).to.contain('a.xml');
+    });
+
+    it('exits 1 after the rest when a file is refused (413, 415, 400), not retrying', async () => {
+      for (const status of [413, 415, 400]) {
+        hub.seen.length = 0;
+        hub.on('POST', `${V1}/builds/test-results`, (req) =>
+          req.headers['content-type'] === 'application/xml'
+            ? { status, body: { error: 'too_large', message: 'no' } }
+            : { body: STORED },
+        );
+        const r = await xenon(hub.url, [
+          'builds',
+          'report',
+          write('a.xml', '<x/>'),
+          write('b.json', '{"tests":[]}'),
+          '--build',
+          'b1',
+        ]);
+        expect(r.code, String(status)).to.equal(1);
+        expect(hub.calls('POST', `${V1}/builds/test-results`)).to.have.length(2);
+        expect(r.out).to.contain('b.json');
+      }
+    });
+
+    it('prints what earlier files stored before a refused key, and tries no later file', async () => {
+      let n = 0;
+      hub.on('POST', `${V1}/builds/test-results`, () =>
+        ++n === 2 ? { status: 401, body: { error: 'unauthorized' } } : { body: STORED },
+      );
+      const files = ['a.xml', 'b.xml', 'c.xml'].map((f) => write(f, '<x/>'));
+      const r = await xenon(hub.url, ['builds', 'report', ...files, '--build', 'b1']);
+      expect(r.code).to.equal(3);
+      expect(hub.calls('POST', `${V1}/builds/test-results`)).to.have.length(2);
+      expect(r.out).to.contain('a.xml').and.to.contain('matched 1');
+      expect(r.out).to.not.contain('b.xml').and.to.not.contain('c.xml');
+      n = 0;
+      const j = await xenon(hub.url, ['builds', 'report', ...files, '--build', 'b1', '--json']);
+      expect(j.code).to.equal(3);
+      expect(JSON.parse(j.out)).to.have.length(1);
+    });
+
+    it('stops at an unreachable Hub and lists the files not tried', async () => {
+      hub.on('POST', `${V1}/builds/test-results`, {
+        status: 302,
+        headers: { Location: `${storage.url}/x` },
+      });
+      const files = ['a.xml', 'b.xml', 'c.xml'].map((f) => write(f, '<x/>'));
+      const r = await xenon(hub.url, ['builds', 'report', ...files, '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      expect(hub.calls('POST', `${V1}/builds/test-results`)).to.have.length(1);
+      expect(r.err).to.match(/not tried: .*b\.xml.*c\.xml/);
+    });
+
+    it('refuses a directory and a file over 10 MiB without sending them', async () => {
+      hub.on('POST', `${V1}/builds/test-results`, { body: STORED });
+      const big = write('big.xml', '');
+      writeFileSync(big, Buffer.alloc(10 * 1024 * 1024 + 1));
+      const r = await xenon(hub.url, ['builds', 'report', dir, big, '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      expect(hub.seen).to.have.length(0);
+      expect(r.err).to.contain('not a regular file').and.to.contain('10 MiB');
+    });
+
+    it('--from-ci leaves out an http run link, naming it on stderr, and still sends the rest', async () => {
+      hub.on('PUT', `${V1}/builds/info`, (req) => ({ body: { name: 'b1', info: req.body } }));
+      const r = await xenon(hub.url, ['builds', 'info', '--build', 'b1', '--from-ci'], {
+        JENKINS_URL: 'https://j/',
+        GIT_COMMIT: 'cafe1234',
+        GIT_BRANCH: 'main',
+        BUILD_URL: 'http://j/job/1/',
+      });
+      expect(r.code, r.err).to.equal(0);
+      expect(hub.calls('PUT', `${V1}/builds/info`)[0].body).to.deep.equal({
+        provider: 'jenkins',
+        commit: 'cafe1234',
+        branch: 'main',
+      });
+      expect(r.err).to.contain('runUrl').and.to.not.contain('http://j');
+    });
+
+    it('says a repeated report and a warning, and a missing file exits 1 after the rest', async () => {
+      hub.on('POST', `${V1}/builds/test-results`, {
+        body: { stored: 0, matched: 0, created: 0, repeated: true, warning: 'no_tests_found' },
+      });
+      const r = await xenon(hub.url, [
+        'builds',
+        'report',
+        join(dir, 'missing.xml'),
+        write('a.xml', '<x/>'),
+        '--build',
+        'b1',
+      ]);
+      expect(r.code).to.equal(1);
+      expect(r.out).to.contain('repeated').and.to.contain('no_tests_found');
+      expect(hub.calls('POST', `${V1}/builds/test-results`)).to.have.length(1);
+    });
+
+    it('lists failing tests by default, pages through next, and exits 1 on a failure', async () => {
+      hub.on('GET', `${V1}/builds/test-cases`, (req) =>
+        req.query.get('cursor') === null
+          ? {
+              body: {
+                tests: [variantRow('t.fail', 'failed'), variantRow('t.ok', 'passed')],
+                next: 'c2',
+              },
+            }
+          : { body: { tests: [variantRow('t.flaky', 'unknown', { flaky: true })], next: null } },
+      );
+      const r = await xenon(hub.url, ['builds', 'tests', '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      const calls = hub.calls('GET', `${V1}/builds/test-cases`);
+      expect(calls).to.have.length(2);
+      expect(calls[0].query.get('limit')).to.equal('200');
+      expect(calls[1].query.get('cursor')).to.equal('c2');
+      const lines = r.out.trimEnd().split('\n');
+      expect(lines[0]).to.match(/^TEST\s+VARIANT\s+VERDICT\s+ATTEMPTS\s+DEVICES$/);
+      expect(r.out).to.contain('t.fail').and.to.contain('Pixel 8, iPhone 15');
+      expect(r.out).to.not.contain('t.ok');
+      expect(r.out).to.match(/t\.flaky.*unknown flaky/);
+    });
+
+    it('--all shows passed too, --status passes through, exit 0 with no failure, --json is raw', async () => {
+      hub.on('GET', `${V1}/builds/test-cases`, {
+        body: { tests: [variantRow('t.ok', 'passed')], next: null },
+      });
+      const all = await xenon(hub.url, [
+        'builds',
+        'tests',
+        '--build',
+        'b1',
+        '--all',
+        '--status',
+        'passed',
+      ]);
+      expect(all.code).to.equal(0);
+      expect(all.out).to.contain('t.ok');
+      expect(hub.calls('GET', `${V1}/builds/test-cases`)[0].query.get('status')).to.equal('passed');
+      const j = await xenon(hub.url, ['builds', 'tests', '--build', 'b1', '--all', '--json']);
+      expect(j.code).to.equal(0);
+      expect(JSON.parse(j.out)[0].testCase).to.equal('t.ok');
+      const none = await xenon(hub.url, ['builds', 'tests', '--build', 'b1']);
+      expect(none.code).to.equal(0);
+      expect(none.out).to.contain('No failed or unfinished tests');
+    });
+
+    it('exits 1 on a failed test even when --json or an empty default view', async () => {
+      hub.on('GET', `${V1}/builds/test-cases`, {
+        body: { tests: [variantRow('t.fail', 'failed')], next: null },
+      });
+      expect((await xenon(hub.url, ['builds', 'tests', '--build', 'b1', '--json'])).code).to.equal(
+        1,
+      );
+    });
+  });
 });

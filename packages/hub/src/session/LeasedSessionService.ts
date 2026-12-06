@@ -23,6 +23,8 @@ import {
 } from '../device/selection';
 import { SdkLeaseError, type SdkLeaseService } from '../lease/SdkLeaseService';
 import type { SessionHistory, SessionResult, SessionSummary } from './SessionHistory';
+import { defaultVariant, testRefOf } from '../testcases/identity';
+import type { TestCaseService } from '../testcases/TestCaseService';
 import { LIBRARY_APP_CAPABILITY, libraryAppOf, type LibraryAppBinding } from './sessionApp';
 import {
   ATTR,
@@ -227,6 +229,11 @@ export interface LeasedSessionOptions {
   deviceAdmin?: Pick<DeviceAdminService, 'recordGrantFailure' | 'recordGrantSuccess'>;
   /** When given, allocated sessions are recorded as dashboard `Session` rows. */
   history?: Pick<SessionHistory, 'started' | 'ended'> & Partial<Pick<SessionHistory, 'list'>>;
+  /**
+   * When given, a request naming a test and a build that never gets a device leaves a `not_run`
+   * attempt.
+   */
+  testCases?: Pick<TestCaseService, 'notRun'>;
   /** Told when a session's device needs cleaning, so it does not wait for the next sweep. */
   cleanup?: Pick<DeviceCleanupService, 'kick'>;
   /** Where session creation and ends are audited. */
@@ -254,6 +261,7 @@ export class LeasedSessionService {
   private readonly selection: LeasedSessionOptions['selection'];
   private readonly deviceAdmin: LeasedSessionOptions['deviceAdmin'];
   private readonly history: LeasedSessionOptions['history'];
+  private readonly testCases: LeasedSessionOptions['testCases'];
   private readonly cleanup: LeasedSessionOptions['cleanup'];
   private readonly audit: LeasedSessionOptions['audit'];
   private readonly sdkLeases: LeasedSessionOptions['sdkLeases'];
@@ -276,6 +284,7 @@ export class LeasedSessionService {
     this.selection = options.selection;
     this.deviceAdmin = options.deviceAdmin;
     this.history = options.history;
+    this.testCases = options.testCases;
     this.cleanup = options.cleanup;
     this.audit = options.audit;
     this.sdkLeases = options.sdkLeases;
@@ -683,6 +692,41 @@ export class LeasedSessionService {
   }
 
   /**
+   * Requests that settled without a device (timed out, refused, cancelled): each test they name
+   * in a build leaves a `not_run` attempt (docs/superpowers/specs/2026-12-06-test-case-results-design.md),
+   * decided once per test for all the rows given, so a group's members count once. Never for an
+   * SDK lease's place in line or a manual session, and never a reason to fail what settled them.
+   */
+  private async settledWithoutGrant(rows: SessionRequest[]): Promise<void> {
+    if (!this.testCases) return;
+    const decided = new Set<string>();
+    for (const row of rows) {
+      if (row.kind !== 'session' || row.manual) continue;
+      const { ref } = testRefOf(row.capabilities);
+      if (!ref) continue;
+      const build = requestedBuild(row.capabilities);
+      // As the request asked: a later grant of the same platform is then the next attempt.
+      const platform = requestedPlatform(row.capabilities);
+      const key = JSON.stringify([
+        row.organizationId,
+        build,
+        ref.testCase,
+        ref.variant ?? defaultVariant(platform),
+      ]);
+      if (decided.has(key)) continue;
+      decided.add(key);
+      try {
+        await this.testCases.notRun(row.organizationId, build, platform, ref, row.queuedAt);
+      } catch (err) {
+        // A raw query's Postgres code (55P03 for a held test key) is under `meta`, Prisma's outside.
+        const e = err as { code?: string; meta?: { code?: string } };
+        const code = e.meta?.code ?? e.code ?? (err as Error).name;
+        log.warn(`Session ${row.id}: could not record its test as not run (${code})`);
+      }
+    }
+  }
+
+  /**
    * Close an allocated request whose lease is gone: the request EXPIRED, each session failed
    * with `lease expired`, audited as the Hub's. Done once, by whoever moves the request first.
    * A group member is gone when any member's lease is (ADR-0022): the group ends with it.
@@ -829,6 +873,8 @@ export class LeasedSessionService {
     if (await this.queue.finish(sessionId, ['QUEUED'], 'CANCELLED', reason)) {
       if (request.traced)
         await this.traceSettledAll({ ...request, failureReason: reason }, 'CANCELLED');
+      // Also how /wd/hub gives up on a request no device served in time (`no_device`).
+      await this.settledWithoutGrant(await this.requestsOf(request).catch(() => [request]));
       for (const id of await this.sessionsOf(request)) this.settled.emit(id);
       await audit('success', { state: 'CANCELLED' });
       return true;
@@ -925,10 +971,10 @@ export class LeasedSessionService {
   }
 
   private async dispatchPass(): Promise<void> {
-    for (const timedOut of await this.queue.timeOutOverdue()) {
-      this.traceSettled(timedOut, 'TIMED_OUT', timedOut.failureReason);
-      this.settled.emit(timedOut.id);
-    }
+    const timedOut = await this.queue.timeOutOverdue();
+    for (const row of timedOut) this.traceSettled(row, 'TIMED_OUT', row.failureReason);
+    await this.settledWithoutGrant(timedOut);
+    for (const row of timedOut) this.settled.emit(row.id);
     // Never in the way of serving the queue: a failure here is retried by the next pass.
     await this.closeLapsedSessions().catch((err) =>
       log.error(`Closing sessions without a lease failed: ${err}`),
@@ -973,6 +1019,7 @@ export class LeasedSessionService {
       if (!(err instanceof SelectorError) && !(err instanceof SdkLeaseError)) throw err;
       if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
         this.traceSettled(request, 'FAILED', err.message);
+        await this.settledWithoutGrant([request]);
         this.settled.emit(request.id);
       }
       return;
@@ -1001,6 +1048,7 @@ export class LeasedSessionService {
       if (err instanceof TeamRequiredError) {
         if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
           this.traceSettled(request, 'FAILED', err.message);
+          await this.settledWithoutGrant([request]);
           this.settled.emit(request.id);
         }
         return;
@@ -1035,6 +1083,7 @@ export class LeasedSessionService {
       );
       if (state === 'FAILED') {
         this.traceSettled(request, 'FAILED', `grant_failed:${reason}`);
+        await this.settledWithoutGrant([request]);
         this.settled.emit(request.id);
       }
       return;
@@ -1064,6 +1113,11 @@ export class LeasedSessionService {
     const settle = () => {
       for (const m of members) this.settled.emit(m.id);
     };
+    // The group failed without its devices: its tests never ran.
+    const settleFailed = async () => {
+      await this.settledWithoutGrant(members);
+      settle();
+    };
     const criteria: Awaited<ReturnType<LeasedSessionService['criteriaFor']>>[] = [];
     try {
       for (const m of members) criteria.push(await this.criteriaFor(m));
@@ -1071,7 +1125,7 @@ export class LeasedSessionService {
       if (!(err instanceof SelectorError) && !(err instanceof SdkLeaseError)) throw err;
       if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
         for (const m of members) this.traceSettled(m, 'FAILED', err.message);
-        settle();
+        await settleFailed();
       }
       return;
     }
@@ -1091,7 +1145,7 @@ export class LeasedSessionService {
       if (!(err instanceof TeamRequiredError)) throw err;
       if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
         for (const m of members) this.traceSettled(m, 'FAILED', err.message);
-        settle();
+        await settleFailed();
       }
       return;
     }
@@ -1158,7 +1212,7 @@ export class LeasedSessionService {
       );
       if (state === 'FAILED') {
         for (const m of members) this.traceSettled(m, 'FAILED', `grant_failed:${reason}`);
-        settle();
+        await settleFailed();
       }
       return;
     }
@@ -1180,6 +1234,7 @@ export class LeasedSessionService {
       await this.history?.started(m.id, m.capabilities, granted[i], request.organizationId, {
         recording: recordings[i] === 'on',
         traceParent,
+        groupRole: m.groupRole,
       });
     }
     log.info(`Group ${request.groupId} allocated ${granted.map((g) => g.device.udid).join(', ')}`);
@@ -1362,6 +1417,19 @@ export function leaseOf(caps: Record<string, unknown>): { id: string; member?: n
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** The build a request names, read as SessionHistory reads it for a granted one. */
+function requestedBuild(caps: Record<string, unknown>): string | null {
+  return asString(caps['xenon:build']) ?? null;
+}
+
+/**
+ * The platform a request asked for: `platformName`, which device selection matches, else the
+ * prefixed form a W3C client may send.
+ */
+function requestedPlatform(caps: Record<string, unknown>): string | null {
+  return asString(caps.platformName) ?? asString(caps['appium:platformName']) ?? null;
 }
 
 function toRecording(stored: string): SessionRecording {

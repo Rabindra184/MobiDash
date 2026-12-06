@@ -60,6 +60,8 @@ const ACTION_GROUPS: [string, [string, string][]][] = [
       ['session.clipboard_read', 'Clipboard read'],
       ['session.inspector_attach', 'Inspector attached'],
       ['session.network_live_view', 'Network traffic followed'],
+      ['build.report', 'Test report uploaded'],
+      ['build.info', 'Build information set'],
       ['reservation.create', 'Reserved'],
       ['reservation.extend', 'Reservation extended'],
       ['reservation.release', 'Reservation released'],

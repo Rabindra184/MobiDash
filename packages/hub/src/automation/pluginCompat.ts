@@ -360,6 +360,11 @@ export const XENON_SCRIPT_KINDS = [
   // The plugin's implicit wait (catalogue AUT-013, automation/autowait.ts).
   'setAutowaitProperties',
   'getAutowaitProperties',
+  // Xenon's own: a test's start and end inside a session, so one session can serve many tests
+  // (docs/superpowers/specs/2026-12-06-test-case-results-design.md). The plugin names no test or
+  // suite: only the session (`setSessionName`).
+  'startTest',
+  'endTest',
 ] as const;
 
 export type XenonScriptKind = (typeof XENON_SCRIPT_KINDS)[number];

@@ -70,6 +70,8 @@ const failed = (e: TimelineEntry) =>
 function Result({ entry }: { entry: TimelineEntry }) {
   if (entry.kind === 'step') return <span style={{ color: 'var(--text-muted)' }}>Step</span>;
   if (entry.kind === 'note') return <span style={{ color: 'var(--text-muted)' }}>Note</span>;
+  // A test's start or end: its verdict is the entry's name, never read as the session's.
+  if (entry.kind === 'test') return <span style={{ color: 'var(--text-muted)' }}>Test</span>;
   if (entry.kind === 'heal')
     return (
       <Status tone="warn" size="sm">

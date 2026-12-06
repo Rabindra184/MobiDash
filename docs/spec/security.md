@@ -110,7 +110,9 @@ This document states what protects that today, what does not yet, and the target
     Socket.io server is gone (XEN-070). `/ws/nodes` is always served and admits only an
     organisation's enrollment token, the shared `XENON_NODE_TOKEN` or an enrolled Node's credential.
 11. **Sign-in rate limiting lives in one Hub process** (in memory). Restarting the Hub resets it,
-    and a second Hub would not share it. → a shared store when Hub HA (XEN-072) arrives.
+    and a second Hub would not share it. → a shared store when Hub HA (XEN-072) arrives. The same
+    holds for test report uploads (`POST /xenon/api/v1/builds/test-results`): their limit of 30 a
+    minute per organisation and their one-JUnit-read-at-a-time gate are per Hub process.
 12. **Changes made with the admin CLI, or by another Hub, do not close live connections at once.**
     The CLI writes the database but cannot reach the running Hub's connections; REST requests are
     refused from the next one, open stream viewers close at their next

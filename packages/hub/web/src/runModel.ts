@@ -49,6 +49,32 @@ export interface BuildSummary extends RunCounts {
   lastActivityAt: string;
   /** Only for one build read by name: the devices it ran on. */
   devices?: BuildDevice[];
+  /** Where the build came from; null when it said nothing, absent from an older Hub. */
+  info?: BuildInfo | null;
+  /** Its tests, one per test id and variant; null when it has none, absent from an older Hub. */
+  tests?: TestCounts | null;
+}
+
+/** What a build says about its source (the Hub's `BuildInfo`). */
+export interface BuildInfo {
+  commit?: string;
+  branch?: string;
+  pullRequest?: number;
+  repository?: string;
+  runUrl?: string;
+  provider?: string;
+}
+
+/** A build's tests by their newest attempt (the Hub's `TestCounts`). */
+export interface TestCounts {
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  notRun: number;
+  running: number;
+  unknown: number;
+  flaky: number;
 }
 
 /**

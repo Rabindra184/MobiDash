@@ -40,8 +40,37 @@ version, set from the release tag (`.github/workflows/release.yml`).
   and the app the Node stops at the end now see an app named those ways.
 - **Every `/wd/hub` start renews its lease** every 60 s until Appium has the session; a lease lost
   meanwhile ends the create (500 `session not created`).
+- **A failed test fails its session** (ADR-0061): a session in which a test's last
+  `xenon: endTest` (or `POST /xenon/api/v1/sessions/:id/test-cases/end`) said `failed` ends
+  `failed` with reason `test_failed`, unless the test set the session's own verdict
+  (`xenon: status` / `setSessionStatus`) or the lease-only `DELETE` names a `result`. A test that
+  failed and then passed on a retry in the same session does not fail it. It is filed `UNKNOWN`, and an app
+  crash or ANR during it still re-files it. A suite that sends none of this ends as before.
+- **Build reads gain `info` and `tests`** (`GET /xenon/api/v1/builds`, `/builds/by-name`): both
+  `null` for a build with no information or test cases. `/builds/by-name` now also finds a build
+  that has only test cases or information (from a report or `PUT /builds/info`).
 
 ### Added
+
+- **Test cases and build traceability** (ADR-0061, INT-016): a build knows its commit, branch, pull
+  request, repository and CI run (`xenon:buildInfo` on any session, or
+  `PUT /xenon/api/v1/builds/info?name=`), and lists its test cases, each attempt with a verdict and
+  the sessions it used, side by side by role. A test names itself with `xenon:testCase`,
+  `xenon:suite`, `xenon:role`, `xenon:testVariant` at a session's start, or with the scripts
+  `xenon: startTest` / `xenon: endTest` during a session (REST
+  `POST /xenon/api/v1/sessions/:id/test-cases/start|end`); a JUnit XML or JSON report uploaded to
+  `POST /xenon/api/v1/builds/test-results?name=` sets the real verdicts and adds the tests that never
+  opened a session (10 MiB, 5000 tests, 30 uploads a minute per organisation per Hub; the same file
+  again changes nothing). A test with several variants and none named is left out and named in
+  `ambiguous`, the rest stored; a build that ran on more than one platform uploads once per
+  platform with `--variant`. Writing a report or build information to a build whose sessions are
+  all hidden from the caller (team pools) is 404, as reading it. Reads: `GET /xenon/api/v1/builds/test-cases` and
+  `GET /xenon/api/v1/sessions/:id/test-cases`; `xenon_build_report` (MCP) adds test counts and failed
+  test ids. Timeline entries of kind `test`; audit actions `build.report` and `build.info`. CLI:
+  `xenon builds info [--from-ci]`, `xenon builds report <file>...`, `xenon builds tests`. Migrations
+  `20261206100000_test_cases` (three tables, six nullable `Build` columns, no backfill) and
+  `20261206200000_test_report_ambiguous` (one column). No
+  dashboard yet; not run on a real device (no device I/O changed).
 
 - **Name a library app in an Appium session's capabilities** (ADR-0060): `appium:app:
   xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the caller cannot see or

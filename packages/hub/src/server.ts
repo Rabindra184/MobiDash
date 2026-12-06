@@ -15,6 +15,7 @@ import helmet from 'helmet';
 import { createLogger, getDbClient } from '@xenon/core';
 import type { HubConfig } from './config';
 import { healthRouter } from './routers/health.router';
+import { parsesOwnBody } from './http/ownBody';
 import { bookingQuietMsFromEnv, QUIET_MS_DEFAULT } from './booking/window';
 import { refuseUnclaimedUpgrades } from './http/upgradeClaim';
 import { ApiKeyService } from './auth/ApiKeyService';
@@ -118,9 +119,12 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       warn: (m) => log.warn(m),
     }),
   );
-  // The WebDriver endpoint parses its own bodies with a much larger limit (apps, files).
+  // The WebDriver endpoint parses its own bodies with a much larger limit (apps, files), and the
+  // test report upload reads its own (XML or JSON, 10 MiB, after its permission is checked).
   const jsonBody = express.json();
-  app.use((req, res, next) => (req.path.startsWith('/wd/hub') ? next() : jsonBody(req, res, next)));
+  app.use((req, res, next) =>
+    req.path.startsWith('/wd/hub') || parsesOwnBody(req.path) ? next() : jsonBody(req, res, next),
+  );
   app.use(
     cors({
       origin: config.allowedOrigins.length > 0 ? config.allowedOrigins : false,
@@ -609,7 +613,13 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       const { makeV1SessionGroupRouter } = await import('./routers/v1-session-group.router');
       const { DeviceSetService } = await import('./device/DeviceSetService');
       const { makeV1DeviceSetRouter } = await import('./routers/v1-device-set.router');
+      const { TestCaseService } = await import('./testcases/TestCaseService');
       const db = getDbClient();
+      // Sessions that name a test become its test cases: linked and settled by the history,
+      // `not_run` where a request settles without a device.
+      const testCases = new TestCaseService({ db, audit });
+      const { TestCaseReads } = await import('./testcases/TestCaseReads');
+      const testCaseReads = new TestCaseReads(db);
       const leases = new LeaseService(db as any, { bookingQuietMs });
       // Pools and groups (ADR-0020): kept here, enforced by the lease query.
       const deviceSets = new DeviceSetService(db, audit);
@@ -692,7 +702,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       } catch (err) {
         log.error(`Session recording is off: ${(err as Error).message}`);
       }
-      const sessionHistory = new SessionHistory(db);
+      const sessionHistory = new SessionHistory(db, { testCases });
       sessionHistory.audit = audit;
       sessionHistoryForRecovery = sessionHistory;
       // Heals, fingerprints and selector states (ADR-0031), read by its routes and MCP tools.
@@ -722,6 +732,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         sdkLeases,
         deviceAdmin: new DeviceAdminService(db as any, { audit }),
         history: sessionHistory,
+        testCases,
         audit,
         gateway,
         cleanup,
@@ -928,6 +939,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         recording: recordingControl,
         // `appium:app: xenon://<id>` (ADR-0060); without artifact storage such a session is refused.
         apps: appLibrary,
+        // `xenon: startTest` / `endTest`, and a failed test failing its session at the quit.
+        testCases,
       });
       // Notes of starts and stops from the API and MCP go on the Appium session's own timeline.
       recordingControl.note = (orgId, sessionId, name, detail) =>
@@ -970,6 +983,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
                     crashes: sessionCrashes,
                     artifacts: artifactService,
                     healing: selectorHealth,
+                    testCases: testCaseReads,
                   }
                 : null,
               tokens: streamTokens,
@@ -1107,9 +1121,15 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
           burnIn,
           visibility,
           manual: manualSessions,
+          testCases,
+          testCaseReads,
         }),
       );
-      app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs, visibility));
+      // Reports and build information write test cases (sessions:create); reads are the runs'.
+      app.use(
+        '/xenon/api/v1/builds',
+        makeV1BuildRouter(runs, visibility, { testCases }, testCaseReads),
+      );
       // What happens in the organisation, as it happens (ADR-0040): device states and sessions,
       // without what team pools hide from the viewer (ADR-0038).
       const { LiveEvents } = await import('./events/LiveEvents');
@@ -1224,7 +1244,10 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       const { SessionHistory } = await import('./session/SessionHistory');
       let history = sessionHistoryForRecovery;
       if (!history) {
-        history = new SessionHistory(getDbClient());
+        // The recovered sessions' test cases are settled even when the v1 path did not load.
+        const { TestCaseService } = await import('./testcases/TestCaseService');
+        const db = getDbClient();
+        history = new SessionHistory(db, { testCases: new TestCaseService({ db }) });
         history.audit = audit;
       }
       return history.recoverOrphans();
