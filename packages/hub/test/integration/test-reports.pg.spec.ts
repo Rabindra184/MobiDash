@@ -490,6 +490,7 @@ const skipped = (name: string) =>
           created: 1,
           repeated: false,
           ambiguous: ['Login#accepts'],
+          ambiguousCount: 1,
         });
         // The ambiguous test's attempts are untouched; the other test is stored.
         expect(await summary()).to.deep.equal([
@@ -538,6 +539,10 @@ const skipped = (name: string) =>
         expect(res.body.stored).to.equal(0);
         expect(res.body.ambiguous).to.have.length(50);
         expect(new Set(res.body.ambiguous).size).to.equal(50);
+        expect(res.body.ambiguousCount).to.equal(52);
+        // A repeat answers the true count too, not the cut list's length.
+        const again = await upload(suite(tests + passed('t0'))).expect(200);
+        expect(again.body).to.deep.equal({ ...res.body, repeated: true });
       });
 
       it('a test joins the only variant its test id has in the build', async () => {
@@ -983,6 +988,19 @@ const skipped = (name: string) =>
           runUrl: 'http://ci.example.com/run/1',
         }).expect(400);
         expect(res.body.refused).to.deep.equal(['runUrl']);
+        const build = await db.build.findUnique({ where: { id: buildIdFor(ORG, 'nightly') } });
+        expect(build).to.include({ branch: 'main', runUrl: null });
+      });
+
+      it('refuses a run URL with a NUL or a lone surrogate (400, nothing stored)', async () => {
+        await putInfo({ branch: 'main' }).expect(200);
+        for (const runUrl of [
+          'https://ci.example.com/run/\u00001',
+          'https://ci.example.com/\ud800',
+        ]) {
+          const res = await putInfo({ branch: 'release', runUrl }).expect(400);
+          expect(res.body.refused).to.deep.equal(['runUrl']);
+        }
         const build = await db.build.findUnique({ where: { id: buildIdFor(ORG, 'nightly') } });
         expect(build).to.include({ branch: 'main', runUrl: null });
       });

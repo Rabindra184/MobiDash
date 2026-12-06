@@ -94,10 +94,12 @@ case's sessions (`android`, `ios`; `''` when none is known); a suite may set its
 variant. In a report a test's own variant wins, then the upload's (`?variant=` or the JSON body's;
 both given and different is 400), then the only variant its test id has in the build. A test with
 several to choose from is left out, nothing of it stored, and named in the answer's `ambiguous`
-(at most 50 ids, kept in `test_reports.ambiguous` so a repeat answers them too; migration
-`20261206200000_test_report_ambiguous`); the rest of the upload is stored and `stored` counts only
-those. The audit records how many, never the ids. The CLI prints the ids, says `--variant <name>`,
-and exits 1. (Controller's ruling: the whole upload was refused 409 `ambiguous_variant` before,
+(at most 50 ids, kept in `test_reports.ambiguous` so a repeat answers them too, with
+`ambiguousCount` the true number, `test_reports.ambiguous_count`; migrations
+`20261206200000_test_report_ambiguous`, `20261206210000_test_report_ambiguous_count`); the rest of the upload is stored and `stored` counts only
+those. The audit records how many (`ambiguous`, `ambiguousCount`), never the ids. The CLI prints the
+ids (`ambiguous <n> (first 50 listed)` when the list was cut), says to upload one file per
+platform with `--variant <name>` from the start, and exits 1. (Controller's ruling: the whole upload was refused 409 `ambiguous_variant` before,
 which made a multi-platform build's single upload fail outright.) **A build that ran on more than
 one platform uploads once per platform with `--variant`** (wdio: one file name pattern per platform
 through the JUnit reporter's `outputFileFormat`).
@@ -187,18 +189,18 @@ different reports (one per worker, shard or platform) add up.
 
 ### Limits
 
-| Bound                                      | Answer                                          |
-| ------------------------------------------ | ----------------------------------------------- |
-| Body 10 MiB (declared and while streaming) | 413 `too_large`; no `Content-Encoding`          |
-| Charset other than UTF-8                   | 415                                             |
-| 5000 tests per report                      | 413 `too_many`                                  |
-| 20 000 test cases per build (soft)         | report 413; window 409; link, `not_run` skipped |
-| Test suites nested deeper than 16          | 400 `too_deep`                                  |
-| 200 000 elements                           | 400 `not_junit`                                 |
-| 200 test-case windows per session          | script 400, REST 409 `too_many`                 |
-| 30 uploads a minute per organisation       | 429 `rate_limited`, `Retry-After`               |
-| JUnit parse concurrency 1, 10 s wait       | 429 `busy`, `Retry-After`                       |
-| Failure text                               | cut to 4000; never logged, audited, timed       |
+| Bound                                      | Answer                                                    |
+| ------------------------------------------ | --------------------------------------------------------- |
+| Body 10 MiB (declared and while streaming) | 413 `too_large`; no `Content-Encoding`                    |
+| Charset other than UTF-8                   | 415                                                       |
+| 5000 tests per report                      | 413 `too_many`                                            |
+| 20 000 test cases per build (soft)         | report 413; REST 409, script 400; link, `not_run` skipped |
+| Test suites nested deeper than 16          | 400 `too_deep`                                            |
+| 200 000 elements                           | 400 `not_junit`                                           |
+| 200 test-case windows per session          | script 400, REST 409 `too_many`                           |
+| 30 uploads a minute per organisation       | 429 `rate_limited`, `Retry-After`                         |
+| JUnit parse concurrency 1, 10 s wait       | 429 `busy`, `Retry-After`                                 |
+| Failure text                               | cut to 4000; never logged, audited, timed                 |
 
 The body is read only after the permission is checked; `parsesOwnBody` (`http/ownBody.ts`) keeps
 the global 100 kB JSON parser off this path. The rate limit and the parse gate are per Hub process.
@@ -273,8 +275,11 @@ ids or `runUrl`.
   path's rule), checked before the rate limit, the body and the repeat lookup. A build with a
   visible session and also hidden ones is writable, so a report can still set the verdict of a
   test that ran only on hidden devices of it. The check is not under the build's lock.
-- **A later per-platform upload of tests an earlier upload already named** makes new attempts for
-  them (an attempt a report named is not free): upload per platform from the start.
+- **Re-sending a whole file with `--variant` after a variant-less upload** makes new session-less
+  attempts for the tests the first upload already stored: the report differs (its hash covers the
+  variant) and an attempt a report named is not free. Upload one file per platform with
+  `--variant` from the start; to finish a partial upload, send a file holding only the listed
+  tests with `--variant`.
 - **Attempt numbering can invert** when a report's entries outnumber free attempts (above).
 - **The rate limit and parse gate are per Hub**; several Hubs multiply them.
 - **`DELETE /session-groups/:id` (`endGroup`) applies no failed-test rule**; a member's DELETE ends

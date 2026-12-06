@@ -201,8 +201,11 @@ durationMs?, message? }] }` (5000 tests at most), the form a reporter would send
 Both take `&variant=` (CLI `--variant`): the variant of every test in that upload that names none.
 Without it, a reported test joins the only variant its test id has in the build. A test with
 several to choose from is left out, nothing of it stored, and named in the answer's `ambiguous`
-(at most 50 test ids); every other test of the upload is stored, and `stored` counts only those.
-The CLI prints the ambiguous ids, says to pass `--variant <name>`, and exits 1. (Controller's
+(at most 50 test ids, with `ambiguousCount` giving how many there were); every other test of the upload is stored, and `stored` counts only those.
+The CLI prints the ambiguous ids, says to upload one file per platform with `--variant <name>` from the start (to finish a partial
+upload, send a file holding only the listed tests: sending the whole file again with `--variant`
+stores the tests the first upload already stored as new attempts, since the report differs and
+those attempts are no longer free), and exits 1. (Controller's
 ruling, 2026-12-06: before, the whole upload was refused 409.)
 
 **A build that ran on more than one platform uploads once per platform, with `--variant`**

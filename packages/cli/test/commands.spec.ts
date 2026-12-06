@@ -1086,6 +1086,9 @@ describe('xenon commands against a fake Hub', () => {
       expect(r.out).to.contain('junit-other.xml: matched 1, created 1\n');
       expect(r.err).to.contain('Login#accepts').and.to.contain('Login#rejects');
       expect(r.err).to.contain('--variant <name>');
+      expect(r.err).to.contain('one report file per platform');
+      expect(r.err).to.contain('only the listed tests');
+      expect(r.err).to.contain('duplicates tests already stored');
       expect(r.err).to.not.contain('?variant=');
 
       const json = await xenon(hub.url, ['builds', 'report', a, '--build', 'b1', '--json']);
@@ -1094,6 +1097,25 @@ describe('xenon commands against a fake Hub', () => {
 
       const named = await xenon(hub.url, ['builds', 'report', b, '--build', 'b1']);
       expect(named.code, named.err).to.equal(0);
+    });
+
+    it('says how many were left out when the Hub cut the list at 50', async () => {
+      const ids = Array.from({ length: 50 }, (_, i) => `T#${i}`);
+      hub.on('POST', `${V1}/builds/test-results`, {
+        body: { ...STORED, ambiguous: ids, ambiguousCount: 61 },
+      });
+      const r = await xenon(hub.url, ['builds', 'report', write('a.xml', '<x/>'), '--build', 'b1']);
+      expect(r.out).to.contain('ambiguous 61 (first 50 listed)');
+      // A Hub with no total: the list's length, still flagged as cut.
+      hub.on('POST', `${V1}/builds/test-results`, { body: { ...STORED, ambiguous: ids } });
+      const old = await xenon(hub.url, [
+        'builds',
+        'report',
+        write('b.xml', '<y/>'),
+        '--build',
+        'b1',
+      ]);
+      expect(old.out).to.contain('ambiguous 50 (first 50 listed)');
     });
 
     it("words an older Hub's ambiguous_variant refusal with --variant", async () => {

@@ -32,7 +32,7 @@ export const MAX_WINDOWS_PER_SESSION = 200;
  */
 export const MAX_TEST_CASES_PER_BUILD = 20_000;
 
-/** Ambiguous test ids a report answer names; the rest are counted only by the CLI's own read. */
+/** Ambiguous test ids a report answer names; `ambiguousCount` says how many there were. */
 export const MAX_AMBIGUOUS_NAMED = 50;
 
 /** How long a test-case step on a session's own path waits for a lock before giving up. */
@@ -63,6 +63,8 @@ export type ReportResult = {
   created: number;
   repeated: boolean;
   ambiguous?: string[];
+  /** How many tests were left out (`ambiguous` names at most `MAX_AMBIGUOUS_NAMED` of them). */
+  ambiguousCount?: number;
 };
 
 /**
@@ -259,9 +261,10 @@ export class TestCaseService {
     const kept = input.tests.flatMap((test, i) =>
       resolved[i] === null ? [] : [{ test, variant: resolved[i] as string }],
     );
-    const ambiguous = [
+    const allAmbiguous = [
       ...new Set(input.tests.filter((_t, i) => resolved[i] === null).map((t) => t.testCase)),
-    ].slice(0, MAX_AMBIGUOUS_NAMED);
+    ];
+    const ambiguous = allAmbiguous.slice(0, MAX_AMBIGUOUS_NAMED);
     await this.lock(tx, [
       ...new Set(kept.map((k) => keyOf(orgId, buildId, k.test.testCase, k.variant))),
     ]);
@@ -295,8 +298,8 @@ export class TestCaseService {
     const stored = updates.length + creates.length;
     await tx.$executeRawUnsafe(
       `INSERT INTO test_reports (id, organization_id, build_id, sha256, format, variant, tests,
-                                 created_by_type, created_by_id, ambiguous)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text[])`,
+                                 created_by_type, created_by_id, ambiguous, ambiguous_count)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text[], $11)`,
       reportId,
       orgId,
       buildId,
@@ -307,6 +310,7 @@ export class TestCaseService {
       p.actor.type,
       p.actor.id,
       ambiguous,
+      allAmbiguous.length,
     );
     if (updates.length > 0) {
       // The report's verdict wins; a failure it gives without text keeps the session's text.
@@ -372,7 +376,7 @@ export class TestCaseService {
       matched: updates.length,
       created: creates.length,
       repeated: false,
-      ...(ambiguous.length > 0 && { ambiguous }),
+      ...(ambiguous.length > 0 && { ambiguous, ambiguousCount: allAmbiguous.length }),
     };
   }
 
@@ -420,18 +424,23 @@ export class TestCaseService {
     buildId: string,
     sha256: string,
   ): Promise<ReportResult | null> {
-    const rows: Array<{ tests: number; total: number; created: number; ambiguous: string[] }> =
-      await q.$queryRawUnsafe(
-        `SELECT r.tests, r.ambiguous, count(tc.id)::int AS total,
+    const rows: Array<{
+      tests: number;
+      total: number;
+      created: number;
+      ambiguous: string[];
+      ambiguousCount: number;
+    }> = await q.$queryRawUnsafe(
+      `SELECT r.tests, r.ambiguous, r.ambiguous_count AS "ambiguousCount", count(tc.id)::int AS total,
                 (count(tc.id) FILTER (WHERE tc.created_at = r.created_at))::int AS created
            FROM test_reports r
            LEFT JOIN test_cases tc ON tc.report_id = r.id AND tc.organization_id = r.organization_id
           WHERE r.organization_id = $1 AND r.build_id = $2 AND r.sha256 = $3
-          GROUP BY r.id, r.tests, r.ambiguous`,
-        orgId,
-        buildId,
-        sha256,
-      );
+          GROUP BY r.id, r.tests, r.ambiguous, r.ambiguous_count`,
+      orgId,
+      buildId,
+      sha256,
+    );
     const row = rows[0];
     if (!row) return null;
     return {
@@ -439,7 +448,10 @@ export class TestCaseService {
       matched: row.total - row.created,
       created: row.created,
       repeated: true,
-      ...(row.ambiguous?.length > 0 && { ambiguous: row.ambiguous }),
+      ...(row.ambiguous?.length > 0 && {
+        ambiguous: row.ambiguous,
+        ambiguousCount: Math.max(row.ambiguousCount, row.ambiguous.length),
+      }),
     };
   }
 
@@ -480,7 +492,10 @@ export class TestCaseService {
         matched: result.matched,
         created: result.created,
         repeated: result.repeated,
-        ...(result.ambiguous && { ambiguous: result.ambiguous.length }),
+        ...(result.ambiguous && {
+          ambiguous: result.ambiguous.length,
+          ambiguousCount: result.ambiguousCount ?? result.ambiguous.length,
+        }),
       },
     });
   }

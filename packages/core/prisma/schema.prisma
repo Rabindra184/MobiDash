@@ -92,6 +92,8 @@ model TestReport {
   tests          Int
   /// Test ids left out because they had several variants and none was named (at most 50).
   ambiguous      String[] @default([])
+  /// How many there were; `ambiguous` holds at most 50 of them.
+  ambiguousCount Int      @default(0) @map("ambiguous_count")
   createdByType  String   @map("created_by_type")
   createdById    String   @map("created_by_id")
   createdAt      DateTime @default(now()) @map("created_at")

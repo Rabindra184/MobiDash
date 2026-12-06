@@ -106,8 +106,12 @@ Three commands tell the Hub how a build went and read it back. `--build <name>` 
   be reached stops the run and lists the files not tried (exit 1). A refused key (401, 403) stops
   it too with exit 3, after printing what the earlier files stored (`--json` included). A test
   with several variants in the build that the upload names none for is not stored: the file's
-  line says `ambiguous <n>`, the ids are printed on stderr with the hint to pass
-  `--variant <name>`, the rest of the file is stored, and the exit code is 1.
+  line says `ambiguous <n>` (`ambiguous <n> (first 50 listed)` when the Hub named only 50 of
+  them), the ids are printed on stderr with the hint to upload one report file per platform with
+  `--variant <name>` from the start, the rest of the file is stored, and the exit code is 1. To
+  finish a partial upload, send a file holding only the listed tests with `--variant <name>`:
+  sending the whole file again duplicates the tests the first upload already stored (its report
+  differs, so those attempts are no longer free).
 - `xenon builds tests [--status <verdict>] [--all] [--json]` pages through the build's tests
   (200 a page) and prints test id, variant, verdict (`flaky` marks a test that failed and later
   passed), attempts and the devices the newest attempt used. By default only `failed`, `unknown`,
@@ -117,10 +121,14 @@ Three commands tell the Hub how a build went and read it back. `--build <name>` 
 A test can run in several **variants** (a device model, an OS, a configuration); each variant has
 its own verdict, and `--variant` names the one a report's tests belong to when they do not say.
 The variant defaults to the platform of the test's sessions, so **a build that ran on more than one
-platform uploads once per platform, with `--variant`** (`android`, `ios`, or the suite's own
+platform uploads once per platform, with `--variant` from the start** (`android`, `ios`, or the suite's own
 variant names): a report that names none cannot say which platform's result it holds. With
 WebdriverIO, give each platform's reports their own file names through the JUnit reporter's
 `outputFileFormat` (for example `junit-android-*.xml` and `junit-ios-*.xml`).
+Do not send one variant-less file first and the same file again with `--variant`: the second
+report differs, the attempts the first stored are no longer free, and the tests are stored again
+as new attempts. To finish a partial upload, send a file holding only the tests the Hub listed
+as ambiguous, with `--variant <name>`.
 
 `builds tests` exits 1 when any fetched variant's newest attempt is `failed`, else 0, so a CI step
 can gate on it. It decides over what was fetched, not what is shown. `--status` keeps a test with any variant of that verdict, so a test with a

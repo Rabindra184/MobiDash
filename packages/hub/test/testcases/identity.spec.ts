@@ -195,6 +195,22 @@ describe('buildInfoOf', () => {
     expect(buildInfoOf({ runUrl: '   ' }).refused).to.deep.equal(['runUrl']);
   });
 
+  it('refuses a run URL with a NUL or a lone surrogate, which new URL() accepts', () => {
+    for (const runUrl of [
+      'https://ci.example/run/\u00001',
+      'https://ci.example/run/\ud8001',
+      'https://ci.example/\udc00',
+      'https://ci.example/run/1\u0000',
+    ]) {
+      expect(buildInfoOf({ runUrl, branch: 'main' }), JSON.stringify(runUrl)).to.deep.equal({
+        info: { branch: 'main' },
+        refused: ['runUrl'],
+      });
+    }
+    // A well formed pair is fine.
+    expect(buildInfoOf({ runUrl: 'https://ci.example/\ud83d\ude00' }).refused).to.deep.equal([]);
+  });
+
   it('refuses a run URL that carries a user name or password', () => {
     expect(buildInfoOf({ runUrl: 'https://user:secret@ci.example/run/1' })).to.deep.equal({
       info: {},
@@ -240,7 +256,9 @@ describe('ignoredCapabilities', () => {
 
 describe('storable text on the session paths', () => {
   it('refuses a test id, suite or role holding NUL in startTest, naming the field', () => {
-    expect(testRefFromArgs('Login\u0000#ok')).to.be.a('string').and.match(/^testCase/);
+    expect(testRefFromArgs('Login\u0000#ok'))
+      .to.be.a('string')
+      .and.match(/^testCase/);
     expect(testRefFromArgs({ testCase: 'Login#ok', suite: 's\u0000' }))
       .to.be.a('string')
       .and.match(/^suite/);

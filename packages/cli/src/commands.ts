@@ -895,7 +895,11 @@ const OPEN_VERDICTS = new Set(['failed', 'unknown', 'not_run', 'running']);
 const MAX_TEST_PAGES = 500;
 /** What to do about a test with several variants in the build: one upload per platform. */
 const VARIANT_HINT =
-  'upload the report of each platform on its own with --variant <name> (for example --variant android)';
+  'upload one report file per platform with --variant <name> from the start; to finish a partial ' +
+  'upload, send a file holding only the listed tests with --variant <name> ' +
+  '(re-sending the whole file duplicates tests already stored)';
+/** How many ids the Hub names at most in `ambiguous`. */
+const AMBIGUOUS_LISTED = 50;
 
 function buildName(ctx: Context): string {
   const name = ctx.args.strings.build ?? ctx.env.XENON_BUILD;
@@ -1056,7 +1060,7 @@ const buildsReport: Command = {
         if (!o.ok) continue;
         const r = o.result ?? {};
         const notes = [
-          ambiguousOf(r).length > 0 ? `ambiguous ${ambiguousOf(r).length}` : null,
+          ambiguousOf(r).length > 0 ? ambiguousNote(r) : null,
           r.repeated ? 'repeated: stored before' : null,
           r.warning ? `warning: ${r.warning}` : null,
         ];
@@ -1103,6 +1107,15 @@ const buildsReport: Command = {
     return outcomes.some((o) => !o.ok) || ambiguous.length > 0 ? EXIT.failed : EXIT.ok;
   },
 };
+
+/** `ambiguous <n>`, with the Hub's own total when it gives one and a note when the list is cut. */
+function ambiguousNote(result: any): string {
+  const listed = ambiguousOf(result).length;
+  const total = Number.isSafeInteger(result?.ambiguousCount)
+    ? Math.max(result.ambiguousCount, listed)
+    : listed;
+  return `ambiguous ${total}${listed >= AMBIGUOUS_LISTED ? ` (first ${AMBIGUOUS_LISTED} listed)` : ''}`;
+}
 
 /** The test ids a stored report left out as ambiguous; none from a Hub that does not say. */
 function ambiguousOf(result: any): string[] {
