@@ -208,12 +208,17 @@ sends `app` only to such a Node.
 
 ## Device runs
 
-None of this feature yet: it has run only against `FakeNode` (Postgres suites) and the Node's own
-tests with a local server standing in for the store. Owed: an Android phone and an iPhone, each
-plain, with `appium:noReset: true` and with `appium:fullReset: true`, checking that the app
-launches, that `sessionCapabilities` and the Appium debug log hold no storage URL, what they echo
-of the path, and that `session-apps` is empty after the session; one large build for the timing;
-a simulator on an opted-in Node.
+Run on 2026-12-06 through the deployed Hub and Node from this branch: a Galaxy S9+ (Android 10)
+and an iPhone18,2 (iOS 27.2.1), each plain, with `appium:noReset: true` and with
+`appium:fullReset: true`, six sessions in all. Each started, the app was in front (its package or
+bundle id from `getCurrentPackage` / `activeAppInfo`), and page source answered. No create reply,
+page source or foreground answer held the Node's path or a storage URL; Appium's answer does not
+echo `appium:app` at all. The Hub's and the Node's logs held no signed URL or `session-apps`, the
+audit trail has six `app.install` successes (`via: capability`) with neither in them, and the stored
+session and timeline rows hold neither. `session-apps` was empty after every session.
+
+Not run: one large build for the timing (the largest was the 18 MB demo APK, 27 s for a fresh
+install on the phone), a simulator on an opted-in Node, and the debug log under `xenon:debugLog`.
 
 The premise was checked on 2026-12-06 and is recorded in the design: Appium given a file's
 absolute path on the Node's Mac installed it on a Galaxy S9+ (Android 10) and an iPhone18,2
