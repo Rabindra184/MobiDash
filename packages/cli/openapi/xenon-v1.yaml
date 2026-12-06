@@ -3172,7 +3172,10 @@ paths:
         shown; `q` is text in the test id (case-insensitive). For the next page pass the previous
         page's `next` as `cursor`. A session hidden from the caller by a team pool is left out,
         and so is a test all of whose sessions are; a test no session ran (a report's, a
-        `not_run`) is shown to anyone who may read the build. Any member, like the build.
+        `not_run`) is shown to anyone who may read the build. A caller limited by a team pool
+        sees the verdicts of the attempts they may see only: when a newer attempt ran only on
+        hidden sessions, the older visible attempt is the variant's status. Any member, like the
+        build.
 
         Errors: `400` a missing name, an unknown `status`, a `q` over 100 characters, a `limit`
         that is not a positive whole number, a parameter given twice, or a cursor this list did
@@ -8169,7 +8172,9 @@ components:
         unknown: { type: integer, description: Ran with no verdict }
         flaky:
           type: integer
-          description: Newest attempt passed after an earlier one failed (also counted in `passed`)
+          description: >-
+            Tests with an attempt that failed and a later one that passed, whatever the newest
+            attempt says (also counted under the newest attempt's verdict)
 
     TestVerdict:
       type: string
@@ -8194,7 +8199,9 @@ components:
                 description: Its newest attempt's (by attempt number)
               flaky:
                 type: boolean
-                description: The newest attempt passed and an earlier one failed
+                description: >-
+                  An attempt failed and a later one passed; the status is still the newest
+                  attempt's
               attempts:
                 type: array
                 description: Oldest first

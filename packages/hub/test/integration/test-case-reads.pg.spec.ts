@@ -470,6 +470,9 @@ type Link = { session: string; role?: string; from?: number; to?: number; status
 
       // 50 by default, never more than 200.
       expect((await reads.forBuild(A, 'big', { scope: null })).tests).to.have.length(50);
+      for (const limit of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect((await reads.forBuild(A, 'big', { limit, scope: null })).tests).to.have.length(50);
+      }
       const all = await reads.forBuild(A, 'big', { limit: 500, scope: null });
       expect(all.tests).to.have.length(60);
       expect(all.next).to.equal(null);
@@ -530,6 +533,105 @@ type Link = { session: string; role?: string; from?: number; to?: number; status
         ['android', 'failed', false],
         ['ios', 'passed', false],
       ]);
+    });
+
+    it('marks flaky any failure followed later by a pass, whatever the newest attempt says', async () => {
+      const attempts = async (testId: string, statuses: string[], variant = 'android') => {
+        for (const [i, status] of statuses.entries()) {
+          await testCase({ build: 'flaky', testId, variant, attempt: i + 1, status, minute: i });
+        }
+      };
+      await attempts('F#failPassFail', ['failed', 'passed', 'failed']);
+      await attempts('F#failPassSkipped', ['failed', 'passed', 'skipped']);
+      await attempts('F#passFail', ['passed', 'failed']);
+      await attempts('F#failFail', ['failed', 'failed']);
+      // A failure on Android and a pass on iOS are two variants, not a retry.
+      await attempts('F#platforms', ['failed']);
+      await attempts('F#platforms', ['passed'], 'ios');
+
+      const page = await reads.forBuild(A, 'flaky', { scope: null });
+      const verdicts = page.tests.flatMap((t) =>
+        t.variants.map((v) => [t.testCase, v.variant, v.status, v.flaky]),
+      );
+      expect(verdicts).to.deep.equal([
+        ['F#failFail', 'android', 'failed', false],
+        ['F#failPassFail', 'android', 'failed', true],
+        ['F#passFail', 'android', 'failed', false],
+        ['F#platforms', 'android', 'failed', false],
+        ['F#platforms', 'ios', 'passed', false],
+        ['F#failPassSkipped', 'android', 'skipped', true],
+      ]);
+      expect((await runs.build(A, 'flaky'))!.tests).to.deep.equal({
+        total: 6,
+        passed: 1,
+        failed: 4,
+        skipped: 1,
+        notRun: 0,
+        running: 0,
+        unknown: 0,
+        flaky: 2,
+      });
+    });
+
+    it('counts thousands of test cases quickly on by-name and a page of builds', async function () {
+      this.timeout(120_000);
+      // 50 builds of 80 tests with 2 attempts each (8000 cases), and one build of 6000 tests
+      // with 3 attempts each (18000 cases): written in bulk.
+      await db.$executeRawUnsafe(
+        `INSERT INTO "Build" (id, name, organization_id, "updatedAt")
+         SELECT 'build:perf-' || b, 'perf-' || b, $1, now() FROM generate_series(0, 50) b`,
+        A,
+      );
+      await db.$executeRawUnsafe(
+        `INSERT INTO "Session" (id, organization_id, build_id, status, desired_capabilities,
+                                session_capabilities, node_id, has_live_video, "startTime",
+                                "endTime", device_udid, device_name, device_platform,
+                                device_version, origin, "updatedAt")
+         SELECT 'perf-s-' || b, $1, 'build:perf-' || b, 'success', '{}', '{}', 'node-1', false,
+                now() - b * interval '1 minute', now(), 'pixel', 'Pixel', 'android', '15', 'test',
+                now()
+           FROM generate_series(0, 50) b`,
+        A,
+      );
+      const bulk = (build: string, tests: number, attempts: number) =>
+        db.$executeRawUnsafe(
+          `INSERT INTO test_cases (id, organization_id, build_id, test_id, variant, attempt,
+                                   status, source, started_at)
+           SELECT gen_random_uuid()::text, $1, $2, 'T#' || t, 'android', a,
+                  CASE WHEN a = $4 THEN 'passed' ELSE 'failed' END, 'report', now()
+             FROM generate_series(1, $3::int) t, generate_series(1, $4::int) a`,
+          A,
+          build,
+          tests,
+          attempts,
+        );
+      for (let b = 1; b <= 50; b++) await bulk(`build:perf-${b}`, 80, 2);
+      await bulk('build:perf-0', 6000, 3);
+
+      let started = Date.now();
+      const one = await runs.build(A, 'perf-0');
+      const byName = Date.now() - started;
+      expect(one!.tests).to.include({ total: 6000, passed: 6000, flaky: 6000 });
+
+      started = Date.now();
+      const page = await runs.builds(A, { limit: 50 });
+      const list = Date.now() - started;
+      expect(page.builds).to.have.length(50);
+      expect(page.builds.find((b) => b.name === 'perf-1')!.tests).to.include({
+        total: 80,
+        flaky: 80,
+      });
+
+      started = Date.now();
+      const tests = await reads.forBuild(A, 'perf-0', { limit: 200, scope: null });
+      const listTests = Date.now() - started;
+      expect(tests.tests).to.have.length(200);
+
+      // Loose bounds: a quadratic count took 13 s and 29 s here.
+      console.log(`      by-name ${byName} ms, builds page ${list} ms, test list ${listTests} ms`);
+      expect(byName).to.be.below(3_000);
+      expect(list).to.be.below(3_000);
+      expect(listTests).to.be.below(3_000);
     });
 
     it('reads a variant by its newest attempt, also when the report numbered it against time', async () => {

@@ -92,8 +92,8 @@ Build            + commit, branch, pull request, CI run URL, repository
 - Verdicts: `passed`, `failed`, `skipped`, `not_run` (asked for a device and never got one),
   `running`, and `unknown` (it ran and nothing said how it went). `unknown` counts as neither
   passed nor failed and is shown as "no verdict".
-- A build shows a test id as **flaky** (per variant) when, within that build, its newest attempt
-  passed and an earlier one failed. Nothing else is derived.
+- A build shows a test id as **flaky** when, within that build, an attempt failed and a later one
+  passed. Nothing else is derived.
 
 ## Approaches considered
 

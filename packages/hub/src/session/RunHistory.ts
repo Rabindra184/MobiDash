@@ -256,7 +256,7 @@ export interface BuildDevice extends RunCounts {
 /**
  * A build's tests, one per test id and variant, each by its newest attempt (by attempt number:
  * a report can number attempts against time, and the newest number is the current verdict).
- * `flaky`: the newest passed and an earlier attempt failed.
+ * `flaky`: an attempt failed and a later one passed (whatever the newest says).
  */
 export interface TestCounts {
   total: number;
@@ -288,8 +288,10 @@ export interface BuildSummary extends RunCounts {
 }
 
 /**
- * The test cases of the builds `ids` the caller may see, as two CTEs: `cases`, every visible
- * attempt, and `newest`, each (build, test id, variant)'s newest visible attempt with `flaky`.
+ * The test cases of the builds `ids` the caller may see, as CTEs: `cases`, every visible attempt
+ * with its test key's `flaky`, and `newest`, each (build, test id, variant)'s newest visible
+ * attempt. `flaky` is the one definition counts and lists share: some attempt failed and a
+ * later one passed (fail, pass, fail is flaky; its verdict is still the newest attempt's).
  * An attempt with no link (a report's, a `not_run`) is always visible; one with links is visible
  * when one of its sessions is, by the same rule as the session lists (`Where.scoped`). So a test
  * case all of whose sessions are hidden is left out of every count and list built on these.
@@ -316,20 +318,38 @@ export function visibleTestCases(
     : '';
   return {
     params,
-    sql: `cases AS (
+    // Window functions over one sort per test key, never a lookup per attempt: a build holds up
+    // to 20 000 test cases and a page of builds fifty of them.
+    sql: `tc_visible AS (
         SELECT tc.* FROM test_cases tc
          WHERE tc.organization_id = $1 AND tc.build_id = ANY($${idsAt}::text[]) ${linkVisible}
+      ), tc_marked AS (
+        SELECT v.*,
+               COALESCE(bool_or(v.status = 'failed') OVER (
+                 PARTITION BY v.build_id, v.test_id, v.variant ORDER BY v.attempt
+                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), false) AS failed_before
+          FROM tc_visible v
+      ), cases AS (
+        SELECT m.*,
+               bool_or(m.status = 'passed' AND m.failed_before) OVER (
+                 PARTITION BY m.build_id, m.test_id, m.variant) AS flaky
+          FROM tc_marked m
       ), newest AS (
-        SELECT DISTINCT ON (c.build_id, c.test_id, c.variant) c.*,
-               (c.status = 'passed' AND EXISTS (
-                  SELECT 1 FROM cases e
-                   WHERE e.build_id = c.build_id AND e.test_id = c.test_id
-                     AND e.variant = c.variant AND e.attempt < c.attempt
-                     AND e.status = 'failed')) AS flaky
+        SELECT DISTINCT ON (c.build_id, c.test_id, c.variant) c.*
           FROM cases c
          ORDER BY c.build_id, c.test_id, c.variant, c.attempt DESC
       )`,
   };
+}
+
+/** The ids of the organisation's `Build` rows of this name: how every build read finds one. */
+export async function buildIdsOf(db: any, orgId: string, name: string): Promise<string[]> {
+  const rows: Array<{ id: string }> = await db.$queryRawUnsafe(
+    `SELECT id FROM "Build" WHERE organization_id = $1 AND name = $2 ORDER BY id`,
+    orgId,
+    name,
+  );
+  return rows.map((r) => r.id);
 }
 
 /** The `Build` columns a build's information is read from. */
@@ -704,12 +724,7 @@ export class RunHistory {
 
   /** The ids of the organisation's `Build` rows of this name (one, as SessionHistory writes them). */
   async buildIds(orgId: string, name: string): Promise<string[]> {
-    const rows: Array<{ id: string }> = await this.db.$queryRawUnsafe(
-      `SELECT id FROM "Build" WHERE organization_id = $1 AND name = $2 ORDER BY id`,
-      orgId,
-      name,
-    );
-    return rows.map((r) => r.id);
+    return buildIdsOf(this.db, orgId, name);
   }
 
   /**

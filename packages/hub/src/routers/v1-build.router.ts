@@ -254,10 +254,12 @@ export function makeV1BuildRouter(
             scope,
           }),
         );
-      } catch (err) {
+      } catch (err: any) {
         if (err instanceof TestCaseQueryError) {
           return res.status(400).json({ error: err.message });
         }
+        // Never the error's message: it may carry a test's failure text.
+        log.error(`Reading the tests of a build failed: ${err?.code ?? err?.name ?? 'error'}`);
         res.status(500).json({ error: 'internal error' });
       }
     });

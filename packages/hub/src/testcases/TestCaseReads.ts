@@ -5,7 +5,13 @@
  * caller's team scope (ADR-0038) is applied to links exactly as the session lists apply it:
  * `visibleTestCases` is the one rule, shared with the build's counts.
  */
-import { STATUS_BUCKETS, Where, likeLiteral, visibleTestCases } from '../session/RunHistory';
+import {
+  STATUS_BUCKETS,
+  Where,
+  buildIdsOf,
+  likeLiteral,
+  visibleTestCases,
+} from '../session/RunHistory';
 import type { RunScope } from '../teams/TeamVisibility';
 import { TEST_ID_MAX } from './identity';
 
@@ -59,7 +65,7 @@ export interface TestVariant {
   variant: string;
   /** Its newest attempt's (by attempt number). */
   status: string;
-  /** The newest attempt passed and an earlier one failed. */
+  /** An attempt failed and a later one passed (the status is still the newest attempt's). */
   flaky: boolean;
   /** Oldest first. */
   attempts: TestAttempt[];
@@ -163,9 +169,13 @@ export class TestCaseReads {
     // No test id holds a NUL, and Postgres refuses one in a text parameter.
     if (opts.q?.includes('\u0000')) throw new TestCaseQueryError('q must not hold a NUL');
     const after = opts.cursor === undefined ? null : decodeCursor(opts.cursor);
-    const limit = Math.min(Math.max(Math.trunc(opts.limit ?? TEST_PAGE_DEFAULT), 1), TEST_PAGE_MAX);
+    // A limit that is no number (NaN, Infinity) takes the default rather than reaching the SQL.
+    const asked = Number.isFinite(opts.limit)
+      ? Math.trunc(opts.limit as number)
+      : TEST_PAGE_DEFAULT;
+    const limit = Math.min(Math.max(asked, 1), TEST_PAGE_MAX);
 
-    const ids = await this.buildIds(orgId, buildName);
+    const ids = await buildIdsOf(this.db, orgId, buildName);
     if (ids.length === 0) return { tests: [], next: null };
     const cte = visibleTestCases(orgId, ids, opts.scope);
     const params = cte.params;
@@ -218,7 +228,7 @@ export class TestCaseReads {
     scope: RunScope | null,
     limit: number,
   ): Promise<{ ids: string[]; truncated: boolean }> {
-    const ids = await this.buildIds(orgId, buildName);
+    const ids = await buildIdsOf(this.db, orgId, buildName);
     if (ids.length === 0) return { ids: [], truncated: false };
     const cte = visibleTestCases(orgId, ids, scope);
     const rows: Array<{ test_id: string }> = await this.db.$queryRawUnsafe(
@@ -272,15 +282,6 @@ export class TestCaseReads {
     }));
   }
 
-  private async buildIds(orgId: string, name: string): Promise<string[]> {
-    const rows: Array<{ id: string }> = await this.db.$queryRawUnsafe(
-      `SELECT id FROM "Build" WHERE organization_id = $1 AND name = $2 ORDER BY id`,
-      orgId,
-      name,
-    );
-    return rows.map((r) => r.id);
-  }
-
   /** The rows of these test ids, in their order, with every visible attempt and link. */
   private async rowsOf(
     orgId: string,
@@ -294,7 +295,7 @@ export class TestCaseReads {
     const attempts: any[] = await this.db.$queryRawUnsafe(
       `WITH ${cte.sql}
        SELECT id, test_id, suite, variant, attempt, status, source, started_at, duration_ms,
-              failure_message
+              failure_message, flaky
          FROM cases WHERE test_id = ANY($${cte.params.length}::text[])
         ORDER BY variant COLLATE "C", attempt`,
       ...cte.params,
@@ -335,15 +336,17 @@ export class TestCaseReads {
       row.variants.set(a.variant, list);
       byTest.set(a.test_id, row);
     }
-    return testIds.map((testId) => {
-      const row = byTest.get(testId)!;
+    // A test id the page named may have gone between the two reads (a session purged): skipped.
+    return testIds.flatMap((testId) => {
+      const row = byTest.get(testId);
+      if (!row) return [];
       const variants: TestVariant[] = [...row.variants.entries()].map(([variant, list]) => {
         const newest = list[list.length - 1];
         return {
           variant,
           status: newest.status,
-          flaky:
-            newest.status === 'passed' && list.slice(0, -1).some((a: any) => a.status === 'failed'),
+          // Worked out in SQL with the counts (`visibleTestCases`), so the two never disagree.
+          flaky: newest.flaky === true,
           attempts: list.map(
             (a: any): TestAttempt => ({
               id: a.id,
@@ -364,7 +367,7 @@ export class TestCaseReads {
           .flat()
           .sort((x: any, y: any) => y.attempt - x.attempt)
           .find((a: any) => a.suite !== null)?.suite ?? null;
-      return { testCase: testId, suite, variants };
+      return [{ testCase: testId, suite, variants }];
     });
   }
 }

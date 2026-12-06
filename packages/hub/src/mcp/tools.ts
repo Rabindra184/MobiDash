@@ -600,7 +600,7 @@ function reportTools(readers: ReportReaders): McpTool[] {
       '(xenon:testCase, xenon:startTest or an uploaded JUnit report); else ' +
       '{total,passed,failed,skipped,notRun,running,unknown,flaky,failedIds,failedIdsTruncated}, ' +
       'one per test id and variant by its newest attempt (notRun: asked for a device and never ' +
-      'got one; unknown: ran with no verdict; flaky: failed, then passed on a retry), and the ids ' +
+      'got one; unknown: ran with no verdict; flaky: an attempt failed and a later one passed), and the ids ' +
       `of failed tests (at most ${FAILED_TESTS_MAX}, ids only). Errors: not_found.`,
     params: z.object({
       authToken: AUTH_TOKEN,
