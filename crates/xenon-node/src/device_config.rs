@@ -42,6 +42,8 @@ const LOCATION_WAIT: Duration = Duration::from_secs(8);
 const ROTATION_POLL: Duration = Duration::from_millis(200);
 const ROTATION_LIMIT: Duration = Duration::from_secs(2);
 /// The least a final read is given once the limit has run out, so a zero limit still reads once.
+/// How long an iPhone's input runner has to turn the phone (the POST and the read-back).
+const ROTATION_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_READ: Duration = Duration::from_millis(500);
 
 /// Appium Settings: sets the locale (it holds `CHANGE_CONFIGURATION`) and mock locations.
@@ -1275,9 +1277,19 @@ impl DeviceConfig {
             match name {
                 "orientation" => {
                     if let (Some(to), Some(runner)) = (request.orientation, runner.as_ref()) {
-                        let seen = runner
-                            .set_orientation(to)
+                        // A runner that stopped answering must not hold the command (and the
+                        // device lock) until the Hub's own deadline.
+                        let seen = timeout(ROTATION_TIMEOUT, runner.set_orientation(to))
                             .await
+                            .map_err(|_| {
+                                fail(
+                                    "configure_failed",
+                                    format!(
+                                        "turning the iPhone did not finish within {} s",
+                                        ROTATION_TIMEOUT.as_secs()
+                                    ),
+                                )
+                            })?
                             .map_err(|e| fail("configure_failed", format!("{e:#}")))?;
                         *shown = Some(seen);
                     }
@@ -1829,6 +1841,29 @@ pub(crate) mod tests {
         }
     }
 
+    /// An input runner that never answers a rotation.
+    struct HungRunner;
+
+    impl Runner for HungRunner {
+        fn home(&self) -> futures_util::future::BoxFuture<'_, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn terminate<'a>(
+            &'a self,
+            _bundle_id: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_orientation(
+            &self,
+            _to: Orientation,
+        ) -> futures_util::future::BoxFuture<'_, Result<Shown>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
     fn iphone_config(writes: Arc<Mutex<Vec<(String, String)>>>) -> DeviceConfig {
         DeviceConfig::new(
             "adb".into(),
@@ -1886,6 +1921,26 @@ pub(crate) mod tests {
         );
         assert_eq!(body["applied"], json!(["orientation"]));
         assert_eq!(asked, [Orientation::Landscape]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fails_the_rotation_of_an_iphone_whose_input_runner_hangs() {
+        let runner: Arc<dyn Runner> = Arc::new(HungRunner);
+        let result = iphone_config(Arc::default())
+            .run(
+                &configure(json!({"orientation": "landscape"}), 7),
+                Some(Platform::Ios),
+                &|| false,
+                &move || Some(runner.clone()),
+            )
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "configure_failed");
+        assert!(
+            error.message.contains("did not finish"),
+            "{}",
+            error.message
+        );
     }
 
     #[tokio::test]

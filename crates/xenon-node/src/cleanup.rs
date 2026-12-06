@@ -562,6 +562,8 @@ pub struct Runners {
     running: Option<Arc<dyn Runner>>,
     start: Option<BoxFuture<'static, Result<Started>>>,
     stop: Option<BoxFuture<'static, ()>>,
+    /// Why the start failed, kept so a later step does not mistake it for "none configured".
+    start_error: Option<String>,
 }
 
 impl Runners {
@@ -577,6 +579,7 @@ impl Runners {
             running,
             start,
             stop: None,
+            start_error: None,
         }
     }
 
@@ -587,21 +590,37 @@ impl Runners {
 
     /// The runner, started if need be. `None`: the Node has none to start.
     async fn get_or_start(&mut self) -> Result<Option<Arc<dyn Runner>>, Failure> {
+        self.try_get().await.map_err(failed)
+    }
+
+    /// As `get_or_start`, but a runner that cannot start is a message, not a failure: the
+    /// steps that can do without it (home, orientation) skip with it. A start is tried once.
+    async fn try_get(&mut self) -> Result<Option<Arc<dyn Runner>>, String> {
+        if let Some(error) = &self.start_error {
+            return Err(error.clone());
+        }
         if self.running.is_none() {
             let Some(start) = self.start.take() else {
                 return Ok(None);
             };
-            let started = timeout(RUNNER_START_TIMEOUT, start)
-                .await
-                .map_err(|_| {
-                    failed(format!(
-                        "the input runner did not start within {} s",
-                        RUNNER_START_TIMEOUT.as_secs()
-                    ))
-                })?
-                .map_err(|e| failed(format!("the input runner did not start: {e:#}")))?;
-            self.running = Some(started.runner);
-            self.stop = Some(started.stop);
+            let started = match timeout(RUNNER_START_TIMEOUT, start).await {
+                Err(_) => Err(format!(
+                    "the input runner did not start within {} s",
+                    RUNNER_START_TIMEOUT.as_secs()
+                )),
+                Ok(Err(e)) => Err(format!("the input runner did not start: {e:#}")),
+                Ok(Ok(started)) => Ok(started),
+            };
+            match started {
+                Ok(started) => {
+                    self.running = Some(started.runner);
+                    self.stop = Some(started.stop);
+                }
+                Err(message) => {
+                    self.start_error = Some(message.clone());
+                    return Err(message);
+                }
+            }
         }
         Ok(self.running.clone())
     }
@@ -1868,14 +1887,22 @@ impl Cleaner {
     }
 
     /// Put an iPhone back to portrait through the input runner. A read-back that still says
-    /// landscape fails the round; one that could not be read is noted, not failed.
+    /// landscape fails the round; one that could not be read is noted, not failed, and a runner
+    /// that cannot start skips the step with a warning.
     async fn upright_ios(&self, runners: &mut Runners) -> Result<Step, Failure> {
         const STEP: &str = "orientation";
-        let Some(runner) = runners.get_or_start().await? else {
-            return Ok(skipped(
-                STEP,
-                "putting the iPhone back to portrait needs the input runner (XENON_IOS_INPUT_XCTESTRUN)",
-            ));
+        let runner = match runners.try_get().await {
+            Ok(Some(runner)) => runner,
+            Ok(None) => {
+                return Ok(skipped(
+                    STEP,
+                    "putting the iPhone back to portrait needs the input runner (XENON_IOS_INPUT_XCTESTRUN)",
+                ))
+            }
+            Err(reason) => {
+                warn!(reason, "iPhone left as it is: no input runner to turn it upright");
+                return Ok(skipped(STEP, reason));
+            }
         };
         let shown = timeout(STEP_TIMEOUT, runner.set_orientation(Orientation::Portrait))
             .await
@@ -2144,19 +2171,28 @@ impl Cleaner {
                     .steps
                     .push(done("home", stopped.map(|app| format!("{app} stopped"))));
             }
-            // Through a stream's runner or the one started above; not worth starting one for.
-            Platform::Ios => report.steps.push(match runners.running.clone() {
-                Some(runner) => match runner.home().await {
+            // Pressed before the rotation below: WebDriverAgent judges rotation by the front app,
+            // so a landscape-only app left in front would refuse to turn. Starts a runner if none
+            // runs; one that cannot start skips the step (`clean` stops it on every path).
+            Platform::Ios => report.steps.push(match runners.try_get().await {
+                Ok(Some(runner)) => match runner.home().await {
                     Ok(()) => done("home", None),
                     Err(e) => skipped("home", format!("input runner: {e:#}")),
                 },
-                None => skipped("home", "no input runner is running for this device"),
+                Ok(None) => skipped("home", "no input runner is configured for this device"),
+                Err(reason) => {
+                    warn!(
+                        device = udid,
+                        reason, "home screen not pressed: no input runner"
+                    );
+                    skipped("home", reason)
+                }
             }),
         }
 
         // Whoever turned the phone, the next session finds it upright. The runner stays the
         // one a stream runs, else one started here (`clean` stops it on every path).
-        if platform == Platform::Ios {
+        if platform == Platform::Ios && !crate::ios::is_ipad(udid) {
             report.steps.push(self.upright_ios(runners).await?);
         }
 
@@ -3710,13 +3746,9 @@ esac
     async fn starts_a_runner_to_put_an_iphone_back_when_none_is_running() {
         let dir = tempfile::tempdir().unwrap();
         let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
-        // Every app was there before the lease, none is development-signed but the beta,
-        // which the baseline lacks (so it is uninstalled, not cleared): nothing else needs the runner.
-        std::fs::write(
-            dir.path().join("node.cleanup.json"),
-            r#"{"SER":["com.corp.adhoc","com.store.maps","dev.xenon.InputAgent.xctrunner"]}"#,
-        )
-        .unwrap();
+        // Every app was there before the lease, so none is uninstalled or cleared: nothing but
+        // the home and orientation steps needs the runner.
+        every_app_was_there(&cleaner, "SER");
         let result = cleaner
             .run(&command(), Some(Platform::Ios), 0, startable(&calls))
             .await;
@@ -3730,8 +3762,151 @@ esac
                 .position(|x| x == c)
                 .unwrap_or_else(|| panic!("{c}: {calls:?}"))
         };
-        assert!(at("runner started") < at("rotate portrait"));
+        assert!(at("runner started") < at("home"));
+        assert!(
+            at("home") < at("rotate portrait"),
+            "Home first: a landscape-only app in front would refuse to turn"
+        );
         assert!(at("rotate portrait") < at("runner stopped"));
+        assert_eq!(step(&body, "home")["status"], "done");
+    }
+
+    /// The baseline holds every app but the session's own and the dev-signed beta, so the
+    /// cleanup has nothing to uninstall or clear (the Cleaner reads its file only when built).
+    fn every_app_was_there(cleaner: &Cleaner, udid: &str) {
+        cleaner.baselines.lock().unwrap().insert(
+            udid.to_string(),
+            [
+                "com.corp.adhoc",
+                "com.store.maps",
+                "dev.xenon.InputAgent.xctrunner",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        );
+    }
+
+    /// A runner whose rotation fails or never answers.
+    struct BrokenRotation(bool);
+
+    impl Runner for BrokenRotation {
+        fn home(&self) -> BoxFuture<'_, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn terminate<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn set_orientation(&self, _: Orientation) -> BoxFuture<'_, Result<Shown>> {
+            let hang = self.0;
+            Box::pin(async move {
+                if hang {
+                    std::future::pending::<()>().await;
+                }
+                anyhow::bail!("the runner refused")
+            })
+        }
+    }
+
+    fn running_runner(runner: impl Runner + 'static) -> Runners {
+        Runners::new(Some(Arc::new(runner)), None)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fails_the_cleanup_when_turning_the_iphone_back_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, _, _) = ios_cleaner(dir.path(), None);
+        let result = cleaner
+            .run(
+                &command(),
+                Some(Platform::Ios),
+                0,
+                running_runner(BrokenRotation(false)),
+            )
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "cleanup_failed");
+        assert!(error.message.contains("the runner refused"), "{error:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn fails_the_cleanup_when_turning_the_iphone_back_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, _, _) = ios_cleaner(dir.path(), None);
+        let result = cleaner
+            .run(
+                &command(),
+                Some(Platform::Ios),
+                0,
+                running_runner(BrokenRotation(true)),
+            )
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "cleanup_failed");
+        assert!(error.message.contains("timed out"), "{error:?}");
+    }
+
+    /// A start that fails, as a runner whose xctestrun cannot run does.
+    fn unstartable() -> Runners {
+        Runners::new(
+            None,
+            Some(Box::pin(async { anyhow::bail!("xcodebuild exited 65") })),
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skips_home_and_orientation_when_the_runner_cannot_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, _, _) = ios_cleaner(dir.path(), None);
+        // Nothing needs the runner but the home and orientation steps.
+        every_app_was_there(&cleaner, "SER");
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, unstartable())
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        for name in ["home", "orientation"] {
+            let s = step(&body, name);
+            assert_eq!(s["status"], "skipped", "{name}: {s}");
+            let detail = s["detail"].as_str().unwrap();
+            assert!(
+                detail.contains("input runner did not start"),
+                "{name}: {detail}"
+            );
+            assert!(detail.contains("xcodebuild exited 65"), "{name}: {detail}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn leaves_an_ipad_in_whatever_orientation_it_is_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        crate::ios::mark_ipad_for_test("IPAD-ROT");
+        every_app_was_there(&cleaner, "IPAD-ROT");
+        let mut cmd = command();
+        cmd.device_udid = "IPAD-ROT".into();
+        let result = cleaner
+            .run(&cmd, Some(Platform::Ios), 0, startable(&calls))
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        assert!(
+            body["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["step"] != "orientation"),
+            "{body:?}"
+        );
+        assert!(!calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.starts_with("rotate")));
     }
 
     #[cfg(unix)]
