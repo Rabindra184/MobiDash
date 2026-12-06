@@ -48,7 +48,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
   crash or ANR during it still re-files it. A suite that sends none of this ends as before.
 - **Build reads gain `info` and `tests`** (`GET /xenon/api/v1/builds`, `/builds/by-name`): both
   `null` for a build with no information or test cases. `/builds/by-name` now also finds a build
-  that has only test cases or information (from a report or `PUT /builds/info`).
+  that has only test cases or information (from a report or `PUT /builds/info`). `GET /builds`
+  now also lists them, ordered by their newest test case's start.
 
 ### Added
 

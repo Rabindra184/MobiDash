@@ -1192,6 +1192,12 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(await names(asA)).to.include('matrix-build');
           expect(await names(asB)).to.not.include('matrix-build');
           await endSession(res.body.sessionId);
+          // A build with only information and no session is listed too, in its organisation only.
+          await call('put', `${V1}/builds/info?name=matrix-build-info`, asA, {
+            branch: 'main',
+          }).expect(200);
+          expect(await names(asA)).to.include('matrix-build-info');
+          expect(await names(asB)).to.not.include('matrix-build-info');
         },
       },
       {

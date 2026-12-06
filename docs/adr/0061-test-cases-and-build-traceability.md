@@ -266,6 +266,8 @@ attempt; `null` when none visible). `GET /builds/test-cases?name=&status=&q=&lim
 `xenon_build_report` (MCP) adds the counts and up to 50 failed test ids, no messages or URLs. CLI:
 `xenon builds info|report|tests`. Audit: `build.report` and `build.info`, never failure text, test
 ids or `runUrl`.
+The `/builds` list also holds session-less builds, ordered by their newest test case's start (else
+their creation).
 
 ## Not verified, and known gaps
 
@@ -274,8 +276,6 @@ ids or `runUrl`.
   first real run is their acceptance check.
 - **`notRun` mixes clocks**: `queued_at` is the database's, attempts' `ended_at` the Hub's (or, for a
   report, the CI's). A database-stamped settle time would need a migration.
-- **`GET /builds` omits builds with only reports or information**: it pages by sessions' start;
-  they are found by name.
 - **Team visibility on report writes**: a report or build information for a build that has
   sessions is 404 when the caller may not read the build (`runs.build` with their scope, the read
   path's rule), checked before the rate limit, the body and the repeat lookup. A build with a
