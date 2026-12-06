@@ -41,9 +41,9 @@ const LOCATION_WAIT: Duration = Duration::from_secs(8);
 /// up to 2 s (measured on the Galaxy S9+).
 const ROTATION_POLL: Duration = Duration::from_millis(200);
 const ROTATION_LIMIT: Duration = Duration::from_secs(2);
-/// The least a final read is given once the limit has run out, so a zero limit still reads once.
 /// How long an iPhone's input runner has to turn the phone (the POST and the read-back).
 const ROTATION_TIMEOUT: Duration = Duration::from_secs(30);
+/// The least a final read is given once the limit has run out, so a zero limit still reads once.
 const MIN_READ: Duration = Duration::from_millis(500);
 
 /// Appium Settings: sets the locale (it holds `CHANGE_CONFIGURATION`) and mock locations.
