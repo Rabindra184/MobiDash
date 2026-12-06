@@ -435,6 +435,26 @@ const ref = (testCase: string, extra: Partial<TestRef> = {}): TestRef => ({
       expect(orphan).to.include({ buildId: null, variant: '', attempt: 1, status: 'not_run' });
     });
 
+    it('a not_run never lands on top of a running attempt or one its request overlapped', async () => {
+      const s = await session('s1', { build: 'nightly' });
+      await link(s, ref('Chat#delivers'));
+      // The other phone of the running test: part of that attempt, not a new one.
+      await cases.notRun(A, 'nightly', 'android', ref('Chat#delivers'), at(1));
+      expect((await testCases()).map((r: any) => [r.attempt, r.status])).to.deep.equal([
+        [1, 'running'],
+      ]);
+
+      await end(s, 'failed', at(5));
+      // Waiting since before that attempt ended: it overlapped it.
+      await cases.notRun(A, 'nightly', 'android', ref('Chat#delivers'), at(4));
+      // Asked for after it ended: the next attempt.
+      await cases.notRun(A, 'nightly', 'android', ref('Chat#delivers'), at(6));
+      expect((await testCases()).map((r: any) => [r.attempt, r.status])).to.deep.equal([
+        [1, 'failed'],
+        [2, 'not_run'],
+      ]);
+    });
+
     it('without a build a test case stands alone: another session does not join it', async () => {
       const one = await session('s1');
       const two = await session('s2');

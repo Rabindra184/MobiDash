@@ -165,12 +165,19 @@ export class TestCaseService {
     );
   }
 
-  /** A test that asked for a device and never got one: an attempt with no link. */
+  /**
+   * A test that asked for a device and never got one: an attempt with no link. Nothing when the
+   * build's newest attempt of the test is still running, or ended after the request began
+   * waiting (`waitingSince`): the request was part of that attempt (the second phone of a test,
+   * a group's other member), and an attempt above a running one would make its next joiner start
+   * another.
+   */
   async notRun(
     orgId: string,
     buildName: string | null,
     platform: string | null,
     ref: TestRef,
+    waitingSince?: Date,
   ): Promise<void> {
     const variant = ref.variant ?? defaultVariant(platform);
     const now = new Date();
@@ -189,8 +196,10 @@ export class TestCaseService {
         const newest = await tx.testCase.findFirst({
           where: { organizationId: orgId, buildId, testId: ref.testCase, variant },
           orderBy: { attempt: 'desc' },
-          select: { attempt: true },
+          select: { attempt: true, status: true, endedAt: true },
         });
+        if (newest?.status === 'running') return;
+        if (newest?.endedAt && waitingSince && newest.endedAt >= waitingSince) return;
         attempt = (newest?.attempt ?? 0) + 1;
       }
       await tx.testCase.create({

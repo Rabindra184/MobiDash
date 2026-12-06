@@ -6,6 +6,9 @@ import type { AuditSink } from '../audit/AuditService';
 import { SYSTEM_ACTOR } from '../audit/context';
 import { enqueueWebhook, sessionEventPayload } from '../webhooks/v1/enqueue';
 import { ATTR, countSessionEnd, recordLeaseSession, traceIdOfParent } from '../telemetry/tracing';
+import { buildInfoOf, testRefOf } from '../testcases/identity';
+// A type only: TestCaseService reads RunHistory, which reads this module.
+import type { TestCaseService } from '../testcases/TestCaseService';
 
 const log = createLogger('SessionHistory');
 
@@ -71,7 +74,15 @@ export class SessionHistory {
   /** Where startup recovery records the sessions it ends (`recoverOrphans`). */
   audit?: AuditSink;
 
-  constructor(private readonly db: any) {}
+  /** Sessions that name a test become its test cases; without it, none do. */
+  private readonly testCases?: Pick<TestCaseService, 'linkSession' | 'sessionEnded'>;
+
+  constructor(
+    private readonly db: any,
+    deps: { testCases?: Pick<TestCaseService, 'linkSession' | 'sessionEnded'> } = {},
+  ) {
+    this.testCases = deps.testCases;
+  }
 
   async started(
     sessionId: string,
@@ -93,6 +104,8 @@ export class SessionHistory {
       manual?: boolean;
       /** A manual session kept from its start (`recording`: it asked to be recorded). */
       keptReason?: 'recording' | null;
+      /** A session group member's role (ADR-0022): its test role when it names none. */
+      groupRole?: string | null;
     } = {},
   ): Promise<void> {
     const { device } = granted;
@@ -163,9 +176,77 @@ export class SessionHistory {
               false,
             ),
           );
+          // Last: it takes the test case's lock, after every row this transaction writes.
+          if (this.testCases) {
+            await this.testCaseStep(tx, sessionId, 'start', () =>
+              this.startTestCase(tx, row, capabilities, options.groupRole),
+            );
+          }
         }
       });
     });
+  }
+
+  /**
+   * A test session's build information and test case, in the transaction that wrote its row
+   * (never a manual one's). A value that cannot be read is left out, named by capability only.
+   */
+  private async startTestCase(
+    tx: any,
+    row: { id: string; organizationId: string; buildId: string | null; devicePlatform: string },
+    capabilities: Record<string, unknown>,
+    groupRole: string | null | undefined,
+  ): Promise<void> {
+    const { info, refused } = buildInfoOf(capabilities['xenon:buildInfo']);
+    const { ref, dropped } = testRefOf(capabilities);
+    const ignored = [...dropped, ...refused.map((field) => `xenon:buildInfo.${field}`)];
+    if (ignored.length > 0) log.info(`Session ${row.id}: ignored ${ignored.join(', ')}`);
+    if (row.buildId) {
+      // Given fields replace the stored ones; a field not given is kept.
+      const data = {
+        ...(info.commit !== undefined && { commitSha: info.commit }),
+        ...(info.branch !== undefined && { branch: info.branch }),
+        ...(info.pullRequest !== undefined && { pullRequest: info.pullRequest }),
+        ...(info.repository !== undefined && { repository: info.repository }),
+        ...(info.runUrl !== undefined && { runUrl: info.runUrl }),
+        ...(info.provider !== undefined && { ciProvider: info.provider }),
+      };
+      if (Object.keys(data).length > 0) {
+        await tx.build.update({ where: { id: row.buildId }, data });
+      }
+    }
+    if (!ref) return;
+    await this.testCases!.linkSession(
+      tx,
+      {
+        orgId: row.organizationId,
+        sessionId: row.id,
+        buildId: row.buildId,
+        platform: row.devicePlatform,
+      },
+      { ...ref, role: ref.role ?? groupRole ?? null },
+    );
+  }
+
+  /**
+   * Test-case work inside a history transaction, behind a savepoint: a failure there is undone
+   * on its own and logged by its code, never losing the session's row or its end with it.
+   */
+  private async testCaseStep(
+    tx: any,
+    sessionId: string,
+    what: string,
+    step: () => Promise<void>,
+  ): Promise<void> {
+    await tx.$executeRawUnsafe('SAVEPOINT test_case');
+    try {
+      await step();
+      await tx.$executeRawUnsafe('RELEASE SAVEPOINT test_case');
+    } catch (err) {
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT test_case');
+      const code = (err as { code?: string }).code ?? (err as Error).name;
+      log.warn(`Session ${sessionId}: could not record its test case ${what} (${code})`);
+    }
   }
 
   async ended(
@@ -177,13 +258,14 @@ export class SessionHistory {
     await this.record(sessionId, 'end', async () => {
       // Set only once the transaction commits: a rolled-back end must write no span.
       closed = await this.db.$transaction(async (tx: any) => {
+        const endTime = new Date();
         // Only a running row is closed: a late or repeated end never rewrites a result, and the
         // session's end is announced once.
         const { count } = await tx.session.updateMany({
           where: { id: sessionId, status: 'running' },
           data: {
             status: result,
-            endTime: new Date(),
+            endTime,
             failureReason: result === 'failed' ? reason : null,
           },
         });
@@ -214,6 +296,12 @@ export class SessionHistory {
                 select: { traced: true },
               })
             )?.traced === true;
+        // With the close, after the row's lock: its test cases settle on this result.
+        if (this.testCases && row.origin !== 'manual') {
+          await this.testCaseStep(tx, sessionId, 'end', () =>
+            this.testCases!.sessionEnded(tx, row.organizationId, sessionId, result, endTime),
+          );
+        }
         return { ...row, traced };
       });
     });
@@ -232,8 +320,9 @@ export class SessionHistory {
    * pass closes it as `lease expired`. Legacy rows, which never had a lease, and
    * sessions whose lease ran out while the Hub was down are closed like any failed end: their
    * allocated request EXPIRED, their webhooks queued in the same transaction, then analysed
-   * (`onFailed`) and audited as the Hub's. A manual session is closed, expired and audited the
-   * same way, but queues no webhooks and is never analysed. Returns how many were failed.
+   * (`onFailed`) and audited as the Hub's, and their test cases settled. A manual session is
+   * closed, expired and audited the same way, but queues no webhooks and is never analysed.
+   * Returns how many were failed.
    */
   async recoverOrphans(): Promise<number> {
     const rows: any[] = await this.db.$transaction(async (tx: any) => {
@@ -292,6 +381,7 @@ export class SessionHistory {
         log.warn(`Session ${row.id}: could not audit recovery (${(err as Error).message})`);
       }
       if (row.origin === 'manual') continue;
+      if (this.testCases) await this.settleRecovered(row);
       try {
         this.onFailed?.(row.id);
       } catch (err) {
@@ -299,6 +389,37 @@ export class SessionHistory {
       }
     }
     return rows.length;
+  }
+
+  /**
+   * Settles the test cases of a session recovery failed. Its own transaction per session, after
+   * recovery's commit: settling takes test case locks once per transaction, and recovery closes
+   * many rows in one. The row is locked first, as every settling path locks it.
+   */
+  private async settleRecovered(row: {
+    id: string;
+    organizationId: string;
+    endTime: Date | null;
+  }): Promise<void> {
+    try {
+      await this.db.$transaction(async (tx: any) => {
+        await tx.$queryRawUnsafe(
+          `SELECT 1 FROM "Session" WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+          row.id,
+          row.organizationId,
+        );
+        await this.testCases!.sessionEnded(
+          tx,
+          row.organizationId,
+          row.id,
+          'failed',
+          row.endTime ?? new Date(),
+        );
+      });
+    } catch (err) {
+      const code = (err as { code?: string }).code ?? (err as Error).name;
+      log.warn(`Session ${row.id}: could not settle its test cases after recovery (${code})`);
+    }
   }
 
   /**
