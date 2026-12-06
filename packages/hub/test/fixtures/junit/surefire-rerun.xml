@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.CheckoutTest" tests="3" errors="0" skipped="0" failures="1" time="7.5" timestamp="2026-12-06T11:30:00+00:00">
+  <testcase name="paysWithCard" classname="com.example.CheckoutTest" time="1.5">
+    <flakyFailure message="element not found" type="org.openqa.selenium.NoSuchElementException">
+      <stackTrace>org.openqa.selenium.NoSuchElementException: element not found
+	at com.example.CheckoutTest.paysWithCard(CheckoutTest.java:30)</stackTrace>
+    </flakyFailure>
+    <flakyError type="java.net.SocketTimeoutException">
+      <stackTrace>java.net.SocketTimeoutException: Read timed out</stackTrace>
+    </flakyError>
+  </testcase>
+  <testcase name="paysWithVoucher" classname="com.example.CheckoutTest" time="2">
+    <rerunFailure message="voucher rejected" type="java.lang.AssertionError" time="0.75">
+      <stackTrace>java.lang.AssertionError: voucher rejected</stackTrace>
+    </rerunFailure>
+    <failure message="voucher rejected again" type="java.lang.AssertionError">java.lang.AssertionError: voucher rejected again</failure>
+  </testcase>
+  <testcase name="paysWithGiftCard" classname="com.example.CheckoutTest" time="4" timestamp="2026-12-06T11:30:05Z"/>
+</testsuite>

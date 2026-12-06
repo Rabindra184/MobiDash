@@ -1,0 +1,258 @@
+import { expect } from 'chai';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { ReportError, parseJUnit, type ReportedTest } from '../../src/testcases/junit';
+
+const fixture = (name: string) =>
+  readFileSync(join(__dirname, '..', 'fixtures', 'junit', name), 'utf8');
+const d = (iso: string) => new Date(iso);
+
+const cases = (n: number) =>
+  `<testsuite name="s">${Array.from({ length: n }, (_, i) => `<testcase name="t${i}"/>`).join('')}</testsuite>`;
+const nest = (levels: number) =>
+  '<testsuite name="x">'.repeat(levels) + '<testcase name="t"/>' + '</testsuite>'.repeat(levels);
+
+function codeOf(fn: () => unknown): string | undefined {
+  try {
+    fn();
+  } catch (err) {
+    expect(err).to.be.instanceOf(ReportError);
+    return (err as ReportError).code;
+  }
+  return undefined;
+}
+
+describe('parseJUnit fixtures', () => {
+  it('reads what the wdio reporter writes', () => {
+    const expected: ReportedTest[] = [
+      {
+        testCase: 'login.accepts_valid_credentials#Login flow accepts valid credentials',
+        suite: 'Login flow',
+        status: 'passed',
+        startedAt: d('2026-12-06T10:00:00.000Z'),
+        durationMs: 3250,
+        message: null,
+      },
+      {
+        testCase: 'login.rejects_bad_password#Login flow rejects a bad password',
+        suite: 'Login flow',
+        status: 'failed',
+        startedAt: d('2026-12-06T10:00:00.000Z'),
+        durationMs: 5500,
+        message: "expected 'Welcome' to equal 'Invalid password'",
+      },
+      {
+        testCase: 'login.remembers_user#Login flow remembers the user',
+        suite: 'Login flow',
+        status: 'skipped',
+        startedAt: d('2026-12-06T10:00:00.000Z'),
+        durationMs: 0,
+        message: null,
+      },
+    ];
+    expect(parseJUnit(fixture('wdio.xml'))).to.deep.equal(expected);
+  });
+
+  it('puts Surefire reruns before the testcase own result, in order', () => {
+    const at = d('2026-12-06T11:30:00Z');
+    const t = (
+      testCase: string,
+      status: ReportedTest['status'],
+      durationMs: number | null,
+      message: string | null,
+      startedAt = at,
+    ): ReportedTest => ({
+      testCase,
+      suite: 'com.example.CheckoutTest',
+      status,
+      startedAt,
+      durationMs,
+      message,
+    });
+    const card = 'com.example.CheckoutTest#paysWithCard';
+    const voucher = 'com.example.CheckoutTest#paysWithVoucher';
+    expect(parseJUnit(fixture('surefire-rerun.xml'))).to.deep.equal([
+      t(card, 'failed', null, 'element not found'),
+      t(card, 'failed', null, 'java.net.SocketTimeoutException: Read timed out'),
+      t(card, 'passed', 1500, null),
+      t(voucher, 'failed', 750, 'voucher rejected'),
+      t(voucher, 'failed', 2000, 'voucher rejected again'),
+      t(
+        'com.example.CheckoutTest#paysWithGiftCard',
+        'passed',
+        4000,
+        null,
+        d('2026-12-06T11:30:05Z'),
+      ),
+    ]);
+  });
+
+  it('reads pytest output, treating a zone-less timestamp as UTC', () => {
+    const at = d('2026-12-06T12:00:00.123Z');
+    expect(parseJUnit(fixture('pytest.xml'))).to.deep.equal([
+      {
+        testCase: 'tests.test_search.TestSearch#test_finds_phone',
+        suite: 'pytest',
+        status: 'passed',
+        startedAt: at,
+        durationMs: 812,
+        message: null,
+      },
+      {
+        testCase: 'tests.test_search.TestSearch#test_empty_query',
+        suite: 'pytest',
+        status: 'skipped',
+        startedAt: at,
+        durationMs: 1,
+        message: null,
+      },
+      {
+        testCase: 'tests.test_cart#test_adds_item',
+        suite: 'pytest',
+        status: 'failed',
+        startedAt: at,
+        durationMs: 1500,
+        message: 'failed on setup with "RuntimeError: no device"',
+      },
+    ]);
+  });
+
+  it('takes the nearest named testsuite as the suite', () => {
+    const outer = d('2026-12-06T09:00:00Z');
+    const inner = d('2026-12-06T09:05:00Z');
+    expect(parseJUnit(fixture('nested-testsuites.xml'))).to.deep.equal([
+      {
+        testCase: 'outerOnly',
+        suite: 'outer',
+        status: 'passed',
+        startedAt: outer,
+        durationMs: 1000,
+        message: null,
+      },
+      {
+        testCase: 'pkg.Inner#innerCase',
+        suite: 'inner',
+        status: 'passed',
+        startedAt: inner,
+        durationMs: 500,
+        message: null,
+      },
+      {
+        testCase: 'unnamedSuiteCase',
+        suite: 'inner',
+        status: 'passed',
+        startedAt: inner,
+        durationMs: 250,
+        message: null,
+      },
+      {
+        testCase: 'afterInner',
+        suite: 'outer',
+        status: 'passed',
+        startedAt: outer,
+        durationMs: 2000,
+        message: null,
+      },
+    ]);
+  });
+});
+
+describe('parseJUnit rules', () => {
+  it('answers an empty list for an empty testsuites root', () => {
+    expect(parseJUnit('<testsuites/>')).to.deep.equal([]);
+  });
+
+  it('lets a failure win over a skipped child', () => {
+    const [t] = parseJUnit(
+      '<testsuite><testcase name="a"><skipped/><failure>boom</failure></testcase></testsuite>',
+    );
+    expect(t.status).to.equal('failed');
+    expect(t.message).to.equal('boom');
+  });
+
+  it('uses the testcase name alone when there is no classname', () => {
+    expect(parseJUnit('<testsuite><testcase name="a"/></testsuite>')[0].testCase).to.equal('a');
+  });
+
+  it('gives no duration for a non-numeric or negative time', () => {
+    const xml =
+      '<testsuite><testcase name="a" time="abc"/><testcase name="b" time="-1"/><testcase name="c"/></testsuite>';
+    expect(parseJUnit(xml).map((t) => t.durationMs)).to.deep.equal([null, null, null]);
+  });
+
+  it('gives no start time for an unparseable timestamp', () => {
+    const xml = '<testsuite timestamp="yesterday"><testcase name="a"/></testsuite>';
+    expect(parseJUnit(xml)[0].startedAt).to.equal(null);
+  });
+
+  it('cuts a message to 4000 without splitting a surrogate pair', () => {
+    const text = 'a'.repeat(3999) + '\u{1F600}' + 'tail';
+    const [t] = parseJUnit(
+      `<testsuite><testcase name="a"><failure>${text}</failure></testcase></testsuite>`,
+    );
+    expect(t.message).to.equal('a'.repeat(3999));
+    const long = 'b'.repeat(5000);
+    const [u] = parseJUnit(
+      `<testsuite><testcase name="a"><error message="${long}"/></testcase></testsuite>`,
+    );
+    expect(u.message).to.have.length(4000);
+  });
+
+  it('gives a failure with neither message nor text a null message', () => {
+    const [t] = parseJUnit('<testsuite><testcase name="a"><failure/></testcase></testsuite>');
+    expect(t).to.include({ status: 'failed', message: null });
+  });
+});
+
+describe('parseJUnit limits and refusals', () => {
+  it('accepts 5000 testcases and refuses 5001 as too_many', () => {
+    expect(parseJUnit(cases(5000))).to.have.length(5000);
+    expect(codeOf(() => parseJUnit(cases(5001)))).to.equal('too_many');
+  });
+
+  it('counts rerun entries toward the 5000 limit', () => {
+    const xml = `<testsuite>${Array.from({ length: 2501 }, (_, i) => `<testcase name="t${i}"><rerunFailure message="x"/></testcase>`).join('')}</testsuite>`;
+    expect(codeOf(() => parseJUnit(xml))).to.equal('too_many');
+  });
+
+  it('allows 16 levels of testsuite and refuses 17 as too_deep', () => {
+    expect(parseJUnit(nest(16))).to.have.length(1);
+    expect(codeOf(() => parseJUnit(nest(17)))).to.equal('too_deep');
+  });
+
+  it('refuses a root that is not testsuites or testsuite', () => {
+    expect(codeOf(() => parseJUnit('<html><body/></html>'))).to.equal('not_junit');
+  });
+
+  it('refuses XML that does not parse', () => {
+    expect(codeOf(() => parseJUnit('<testsuite><testcase name="a"></testsuite>'))).to.equal(
+      'not_junit',
+    );
+    expect(codeOf(() => parseJUnit('not xml at all'))).to.equal('not_junit');
+  });
+
+  it('refuses empty and non-string input', () => {
+    expect(codeOf(() => parseJUnit(''))).to.equal('not_junit');
+    expect(codeOf(() => parseJUnit(undefined as any))).to.equal('not_junit');
+    expect(codeOf(() => parseJUnit(Buffer.from('<testsuites/>') as any))).to.equal('not_junit');
+  });
+
+  it('refuses a DOCTYPE or ENTITY in any case before parsing', () => {
+    expect(codeOf(() => parseJUnit('<!DOCTYPE testsuites><testsuites/>'))).to.equal('not_junit');
+    expect(codeOf(() => parseJUnit('<!doctype testsuites><testsuites/>'))).to.equal('not_junit');
+    expect(codeOf(() => parseJUnit('<testsuites><!eNtItY x "y"/></testsuites>'))).to.equal(
+      'not_junit',
+    );
+  });
+
+  it('refuses a billion-laughs document quickly', () => {
+    const lols = ['<!ENTITY lol0 "lol">'];
+    for (let i = 1; i <= 9; i++) {
+      lols.push(`<!ENTITY lol${i} "${`&lol${i - 1};`.repeat(10)}">`);
+    }
+    const xml = `<?xml version="1.0"?><!DOCTYPE lolz [${lols.join('')}]><testsuite><testcase name="&lol9;"/></testsuite>`;
+    const start = process.hrtime.bigint();
+    expect(codeOf(() => parseJUnit(xml))).to.equal('not_junit');
+    expect(Number(process.hrtime.bigint() - start) / 1e6).to.be.lessThan(100);
+  });
+});
