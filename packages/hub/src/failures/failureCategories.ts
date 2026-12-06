@@ -50,6 +50,8 @@ export const HUB_REASONS: Readonly<Record<string, string>> = {
   // after the grant (deleted, hidden, an older Node).
   library_app_failed: NOT_STARTED_CATEGORY,
   library_app_unavailable: NOT_STARTED_CATEGORY,
+  app_install_not_allowed: NOT_STARTED_CATEGORY,
+  performance_thresholds_unsupported: NOT_STARTED_CATEGORY,
   no_device: NOT_STARTED_CATEGORY,
 };
 

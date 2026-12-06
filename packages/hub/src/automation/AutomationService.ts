@@ -151,7 +151,11 @@ import {
 } from '../session/SessionPerformance';
 import { parseCapabilities } from '../device/capabilities';
 import { readLibraryAppRef, scrubAppPath, withApp } from './libraryAppRef';
-import { LIBRARY_APP_CAPABILITY, type LibraryAppBinding } from '../session/sessionApp';
+import {
+  LIBRARY_APP_CAPABILITY,
+  libraryAppOf,
+  type LibraryAppBinding,
+} from '../session/sessionApp';
 // Types only: the library (and the object store behind it) loads with artifact storage, and
 // /wd/hub must load without it.
 import type { AppLibraryError, AppLibraryService } from '../apps/AppLibraryService';
@@ -2538,7 +2542,7 @@ export class AutomationService {
         sessionId: outcome.sessionId,
         appiumId,
         platform,
-        appId: appIdOf(answered, requested),
+        appId: appIdOf(answered, requested) || libraryAppOf(requested)?.packageId || '',
         deviceUdid: outcome.device.udid,
         enabled: true,
         tiers: sessionTiers(requested),
