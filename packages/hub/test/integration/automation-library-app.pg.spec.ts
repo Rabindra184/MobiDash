@@ -132,6 +132,7 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
     interface Device {
       udid: string;
       platform?: string;
+      deviceType?: string;
       capabilities?: string[];
     }
 
@@ -187,6 +188,7 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
         (setup.devices ?? [{ udid: 'pixel' }]).map((d) => ({
           udid: d.udid,
           platform: (d.platform ?? 'android') as any,
+          ...(d.deviceType ? { device_type: d.deviceType } : {}),
           capabilities: d.capabilities ?? CAN_APP,
         })) as any,
       );
@@ -198,6 +200,7 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
         platform?: 'android' | 'ios';
         packageId?: string;
         teamId?: string | null;
+        buildTarget?: 'device' | 'simulator';
       } = {},
     ): Promise<{ id: string; packageId: string; sha256: string }> {
       const id = randomUUID();
@@ -233,6 +236,7 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
           createdByType: 'service_account',
           createdById: 'sa-ci',
           teamId: options.teamId ?? null,
+          buildTarget: options.buildTarget ?? 'device',
         },
       });
       return { id, packageId, sha256 };
@@ -424,6 +428,27 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
       expect(String(forwarded().platformName).toLowerCase()).to.equal('android');
     });
 
+    it('pins a simulator build to a simulator, even when the client sends xenon:deviceType null', async () => {
+      await start(
+        {},
+        {
+          devices: [
+            { udid: 'aaa-iphone', platform: 'ios', deviceType: 'real' },
+            { udid: 'sim-1', platform: 'ios', deviceType: 'simulator' },
+          ],
+        },
+      );
+      const app = await seedApp({
+        platform: 'ios',
+        packageId: 'com.example.Sim',
+        buildTarget: 'simulator',
+      });
+      const reply = await create({ 'appium:app': `xenon://${app.id}`, 'xenon:deviceType': null });
+      expect(reply.status, reply.body).to.equal(200);
+      expect(startOf().device_udid).to.equal('sim-1');
+      expect(forwarded().platformName).to.equal('iOS');
+    });
+
     it('grants only a device that can fetch a library app, and waits when none can', async () => {
       await start(
         {},
@@ -560,6 +585,19 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
         expect(installs.map((a: any) => [a.outcome, a.reason])).to.deep.equal([['failure', code]]);
       });
     }
+
+    it('stops the start on the Node when it goes unanswered with an app', async () => {
+      await start();
+      const app = await seedApp();
+      node.startAppSilent = true;
+      const reply = await create({ platformName: 'Android', 'appium:app': `xenon://${app.id}` });
+      expect(reply.status).to.equal(500);
+      expect(node.startApps, 'the start carried the app').to.have.length(1);
+      expect(commandsOf('automation.stop'), 'the Node drops the fetch').to.have.length(1);
+      const request = await db.sessionRequest.findFirst({ orderBy: { queuedAt: 'desc' } });
+      expect(request.failureReason).to.equal('appium_start_failed');
+      expect((await appAudits()).map((a: any) => a.reason)).to.deep.equal(['appium_start_failed']);
+    });
 
     it('fails a start that answers no readable path, and stops it on the Node', async () => {
       await start();

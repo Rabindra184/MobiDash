@@ -147,6 +147,8 @@ export class FakeNode {
    * by the download URL, as a careless Node would quote it.
    */
   startAppError: { code: string; message: string } | null = null;
+  /** A start carrying an app is neither acknowledged nor answered (its outcome stays unknown). */
+  startAppSilent = false;
   /** Open fake Appium tunnels, by tunnel id; and every request they received. */
   readonly tunnels = new Map<string, WebSocket>();
   readonly tunnelRequests: nodeProtocol.TunnelRequest[] = [];
@@ -765,6 +767,11 @@ export class FakeNode {
         accepted: false,
         reason: 'lease_not_current',
       });
+      return;
+    }
+    // Like a Node that went quiet mid-fetch: the start is never answered, and its outcome unknown.
+    if (command.params.app && this.startAppSilent) {
+      this.startApps.push(command.params.app as Record<string, any>);
       return;
     }
     this.send('command.ack', { command_id: command.command_id, accepted: true });

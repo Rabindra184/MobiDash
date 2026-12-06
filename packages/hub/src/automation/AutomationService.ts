@@ -1184,7 +1184,8 @@ export class AutomationService {
         await this.sessions.end(outcome.sessionId, orgId, 'no_device');
       if (starting.app) {
         starting.app.sessionId = outcome.sessionId;
-        starting.app.reason = 'no_device';
+        starting.app.reason =
+          outcome.status === 'QUEUED' ? 'no_device' : outcome.status.toLowerCase();
       }
       const reply = started(
         webdriverError(500, 'session not created', `Xenon could not allocate a device: ${why}`),
@@ -1728,7 +1729,8 @@ export class AutomationService {
     if (!text(requested.platformName)) {
       requested.platformName = resolved.platform === 'ios' ? 'iOS' : 'Android';
     }
-    if (resolved.deviceType && requested['xenon:deviceType'] === undefined) {
+    // `null` reads as absent everywhere else (the lease too), so it is no choice of its own.
+    if (resolved.deviceType && requested['xenon:deviceType'] == null) {
       requested['xenon:deviceType'] = resolved.deviceType;
     }
     // Only a device whose Node can fetch the app is chosen, as capture adds its own.
