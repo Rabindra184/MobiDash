@@ -366,6 +366,9 @@ impl Apps {
             .read_timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| anyhow::anyhow!(e.without_url().to_string()))?;
+        // A relative `XENON_NODE_STATE` puts this beside the working directory, but a session's
+        // build path is told to Appium and to the Hub, which accept only an absolute one.
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
         Ok(Apps {
             adb,
             ideviceinstaller,
@@ -1078,6 +1081,24 @@ esac
 
     pub(crate) fn leftovers(dir: &Path) -> usize {
         std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
+    }
+
+    #[test]
+    fn a_relative_state_path_still_gives_appium_an_absolute_build_path() {
+        // XENON_NODE_STATE=node.json puts the apps beside it, relative to the working directory;
+        // the Hub accepts only an absolute path from the Node.
+        let apps = Apps::new(
+            "adb".into(),
+            "/nonexistent/ideviceinstaller".into(),
+            Vec::new(),
+            PathBuf::from("node.apps"),
+            granted(),
+            Arc::default(),
+        )
+        .unwrap();
+        let dir = apps.session_dir();
+        assert!(dir.is_absolute(), "{}", dir.display());
+        assert!(dir.ends_with("node.apps/session-apps"), "{}", dir.display());
     }
 
     #[cfg(unix)]

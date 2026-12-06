@@ -458,6 +458,19 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
       expect(forwarded().platformName).to.equal('iOS');
     });
 
+    it('still refuses a malformed xenon:capabilities, as it does without a library app', async () => {
+      await start();
+      const app = await seedApp();
+      const reply = await create({
+        platformName: 'Android',
+        'appium:app': `xenon://${app.id}`,
+        'xenon:capabilities': 5,
+      });
+      expect(reply.status, reply.body).to.equal(400);
+      expect(body(reply).value.message).to.contain('xenon:capabilities');
+      expect(commandsOf('lease.grant'), 'no device was leased').to.have.length(0);
+    });
+
     it('grants only a device that can fetch a library app, and waits when none can', async () => {
       await start(
         {},

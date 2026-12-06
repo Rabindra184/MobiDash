@@ -1763,10 +1763,12 @@ export class AutomationService {
     if (resolved.deviceType && requested['xenon:deviceType'] == null) {
       requested['xenon:deviceType'] = resolved.deviceType;
     }
-    // Only a device whose Node can fetch the app is chosen, as capture adds its own.
-    requested['xenon:capabilities'] = [
-      ...new Set([...capabilityList(requested['xenon:capabilities']), AUTOMATION_APP]),
-    ];
+    // Only a device whose Node can fetch the app is chosen, as capture adds its own. Any other
+    // kind of value is left for the lease to refuse, as it would without a library app.
+    const listed = requested['xenon:capabilities'];
+    if (listed == null || Array.isArray(listed) || typeof listed === 'string') {
+      requested['xenon:capabilities'] = [...new Set([...capabilityList(listed), AUTOMATION_APP])];
+    }
     // Absent `devices`: any device (resolveForSession answers null for that, never an empty list).
     const binding: LibraryAppBinding = {
       id: resolved.id,
