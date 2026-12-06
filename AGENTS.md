@@ -353,8 +353,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`evidence: false`) before and after a click, value, clear, actions or back and records
   `changed`, `no_effect` or `unknown` (with a reason) on the timeline entry and in
   `X-Xenon-Effect`; the reply is always Appium's, and typed text and source are never kept. A
-  diagnostic mode: slower, native context on UiAutomator2 and XCUITest only; only that capability
-  is stripped before Appium.
+  diagnostic mode: slower, native context on UiAutomator2 and XCUITest only; it is removed before
+  the capabilities go to Appium, other `xenon:` keys (such as `xenon:build`) still reach it.
 - **Private-network tunnels** (ADR-0025, `packages/hub/src/network/`,
   `crates/xenon-node/src/net_tunnel.rs`, client `packages/tunnel`): a tester's `xenon-tunnel`
   attaches to `/xenon/api/v1/network-tunnels/:id/connect` with its key and dials only its own

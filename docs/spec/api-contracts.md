@@ -331,7 +331,7 @@ Each item also carries `effect: { result, reason, typed, ms } | null` (ADR-0062)
 type, clear, actions or back command of a session that asked for `xenon:actionEffect`, `result` is
 `changed`, `no_effect` or `unknown`; `reason` (set with `unknown`) is `blind`, `webview`,
 `read_failed`, `timeout`, `budget`, `late` or `unsupported`; `typed` (after typing) is `matched`,
-`mismatch` or `unreadable`; `ms` is the time the check added, which `durationMs` leaves out.
+`mismatch` or `unreadable`; `ms` is the time the check added, which `durationMs` leaves out for a command that succeeded.
 `null` for any other command and for a session without the capability.
 
 ### `GET /:sessionId/crashes` (DBG-007, DBG-008, ADR-0058)

@@ -61,7 +61,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   `typed_check`, `effect_ms`), one capability, two reply headers (`X-Xenon-Effect`,
   `X-Xenon-Typed`) and one field on `GET /xenon/api/v1/sessions/:id/commands` (`effect`); the
   dashboard's timeline shows it. A diagnostic mode that makes each checked action slower, tested
-  with `FakeNode` and Postgres only, not yet on a device. A checked command's `durationMs` leaves
+  with `FakeNode` and Postgres only, not yet on a device. A checked command that succeeded has its `durationMs` leave
   out the check's time.
 
 - **Test results on the History page** (INT-016): a build's page shows its commit, branch, pull

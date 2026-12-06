@@ -149,8 +149,8 @@ field; no route is added). The reply carries `X-Xenon-Effect` (the result word o
 typing, `X-Xenon-Typed`. The command span carries one attribute, `xenon.command.effect`. The
 bug report's command list is built from the same view and carries the fields.
 
-`duration_ms` is the command's wall time minus the check's time (`effect_ms`), so durations still
-compare between sessions with and without the check. The dashboard's session timeline shows
+For a checked command that succeeded, `duration_ms` is its wall time minus the check's time
+(`effect_ms`), so durations still compare between sessions with and without the check. The dashboard's session timeline shows
 "No change within the settle time" (with a shape, not colour alone) on a `no_effect` row, the reason in plain
 words on an `unknown` row, "Typed text did not match" on a `mismatch`, nothing on `changed`, a
 "No effect only" filter, and a line in the failure panel naming the last action with no effect
@@ -176,12 +176,15 @@ before the failure.
   still be running the read, and a command sent behind it may queue on the driver. The Hub never
   changes driver settings (`waitForIdleTimeout`, snapshot limits) to make reads faster, because
   that would change how the test's own commands behave.
+- **A checked command that fails keeps its before-read time in `duration_ms`.** A failed command
+  gets no result (`effect` is null), so nothing is subtracted.
 - **Queue wait stays in `duration_ms`.** A command that waits behind an earlier command's check
   has that wait in its wall time; only the check's own time is subtracted.
 - **The Android status bar clock is not excluded** from the signature (only iOS's is). This has
   not been verified on a real dump.
-- **Other `xenon:` capabilities still reach Appium today.** Only `xenon:actionEffect` is
-  stripped before the capabilities go to Appium.
+- **Other `xenon:` capabilities still reach Appium today.** `xenon:actionEffect` is removed
+  before the capabilities go to Appium; other `xenon:` keys (for example `xenon:build`) still
+  reach it.
 - `changed` means the screen differed, not that it changed as the test wanted.
 
 ## Measured
