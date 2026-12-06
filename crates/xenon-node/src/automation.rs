@@ -2167,7 +2167,7 @@ mod tests {
             .clone()
             .start_with(&wrong, None, Some(lab.apps()))
             .await;
-        assert_eq!(result.error.unwrap().code, "download_failed");
+        assert_eq!(result.error.unwrap().code, "checksum_mismatch");
         let right = FakeLab::start_with_app(5, "t2", install_params(&url, &body, &sha(&body)));
         let result = automation.clone().start_with(&right, None, None).await;
         assert_eq!(result.error.unwrap().code, "unsupported");

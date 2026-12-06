@@ -574,10 +574,9 @@ impl Apps {
         // check all drop it, and the file with it.
         let file = TempFile(path);
         let fetched = timeout(deadline, async {
-            download(&self.client, &spec.url, spec.size, &spec.sha256, &file.0)
-                .await
-                // One code for every way the fetch failed, as the Hub reads it (docs/adr/0060).
-                .map_err(|f| fail("download_failed", f.message))?;
+            // app.install's own codes (`download_failed`, `checksum_mismatch`), as the spec
+            // asks of a session's fetch.
+            download(&self.client, &spec.url, spec.size, &spec.sha256, &file.0).await?;
             if !simulator {
                 return Ok(None);
             }
@@ -1519,7 +1518,8 @@ esac
     }
 
     /// A wrong checksum, more bytes than declared and a redirect (to the right bytes) are all
-    /// refused, with nothing left on disk and neither the URL nor a local path in the message.
+    /// refused with app.install's codes, with nothing left on disk and neither the URL nor a
+    /// local path in the message.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_session_app_that_fails_its_checks_leaves_nothing_behind() {
@@ -1530,10 +1530,10 @@ esac
         too_big["size_bytes"] = json!(body.len() - 1);
         let elsewhere = serve_once(body.clone(), 200).await;
         let redirected = install_params(&serve_redirect(elsewhere).await, &body, &sha(&body));
-        for (case, app) in [
-            ("wrong sha", wrong_sha),
-            ("too big", too_big),
-            ("redirect", redirected),
+        for (case, app, expected) in [
+            ("wrong sha", wrong_sha, "checksum_mismatch"),
+            ("too big", too_big, "checksum_mismatch"),
+            ("redirect", redirected, "download_failed"),
         ] {
             let failure = s
                 .apps
@@ -1541,7 +1541,7 @@ esac
                 .await
                 .err()
                 .unwrap_or_else(|| panic!("{case}: fetched"));
-            assert_eq!(failure.code, "download_failed", "{case}: {failure:?}");
+            assert_eq!(failure.code, expected, "{case}: {failure:?}");
             assert!(!failure.message.contains("secret-signature"), "{case}");
             assert!(
                 !failure.message.contains(s.downloads.to_str().unwrap())
