@@ -375,7 +375,7 @@ export interface AutomationOptions {
    * `xenon: startTest` / `xenon: endTest`, and a failed test failing its session at the quit.
    * Without it the two scripts are refused and a quit ends as it always did.
    */
-  testCases?: Pick<TestCaseService, 'openWindow' | 'closeWindow' | 'hasFailedTest'>;
+  testCases?: Pick<TestCaseService, 'openWindow' | 'closeWindow' | 'failedForEnd'>;
 }
 
 interface Tunnel {
@@ -2155,18 +2155,15 @@ export class AutomationService {
   }
 
   /**
-   * Whether a test of this session said it failed, so the quit fails the session. A test still
-   * open is closed first with no verdict: the session fails for the other test, not for it. A
-   * read that fails keeps today's result: the quit must still end the session and its lease.
+   * Whether a test of this session said it failed, so the quit fails the session
+   * (`TestCaseService.failedForEnd`, which also closes a test still open with no verdict). A read
+   * that fails keeps today's result: the quit must still end the session and its lease.
    */
   private async failedByTest(session: AutomationSession): Promise<boolean> {
     if (!this.testCases) return false;
-    const { orgId } = session;
     const { sessionId } = session.leaseSession;
     try {
-      if (!(await this.testCases.hasFailedTest(orgId, sessionId))) return false;
-      await this.testCases.closeWindow(orgId, sessionId, null);
-      return true;
+      return await this.testCases.failedForEnd(session.orgId, sessionId);
     } catch (err: any) {
       log.warn(`Session ${sessionId}: its tests' verdicts were not read (${err?.code ?? 'error'})`);
       return false;

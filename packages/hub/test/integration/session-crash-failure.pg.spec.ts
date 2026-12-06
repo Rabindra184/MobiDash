@@ -24,6 +24,7 @@ import { SessionQueue } from '../../src/session/SessionQueue';
 import { SessionCrashService } from '../../src/session/SessionCrashService';
 import { FailureAnalysis } from '../../src/failures/FailureAnalysis';
 import { BugReportService, parseBugReportQuery } from '../../src/failures/BugReportService';
+import { TestCaseService } from '../../src/testcases/TestCaseService';
 import { FakeNode } from '../support/FakeNode';
 import { unzip } from '../support/unzip';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
@@ -75,7 +76,9 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500, crashes });
       gateway.attach(server);
       timeline = new CommandTimeline(db);
-      const history = new SessionHistory(db);
+      // Tests started and ended inside a session (`xenon: startTest` / `endTest`).
+      const testCases = new TestCaseService({ db });
+      const history = new SessionHistory(db, { testCases });
       failures = new FailureAnalysis({
         db,
         flushTimeline: () => timeline.flush(),
@@ -103,6 +106,7 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
         }),
         timeline,
         history,
+        testCases,
         startTimeoutMs: 3_000,
       });
       automation.attach(server);
@@ -183,6 +187,8 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       now = Date.now();
       diagnosed = [];
       for (const table of [
+        'testCaseSession',
+        'testCase',
         'sessionCrash',
         'sessionCommand',
         'session',
@@ -261,6 +267,32 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       expect((await stored(s.sessionId)).failureCategory).to.equal('SESSION_LOST');
       await crash(s.sessionId, { at: now + 1_000 });
       expect((await stored(s.sessionId)).failureCategory).to.equal('SESSION_LOST');
+    });
+
+    it('files a session a failed test ended under its app crash, also one arriving later', async () => {
+      const failByTest = async (webdriverId: string) => {
+        const run = (script: string, arg: string) =>
+          wd()
+            .post(`/wd/hub/session/${webdriverId}/execute/sync`)
+            .set('Authorization', BASIC)
+            .send({ script, args: [arg] })
+            .expect(200);
+        await run('xenon: startTest', 'Checkout#pays');
+        await run('xenon: endTest', 'failed');
+        await wd().delete(`/wd/hub/session/${webdriverId}`).set('Authorization', BASIC).expect(200);
+        await failures.idle();
+      };
+      const before = await open();
+      await crash(before.sessionId);
+      await failByTest(before.webdriverId);
+      const row = await db.session.findUnique({ where: { id: before.sessionId } });
+      expect(row).to.include({ failureReason: 'test_failed', failureCategory: 'APP_CRASH' });
+
+      const later = await open();
+      await failByTest(later.webdriverId);
+      expect((await stored(later.sessionId)).failureCategory).to.equal('UNKNOWN');
+      await crash(later.sessionId, { at: now + 1_000, kind: 'anr' });
+      expect((await stored(later.sessionId)).failureCategory).to.equal('APP_NOT_RESPONDING');
     });
 
     it('never files a passed session, whatever crashed', async () => {

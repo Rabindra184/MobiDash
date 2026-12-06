@@ -145,7 +145,9 @@ with several sessions fails if any link says failed.
 A window that closes without `endTest` (the next `startTest`, or the session's end) is `failed`
 when the session ended failed while it was open (a crash, a lost lease, a lost device), else
 `unknown`. Never `passed`: a suite that omits `endTest` gets "no verdict", not a false pass.
-(Builder's call, 2026-12-06.)
+(Builder's call, 2026-12-06.) A window still open when the session ends `failed` only because an
+earlier test said `failed` (the implicit `test_failed` end below) closes `unknown`: the failing
+test is a different one. (Controller's ruling, 2026-12-06.)
 
 ### A failed test fails its session
 
@@ -176,7 +178,7 @@ attempt settled is the next attempt. With no build the `not_run` stands alone.
 
 - `Content-Type: application/xml`: one JUnit XML document (10 MiB at most), or
 - `Content-Type: application/json`: `{ suite?, tests: [{ testCase, suite?, status, startedAt?,
-  durationMs?, message?, attempt? }] }` (5000 tests at most), the form a reporter would send.
+durationMs?, message?, attempt? }] }` (5000 tests at most), the form a reporter would send.
 
 Both take `&variant=` (CLI `--variant`): the variant of every test in that upload that names none.
 Without it, a reported test joins the only variant its test id has in the build, and is refused
@@ -211,7 +213,7 @@ The CLI wraps it: `xenon builds report <file.xml>... --build <name>`.
 40). Set by either:
 
 - `PUT /xenon/api/v1/builds/info?name=<build>` (CLI: `xenon builds info --build <name>
-  --commit ... | --from-ci`). `--from-ci` reads the usual variables of GitHub Actions, GitLab CI,
+--commit ... | --from-ci`). `--from-ci` reads the usual variables of GitHub Actions, GitLab CI,
   Jenkins and Azure DevOps; this is all the "integration" the first version has.
 - the capability `xenon:buildInfo` (the same object) on any session of the build, so a suite with
   no CI step can still send it.
@@ -238,8 +240,7 @@ ever rendered as a link (`rel="noopener noreferrer"`); the Hub never fetches it.
 
 ## Rules that must hold
 
-- **Tenancy and visibility.** Every row carries the organisation; another organisation's build is
-  404. Team visibility (ADR-0038): a link to a session the viewer may not see is left out, and a
+- **Tenancy and visibility.** Every row carries the organisation; another organisation's build is 404. Team visibility (ADR-0038): a link to a session the viewer may not see is left out, and a
   test case all of whose links are hidden is left out too; one with no session at all is shown to
   anyone who may see the build (a build is visible when the viewer may see one of its sessions, as
   today, or when it has no sessions and the viewer is a member).

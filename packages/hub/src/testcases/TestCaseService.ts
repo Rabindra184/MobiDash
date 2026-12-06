@@ -12,9 +12,12 @@
  * statement could deadlock against `openWindow`'s sorted keys.
  */
 import { randomUUID } from 'crypto';
+import { createLogger } from '@xenon/core';
 import { DEFAULT_ORG_ID } from '../auth/principal';
 import { STATUS_BUCKETS } from '../session/RunHistory';
 import { defaultVariant, type TestRef } from './identity';
+
+const log = createLogger('TestCaseService');
 
 /** Windows one session may open; a suite looping on `startTest` stops here. */
 export const MAX_WINDOWS_PER_SESSION = 200;
@@ -237,6 +240,33 @@ export class TestCaseService {
     return (STATUS_BUCKETS.running as readonly string[]).includes(row.status) ? 'running' : 'ended';
   }
 
+  /**
+   * Called just before a session's end that names no verdict of its own (the quit, a lease-only
+   * end with no `result`): whether a window of it closed `failed`, so the session ends failed
+   * (`test_failed`). If so, a window still open is closed `unknown` in the same transaction,
+   * under the session's row lock: the failing test is another one. That close is best effort: a
+   * failure it meets is rolled back to its savepoint and the answer is still true, since the
+   * failed test is already known.
+   */
+  async failedForEnd(orgId: string, sessionId: string, now: Date = new Date()): Promise<boolean> {
+    return this.db.$transaction(async (tx: Tx) => {
+      if (!(await this.lockSession(tx, orgId, sessionId))) return false;
+      const failed = await tx.testCaseSession.count({
+        where: { organizationId: orgId, sessionId, fromAt: { not: null }, status: 'failed' },
+      });
+      if (failed === 0) return false;
+      await tx.$executeRawUnsafe('SAVEPOINT close_open_test');
+      try {
+        await this.closeOpenAndSettle(tx, orgId, sessionId, now);
+        await tx.$executeRawUnsafe('RELEASE SAVEPOINT close_open_test');
+      } catch (err: any) {
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT close_open_test');
+        log.warn(`Session ${sessionId}: its open test was left open (${err?.code ?? 'error'})`);
+      }
+      return true;
+    });
+  }
+
   /** Whether a window of this session closed `failed`: such a test fails its session. */
   async hasFailedTest(orgId: string, sessionId: string): Promise<boolean> {
     const failed = await this.db.testCaseSession.count({
@@ -375,6 +405,22 @@ export class TestCaseService {
       orgId,
     );
     return rows[0] ?? null;
+  }
+
+  /** Closes the session's open window with no verdict and settles its test case. */
+  private async closeOpenAndSettle(
+    tx: Tx,
+    orgId: string,
+    sessionId: string,
+    now: Date,
+  ): Promise<void> {
+    const testCaseId = await this.closeOpenWindow(tx, orgId, sessionId, 'unknown', now);
+    if (!testCaseId) return;
+    await this.lock(
+      tx,
+      this.keysOf(orgId, sessionId, await this.casesOf(tx, orgId, sessionId, testCaseId)),
+    );
+    await this.settle(tx, orgId, [testCaseId], now);
   }
 
   /** Closes the session's open window with `status`; the test case it belonged to, if any. */

@@ -162,7 +162,7 @@ export function makeV1SessionRouter(
     /** Tests started and ended inside a session, and a failed one failing its end. */
     testCases?: Pick<
       TestCaseService,
-      'openWindow' | 'closeWindow' | 'hasFailedTest' | 'sessionState'
+      'openWindow' | 'closeWindow' | 'failedForEnd' | 'sessionState'
     >;
   },
 ): Router {
@@ -187,16 +187,14 @@ export function makeV1SessionRouter(
   const canControl = requirePermission('devices:control');
 
   /**
-   * Whether a test of the session said it failed; its open test, if any, is closed first with no
-   * verdict, since the session fails for the other one. A read that fails ends as today.
+   * Whether a test of the session said it failed (`TestCaseService.failedForEnd`, which also
+   * closes a test still open with no verdict). A read that fails ends the session as today.
    */
   async function failedByTest(orgId: string, sessionId: string): Promise<boolean> {
     const testCases = live?.testCases;
     if (!testCases) return false;
     try {
-      if (!(await testCases.hasFailedTest(orgId, sessionId))) return false;
-      await testCases.closeWindow(orgId, sessionId, null);
-      return true;
+      return await testCases.failedForEnd(orgId, sessionId);
     } catch (err: any) {
       log.warn(`Session ${sessionId}: its tests' verdicts were not read (${err?.code ?? 'error'})`);
       return false;
@@ -916,12 +914,13 @@ export function makeV1SessionRouter(
   // A test inside a session (as `xenon: startTest` / `endTest`): the session's creator, or a role
   // that acts on others' sessions, while it runs. A manual session is never a test case.
   router.post('/:sessionId/test-cases/start', canCreate, async (req, res) => {
-    const testCases = live?.testCases;
-    if (!testCases) {
-      return res.status(503).json({ error: 'test_cases_unavailable', message: 'not configured' });
-    }
     try {
+      // Who may act first: an unknown or hidden session answers the same either way.
       if (!(await mayAct(req, res))) return;
+      const testCases = live?.testCases;
+      if (!testCases) {
+        return res.status(503).json({ error: 'test_cases_unavailable', message: 'not configured' });
+      }
       const ref = testRefFromArgs(req.body ?? null);
       if (typeof ref === 'string') return res.status(400).json({ error: ref });
       const opened = await testCases.openWindow(req.principal!.orgId, req.params.sessionId, ref);
@@ -940,12 +939,13 @@ export function makeV1SessionRouter(
   });
 
   router.post('/:sessionId/test-cases/end', canCreate, async (req, res) => {
-    const testCases = live?.testCases;
-    if (!testCases) {
-      return res.status(503).json({ error: 'test_cases_unavailable', message: 'not configured' });
-    }
     try {
+      // Who may act first: an unknown or hidden session answers the same either way.
       if (!(await mayAct(req, res))) return;
+      const testCases = live?.testCases;
+      if (!testCases) {
+        return res.status(503).json({ error: 'test_cases_unavailable', message: 'not configured' });
+      }
       const verdict = endVerdictFromArgs(req.body ?? null);
       if (typeof verdict === 'string') return res.status(400).json({ error: verdict });
       const orgId = req.principal!.orgId;

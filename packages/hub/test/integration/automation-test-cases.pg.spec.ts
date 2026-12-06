@@ -83,6 +83,8 @@ const engineer = (id: string, orgId = ORG): Principal => ({
       let automation: AutomationService;
       let node: FakeNode;
       let timeline: CommandTimeline;
+      /** Whether this Hub's AutomationService has test cases at all. */
+      let wired = true;
 
       beforeEach(async () => {
         await clean();
@@ -108,7 +110,7 @@ const engineer = (id: string, orgId = ORG): Principal => ({
           sessions,
           timeline,
           history,
-          testCases,
+          ...(wired ? { testCases } : {}),
           startTimeoutMs: 3_000,
         });
         automation.attach(server);
@@ -281,6 +283,55 @@ const engineer = (id: string, orgId = ORG): Principal => ({
         const rows = await cases();
         expect(rows.map((r: any) => [r.testId, r.status])).to.deep.equal([['Login#A', 'skipped']]);
       });
+
+      it('refuses a test past the 200 a session may open, keeping nothing new', async () => {
+        const { appiumId, sessionId } = await open();
+        await run(appiumId, 'xenon: startTest', 'Loop#0').expect(200);
+        await run(appiumId, 'xenon: endTest', 'passed').expect(200);
+        const [first] = await cases();
+        // The other 199 windows the suite already opened, as the service writes them.
+        const at = new Date();
+        await db.testCaseSession.createMany({
+          data: Array.from({ length: 199 }, () => ({
+            organizationId: ORG,
+            testCaseId: first.id,
+            sessionId,
+            fromAt: at,
+            toAt: at,
+            status: 'passed',
+          })),
+        });
+        const res = await run(appiumId, 'xenon: startTest', 'Loop#200').expect(400);
+        expect(res.body.value.error).to.equal('invalid argument');
+        expect(res.body.value.message).to.contain('at most 200');
+        expect((await cases()).map((r: any) => r.testId)).to.deep.equal(['Loop#0']);
+        await quit(appiumId);
+      });
+
+      describe('on a Hub without test cases', () => {
+        before(() => {
+          wired = false;
+        });
+        after(() => {
+          wired = true;
+        });
+
+        it('answers both scripts with an invalid argument, and the quit ends as always', async () => {
+          const { appiumId, sessionId } = await open();
+          for (const [script, arg] of [
+            ['xenon: startTest', 'Login#A'],
+            ['xenon: endTest', 'failed'],
+          ]) {
+            const res = await run(appiumId, script, arg).expect(400);
+            expect(res.body.value.error).to.equal('invalid argument');
+            expect(res.body.value.message).to.contain('test cases are not available');
+          }
+          await quit(appiumId);
+          const session = await db.session.findUnique({ where: { id: sessionId } });
+          expect(session).to.include({ status: 'success', failureReason: null });
+          expect(await cases()).to.deep.equal([]);
+        });
+      });
     });
 
     describe('POST /xenon/api/v1/sessions/:sessionId/test-cases/start|end', () => {
@@ -357,6 +408,38 @@ const engineer = (id: string, orgId = ORG): Principal => ({
         expect(rows.map((r: any) => [r.testId, r.status])).to.deep.equal([['Pay#cards', 'failed']]);
       });
 
+      it('a lease-only end with a failed test closes the open one with no verdict', async () => {
+        const id = await leaseOnly();
+        await post(id, 'start', { testCase: 'Pay#cards' }).expect(200);
+        await post(id, 'end', { status: 'failed' }).expect(200);
+        await post(id, 'start', { testCase: 'Pay#refunds' }).expect(200);
+        await request(server).delete(`/xenon/api/v1/sessions/${id}`).expect(204);
+        const session = await db.session.findUnique({ where: { id } });
+        expect(session).to.include({ status: 'failed', failureReason: 'test_failed' });
+        const rows = await cases();
+        expect(rows.map((r: any) => [r.testId, r.status])).to.deep.equal([
+          ['Pay#cards', 'failed'],
+          ['Pay#refunds', 'unknown'],
+        ]);
+      });
+
+      it('still fails the end for a failed test when closing the open one fails', async () => {
+        const id = await leaseOnly();
+        await post(id, 'start', { testCase: 'Pay#cards' }).expect(200);
+        await post(id, 'end', { status: 'failed' }).expect(200);
+        await post(id, 'start', { testCase: 'Pay#refunds' }).expect(200);
+        (testCases as any).closeOpenAndSettle = async () => {
+          throw Object.assign(new Error('boom'), { code: 'P2010' });
+        };
+        expect(await testCases.failedForEnd(ORG, id)).to.equal(true);
+        // Rolled back to its savepoint: the window is still open, for the end to close.
+        const open = await db.testCaseSession.count({
+          where: { sessionId: id, fromAt: { not: null }, status: null },
+        });
+        expect(open).to.equal(1);
+        expect(await testCases.failedForEnd(ORG, 'no-such-session')).to.equal(false);
+      });
+
       it("keeps the caller's result when the end names one", async () => {
         const id = await leaseOnly();
         await post(id, 'start', { testCase: 'Pay#cards' }).expect(200);
@@ -406,6 +489,8 @@ const engineer = (id: string, orgId = ORG): Principal => ({
         expect(created.status).to.equal('ALLOCATED');
         const res = await post(created.sessionId, 'start', { testCase: 'Pay#cards' }).expect(409);
         expect(res.body.error).to.equal('manual');
+        const end = await post(created.sessionId, 'end', { status: 'passed' }).expect(409);
+        expect(end.body.error).to.equal('manual');
         expect(await cases()).to.deep.equal([]);
       });
     });

@@ -7,6 +7,7 @@ import {
   categorizeFailure,
   categorizeWithCrashes,
   hubReasonCategory,
+  keepsHubCategory,
   type CrashFact,
   type CommandError,
 } from '../../src/failures/failureCategories';
@@ -425,7 +426,7 @@ describe("the Hub's own end reasons", () => {
     expect(categorizeFailure('my lease expired early', [])).to.equal('UNKNOWN');
   });
 
-  it("knows a failed test as the Hub's own end reason, filed as the test's own failure is", () => {
+  it("knows a failed test as the Hub's own end reason, in the category a test's own failure gets before any crash", () => {
     expect(hubReasonCategory('test_failed')).to.equal(categorizeFailure('failed_by_test', []));
   });
 
@@ -475,16 +476,31 @@ describe('a failed session and the crashes the Node saw (ADR-0058)', () => {
     expect(categorizeWithCrashes('x', 'UNKNOWN', [])).to.equal('UNKNOWN');
   });
 
-  it("keeps a category the Hub's own end reason gave", () => {
-    for (const reason of [...Object.keys(HUB_REASONS), 'Hub shutdown', ' Lease Lost ']) {
+  it("keeps a category the Hub's own end reason gave, except a failed test's", () => {
+    const kept = Object.keys(HUB_REASONS).filter((r) => r !== 'test_failed');
+    for (const reason of [...kept, 'Hub shutdown', ' Lease Lost ']) {
       const category = categorizeFailure(reason, []);
       expect(hubReasonCategory(reason), reason).to.equal(category);
+      expect(keepsHubCategory(reason), reason).to.equal(true);
       expect(categorizeWithCrashes(reason, category, [c({})]), reason).to.equal(category);
     }
     // A test's own reason that a rule files as Session lost is not the Hub's.
     expect(hubReasonCategory('Session heartbeat timeout')).to.equal(undefined);
     expect(categorizeWithCrashes('Session heartbeat timeout', 'SESSION_LOST', [c({})])).to.equal(
       'APP_CRASH',
+    );
+  });
+
+  it('lets a crash of its app re-file a session a failed test ended (ADR-0058)', () => {
+    expect(keepsHubCategory('test_failed')).to.equal(false);
+    expect(keepsHubCategory(' Test_Failed ')).to.equal(false);
+    expect(categorizeWithCrashes('test_failed', 'UNKNOWN', [c({})])).to.equal('APP_CRASH');
+    expect(categorizeWithCrashes('test_failed', 'UNKNOWN', [c({ kind: 'anr' })])).to.equal(
+      'APP_NOT_RESPONDING',
+    );
+    // Another app's crash still says nothing about it.
+    expect(categorizeWithCrashes('test_failed', 'UNKNOWN', [c({ app: false })])).to.equal(
+      'UNKNOWN',
     );
   });
 });
