@@ -27,9 +27,12 @@ export const DEVICE_SETTINGS = {
   location: { param: 'location', capability: 'device.location' },
   // A PIN the session sets and cleanup removes, Android only (CFG-015, ADR-0055).
   screenLock: { param: 'screen_lock', capability: 'device.screen_lock' },
+  // Portrait or landscape, once; cleanup puts it back (ADR-0060).
+  orientation: { param: 'orientation', capability: 'device.orientation' },
 } as const;
 
 export type DeviceSetting = keyof typeof DEVICE_SETTINGS;
+export type Orientation = 'portrait' | 'landscape';
 
 /** A refusal with the HTTP status the router answers and a stable code. */
 export class DeviceConfigError extends Error {
@@ -51,6 +54,8 @@ const NODE_CODE_STATUS: Record<string, number> = {
   lease_not_current: 409,
   device_unreachable: 409,
   device_busy: 409,
+  // An iPhone rotates through its input runner, which is up only while a session runs it.
+  no_runner: 409,
   configure_failed: 502,
 };
 
@@ -96,6 +101,11 @@ export function parseDeviceSettings(body: unknown): {
         break;
       case 'appearance':
         if (value !== 'light' && value !== 'dark') throw bad('appearance must be light or dark');
+        break;
+      case 'orientation':
+        if (value !== 'portrait' && value !== 'landscape') {
+          throw bad('orientation must be portrait or landscape');
+        }
         break;
       case 'fontScale':
         if (!finite(value) || value < 0.5 || value > 3) {
@@ -161,12 +171,37 @@ export function parseDeviceSettings(body: unknown): {
 }
 
 export interface DeviceConfigServiceOptions {
-  sessions: { creatorOf(sessionId: string, orgId: string): Promise<SessionCreator | null> };
+  sessions: {
+    /** The creator, and whether /wd/hub stored the request as an Appium session. */
+    originOf(
+      sessionId: string,
+      orgId: string,
+    ): Promise<(SessionCreator & { webdriver: boolean }) | null>;
+  };
   leases: Pick<LeaseService, 'findActiveByOwner'>;
   gateway: Pick<NodeGateway, 'sendCommand' | 'supports' | 'isConnected'>;
   /** The device's reported capabilities (ADR-0019); without it every device counts as unknown. */
   capabilitiesOf?: CapabilitiesOf;
+  /** Appium sessions this Hub holds, as `NetworkControlService` asks (docs/adr/0032). */
+  automation?: { isAppiumSession(sessionId: string): boolean };
   audit?: AuditSink;
+}
+
+export interface DeviceConfigAnswer {
+  applied: DeviceSetting[];
+  /** What the device shows after a rotation; `unknown` when the Node could not read it back. */
+  orientation?: { requested: Orientation; current: Orientation | 'unknown' };
+}
+
+const isOrientation = (v: unknown): v is Orientation => v === 'portrait' || v === 'landscape';
+
+/** The Node's `orientation` answer, only when both fields are what the protocol allows. */
+function orientationAnswer(result: Record<string, unknown> | undefined) {
+  const o = result?.orientation as Record<string, unknown> | null | undefined;
+  if (!o || typeof o !== 'object') return undefined;
+  if (!isOrientation(o.requested)) return undefined;
+  if (!isOrientation(o.current) && o.current !== 'unknown') return undefined;
+  return { requested: o.requested, current: o.current as Orientation | 'unknown' };
 }
 
 /**
@@ -178,18 +213,25 @@ export interface DeviceConfigServiceOptions {
 export class DeviceConfigService {
   constructor(private readonly options: DeviceConfigServiceOptions) {}
 
-  async configure(
-    p: Principal,
-    sessionId: string,
-    body: unknown,
-  ): Promise<{ applied: DeviceSetting[] }> {
-    const { sessions, leases, gateway, audit, capabilitiesOf } = this.options;
-    const creator = await sessions.creatorOf(sessionId, p.orgId);
+  async configure(p: Principal, sessionId: string, body: unknown): Promise<DeviceConfigAnswer> {
+    const { sessions, leases, gateway, audit, capabilitiesOf, automation } = this.options;
+    const creator = await sessions.originOf(sessionId, p.orgId);
     if (!creator) throw new DeviceConfigError(404, 'unknown_session', 'unknown session');
     if (!mayActOnSession(p, creator)) {
       throw new DeviceConfigError(403, 'forbidden', SESSION_OWNED_BY_ANOTHER);
     }
     const { settings, params } = parseDeviceSettings(body);
+    // An Appium session has its own rotation command, and the driver would undo ours.
+    if (
+      settings.includes('orientation') &&
+      (creator.webdriver || automation?.isAppiumSession(sessionId))
+    ) {
+      throw new DeviceConfigError(
+        409,
+        'appium_session',
+        'an Appium session rotates with its own orientation command',
+      );
+    }
     const held = await leases.findActiveByOwner(p.orgId, { type: 'session', id: sessionId });
     if (!held) throw new DeviceConfigError(409, 'lease_not_held', 'the session holds no device');
     const { lease, device } = held;
@@ -240,8 +282,9 @@ export class DeviceConfigService {
       }
     }
 
+    let result: Record<string, unknown> | undefined;
     try {
-      await gateway.sendCommand(nodeId, {
+      result = await gateway.sendCommand(nodeId, {
         commandType: CONFIGURE_COMMAND,
         deviceUdid: device.udid,
         fencingToken: lease.fencingToken,
@@ -252,7 +295,8 @@ export class DeviceConfigService {
       return refuse(commandError(err));
     }
     await audit?.record({ ...event, outcome: 'success' });
-    return { applied: settings };
+    const orientation = settings.includes('orientation') ? orientationAnswer(result) : undefined;
+    return { applied: settings, ...(orientation ? { orientation } : {}) };
   }
 }
 

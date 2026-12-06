@@ -48,6 +48,7 @@ const ME = principal('tester');
     let supports: boolean;
     let onConfigure: (params: Record<string, any>) => Promise<Record<string, unknown>>;
     let audited: any[];
+    let appium: boolean;
 
     before(async () => {
       testDb = createTestDb('device_config_test');
@@ -81,6 +82,7 @@ const ME = principal('tester');
       });
       sent = [];
       audited = [];
+      appium = false;
       supports = true;
       onConfigure = async () => ({ applied: [] });
       const gateway = {
@@ -102,6 +104,7 @@ const ME = principal('tester');
         leases: new LeaseService(db),
         gateway,
         capabilitiesOf: capabilitiesReader(db),
+        automation: { isAppiumSession: () => appium },
         audit: { record: async (event: any) => void audited.push(event) } as any,
       });
     });
@@ -267,6 +270,65 @@ const ME = principal('tester');
         'invalid_params',
         'configure_failed',
       ]);
+    });
+
+    it('passes on what the device shows after a rotation', async () => {
+      const { sessionId } = await session();
+      onConfigure = async () => ({
+        applied: ['orientation'],
+        orientation: { requested: 'landscape', current: 'portrait' },
+      });
+      const answer = await config.configure(ME, sessionId, { orientation: 'landscape' });
+      expect(answer).to.deep.equal({
+        applied: ['orientation'],
+        orientation: { requested: 'landscape', current: 'portrait' },
+      });
+      expect(configured()[0].params).to.deep.equal({ orientation: 'landscape' });
+      // Anything else the Node says is not passed on.
+      onConfigure = async () => ({
+        applied: ['orientation'],
+        orientation: { requested: 'landscape', current: 'upside down' },
+      });
+      const odd = await config.configure(ME, sessionId, { orientation: 'landscape' });
+      expect(odd).to.deep.equal({ applied: ['orientation'] });
+    });
+
+    it('refuses orientation for an Appium session, and still sends its other settings', async () => {
+      const { sessionId } = await session();
+      await db.sessionRequest.updateMany({ where: { id: sessionId }, data: { webdriver: true } });
+      const error = await failure(config.configure(ME, sessionId, { orientation: 'landscape' }));
+      expect([error.status, error.code]).to.deep.equal([409, 'appium_session']);
+      expect(error.message).to.equal('an Appium session rotates with its own orientation command');
+      expect(configured()).to.have.length(0);
+      const answer = await config.configure(ME, sessionId, { fontScale: 1.2 });
+      expect(answer.applied).to.deep.equal(['fontScale']);
+      // A session only this Hub's memory knows as Appium is refused too.
+      await db.sessionRequest.updateMany({ where: { id: sessionId }, data: { webdriver: false } });
+      appium = true;
+      expect(
+        (await failure(config.configure(ME, sessionId, { orientation: 'portrait' }))).code,
+      ).to.equal('appium_session');
+    });
+
+    it("answers 409 no_runner when the iPhone's input runner is not up", async () => {
+      const { sessionId } = await session();
+      onConfigure = async () => {
+        throw new CommandError('failed', 'no_runner: the input runner is not running', 'no_runner');
+      };
+      const error = await failure(config.configure(ME, sessionId, { orientation: 'landscape' }));
+      expect([error.status, error.code]).to.deep.equal([409, 'no_runner']);
+    });
+
+    it('refuses orientation on a device without the capability, without asking the Node', async () => {
+      const { sessionId } = await session();
+      await db.device.updateMany({
+        where: { udid: 'pixel-9' },
+        data: { reportedCapabilities: JSON.stringify(['device.locale']) },
+      });
+      const error = await failure(config.configure(ME, sessionId, { orientation: 'landscape' }));
+      expect([error.status, error.code]).to.deep.equal([501, 'unsupported']);
+      expect(error.extra.unsupported).to.deep.equal(['orientation']);
+      expect(configured()).to.have.length(0);
     });
   },
 );
