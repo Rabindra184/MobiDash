@@ -425,17 +425,39 @@ interface Starting {
   app?: CreateApp;
 }
 
-/** The Node's refusals of a library app it was asked to fetch (the codes of `app.install`). */
+/**
+ * The Node's refusals of a library app it was asked to fetch (the codes of `app.install`): only
+ * the codes nothing else in an `automation.start` answers (crates/xenon-node `apps.rs`
+ * `fetch_for_session`, `sim_install.rs`). Not `unsupported` or `invalid_params`, which a start
+ * also answers for a tunnel or capture it cannot serve: the Hub checks the app's own
+ * `unsupported` cases (`automation.app`, `app.install`) before the start.
+ */
 const APP_FETCH_CODES: ReadonlySet<string> = new Set([
   'download_failed',
   'checksum_mismatch',
   'platform_mismatch',
   'protected_app',
   'baseline_app',
+  'baseline_unknown',
   'wrong_target',
+  'invalid_app',
   'install_failed',
-  'unsupported',
 ]);
+
+/** Shortest and longest local path of a library app the Hub believes from a Node. */
+const APP_PATH_MIN = 8;
+const APP_PATH_MAX = 4096;
+
+/**
+ * The Node's path of a session's library app, or null when it is not one: every reply on the
+ * tunnel has it replaced, so a short or relative value could rewrite unrelated text.
+ */
+function readableAppPath(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length < APP_PATH_MIN || value.length > APP_PATH_MAX) return null;
+  // POSIX, or a Windows drive path.
+  return value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) ? value : null;
+}
 
 function isAppLibraryError(err: unknown): err is AppLibraryError {
   return err instanceof Error && err.name === 'AppLibraryError' && 'status' in err;
@@ -1415,9 +1437,12 @@ export class AutomationService {
       captureAnswer = startAnswer?.capture;
       startNetwork = startProfile ? startAnswer?.network : undefined;
       if (libraryApp) {
-        // Without the file's path Appium would be handed the reference itself.
-        const path = startAnswer?.app?.path;
-        if (!path) throw new Error("the device's Node answered no path for the library app");
+        // Without the file's path Appium would be handed the reference itself. Never quoted:
+        // nothing scrubs it from the reply yet.
+        const path = readableAppPath(startAnswer?.app?.path);
+        if (!path) {
+          throw new Error("the device's Node answered no readable path for the library app");
+        }
         // Set before any request goes down the tunnel, so no reply is read unscrubbed.
         appiumTunnel.app = {
           path,
@@ -1463,10 +1488,15 @@ export class AutomationService {
         starting.app.reason =
           appRefused ?? (profileRefused ? 'network_profile_failed' : 'appium_start_failed');
       }
+      // A build that failed the Node's fetch or checks is not Appium failing (ADR-0036).
       await this.sessions.end(
         outcome.sessionId,
         orgId,
-        profileRefused ? 'network profile not applied' : 'appium_start_failed',
+        profileRefused
+          ? 'network profile not applied'
+          : appRefused
+            ? 'library_app_failed'
+            : 'appium_start_failed',
         'failed',
       );
       const reply = started(
@@ -1766,7 +1796,8 @@ export class AutomationService {
         .then((expiresAt) => {
           if (!expiresAt) renewal.lost = true;
         })
-        .catch(() => undefined)
+        // The session id only: the error could name a path or an address.
+        .catch(() => log.warn(`Lease of starting session ${sessionId} not renewed; trying again`))
         .finally(() => {
           busy = false;
         });

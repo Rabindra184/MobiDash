@@ -709,7 +709,7 @@ export class AppLibraryService {
           (!wanted.udids?.length || wanted.udids.includes(d.udid)),
       )
       .map((d) => d.id);
-    // Never an empty list: a lease request reads that as any device.
+    // An empty list would grant nothing (never "any device"): a refusal the client can act on.
     if (ids.length === 0) {
       throw new AppLibraryError(
         422,

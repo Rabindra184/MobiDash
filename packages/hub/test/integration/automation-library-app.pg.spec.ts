@@ -25,6 +25,7 @@ import { ArtifactService } from '../../src/artifacts/ArtifactService';
 import { ArtifactStore } from '../../src/artifacts/ArtifactStore';
 import type { ArtifactStorageConfig } from '../../src/artifacts/config';
 import { AuditService } from '../../src/audit/AuditService';
+import { categorizeFailure } from '../../src/failures/failureCategories';
 import type { Principal } from '../../src/auth/principal';
 import { DeviceAdminService } from '../../src/device/DeviceAdminService';
 import { LeaseService } from '../../src/lease/LeaseService';
@@ -113,6 +114,14 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
         orderBy: { id: 'asc' },
       });
     const appAudits = () => audits({ action: 'app.install' });
+    /** The reason the session ended with, and that the Hub files it as one that never started. */
+    async function endedNotStarted(reason: string, sessionId?: string) {
+      const request = sessionId
+        ? await db.sessionRequest.findUnique({ where: { id: sessionId } })
+        : await db.sessionRequest.findFirst({ orderBy: { queuedAt: 'desc' } });
+      expect(request.failureReason).to.equal(reason);
+      expect(categorizeFailure(request.failureReason, [])).to.equal('SESSION_NOT_STARTED');
+    }
 
     async function until(what: string, check: () => Promise<boolean> | boolean) {
       for (let i = 0; i < 200; i++) {
@@ -515,6 +524,7 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
       expect(reply.status).to.equal(500);
       expect(body(reply).value.error).to.equal('session not created');
       expect(body(reply).value.message).to.contain('unknown app');
+      await endedNotStarted('library_app_unavailable');
       expect(commandsOf('automation.start'), 'only the first session started').to.have.length(1);
       expect(node.startApps).to.have.length(0);
       await until('the device to be free', async () => {
@@ -529,6 +539,7 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
       const reply = await create({ platformName: 'Android', 'appium:app': `xenon://${app.id}` });
       expect(reply.status).to.equal(500);
       expect(body(reply).value.message).to.contain('upgrade');
+      await endedNotStarted('library_app_unavailable');
       expect(commandsOf('automation.start')).to.have.length(0);
       expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
     });
@@ -562,7 +573,9 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
       );
     });
 
-    for (const code of ['download_failed', 'checksum_mismatch']) {
+    // Every code only the Node's fetch answers a start with (crates/xenon-node apps.rs,
+    // sim_install.rs); `unsupported` and `invalid_params` are not among them.
+    for (const code of ['download_failed', 'checksum_mismatch', 'install_failed', 'invalid_app']) {
       it(`fails the session when the Node refuses the fetch (${code}), and the device keeps its standing`, async () => {
         await start();
         const app = await seedApp();
@@ -574,8 +587,7 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
         noLeak('reply', reply.body, url);
         expect(commandsOf('automation.stop'), 'the Node drops the fetch').to.have.length(1);
         const sessionId = startOf().params.session_id as string;
-        const request = await db.sessionRequest.findUnique({ where: { id: sessionId } });
-        expect(request.failureReason).to.equal('appium_start_failed');
+        await endedNotStarted('library_app_failed', sessionId);
         await timeline.flush();
         noLeak('timeline', JSON.stringify(await db.sessionCommand.findMany()), url);
         const device = await db.device.findFirst({ where: { udid: 'pixel' } });
@@ -586,6 +598,18 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
       });
     }
 
+    it('does not blame the app for a start the Node refuses for another reason (unsupported)', async () => {
+      await start();
+      const app = await seedApp();
+      node.startAppError = { code: 'unsupported', message: 'network capture is not available' };
+      const reply = await create({ platformName: 'Android', 'appium:app': `xenon://${app.id}` });
+      expect(reply.status).to.equal(500);
+      expect(body(reply).value.message).to.contain('Appium did not start');
+      expect(body(reply).value.message).to.not.contain('library app');
+      await endedNotStarted('appium_start_failed');
+      expect((await appAudits()).map((a: any) => a.reason)).to.deep.equal(['appium_start_failed']);
+    });
+
     it('stops the start on the Node when it goes unanswered with an app', async () => {
       await start();
       const app = await seedApp();
@@ -594,19 +618,66 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
       expect(reply.status).to.equal(500);
       expect(node.startApps, 'the start carried the app').to.have.length(1);
       expect(commandsOf('automation.stop'), 'the Node drops the fetch').to.have.length(1);
-      const request = await db.sessionRequest.findFirst({ orderBy: { queuedAt: 'desc' } });
-      expect(request.failureReason).to.equal('appium_start_failed');
+      await endedNotStarted('appium_start_failed');
       expect((await appAudits()).map((a: any) => a.reason)).to.deep.equal(['appium_start_failed']);
     });
 
-    it('fails a start that answers no readable path, and stops it on the Node', async () => {
-      await start();
-      const app = await seedApp();
-      node.automationStartExtra = { app: { path: '' } };
-      const reply = await create({ platformName: 'Android', 'appium:app': `xenon://${app.id}` });
-      expect(reply.status).to.equal(500);
-      expect(appiumCreates(), 'Appium never asked').to.have.length(0);
-      expect(commandsOf('automation.stop')).to.have.length(1);
+    // A path too short or not absolute could match unrelated text in every reply it is scrubbed
+    // from; the client is never told the value.
+    for (const path of ['', 'shop.apk', '/a.apk', 'session-apps/x/shop.apk', 42]) {
+      it(`fails a start that answers no readable path (${JSON.stringify(path)}), and stops it on the Node`, async () => {
+        await start();
+        const app = await seedApp();
+        node.automationStartExtra = { app: { path } };
+        const reply = await create({ platformName: 'Android', 'appium:app': `xenon://${app.id}` });
+        expect(reply.status).to.equal(500);
+        expect(body(reply).value.message).to.contain('no readable path');
+        if (typeof path === 'string' && path !== '') {
+          expect(body(reply).value.message).to.not.contain(path);
+        }
+        expect(appiumCreates(), 'Appium never asked').to.have.length(0);
+        expect(commandsOf('automation.stop')).to.have.length(1);
+        await endedNotStarted('appium_start_failed');
+      });
+    }
+
+    it('honours a provisioning profile that lists more than 64 devices', async () => {
+      // xenon:udids takes at most 64; the profile's devices go to the lease as Device.ids.
+      const listed = Array.from({ length: 70 }, (_, i) => `ios-${String(i).padStart(2, '0')}`);
+      await start(
+        {},
+        {
+          devices: [
+            { udid: 'aaa-unlisted', platform: 'ios', deviceType: 'real' },
+            ...listed.map((udid) => ({ udid, platform: 'ios', deviceType: 'real' })),
+          ],
+        },
+      );
+      const app = await seedApp({ platform: 'ios', packageId: 'com.example.Many' });
+      await db.libraryApp.update({
+        where: { id: app.id },
+        data: {
+          signing: {
+            platform: 'ios',
+            profile: {
+              name: 'many',
+              uuid: null,
+              teamId: 'TEAM123456',
+              kind: 'development',
+              expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+              devices: listed.map((u) => u.toUpperCase()),
+            },
+          },
+        },
+      });
+      const reply = await create({ platformName: 'iOS', 'appium:app': `xenon://${app.id}` });
+      expect(reply.status, reply.body).to.equal(200);
+      expect(startOf().device_udid).to.not.equal('aaa-unlisted');
+      expect(listed).to.include(startOf().device_udid);
+      const sessionId = startOf().params.session_id as string;
+      const request = await db.sessionRequest.findUnique({ where: { id: sessionId } });
+      expect(request.capabilities['xenon:libraryApp'].devices).to.have.length(70);
+      expect(request.capabilities).to.not.have.property('xenon:udids');
     });
 
     it('gives a start that carries an app five more minutes', async () => {

@@ -112,15 +112,22 @@ Appium receives.
 4. A start that carries an app gets **5 more minutes**, on top of the simulator and network
    allowances.
 5. In what is forwarded to Appium, every spelling that held the reference holds the path the Node
-   answered.
+   answered. Only an absolute path of 8 to 4096 characters is believed (anything shorter could
+   match unrelated text in the replies it is scrubbed from); else the start fails, the value
+   unquoted.
 6. **Scrubbing.** From the moment the start answers, every Appium reply on the session's tunnel has
    that exact path, and its JSON-escaped form, replaced by the client's own value before anything
    reads it: the new-session reply, `Session.sessionCapabilities`, the timeline, later replies,
    autowait's polls, healing and vision requests, and the live inspector's reads. A Node error that
    quotes the signed URL has it replaced by `[download URL]`.
 7. A start the Node refuses with one of the fetch codes answers "Xenon could not install the
-   library app <reference>: <code>: <message>"; the session ends `appium_start_failed`. A failed
-   fetch is the Node's failure, never counted toward the device's quarantine.
+   library app <reference>: <code>: <message>"; the session ends `library_app_failed`, filed
+   `SESSION_NOT_STARTED` (ADR-0036), not `appium_start_failed`: the build failed its checks, Appium
+   did not. The fetch codes are only those nothing else in a start answers (`download_failed`,
+   `checksum_mismatch`, `platform_mismatch`, `protected_app`, `baseline_app`, `baseline_unknown`,
+   `wrong_target`, `invalid_app`, `install_failed`); `unsupported` and `invalid_params`, which a
+   start also answers for a tunnel or capture, end it `appium_start_failed`. A failed fetch is the
+   Node's failure, never counted toward the device's quarantine.
 8. A failed or timed-out start sends `automation.stop` when it carried an app (before, only when it
    had a network channel), so the Node drops the fetch and the file.
 
