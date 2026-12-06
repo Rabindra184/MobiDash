@@ -510,6 +510,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   are SQL over the whole range; statuses go through `STATUS_BUCKETS`, since older rows written by the
   retired legacy path carry other statuses. Exports never carry capabilities; CSV cells are formula-neutralised.
   `origin` (`test` default, `manual`, `all`) brings in kept manual sessions; builds are test runs only.
+  A build's page shows its source (`info`) and, when `tests` is not null, a Tests list read from
+  `GET /xenon/api/v1/builds/test-cases`, each test opening its sessions at its window
+  (`SessionEvidence` `at`); `GET /builds` also lists builds with only test cases or information.
 - **Test cases and build traceability** (ADR-0061, `packages/hub/src/testcases/`,
   `routers/v1-build.router.ts`): a `Build` carries its commit, branch, pull request, repository and
   CI run (`xenon:buildInfo` or `PUT /builds/info`); a test case (`test_cases`) is one attempt of a

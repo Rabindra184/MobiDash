@@ -272,8 +272,10 @@ their creation).
 ## Not verified, and known gaps
 
 - **No real-device run.** No device I/O changed: no Node, protocol or Appium path. The dashboard
-  (build header, Tests list) and the `xenon-acceptance` hooks and workflow are separate plans; the
-  first real run is their acceptance check.
+  (build header, Tests list) is done
+  (`docs/superpowers/plans/2026-12-07-test-results-dashboard.md`), checked against seeded data
+  only; the `xenon-acceptance` hooks and workflow are a separate plan, and the first
+  `xenon-acceptance` run remains the acceptance check.
 - **`notRun` mixes clocks**: `queued_at` is the database's, attempts' `ended_at` the Hub's (or, for a
   report, the CI's). A database-stamped settle time would need a migration.
 - **Team visibility on report writes**: a report or build information for a build that has
