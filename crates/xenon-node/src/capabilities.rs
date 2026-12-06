@@ -35,6 +35,7 @@ pub const TIME: &str = "device.time";
 pub const LOCATION: &str = "device.location";
 /// A screen-lock PIN the session sets and cleanup removes (CFG-015, docs/adr/0055).
 pub const SCREEN_LOCK: &str = "device.screen_lock";
+pub const ORIENTATION: &str = "device.orientation";
 
 /// The parts of the Node's configuration that decide what it can do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -152,7 +153,13 @@ pub fn of_device(platform: Platform, udid: &str, features: Features) -> Vec<&'st
     if platform == Platform::Ios && crate::simulator::is_simulator(udid) {
         of_simulator()
     } else {
-        of(platform, features)
+        let mut all = of(platform, features);
+        // An iPad's rotation is not offered: the input runner's orientation was only measured on
+        // an iPhone.
+        if platform == Platform::Ios && crate::ios::is_ipad(udid) {
+            all.retain(|c| *c != ORIENTATION);
+        }
+        all
     }
 }
 
@@ -164,7 +171,14 @@ fn settings(platform: Platform, features: Features) -> Vec<&'static str> {
             // Not dark mode: `cmd uimode night` is refused by Samsung's lock, and no phone was
             // seen to take it. The Node can still set and restore it; it is not offered.
             // The screen lock through `cmd lock_settings` (Android 8+; refused at run time below).
-            let mut all = vec![TIME_ZONE, FONT_SCALE, DISPLAY_DENSITY, TIME, SCREEN_LOCK];
+            let mut all = vec![
+                TIME_ZONE,
+                FONT_SCALE,
+                DISPLAY_DENSITY,
+                TIME,
+                SCREEN_LOCK,
+                ORIENTATION,
+            ];
             // Locale and mock location go through Appium Settings, which the Node installs.
             if features.android_settings {
                 all.extend([LOCALE, LOCATION]);
@@ -180,13 +194,17 @@ fn settings(platform: Platform, features: Features) -> Vec<&'static str> {
             if developer_services(features) {
                 all.push(LOCATION);
             }
+            // Rotation goes through the input runner (iPads are dropped in `of_device`).
+            if features.ios_input {
+                all.push(ORIENTATION);
+            }
             all
         }
     }
 }
 
 /// Every setting capability, for the Node's own checks of `device.configure`.
-pub const SETTINGS: [&str; 8] = [
+pub const SETTINGS: [&str; 9] = [
     LOCALE,
     TIME_ZONE,
     APPEARANCE,
@@ -195,6 +213,7 @@ pub const SETTINGS: [&str; 8] = [
     TIME,
     LOCATION,
     SCREEN_LOCK,
+    ORIENTATION,
 ];
 
 /// Whether `name` is in the vocabulary at all: lease and stream-close commands are not device
@@ -505,5 +524,20 @@ mod tests {
             assert!(is_capability(c), "{c}");
         }
         assert!(!is_capability("device.configure"));
+    }
+
+    #[test]
+    fn orientation_is_offered_on_android_and_real_iphones_only() {
+        assert!(supports_on(Platform::Android, "A-1", NONE, ORIENTATION));
+        let runner = Features {
+            ios_input: true,
+            ..NONE
+        };
+        assert!(supports_on(Platform::Ios, "REAL-ORI", runner, ORIENTATION));
+        assert!(!supports_on(Platform::Ios, "REAL-ORI", NONE, ORIENTATION));
+        crate::simulator::mark_for_test("SIM-1");
+        assert!(!supports_on(Platform::Ios, "SIM-1", runner, ORIENTATION));
+        crate::ios::mark_ipad_for_test("IPAD-ORI");
+        assert!(!supports_on(Platform::Ios, "IPAD-ORI", runner, ORIENTATION));
     }
 }

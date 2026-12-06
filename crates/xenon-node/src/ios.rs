@@ -29,6 +29,33 @@ struct Facts {
     product_type: Option<String>,
 }
 
+static IPADS: std::sync::LazyLock<std::sync::RwLock<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Whether `udid` was described as an iPad (its product type starts `iPad`).
+pub fn is_ipad(udid: &str) -> bool {
+    IPADS.read().unwrap().contains(udid)
+}
+
+fn note_device_class(udid: &str, facts: &Facts) {
+    let ipad = facts
+        .product_type
+        .as_deref()
+        .is_some_and(|t| t.starts_with("iPad"));
+    let mut set = IPADS.write().unwrap();
+    if ipad {
+        set.insert(udid.to_string());
+    } else {
+        set.remove(udid);
+    }
+}
+
+/// For tests elsewhere in the crate: treat `udid` as an iPad.
+#[cfg(test)]
+pub fn mark_ipad_for_test(udid: &str) {
+    IPADS.write().unwrap().insert(udid.to_string());
+}
+
 const IOS_TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn run(program: &str, args: &[&str]) -> Option<String> {
@@ -125,6 +152,7 @@ pub async fn discover(inventory: watch::Sender<Vec<ReportedDevice>>) {
                     if !known.contains_key(udid) {
                         if let Some(facts) = describe(udid).await {
                             info!(udid, model = ?facts.product_type, os = facts.os_version, "iOS device attached");
+                            note_device_class(udid, &facts);
                             known.insert(udid.clone(), facts);
                         }
                     }
