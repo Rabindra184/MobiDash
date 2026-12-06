@@ -63,6 +63,8 @@ describe('dashboard SSO (web/src/ssoModel)', () => {
     expect(deniedMessage('no_role', 'Okta')).to.contain('Xenon role in Okta');
     expect(deniedMessage('no_role', 'Microsoft')).to.contain('Microsoft Entra');
     expect(deniedMessage('bad_token')).to.match(/^Your identity provider/);
+    // The placeholder for a provider saved without a display name is not a name.
+    expect(deniedMessage('no_role', 'single sign-on')).to.equal(deniedMessage('no_role'));
   });
 
   it('says what a test sign-in found, in the provider it tested', () => {

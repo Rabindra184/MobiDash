@@ -177,6 +177,8 @@ export function SecondStepForm({
   const [offer, setOffer] = useState<MfaEnrollment | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The code itself was wrong, not the request (a rate limit, a lost connection).
+  const [wrong, setWrong] = useState(false);
   const [busy, setBusy] = useState(false);
   const errorId = useId();
 
@@ -221,6 +223,7 @@ export function SecondStepForm({
     if (useRecovery ? !recovery.trim() : code.length !== 6) return;
     setBusy(true);
     setError(null);
+    setWrong(false);
     try {
       const res = await loginSecondStep(mfa.challenge, answer);
       if (res.recoveryCodes?.length) {
@@ -236,6 +239,7 @@ export function SecondStepForm({
         return;
       }
       setError(x.message);
+      setWrong((err as ApiError)?.status === 401);
       setCode('');
       setBusy(false);
     }
@@ -262,7 +266,7 @@ export function SecondStepForm({
           key="recovery"
           label="Recovery code"
           hint="None left? Ask an administrator to reset your two-step sign-in."
-          errorId={error ? errorId : undefined}
+          errorId={wrong ? errorId : undefined}
         >
           {(field) => (
             <input
@@ -282,7 +286,7 @@ export function SecondStepForm({
         <GateField
           key="code"
           label={enroll ? 'Code from the app' : 'Code'}
-          errorId={error ? errorId : undefined}
+          errorId={wrong ? errorId : undefined}
         >
           {(field) => <CodeInput {...field} value={code} onChange={setCode} />}
         </GateField>
@@ -297,6 +301,7 @@ export function SecondStepForm({
           onClick={() => {
             setUseRecovery(!useRecovery);
             setError(null);
+            setWrong(false);
           }}
         >
           {useRecovery ? 'Use a code from the app' : 'Use a recovery code'}

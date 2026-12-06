@@ -29,9 +29,15 @@ export const DENIED_REASONS: readonly DeniedReason[] = [
 
 const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
+/** The provider's own name, or null for none and for the placeholder. */
+export const namedProvider = (label: string | null | undefined): string | null =>
+  label && label !== 'single sign-on' ? label : null;
+
 /** How the sign-in pages name the provider, and the directory an administrator manages. */
 function providerNames(provider: string | null | undefined) {
-  const name = provider || 'your identity provider';
+  // An unnamed provider is labelled "single sign-on" (the Hub's and the settings page's
+  // placeholder), which is not a name to put in these sentences.
+  const name = namedProvider(provider) ?? 'your identity provider';
   return { name, Name: capital(name), directory: name === 'Microsoft' ? 'Microsoft Entra' : name };
 }
 

@@ -68,6 +68,7 @@ import {
 } from './auth';
 import {
   deniedMessage,
+  namedProvider,
   orgSlugFrom,
   recalledSsoProvider,
   rememberSsoProvider,
@@ -287,7 +288,7 @@ const ROLE_NAMES: Record<string, string> = {
 
 /** Where a single sign-on ends when it did not sign anyone in: refused, or a test. */
 function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () => void }) {
-  const provider = recalledSsoProvider(tabStore());
+  const provider = namedProvider(recalledSsoProvider(tabStore()));
   if (route.kind === 'denied') {
     return (
       <div className="space-y-6">
@@ -500,15 +501,19 @@ function ForgotForm({ initialEmail, onBack }: { initialEmail: string; onBack: ()
   const [done, setDone] = useState<string | null>(null);
   const errorId = useId();
   const [error, setError] = useState<string | null>(null);
+  // The Hub rejected the address itself, not the request (a rate limit, no mail, no network).
+  const [wrong, setWrong] = useState(false);
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!email.trim()) return;
     setBusy(true);
     setError(null);
+    setWrong(false);
     try {
       setDone((await forgotPassword(email.trim())).message);
     } catch (err) {
+      setWrong((err as ApiError)?.status === 400);
       setError(signInErrorText(err));
     } finally {
       setBusy(false);
@@ -528,7 +533,7 @@ function ForgotForm({ initialEmail, onBack }: { initialEmail: string; onBack: ()
     <form onSubmit={submit} className="space-y-6">
       <BackLink onClick={onBack}>Back to sign in</BackLink>
       <Head title="Reset your password" note="We'll email you a link to set a new password." />
-      <GateField label="Email" errorId={error ? errorId : undefined}>
+      <GateField label="Email" errorId={wrong ? errorId : undefined}>
         {(field) => (
           <input
             {...field}
@@ -556,6 +561,7 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
   const [keyInput, setKey] = useState('');
   const errorId = useId();
   const [error, setError] = useState<string | null>(null);
+  const [wrong, setWrong] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const submit = async (e: FormEvent) => {
@@ -564,6 +570,7 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
     if (!key) return;
     setBusy(true);
     setError(null);
+    setWrong(false);
     setKeyTransport(key);
     try {
       await fetchMe();
@@ -572,6 +579,7 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
     } catch (err) {
       const e2 = err as ApiError;
       setKeyTransport(null);
+      setWrong(e2?.status === 401);
       setError(e2?.status === 401 ? 'Invalid API key.' : `Check failed: ${signInErrorText(err)}`);
       setBusy(false);
     }
@@ -591,7 +599,7 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
         }
       />
       {notice && <GateNotice>{notice}</GateNotice>}
-      <GateField label="API key" errorId={error ? errorId : undefined}>
+      <GateField label="API key" errorId={wrong ? errorId : undefined}>
         {(field) => (
           <input
             {...field}
@@ -614,8 +622,6 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
 }
 
 // ───────── Invite and reset links ─────────
-const MISMATCH = 'The passwords do not match.';
-
 function LinkPage({
   link,
   onSignIn,
@@ -629,6 +635,8 @@ function LinkPage({
   const [password, setPassword] = useState('');
   const [repeat, setRepeat] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // The field the error is about; none for a rate limit or a lost connection.
+  const [wrong, setWrong] = useState<'password' | 'repeat' | null>(null);
   const [busy, setBusy] = useState(false);
   const [mfa, setMfa] = useState<MfaChallenge | null>(null);
   const errorId = useId();
@@ -666,17 +674,17 @@ function LinkPage({
   // The Hub's answer decides which page this is, not the path segment of the link.
   const invite = info.purpose === 'invite';
 
-  const mismatch = error === MISMATCH;
-
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!password) return;
     if (!invite && password !== repeat) {
-      setError(MISMATCH);
+      setError('The passwords do not match.');
+      setWrong('repeat');
       return;
     }
     setBusy(true);
     setError(null);
+    setWrong(null);
     setKeyTransport(null);
     try {
       if (invite) {
@@ -694,6 +702,8 @@ function LinkPage({
       onSignIn('Your password was changed. Sign in with the new one.');
     } catch (err) {
       const e2 = err as ApiError;
+      // A wrong current password (401) or one the policy refuses (400).
+      setWrong(e2?.status === 401 || e2?.status === 400 ? 'password' : null);
       if (e2?.status === 401) {
         setError(
           'An account with this email already exists: enter its current password to accept.',
@@ -774,7 +784,7 @@ function LinkPage({
               ? 'New to Xenon: choose one (at least 12 characters). Already have an account: enter its current password.'
               : 'At least 12 characters.'
           }
-          errorId={error && !mismatch ? errorId : undefined}
+          errorId={wrong === 'password' ? errorId : undefined}
         >
           {(field) => (
             // No minLength on an invitation: the field may take an existing account's password.
@@ -790,7 +800,7 @@ function LinkPage({
           )}
         </GateField>
         {!invite && (
-          <GateField label="Repeat new password" errorId={mismatch ? errorId : undefined}>
+          <GateField label="Repeat new password" errorId={wrong === 'repeat' ? errorId : undefined}>
             {(field) => (
               <PasswordInput
                 {...field}
