@@ -65,6 +65,25 @@ describe('Hub Config', () => {
     }
   });
 
+  it('XENON_MANUAL_SESSION_GRACE_HOURS defaults to 24, accepts 0 and 168, refuses -1, 169 and text', () => {
+    const env = { DATABASE_URL: 'file:./test.db' };
+    expect(parseConfig(env).manualSessionGraceHours).to.equal(24);
+    expect(
+      parseConfig({ ...env, XENON_MANUAL_SESSION_GRACE_HOURS: '' }).manualSessionGraceHours,
+    ).to.equal(24);
+    for (const ok of [0, 1, 168]) {
+      expect(
+        parseConfig({ ...env, XENON_MANUAL_SESSION_GRACE_HOURS: String(ok) })
+          .manualSessionGraceHours,
+      ).to.equal(ok);
+    }
+    for (const bad of ['-1', '169', '1.5', 'a day']) {
+      expect(() => parseConfig({ ...env, XENON_MANUAL_SESSION_GRACE_HOURS: bad }), bad).to.throw(
+        'XENON_MANUAL_SESSION_GRACE_HOURS',
+      );
+    }
+  });
+
   it('should throw if DATABASE_URL is missing', () => {
     const env = { XENON_PORT: '4723', XENON_DB_PROVIDER: 'sqlite' };
     expect(() => parseConfig(env as any)).to.throw('DATABASE_URL');

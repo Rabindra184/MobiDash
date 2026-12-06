@@ -111,6 +111,7 @@ lease's `owner_id`.
 | `kind`                                  | `session`, or `sdk_lease`: a waiting SDK lease's place in line (ADR-0030); never a session   |
 | `traced`                                | the queue writes its spans: a lease-only session (ADR-0040); false on `/wd/hub`              |
 | `trace_parent`                          | its inbound W3C `traceparent`, normalised (nullable); `tracestate` is not kept               |
+| `manual`                                | a manual session (the dashboard's take control, ADR-0059); never a group or `/wd/hub`        |
 
 Index: `(state, priority, queued_at)`, `held_device_id`; unique `(group_id, group_index)` and
 `(group_id, group_role)`. A group's members always share state, priority, queue time and deadline.
@@ -184,6 +185,12 @@ test's `xenon: setSessionName`, `tags` a JSON list filled by `xenon: addTag` (AD
 `trace_id` is the session's trace (ADR-0040); `trace_parent` is, for a lease-only session, the
 `traceparent` its `xenon.session` span is parented by when it ends: the request's own, else its
 `xenon.session.create` span. Null on `/wd/hub`, whose spans live in the process running Appium.
+`origin` is `test` or `manual` (ADR-0059); a manual row has `kept_at`, `kept_by_type`,
+`kept_by_id` and `kept_reason` (`keep`, `recording`, `screenshot`, `mark`, `bookmark`, `backfill`)
+once its tester keeps it. Unkept (`origin = 'manual' AND kept_at IS NULL`, `UNKEPT_MANUAL_SQL`) it
+is listed nowhere but its tester's recent list and is purged, with the rows filed under it, a
+grace period after `"endTime"` (`ManualSessionSweeper`); its `session_requests` row stays. Partial
+index `session_unkept_manual_idx (organization_id, "endTime")` on unkept rows (migration SQL only).
 
 ### `session_commands` (`SessionCommand`, ADR-0026)
 
@@ -395,6 +402,7 @@ to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); th
 | `20261130010000_library_app_build_target` | `library_apps.build_target` (XEN-188)                                                       |
 | `20261130020000_session_trace_parent`     | `session_requests.traced`, `trace_parent`; `Session.trace_parent` (ADR-0040)                |
 | `20261130030000_healing_settings`         | `healing_settings` (an organisation's self-healing default, ADR-0031)                       |
+| `20261205130000_manual_sessions`          | `Session` `origin`, `kept_*`; `session_requests.manual`; backfill (ADR-0059)                |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

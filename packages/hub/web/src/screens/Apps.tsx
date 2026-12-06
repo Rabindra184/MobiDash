@@ -27,6 +27,7 @@ import {
 } from '../primitives';
 import { Page, compactFieldStyle, sectionStyle } from './Account';
 import { useMe } from '../LoginGate';
+import { mayStartManual } from '../manualSessionModel';
 import {
   appAction,
   appDownloadUrl,
@@ -1013,7 +1014,7 @@ function InstallDialog({
   startAppId: string;
   onClose: () => void;
 }) {
-  const { me } = useMe();
+  const { me, mode } = useMe();
   const devices = useResource(fetchDevices, { pollMs: 0 });
   const installable = groups.filter((g) => signingOf(g.builds[0]).kind !== 'expired');
   const start = apps.find((a) => a.id === startAppId) ?? installable[0]?.builds[0];
@@ -1096,7 +1097,8 @@ function InstallDialog({
         let sid: string | null = null;
         try {
           set(d.udid, 'control');
-          const c = await takeControl(d.udid);
+          // A person's install session is manual (no history); anyone else's as before.
+          const c = await takeControl(d.udid, { manual: mayStartManual(me, mode) });
           if (!c.ok) throw new Error(c.reason);
           sid = c.sessionId;
           sessions.current.set(d.udid, sid);

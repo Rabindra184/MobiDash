@@ -108,8 +108,13 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
     }
     // Android's logcat and the iPhone's syslog relay need nothing configured.
     all.push(LOGS);
-    // Through Appium Settings' input method; iOS gives the clipboard only to the app in front.
-    if platform == Platform::Android && features.android_settings {
+    // Android through Appium Settings' input method; an iPhone through CoreDevice, which needs
+    // Developer Mode (`ios_pasteboard.rs`; `stamp` leaves it off an iOS too old for it).
+    let clipboard = match platform {
+        Platform::Android => features.android_settings,
+        Platform::Ios => developer_services(features),
+    };
+    if clipboard {
         all.push(CLIPBOARD);
     }
     all.push(CLEANUP);
@@ -232,14 +237,24 @@ pub fn supports_on(platform: Platform, udid: &str, features: Features, capabilit
     of_device(platform, udid, features).contains(&capability)
 }
 
+/// Whether lockdown offers CoreDeviceProxy, the way to CoreDevice services: iOS 17.4 and later.
+fn has_core_device(os_version: &str) -> bool {
+    let mut parts = os_version.split('.').map(|p| p.parse::<u32>().ok());
+    let major = parts.next().flatten();
+    let minor = parts.next().flatten().unwrap_or(0);
+    major.is_some_and(|major| (major, minor) >= (17, 4))
+}
+
 /// The inventory as the Hub should see it: each device with its capabilities.
 pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDevice> {
     devices
         .into_iter()
         .map(|mut d| {
+            let old_iphone = d.platform == Platform::Ios && !has_core_device(&d.os_version);
             d.capabilities = Some(
                 of_device(d.platform, &d.udid, features)
                     .iter()
+                    .filter(|c| !(old_iphone && **c == CLIPBOARD))
                     .chain(
                         crate::network_profile::capabilities_of(d.platform, &d.udid, &d.os_version)
                             .iter(),
@@ -476,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn logs_everywhere_and_the_clipboard_only_on_android_with_appium_settings() {
+    fn logs_everywhere_and_the_clipboard_where_it_can_be_read() {
         for p in [Platform::Android, Platform::Ios] {
             assert!(supports(p, NONE, LOGS));
             assert!(!supports(p, NONE, CLIPBOARD));
@@ -489,9 +504,35 @@ mod tests {
         assert!(of(Platform::Android, NONE).contains(&PASTE));
         assert!(!of(Platform::Ios, ALL).contains(&PASTE));
         assert!(!of_simulator().contains(&PASTE));
-        assert!(!supports(Platform::Ios, ALL, CLIPBOARD));
+        // An iPhone's through CoreDevice, which needs Developer Mode, as a runner implies.
+        assert!(supports(Platform::Ios, ALL, CLIPBOARD));
+        assert!(!of_simulator().contains(&CLIPBOARD));
         assert!(is_capability(CLIPBOARD) && is_capability(LOGS));
         assert!(!is_capability("device.logs.close"));
+    }
+
+    #[test]
+    fn an_iphone_older_than_ios_17_4_is_not_offered_the_clipboard() {
+        let iphone = |os: &str| -> ReportedDevice {
+            serde_json::from_value(serde_json::json!({
+                "udid": format!("IPHONE-{os}"),
+                "platform": "ios",
+                "os_version": os,
+                "ready": true,
+            }))
+            .unwrap()
+        };
+        let offered = |os: &str| {
+            let stamped = stamp(vec![iphone(os)], ALL);
+            let capabilities = stamped[0].capabilities.clone().unwrap();
+            capabilities.contains(&CLIPBOARD.to_string())
+        };
+        for os in ["17.4", "17.5.1", "18.0", "27.2.1"] {
+            assert!(offered(os), "{os}");
+        }
+        for os in ["16.7", "17.0", "17.3.1", "", "unknown"] {
+            assert!(!offered(os), "{os}");
+        }
     }
 
     #[test]

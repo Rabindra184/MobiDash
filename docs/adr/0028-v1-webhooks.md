@@ -1,6 +1,6 @@
 # ADR-0028: v1 webhooks: an outbox written by the change, a signed, guarded sender
 
-Status: accepted, 2026-11-26
+Status: accepted, 2026-11-26; amended 2026-12-05 (manual sessions send no session events, ADR-0059)
 
 Superseded in part by XEN-070 (2026-11-29): the legacy `/xenon/api/webhooks`, its
 `WebhookDispatcher` and `EventBus`, and the `WebhookConfig` / `WebhookDelivery` tables are removed;
@@ -125,3 +125,13 @@ No delivery to a real Slack workspace or other outside service; every receiver w
 server. The DNS rebinding guard is exercised through `localhost`, not a name whose answer changes.
 What a Node dropping and coming back sends (each of its devices offline, then new) follows from
 the trigger's rule but was not run with a Node.
+
+## Amendment, 2026-12-05: manual sessions send no session events (ADR-0059)
+
+A manual session (the dashboard's take control, `manual: true` on `POST /xenon/api/v1/sessions`,
+`Session.origin = 'manual'`) queues no `session_started`, `session_failed` or `session_stopped`,
+kept or not: `SessionHistory.started`, `ended` and `recoverOrphans` decide it in the row's own
+transaction. Keeping one later sends nothing. A behaviour change for integrations that counted
+take-control sessions; no event or field is renamed or removed, and test sessions are unchanged.
+Sessions a bootstrap key, service account or open dev mode takes control with are still test
+sessions and still send them. Optional webhooks for kept manual sessions are left for later.

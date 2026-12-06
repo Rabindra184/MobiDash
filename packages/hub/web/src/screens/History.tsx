@@ -33,14 +33,24 @@ import { PerformanceTrend } from './PerformanceTrend';
 import {
   downloadRuns,
   fetchFailedRuns,
+  fetchRecentManualSessions,
   fetchRunPage,
   fetchRunSummary,
   fetchV1Build,
   fetchV1Builds,
+  keepSession,
 } from '../api';
-import type { BuildDevice, BuildSummary, RunFilter, RunSession, RunSummary } from '../api';
+import type {
+  BuildDevice,
+  BuildSummary,
+  RecentManualSession,
+  RunFilter,
+  RunSession,
+  RunSummary,
+} from '../api';
 import type { V1Session } from '../types';
 import { buildKey, padDays } from '../runModel';
+import { deletedIn, failureWords, manualStatus } from '../manualSessionModel';
 import { formatDur, relTime } from '../format';
 
 type Period = '24h' | '7d' | '30d' | 'all';
@@ -85,6 +95,14 @@ const STATUS_CHIP_TONE: Record<string, StateTone | undefined> = {
   running: 'busy',
   other: 'off',
 };
+
+/** Test runs by default: a manual session (take control) is listed only once its tester kept it. */
+type Origin = NonNullable<RunFilter['origin']>;
+const ORIGIN_OPTIONS: [Origin, string][] = [
+  ['test', 'Tests'],
+  ['manual', 'Manual'],
+  ['all', 'All'],
+];
 
 const BUILD_TONE: Record<BuildSummary['status'], { tone: StateTone; label: string }> = {
   running: { tone: 'busy', label: 'Running' },
@@ -366,8 +384,8 @@ function ResultsPanel({
 
 // ───────── Session table ─────────
 
-/** Loads the filtered sessions a page at a time; `filter` changing starts over. */
-function useRunPages(filter: RunFilter) {
+/** Loads the filtered sessions a page at a time; `filter` or `refresh` changing starts over. */
+function useRunPages(filter: RunFilter, refresh = 0) {
   const [sessions, setSessions] = useState<RunSession[]>([]);
   const [next, setNext] = useState<{ before: string; beforeId: string } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -397,7 +415,7 @@ function useRunPages(filter: RunFilter) {
   useEffect(() => {
     setSessions([]);
     void load(null);
-  }, [load]);
+  }, [load, refresh]);
 
   return {
     sessions,
@@ -418,7 +436,8 @@ function useLinkedRun(id: string | null, loaded: RunSession[], loading: boolean)
   useEffect(() => {
     if (!id || onPage || loading || found?.id === id) return;
     let live = true;
-    fetchRunPage({ q: id }, null, 20)
+    // Any origin: a link may name a kept manual session while the list shows tests.
+    fetchRunPage({ q: id, origin: 'all' }, null, 20)
       .then((page) => {
         if (live) setFound({ id, session: page.sessions.find((s) => s.id === id) ?? null });
       })
@@ -446,8 +465,11 @@ function SessionTable({
   onInspect,
   openId: linkedId,
   onOpenChange,
+  refresh,
 }: {
   filter: RunFilter;
+  /** Changing it loads the list again (a manual session was just kept). */
+  refresh?: number;
   /** The session whose evidence is open, when the address bar holds it (`#/sessions/<id>`). */
   openId?: string | null;
   onOpenChange?: (id: string | null, opts?: { replace?: boolean }) => void;
@@ -466,7 +488,7 @@ function SessionTable({
   empty: ReactNode;
 }) {
   const th = stickyHeader ? stickyTh : undefined;
-  const { sessions, loading, error, more } = useRunPages(filter);
+  const { sessions, loading, error, more } = useRunPages(filter, refresh);
   const [ownOpenId, setOwnOpenId] = useState<string | null>(null);
   const linked = onOpenChange !== undefined;
   const openId = linked ? (linkedId ?? null) : ownOpenId;
@@ -563,6 +585,14 @@ function SessionTable({
                       >
                         {titleOf(s)}
                       </button>
+                      {s.origin === 'manual' && (
+                        <span
+                          title="Take control on the dashboard, kept by its tester"
+                          style={{ flex: 'none', fontSize: 12, color: 'var(--text-muted)' }}
+                        >
+                          Manual
+                        </span>
+                      )}
                       {s.recording && (
                         <span
                           title="Recorded"
@@ -594,7 +624,14 @@ function SessionTable({
                     )}
                   </td>
                   <td>
-                    {['passed', 'failed', 'running'].includes(statusWord(s.status)) ? (
+                    {manualStatus(s) === 'Running' ? (
+                      <StatusBadge status="running" size="sm" />
+                    ) : manualStatus(s) === 'Ended' ? (
+                      // A manual session has no result: never passed or failed.
+                      <Status tone="off" size="sm">
+                        Ended
+                      </Status>
+                    ) : ['passed', 'failed', 'running'].includes(statusWord(s.status)) ? (
                       <StatusBadge status={statusWord(s.status)} size="sm" />
                     ) : (
                       <Status tone="off" size="sm">
@@ -709,13 +746,19 @@ function SessionTable({
   );
 }
 
-/** The summary of `filter`, refreshed; `null` asks for nothing (and answers null). */
-function useSummary(filter: RunFilter | null): RunSummary | null {
+/**
+ * The summary of `filter`, refreshed (and at once when `refresh` changes); `null` asks for
+ * nothing (and answers null).
+ */
+function useSummary(filter: RunFilter | null, refresh = 0): RunSummary | null {
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const key = JSON.stringify(filter);
+  const shownKey = useRef<string | null>(null);
   useEffect(() => {
     let live = true;
-    setSummary(null);
+    // A new filter clears the old figures; a refresh of the same one keeps them until it answers.
+    if (shownKey.current !== key) setSummary(null);
+    shownKey.current = key;
     if (key === 'null') return;
     const load = () =>
       fetchRunSummary(JSON.parse(key))
@@ -728,7 +771,7 @@ function useSummary(filter: RunFilter | null): RunSummary | null {
       live = false;
       clearInterval(timer);
     };
-  }, [key]);
+  }, [key, refresh]);
   return summary;
 }
 
@@ -826,6 +869,110 @@ function ActiveFilter({
   );
 }
 
+// ───────── Recent manual sessions ─────────
+
+/**
+ * The signed-in person's own take-control sessions they have not kept: listed nowhere else, and
+ * deleted a grace period after they end. Nothing is shown when there are none.
+ */
+function RecentManual({ onKept }: { onKept: (s: RecentManualSession) => void }) {
+  const [recent, setRecent] = useState<{
+    sessions: RecentManualSession[];
+    graceHours: number | null;
+  } | null>(null);
+  const [keeping, setKeeping] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  /** Kept here: a list answer already on its way when Keep succeeded must not bring one back. */
+  const keptIds = useRef(new Set<string>());
+
+  const load = useCallback(
+    () =>
+      fetchRecentManualSessions()
+        .then(setRecent)
+        .catch(() => undefined),
+    [],
+  );
+  useEffect(() => {
+    void load();
+    // Sessions end and time runs out while the page is open.
+    const timer = setInterval(() => {
+      setNow(Date.now());
+      void load();
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  const unkept = recent?.sessions.filter((s) => !keptIds.current.has(s.id)) ?? [];
+  if (!recent || unkept.length === 0) return null;
+
+  const keep = async (s: RecentManualSession) => {
+    setKeeping(s.id);
+    setError(null);
+    try {
+      await keepSession(s.id);
+      keptIds.current.add(s.id);
+      // A new object, so the row goes at once.
+      setRecent((r) => r && { ...r });
+      onKept(s);
+    } catch (err) {
+      setError(failureWords(err, 'The session could not be kept'));
+    } finally {
+      setKeeping(null);
+    }
+  };
+
+  return (
+    <Panel
+      noPad
+      style={sectionStyle}
+      title="Recent manual sessions"
+      subtitle="Devices you took control of. Only you see these; keep one to add it to Sessions."
+    >
+      {error && (
+        <div role="alert" style={{ padding: '8px 16px' }}>
+          <FieldError>{error}</FieldError>
+        </div>
+      )}
+      <ul className="m-0 list-none p-0">
+        {unkept.map((s) => (
+          <li
+            key={s.id}
+            className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-2.5 last:border-b-0"
+          >
+            <div className="min-w-0 flex-1 basis-48">
+              <div className="flex min-w-0 items-center gap-2">
+                <PlatformBadge os={s.platform} size={14} />
+                <span className="truncate text-sm text-ink" title={s.deviceName ?? s.udid}>
+                  {s.deviceName ?? s.udid}
+                </span>
+                <span className="mono flex-none text-xs text-text-muted">{s.id.slice(0, 8)}</span>
+              </div>
+              <div className="text-xs leading-4 text-text-muted">
+                {manualStatus(s) === 'Running' ? 'Running' : 'Ended'} · started{' '}
+                <span title={new Date(s.startedAt).toLocaleString()}>{relTime(s.startedAt)}</span>
+                {s.failureReason ? ` · ${s.failureReason}` : ''}
+              </div>
+            </div>
+            <span className="tabnum whitespace-nowrap text-xs text-text-secondary">
+              {deletedIn(s.purgeAt, now, recent.graceHours)}
+            </span>
+            <Btn
+              variant="secondary"
+              size="sm"
+              disabled={keeping !== null}
+              title="Keep this session in Sessions, with anything stored under it"
+              onClick={() => void keep(s)}
+            >
+              {keeping === s.id ? 'Keeping…' : 'Keep'}
+            </Btn>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
 // ───────── Sessions page ─────────
 
 export function SessionsPage({
@@ -852,7 +999,10 @@ export function SessionsPage({
   const [recorded, setRecorded] = useState('');
   const [overLimit, setOverLimit] = useState(false);
   const [build, setBuild] = useState<string | null>(initialFilter?.build ?? null);
+  const [origin, setOrigin] = useState<Origin>('test');
   const [message, setMessage] = useState<string | null>(null);
+  /** Bumped when a manual session is kept, so the list shows it under Manual or All. */
+  const [refresh, setRefresh] = useState(0);
   // `since` is taken when the period changes, not on every render.
   const [since, setSince] = useState(() => sinceOf(period));
   useEffect(() => setSince(sinceOf(period)), [period]);
@@ -869,13 +1019,16 @@ export function SessionsPage({
     ...(overLimit ? { overLimit: true } : {}),
     ...(build ? { build } : {}),
     ...(since ? { since } : {}),
+    // Tests is the Hub's default; the totals, the list and the export all follow this.
+    ...(origin !== 'test' ? { origin } : {}),
   };
   const filter: RunFilter = {
     ...(status ? { status: status as RunFilter['status'] } : {}),
     ...unfiltered,
   };
   // The status buttons count every status, so their numbers come from the summary without one.
-  const all = useSummary(unfiltered);
+  // A kept manual session changes the counts under Manual and All.
+  const all = useSummary(unfiltered, refresh);
   const statusCounts: Record<string, number | undefined> = all
     ? {
         '': all.current.total,
@@ -906,6 +1059,14 @@ export function SessionsPage({
         onOverLimit={() => setOverLimit(true)}
       />
       <PerformanceTrend filter={unfiltered} by="day" collapsible />
+      <RecentManual
+        onKept={(s) => {
+          setRefresh((n) => n + 1);
+          setMessage(
+            `Kept the session on ${s.deviceName ?? s.udid}. It is listed under Origin: Manual.`,
+          );
+        }}
+      />
       <Panel noPad style={sectionStyle}>
         <div
           role="tablist"
@@ -948,6 +1109,12 @@ export function SessionsPage({
             value={period}
             setValue={(v) => setPeriod(v as Period)}
             options={PERIODS}
+          />
+          <FilterPill
+            label="origin"
+            value={origin}
+            setValue={(v) => setOrigin(v as Origin)}
+            options={ORIGIN_OPTIONS}
           />
           <FilterPill
             label="recording"
@@ -1001,6 +1168,7 @@ export function SessionsPage({
           onInspect={onInspect}
           openId={openSession}
           onOpenChange={onOpenSession}
+          refresh={refresh}
           empty={
             <EmptyState
               icon={IconSessions}

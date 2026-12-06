@@ -100,6 +100,11 @@ export interface HubConfig {
   healingRetentionDays?: number;
   /** XENON_METRICS_RETENTION_DAYS: how long session CPU and memory are kept; 0 forever. 30. */
   metricsRetentionDays?: number;
+  /**
+   * XENON_MANUAL_SESSION_GRACE_HOURS: how long an ended manual session the tester has not kept
+   * stays (still keepable) before it is purged; 0 to 168, 24 by default. Every Hub should agree.
+   */
+  manualSessionGraceHours?: number;
 }
 
 /** A whole number of days, or the default when unset; a bad value refuses to start. */
@@ -132,6 +137,16 @@ function metricsRetention(raw: string | undefined): number {
     throw new Error(
       'XENON_METRICS_RETENTION_DAYS must be a whole number of days (0 keeps forever)',
     );
+  }
+  return n;
+}
+
+/** Whole hours from 0 to 168, 24 when unset; a bad value refuses to start. */
+function manualSessionGrace(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 24;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > 168) {
+    throw new Error('XENON_MANUAL_SESSION_GRACE_HOURS must be whole hours from 0 to 168');
   }
   return n;
 }
@@ -190,6 +205,7 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     ),
     healingRetentionDays: healingRetention(env.XENON_HEALING_RETENTION_DAYS),
     metricsRetentionDays: metricsRetention(env.XENON_METRICS_RETENTION_DAYS),
+    manualSessionGraceHours: manualSessionGrace(env.XENON_MANUAL_SESSION_GRACE_HOURS),
     mcpRefreshIdleDays: positiveDays(
       'XENON_MCP_REFRESH_IDLE_DAYS',
       env.XENON_MCP_REFRESH_IDLE_DAYS,

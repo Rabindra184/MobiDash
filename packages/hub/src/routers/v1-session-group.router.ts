@@ -10,6 +10,7 @@ import { PoolAccessError, SelectorError, TeamRequiredError } from '../device/sel
 import { SdkLeaseError } from '../lease/SdkLeaseService';
 import {
   GroupRequestError,
+  manualRefusal,
   type LeasedSessionService,
   type SessionGroupOutcome,
 } from '../session/LeasedSessionService';
@@ -81,6 +82,9 @@ export function makeV1SessionGroupRouter(
   router.post('/', canCreate, async (req, res) => {
     try {
       const body = req.body ?? {};
+      // A group can run a test: refused, never silently created as a test group.
+      const refused = manualRefusal(body, 'A session group');
+      if (refused) return res.status(400).json(refused);
       const waitMs = optionalNumber(body.waitMs);
       const outcome = await sessions.createGroup(req.principal!, body.devices, {
         ttlMs: optionalNumber(body.ttlMs),

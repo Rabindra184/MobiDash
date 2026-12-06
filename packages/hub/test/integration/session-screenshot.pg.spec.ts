@@ -17,7 +17,9 @@ import {
   ScreenshotError,
   ScreenshotService,
 } from '../../src/session/ScreenshotService';
+import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
+import { ManualSessions } from '../../src/session/manualSessions';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
@@ -87,6 +89,7 @@ const ME = principal('tester');
 
   beforeEach(async () => {
     await db.artifact.deleteMany();
+    await db.session.deleteMany();
     await db.sessionRequest.deleteMany();
     await db.deviceLease.deleteMany();
     await db.device.deleteMany();
@@ -124,6 +127,7 @@ const ME = principal('tester');
       queue: new SessionQueue(db),
       maxGrantAttempts: 1,
       gateway,
+      history: new SessionHistory(db),
     });
     const artifacts = new ArtifactService(db, null, null);
     shots = new ScreenshotService({
@@ -131,6 +135,7 @@ const ME = principal('tester');
       leases: new LeaseService(db),
       gateway,
       capabilitiesOf: capabilitiesReader(db),
+      manual: new ManualSessions(db),
       artifacts: {
         get storageConfigured() {
           return storage;
@@ -232,5 +237,69 @@ const ME = principal('tester');
     expect((await failure(shots.take(ME, sessionId))).code).to.equal('screenshot_missing');
     onScreenshot = async () => ({ artifact_id: await storedScreenshot(sessionId, 'org_other') });
     expect((await failure(shots.take(ME, sessionId))).code).to.equal('screenshot_missing');
+  });
+
+  /** The dashboard's take control: a manual session of a person signed in by cookie. */
+  const TESTER: Principal = { ...principal('tester'), via: 'cookie' };
+  async function manualSession(): Promise<string> {
+    const created: any = await sessions.create(
+      TESTER,
+      { platformName: 'Android' },
+      { manual: true },
+    );
+    expect(created.status).to.equal('ALLOCATED');
+    return created.sessionId;
+  }
+  const keptOf = async (id: string) =>
+    ((await db.$queryRawUnsafe(`SELECT kept_reason FROM "Session" WHERE id = $1`, id)) as any[])[0]
+      .kept_reason;
+  const asked = () => sent.filter((c) => c.commandType === SCREENSHOT_COMMAND).length;
+
+  it('a screenshot by the creator keeps the session before the Node is asked, even when the capture fails', async () => {
+    const id = await manualSession();
+    onScreenshot = async () => {
+      throw new CommandError('failed', 'screenshot_failed: no picture', 'screenshot_failed');
+    };
+    expect((await failure(shots.take(TESTER, id))).code).to.equal('screenshot_failed');
+    expect(asked()).to.equal(1);
+    expect(await keptOf(id)).to.equal('screenshot');
+  });
+
+  it('a screenshot the Hub refuses before asking the Node keeps nothing', async () => {
+    const id = await manualSession();
+    supports = false;
+    expect((await failure(shots.take(TESTER, id))).code).to.equal('not_supported_by_node');
+    supports = true;
+    await db.device.updateMany({
+      where: { udid: 'pixel-9' },
+      data: { reportedCapabilities: JSON.stringify(['device.cleanup']) },
+    });
+    expect((await failure(shots.take(TESTER, id))).code).to.equal('unsupported');
+    expect(asked()).to.equal(0);
+    expect(await keptOf(id)).to.equal(null);
+  });
+
+  it("an admin's screenshot on someone's unkept session is 409 manual_not_kept, sends nothing and keeps nothing", async () => {
+    const id = await manualSession();
+    const admin = principal('admin', 'org_admin');
+    const error = await failure(shots.take(admin, id));
+    expect([error.status, error.code, error.message]).to.deep.equal([
+      409,
+      'manual_not_kept',
+      'the tester has not kept this session',
+    ]);
+    expect(asked()).to.equal(0);
+    expect(await keptOf(id)).to.equal(null);
+
+    // Once the tester keeps it, the admin's screenshot follows the existing rules.
+    await new ManualSessions(db).keep(TESTER, id, 'keep');
+    expect((await shots.take(admin, id)).kind).to.equal('screenshot');
+    expect(asked()).to.equal(1);
+  });
+
+  it("refuses an engineer on someone else's unkept session as before, 403", async () => {
+    const id = await manualSession();
+    expect((await failure(shots.take(principal('someone-else'), id))).status).to.equal(403);
+    expect(await keptOf(id)).to.equal(null);
   });
 });

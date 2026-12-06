@@ -40,6 +40,8 @@ import {
   artifactDownloadUrl,
   deviceCan,
   fetchFarmDevices,
+  fetchRecentManualSessions,
+  keepSession,
   openScreen,
   readClipboard,
   releaseControl,
@@ -69,6 +71,14 @@ import { toast } from '../toast';
 import type { FarmDevice } from '../api';
 import { useMe } from '../LoginGate';
 import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
+import {
+  failureWords,
+  keptLine,
+  keptStateOf,
+  mayStartManual,
+  unkeptLine,
+  withKeepNotice,
+} from '../manualSessionModel';
 
 // Android key codes.
 /** The protocol's bound on one paste. */
@@ -468,7 +478,7 @@ function DeviceViewer({
   };
   const supported = decoderSupported();
   // Control leases a session and sends input: hidden without both permissions (the Hub enforces).
-  const { can } = useMe();
+  const { can, me, mode: signIn } = useMe();
   const mayControl = can('devices:control') && can('sessions:create');
   // The live inspector's own Appium session (docs/adr/0042); input goes under it while it runs.
   const inspector = useInspector(device.udid, device.platform === 'ios' ? 'ios' : 'android');
@@ -665,9 +675,11 @@ function DeviceViewer({
       if (control) {
         setControl(null);
       } else {
-        const outcome = await takeControl(device.udid);
-        if (outcome.ok) setControl(outcome.sessionId);
-        else setMessage(outcome.reason);
+        const outcome = await takeControl(device.udid, { manual: mayStartManual(me, signIn) });
+        if (outcome.ok) {
+          setControlManual(outcome.manual);
+          setControl(outcome.sessionId);
+        } else setMessage(outcome.reason);
       }
     } finally {
       setBusy(false);
@@ -689,6 +701,52 @@ function DeviceViewer({
     if (!control) setConfirmRelease(false);
   }, [control]);
 
+  // Take control is a manual session: no history unless the tester keeps it. One this tab just
+  // took starts unkept; it is kept by Keep or by storing evidence here (a screenshot). The Hub is
+  // asked only for its grace period, never the keep route just to ask (that would keep it).
+  const [kept, setKept] = useState<{ reason: string | null } | null>(null);
+  /** The held session is manual: only then is there anything to keep, or a line about it. */
+  const [controlManual, setControlManual] = useState(false);
+  const [graceHours, setGraceHours] = useState<number | null>(null);
+  const [keeping, setKeeping] = useState(false);
+  const [keepError, setKeepError] = useState<string | null>(null);
+  /** The session held now, for answers that arrive after control changed. */
+  const controlRef = useRef(control);
+  controlRef.current = control;
+  useEffect(() => {
+    setKept(null);
+    setKeepError(null);
+    if (!control || !controlManual) return;
+    let live = true;
+    fetchRecentManualSessions()
+      .then((r) => live && setGraceHours(r.graceHours))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [control, controlManual]);
+  /** The tester's own storing action succeeded: the Hub kept the session for that reason. */
+  // Only for the session still held: an answer that arrives after control changed is another's.
+  const keptBy = (sessionId: string, reason: string) => {
+    if (controlRef.current === sessionId) setKept((k) => k ?? { reason });
+  };
+  const keepNow = async () => {
+    if (!control) return;
+    const sessionId = control;
+    setKeeping(true);
+    setKeepError(null);
+    try {
+      const answer = await keepSession(sessionId);
+      if (controlRef.current === sessionId) setKept({ reason: answer.keptReason });
+    } catch (err) {
+      if (controlRef.current === sessionId) {
+        setKeepError(failureWords(err, 'The session could not be kept'));
+      }
+    } finally {
+      setKeeping(false);
+    }
+  };
+
   const clipboard = async () => {
     if (!control) return;
     setReading(true);
@@ -708,13 +766,26 @@ function DeviceViewer({
     setMessage(null);
     try {
       const taken = await takeScreenshot(control);
+      keptBy(control, 'screenshot');
       setShot({ id: taken.id, name: taken.name ?? 'screenshot.png' });
       // A preview from the same signed link a download uses; none if it cannot be made.
       artifactDownloadUrl(taken.id)
         .then((url) => setShot((s) => (s && s.id === taken.id ? { ...s, url } : s)))
         .catch(() => undefined);
     } catch (err: any) {
-      setMessage(err?.message ?? 'The screenshot failed');
+      setMessage(failureWords(err, 'The screenshot failed'));
+      // The Hub keeps the session before the Node captures, so a failed capture may still have
+      // kept it: no longer among the caller's unkept sessions means kept.
+      const sessionId = control;
+      if (controlManual) {
+        fetchRecentManualSessions()
+          .then((r) => {
+            if (controlRef.current === sessionId && keptStateOf(sessionId, r.sessions).kept) {
+              setKept((k) => k ?? { reason: null });
+            }
+          })
+          .catch(() => undefined);
+      }
     } finally {
       setShooting(false);
     }
@@ -1386,6 +1457,31 @@ function DeviceViewer({
                         </div>
                       ))}
                     </dl>
+                    {control && controlManual && (
+                      <div
+                        role="status"
+                        className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-control border border-line px-3 py-2"
+                      >
+                        <span className="min-w-0 flex-1 basis-40 text-xs leading-5 text-text-secondary">
+                          {kept ? keptLine(kept.reason) : unkeptLine(graceHours)}
+                        </span>
+                        {!kept && (
+                          <Btn
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={keeping}
+                            title="Keep this session in Sessions, with anything stored under it"
+                            onClick={() => void keepNow()}
+                          >
+                            {keeping ? 'Keeping…' : 'Keep'}
+                          </Btn>
+                        )}
+                        {keepError && (
+                          <FieldError style={{ flexBasis: '100%' }}>{keepError}</FieldError>
+                        )}
+                      </div>
+                    )}
                   </section>
                   {!control && mayControl && (
                     <p className="m-0 rounded-control bg-inset px-3 py-2.5 text-xs leading-5 text-text-muted">
@@ -1402,6 +1498,10 @@ function DeviceViewer({
                           'Saved to this session',
                           () => void screenshot(),
                           !control || shooting,
+                          withKeepNotice(
+                            'Save a still of the screen to this session',
+                            !!control && controlManual && !kept,
+                          ),
                         ),
                       control &&
                         can('artifacts:read') &&
