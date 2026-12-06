@@ -87,13 +87,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
           createdById: 'tester',
         },
       });
-      const created = await sessions.create(
-        ME,
-        { platformName: 'Android', 'xenon:build': 'nightly' },
-        { ttlMs: 150 },
-      );
+      const created = await sessions.create(ME, {
+        platformName: 'Android',
+        'xenon:build': 'nightly',
+      });
+      expect(created.status).to.equal('ALLOCATED');
       // Overdue but not swept: the lease row is still ACTIVE, as after a Hub that was down.
-      await sleep(350);
+      // Expired by hand: a TTL short enough to wait out can also run out before create answers.
+      await db.deviceLease.updateMany({ data: { expiresAt: new Date(Date.now() - 60_000) } });
 
       let failed: string[] = [];
       const audited: any[] = [];
