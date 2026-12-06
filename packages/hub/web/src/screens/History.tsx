@@ -1480,7 +1480,9 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                         }}
                       >
                         {b.status === 'failed'
-                          ? `${b.failed} failed of ${b.total} sessions`
+                          ? b.tests && b.tests.total > 0
+                            ? `${b.tests.failed} failed of ${b.tests.total} tests`
+                            : `${b.failed} failed of ${b.total} sessions`
                           : `${b.running} of ${b.total} sessions running · started ${relTime(Date.parse(b.startedAt))}`}
                       </span>
                     </span>

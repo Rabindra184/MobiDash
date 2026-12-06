@@ -8143,9 +8143,10 @@ components:
           type: string
           enum: [running, failed, passed, other]
           description: >-
-            From its sessions: `running` while a session runs, else `failed` if any failed, else
-            `passed`, else `other` (also for a build with no session, only test cases or
-            information)
+            `running` while a session runs. Else a test with a verdict decides: `failed` if a
+            test's newest attempt failed, else `passed` if one passed (a suite may end a session
+            as failed on purpose). With none, from its sessions: `failed` if any failed, else
+            `passed`. `other` otherwise (also for a build with no session and no test verdict)
         total: { type: integer }
         passed: { type: integer }
         failed: { type: integer }

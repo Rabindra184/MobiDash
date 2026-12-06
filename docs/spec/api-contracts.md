@@ -466,8 +466,9 @@ totals and export are the session routes above with `?build=`.
 | `GET /by-name` | one build (`?name=`), or `404` when the organisation has no session in it                                                                                                                            |
 
 A build: `{ name, status, total, passed, failed, running, other, startedAt, lastActivityAt }`;
-`status` is `running` while one of its sessions runs, else `failed` if any failed, else `passed`
-(`other` when none has a verdict). Builds hold test runs only, never a manual session (ADR-0059).
+`status` is `running` while a session runs; else a test with a verdict decides (`failed` if a
+test's newest attempt failed, else `passed` if one passed), and with none the sessions do (`failed`
+if any failed, else `passed`); `other` when none has a verdict. Builds hold test runs only, never a manual session (ADR-0059).
 
 ## v1 session groups — `/xenon/api/v1/session-groups` (Built, XEN-130)
 

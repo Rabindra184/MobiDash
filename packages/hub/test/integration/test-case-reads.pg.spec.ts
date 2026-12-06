@@ -358,6 +358,8 @@ type Link = { session: string; role?: string; from?: number; to?: number; status
       expect(one!.tests).to.deep.equal(MIXED_COUNTS);
       expect(one!.info).to.deep.equal(MIXED_INFO);
       expect(one!.total).to.equal(2);
+      // Its sessions all ended, so a test left running does not hold it; a failed one fails it.
+      expect(one!.status).to.equal('failed');
 
       const [listed] = (await runs.builds(A)).builds;
       expect(listed.name).to.equal('mixed');
@@ -411,7 +413,8 @@ type Link = { session: string; role?: string; from?: number; to?: number; status
 
       for (const p of [teammate, outsider]) {
         const build = await runs.build(A, 'report-only', await scopeOf(p));
-        expect(build).to.include({ name: 'report-only', total: 0, status: 'other' });
+        // No session, so no session counts; its verdict is its tests' (one failed).
+        expect(build).to.include({ name: 'report-only', total: 0, status: 'failed' });
         expect(build!.devices).to.deep.equal([]);
         expect(build!.info).to.deep.equal({ branch: 'release' });
         expect(build!.tests).to.include({ total: 2, passed: 1, failed: 1 });
@@ -468,7 +471,7 @@ type Link = { session: string; role?: string; from?: number; to?: number; status
       expect(builds.map((b) => b.name)).to.deep.equal(['info-only', 'report-only', 'plain']);
       const { devices: _d, ...one } = (await runs.build(A, 'report-only'))!;
       expect(builds[1]).to.deep.equal(one);
-      expect(builds[1]).to.include({ total: 0, status: 'other' });
+      expect(builds[1]).to.include({ total: 0, status: 'passed' });
       expect(builds[0].info).to.deep.equal({ branch: 'release' });
       expect(builds[0].tests).to.equal(null);
       expect((await runs.builds(B)).builds.map((b) => b.name)).to.not.include('report-only');
