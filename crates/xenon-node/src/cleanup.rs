@@ -1867,6 +1867,29 @@ impl Cleaner {
         }
     }
 
+    /// Put an iPhone back to portrait through the input runner. A read-back that still says
+    /// landscape fails the round; one that could not be read is noted, not failed.
+    async fn upright_ios(&self, runners: &mut Runners) -> Result<Step, Failure> {
+        const STEP: &str = "orientation";
+        let Some(runner) = runners.get_or_start().await? else {
+            return Ok(skipped(
+                STEP,
+                "putting the iPhone back to portrait needs the input runner (XENON_IOS_INPUT_XCTESTRUN)",
+            ));
+        };
+        let shown = timeout(STEP_TIMEOUT, runner.set_orientation(Orientation::Portrait))
+            .await
+            .map_err(|_| failed("putting the iPhone back to portrait timed out"))?
+            .map_err(|e| failed(format!("putting the iPhone back to portrait: {e:#}")))?;
+        match shown {
+            Shown::Portrait => Ok(done(STEP, None)),
+            Shown::Unknown => Ok(done(STEP, Some("not read back".into()))),
+            Shown::Landscape => Err(failed(
+                "the iPhone stayed in landscape after being asked to turn back to portrait",
+            )),
+        }
+    }
+
     async fn clean(
         &self,
         platform: Platform,
@@ -2129,6 +2152,12 @@ impl Cleaner {
                 },
                 None => skipped("home", "no input runner is running for this device"),
             }),
+        }
+
+        // Whoever turned the phone, the next session finds it upright. The runner stays the
+        // one a stream runs, else one started here (`clean` stops it on every path).
+        if platform == Platform::Ios {
+            report.steps.push(self.upright_ios(runners).await?);
         }
 
         // After the app in front is stopped, so nothing puts the text back.
@@ -3416,7 +3445,7 @@ esac
         }
     }
 
-    struct FakeRunner(Calls);
+    struct FakeRunner(Calls, Shown);
 
     impl Runner for FakeRunner {
         fn home(&self) -> BoxFuture<'_, Result<()>> {
@@ -3439,13 +3468,18 @@ esac
                     .lock()
                     .unwrap()
                     .push(format!("rotate {}", to.as_str()));
-                Ok(Shown::Unknown)
+                Ok(self.1)
             })
         }
     }
 
     /// A way to start a `FakeRunner`, as the stream manager offers one for a cleanup.
     fn startable(calls: &Calls) -> Runners {
+        startable_showing(calls, Shown::Portrait)
+    }
+
+    /// As `startable`, with the orientation the runner reads back after a rotation.
+    fn startable_showing(calls: &Calls, shown: Shown) -> Runners {
         let calls = calls.clone();
         Runners::new(
             None,
@@ -3453,7 +3487,7 @@ esac
                 calls.lock().unwrap().push("runner started".into());
                 let stopping = calls.clone();
                 Ok(Started {
-                    runner: Arc::new(FakeRunner(calls)) as Arc<dyn Runner>,
+                    runner: Arc::new(FakeRunner(calls, shown)) as Arc<dyn Runner>,
                     stop: Box::pin(async move {
                         stopping.lock().unwrap().push("runner stopped".into());
                     }),
@@ -3642,10 +3676,123 @@ esac
                 "set VoiceOverTouchEnabledByiTunes=0",
                 "set ZoomTouchEnabledByiTunes=0",
                 "home",
+                "rotate portrait",
                 "runner stopped",
             ],
             "the runner and the store app are never stopped or wiped"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn puts_every_iphone_back_to_portrait() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        // Nothing in this lease asked for a rotation: the phone may still have been turned.
+        let running = Runners::new(
+            Some(Arc::new(FakeRunner(calls.clone(), Shown::Portrait))),
+            None,
+        );
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, running)
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        assert_eq!(step(&body, "orientation")["status"], "done");
+        assert!(calls
+            .lock()
+            .unwrap()
+            .contains(&"rotate portrait".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn starts_a_runner_to_put_an_iphone_back_when_none_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        // Every app was there before the lease, none is development-signed but the beta,
+        // which the baseline lacks (so it is uninstalled, not cleared): nothing else needs the runner.
+        std::fs::write(
+            dir.path().join("node.cleanup.json"),
+            r#"{"SER":["com.corp.adhoc","com.store.maps","dev.xenon.InputAgent.xctrunner"]}"#,
+        )
+        .unwrap();
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, startable(&calls))
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        assert_eq!(step(&body, "orientation")["status"], "done");
+        let calls = calls.lock().unwrap();
+        let at = |c: &str| {
+            calls
+                .iter()
+                .position(|x| x == c)
+                .unwrap_or_else(|| panic!("{c}: {calls:?}"))
+        };
+        assert!(at("runner started") < at("rotate portrait"));
+        assert!(at("rotate portrait") < at("runner stopped"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fails_the_cleanup_when_the_iphone_stays_landscape() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        let result = cleaner
+            .run(
+                &command(),
+                Some(Platform::Ios),
+                0,
+                startable_showing(&calls, Shown::Landscape),
+            )
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "cleanup_failed");
+        assert!(error.message.contains("landscape"), "{error:?}");
+        assert_eq!(
+            calls.lock().unwrap().last().map(String::as_str),
+            Some("runner stopped"),
+            "a runner started for the cleanup does not outlive a failure"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skips_putting_an_iphone_back_when_no_runner_is_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, _, _) = ios_cleaner(dir.path(), None);
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, Runners::none())
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        let orientation = step(&body, "orientation");
+        assert_eq!(orientation["status"], "skipped");
+        assert!(orientation["detail"]
+            .as_str()
+            .unwrap()
+            .contains("XENON_IOS_INPUT_XCTESTRUN"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn notes_when_the_iphone_could_not_be_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        let result = cleaner
+            .run(
+                &command(),
+                Some(Platform::Ios),
+                0,
+                startable_showing(&calls, Shown::Unknown),
+            )
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        let orientation = step(&body, "orientation");
+        assert_eq!(orientation["status"], "done");
+        assert_eq!(orientation["detail"], "not read back");
     }
 
     #[cfg(unix)]
@@ -3694,14 +3841,22 @@ esac
         assert!(calls.lock().unwrap().is_empty(), "nothing was wiped");
 
         // A runner a stream already runs is used, and left running.
-        let running = Runners::new(Some(Arc::new(FakeRunner(calls.clone()))), None);
+        let running = Runners::new(
+            Some(Arc::new(FakeRunner(calls.clone(), Shown::Portrait))),
+            None,
+        );
         let result = cleaner
             .run(&command(), Some(Platform::Ios), 0, running)
             .await;
         assert_eq!(result.result.unwrap()["cleared"], json!(["com.corp.beta"]));
         assert_eq!(
             *calls.lock().unwrap(),
-            ["stop com.corp.beta", "wipe com.corp.beta", "home"]
+            [
+                "stop com.corp.beta",
+                "wipe com.corp.beta",
+                "home",
+                "rotate portrait"
+            ]
         );
     }
 
