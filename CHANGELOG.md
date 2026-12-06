@@ -20,6 +20,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Fixed
 
+- **An iPhone session could run on another WebDriverAgent** (`crates/xenon-node/src/wda.rs`): the
+  Node took the first ready `/status` on the phone's port as its own runner, so one left running
+  there carried the session even while the phone refused the Node's. A WebDriverAgent or input
+  runner is now ready only once its own `xcodebuild` output says it is serving that port, and an
+  untrusted developer certificate is named as the reason.
 - **An AI agent could start a phone session but not drive it** (ADR-0030): appium-mcp's WebDriver
   library sends the URL's credential with the create only, so finds, screenshots and the session
   delete were refused 401. A create made with `xenon_session_capabilities`' token now answers

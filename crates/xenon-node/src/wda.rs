@@ -29,7 +29,9 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 /// on port"). Xenon's other runners listen elsewhere (input runner 8200, iOS agent 8300), and a
 /// new runner ends an older one of its own bundle when it launches. Another WebDriverAgent left
 /// running on the phone (Appium's own also defaults to 8100) is not ended, so a runner that cannot
-/// listen is started again on the next port, up to [`DEVICE_PORT_TRIES`] ports.
+/// listen is started again on the next port, up to [`DEVICE_PORT_TRIES`] ports. That other one
+/// answers `/status` as ours would, so a start is ready only once its own runner has said it is
+/// serving ([`serving_on`]).
 pub const DEVICE_PORT: u16 = 8100;
 /// Never used, but always bound by WebDriverAgent; moves with [`DEVICE_PORT`].
 pub const DEVICE_MJPEG_PORT: u16 = 9100;
@@ -184,11 +186,91 @@ pub fn port_taken(log: &str) -> bool {
     log.contains("Unable to start web server on port") || log.contains("abort() called")
 }
 
+/// Whether the runner xcodebuild started has said, in xcodebuild's output, that its server
+/// listens on `device_port`. WebDriverAgent logs this only after it has bound the port, so it is
+/// what tells this start's runner from another one answering on that port.
+pub fn serving_on(log: &str, device_port: u16) -> bool {
+    log.contains(&format!(":{device_port}<-ServerURLHere"))
+}
+
+/// Why xcodebuild's output says the phone would not launch the runner, if it does.
+pub fn launch_refused(log: &str) -> Option<&'static str> {
+    log.contains("Developer App Certificate is not trusted")
+        .then_some("the iPhone does not trust the runner's developer certificate: trust it in Settings, General, VPN & Device Management")
+}
+
+/// xcodebuild's output so far. Lossy: it relays the phone's own log lines, and one byte that is
+/// not UTF-8 must not hide the rest.
+pub fn read_log(log: &Path) -> String {
+    String::from_utf8_lossy(&std::fs::read(log).unwrap_or_default()).into_owned()
+}
+
 /// Why xcodebuild's output says it is waiting on the phone, if it does.
 pub fn waiting_on_the_device(log: &str) -> Option<&'static str> {
     // The only wait seen on hardware so far (iOS 27.2.1, Xcode 26.6).
     (log.contains("Unlock iPhone to Continue") || log.contains("the device is locked"))
         .then_some("the iPhone is locked: unlock it (and turn off auto-lock on lab phones)")
+}
+
+/// Wait until the runner `xcodebuild` started, writing to `log`, is the one answering on `port`.
+/// A `/status` answer alone is not enough: another WebDriverAgent left running on the phone gives
+/// the same one, even while this start's runner is being refused.
+async fn wait_ready(
+    port: u16,
+    device_port: u16,
+    xcodebuild: &mut ProcessTree,
+    log: &Path,
+    limit: Duration,
+) -> Result<()> {
+    let started = Instant::now();
+    let mut answered = false;
+    loop {
+        if let Ok(r) =
+            crate::http::request(port, "GET", "/status", None, Duration::from_secs(2)).await
+        {
+            if r.status == 200
+                && serde_json::from_str::<Value>(&r.body)
+                    .map(|v| v["value"]["ready"] == true)
+                    .unwrap_or(false)
+            {
+                if serving_on(&read_log(log), device_port) {
+                    return Ok(());
+                }
+                answered = true;
+            }
+        }
+        if xcodebuild.has_exited() {
+            let text = read_log(log);
+            if port_taken(&text) {
+                bail!("{PORT_TAKEN} ({device_port}); see {}", log.display());
+            }
+            if let Some(reason) = launch_refused(&text) {
+                bail!("{reason}; see {}", log.display());
+            }
+            bail!(
+                "xcodebuild exited before WebDriverAgent was ready (an expired provisioning profile or a locked phone?); see {}",
+                log.display()
+            );
+        }
+        // xcodebuild waits without end for these; say so now rather than at the timeout.
+        if let Some(reason) = waiting_on_the_device(&read_log(log)) {
+            bail!("{reason}; see {}", log.display());
+        }
+        if started.elapsed() > limit {
+            if answered {
+                bail!(
+                    "another runner answers on the phone's port {device_port}, and the one this Node started never said it was serving (restart the iPhone to end the other); see {}",
+                    log.display()
+                );
+            }
+            bail!(
+                "WebDriverAgent did not start within {} s; see {}",
+                limit.as_secs(),
+                log.display()
+            );
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
 }
 
 impl Wda {
@@ -247,46 +329,7 @@ impl Wda {
         };
 
         let started = Instant::now();
-        let ready = loop {
-            if let Ok(r) =
-                crate::http::request(port, "GET", "/status", None, Duration::from_secs(2)).await
-            {
-                if r.status == 200
-                    && serde_json::from_str::<Value>(&r.body)
-                        .map(|v| v["value"]["ready"] == true)
-                        .unwrap_or(false)
-                {
-                    break Ok(());
-                }
-            }
-            if xcodebuild.has_exited() {
-                if std::fs::read_to_string(&log).is_ok_and(|text| port_taken(&text)) {
-                    break Err(anyhow::anyhow!(
-                        "{PORT_TAKEN} ({device_port}); see {}",
-                        log.display()
-                    ));
-                }
-                break Err(anyhow::anyhow!(
-                    "xcodebuild exited before WebDriverAgent was ready (an expired provisioning profile or a locked phone?); see {}",
-                    log.display()
-                ));
-            }
-            // xcodebuild waits without end for these; say so now rather than at the timeout.
-            if let Some(reason) = std::fs::read_to_string(&log)
-                .ok()
-                .and_then(|text| waiting_on_the_device(&text))
-            {
-                break Err(anyhow::anyhow!("{reason}; see {}", log.display()));
-            }
-            if started.elapsed() > READY_TIMEOUT {
-                break Err(anyhow::anyhow!(
-                    "WebDriverAgent did not start within {} s; see {}",
-                    READY_TIMEOUT.as_secs(),
-                    log.display()
-                ));
-            }
-            sleep(Duration::from_millis(500)).await;
-        };
+        let ready = wait_ready(port, device_port, &mut xcodebuild, &log, READY_TIMEOUT).await;
         let wda = Wda {
             port,
             xcodebuild,
@@ -331,8 +374,66 @@ impl Wda {
     }
 }
 
+/// Stand-ins for the readiness tests of both iOS runners.
+#[cfg(test)]
+pub(crate) mod fakes {
+    use crate::process_tree::ProcessTree;
+    use std::path::Path;
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::process::Command;
+
+    /// A line a real runner logged when its server had started (iOS 27.2.1, Xcode 26.6).
+    pub(crate) fn serving_line(port: u16) -> String {
+        format!("2026-12-06 06:23:52.514859+0530 WebDriverAgentRunner-Runner[22173:7953075] ServerURLHere->http://192.168.0.101:{port}<-ServerURLHere")
+    }
+
+    /// What xcodebuild says when the phone will not launch the runner.
+    pub(crate) const UNTRUSTED: &str = "The application could not be launched because the Developer App Certificate is not trusted.";
+
+    /// Something that answers as a ready runner at once, whoever's it is. Its port.
+    pub(crate) async fn answering_runner() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    let n = stream.read(&mut request).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..n]);
+                    let body = if request.contains("/window/size") {
+                        r#"{"value":{"width":390,"height":844}}"#
+                    } else if request.starts_with("POST /session") {
+                        r#"{"value":{"sessionId":"s1"}}"#
+                    } else {
+                        r#"{"value":{"ready":true}}"#
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    /// An xcodebuild that is `script`, with the log it writes to as `$1`.
+    pub(crate) fn xcodebuild(script: &str, log: &Path) -> ProcessTree {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", script, "fake-xcodebuild"])
+            .arg(log)
+            .stdin(Stdio::null());
+        ProcessTree::spawn(command, Duration::from_secs(1)).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fakes::{answering_runner, serving_line, UNTRUSTED};
     use super::*;
 
     fn strings(args: &[&str]) -> Vec<String> {
@@ -536,5 +637,55 @@ mod tests {
         assert!(!port_taken(
             "The test runner failed to initialize for UI testing"
         ));
+    }
+
+    /// `wait_ready` for a runner on device port 8100 whose xcodebuild is `script`, while
+    /// something already answers on the forward.
+    async fn start_beside_another_runner(script: &str, limit: Duration) -> (Result<()>, Duration) {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("runner.log");
+        std::fs::write(&log, "").unwrap();
+        let port = answering_runner().await;
+        let mut xcodebuild = fakes::xcodebuild(script, &log);
+        let started = Instant::now();
+        let ready = wait_ready(port, 8100, &mut xcodebuild, &log, limit).await;
+        let took = started.elapsed();
+        xcodebuild.stop().await;
+        (ready, took)
+    }
+
+    #[tokio::test]
+    async fn another_runners_answer_does_not_hide_a_refused_launch() {
+        let script = format!("sleep 1; echo '{UNTRUSTED}' >> \"$1\"; exit 65");
+        let (ready, _) = start_beside_another_runner(&script, Duration::from_secs(30)).await;
+        let error = ready.unwrap_err().to_string();
+        assert!(error.contains("does not trust"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn ready_waits_for_the_runner_this_start_launched_to_say_it_is_serving() {
+        let script = format!(
+            "sleep 1; echo '{}' >> \"$1\"; exec sleep 300",
+            serving_line(8100)
+        );
+        let (ready, took) = start_beside_another_runner(&script, Duration::from_secs(30)).await;
+        ready.unwrap();
+        assert!(took >= Duration::from_secs(1), "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn a_port_another_runner_holds_is_reported_so_the_next_one_is_tried() {
+        let script = "sleep 1; echo 'Last attempt to start web server failed: Unable to start web server on port 8100' >> \"$1\"; exit 65";
+        let (ready, _) = start_beside_another_runner(script, Duration::from_secs(30)).await;
+        let error = ready.unwrap_err().to_string();
+        assert!(error.contains(PORT_TAKEN), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_runner_serving_another_port_is_not_this_one() {
+        let script = format!("echo '{}' >> \"$1\"; exec sleep 300", serving_line(8101));
+        let (ready, _) = start_beside_another_runner(&script, Duration::from_secs(2)).await;
+        let error = ready.unwrap_err().to_string();
+        assert!(error.contains("another runner"), "{error}");
     }
 }
