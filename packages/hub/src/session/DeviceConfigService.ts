@@ -27,7 +27,7 @@ export const DEVICE_SETTINGS = {
   location: { param: 'location', capability: 'device.location' },
   // A PIN the session sets and cleanup removes, Android only (CFG-015, ADR-0055).
   screenLock: { param: 'screen_lock', capability: 'device.screen_lock' },
-  // Portrait or landscape, once; cleanup puts it back (ADR-0060).
+  // Portrait or landscape, once; cleanup puts it back (CFG-004, ADR-0024).
   orientation: { param: 'orientation', capability: 'device.orientation' },
 } as const;
 
@@ -195,18 +195,24 @@ export interface DeviceConfigAnswer {
 
 const isOrientation = (v: unknown): v is Orientation => v === 'portrait' || v === 'landscape';
 
-/** The Node's `orientation` answer, only when both fields are what the protocol allows. */
-function orientationAnswer(result: Record<string, unknown> | undefined) {
+/**
+ * What was asked is the request's own orientation, never the Node's echo of it; the Node's
+ * `current` is kept only when it is a value the protocol allows.
+ */
+function orientationAnswer(
+  asked: unknown,
+  result: Record<string, unknown> | undefined,
+): DeviceConfigAnswer['orientation'] {
   const o = result?.orientation as Record<string, unknown> | null | undefined;
-  if (!o || typeof o !== 'object') return undefined;
-  if (!isOrientation(o.requested)) return undefined;
+  if (!isOrientation(asked) || !o || typeof o !== 'object') return undefined;
   if (!isOrientation(o.current) && o.current !== 'unknown') return undefined;
-  return { requested: o.requested, current: o.current as Orientation | 'unknown' };
+  return { requested: asked, current: o.current as Orientation | 'unknown' };
 }
 
 /**
- * Locale, time zone, appearance, font scale, density, clock, location and screen-lock PIN of the
- * device a session holds (CFG-001–003, CFG-015, CFG-017–019; ADR-0024, ADR-0055). The command
+ * Locale, time zone, appearance, font scale, density, clock, location, screen-lock PIN and
+ * orientation of the device a session holds (CFG-001–004, CFG-015, CFG-017–019; ADR-0024,
+ * ADR-0055). The command
  * carries the lease's fencing token, so nothing is changed for a lease that has moved on, and the
  * Node's cleanup puts every change back when the lease ends (CFG-020).
  */
@@ -295,7 +301,9 @@ export class DeviceConfigService {
       return refuse(commandError(err));
     }
     await audit?.record({ ...event, outcome: 'success' });
-    const orientation = settings.includes('orientation') ? orientationAnswer(result) : undefined;
+    const orientation = settings.includes('orientation')
+      ? orientationAnswer(params.orientation, result)
+      : undefined;
     return { applied: settings, ...(orientation ? { orientation } : {}) };
   }
 }

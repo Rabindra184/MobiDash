@@ -284,6 +284,13 @@ const ME = principal('tester');
         orientation: { requested: 'landscape', current: 'portrait' },
       });
       expect(configured()[0].params).to.deep.equal({ orientation: 'landscape' });
+      // What was asked is reported, whatever the Node echoes as requested.
+      onConfigure = async () => ({
+        applied: ['orientation'],
+        orientation: { requested: 'portrait', current: 'landscape' },
+      });
+      const echoed = await config.configure(ME, sessionId, { orientation: 'landscape' });
+      expect(echoed.orientation).to.deep.equal({ requested: 'landscape', current: 'landscape' });
       // Anything else the Node says is not passed on.
       onConfigure = async () => ({
         applied: ['orientation'],
