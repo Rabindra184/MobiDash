@@ -313,6 +313,75 @@ const ref = (testCase: string, extra: Partial<TestRef> = {}): TestRef => ({
       expect(await db.testCaseSession.count()).to.equal(200);
     });
 
+    it('a window closed skipped, and only skipped, is skipped', async () => {
+      await session('s1', { build: 'nightly' });
+      await cases.openWindow(A, 's1', ref('A'), at(1));
+      await cases.closeWindow(A, 's1', { status: 'skipped', message: null }, at(2));
+      const [tc] = await testCases();
+      expect(tc.status).to.equal('skipped');
+    });
+
+    it('a failed window fails its test while another of its sessions still runs', async () => {
+      await session('s1', { build: 'nightly' });
+      const other = await session('s2', { build: 'nightly' });
+      await link(other, ref('Chat', { role: 'receiver' }));
+      await cases.openWindow(A, 's1', ref('Chat', { role: 'sender' }), at(1));
+      await cases.closeWindow(A, 's1', { status: 'failed', message: null }, at(2));
+      const [tc] = await testCases();
+      expect(tc.sessions).to.have.length(2);
+      expect(tc.status).to.equal('failed');
+    });
+
+    it('passed beside skipped, or beside no verdict, is no verdict', async () => {
+      for (const second of [{ status: 'skipped' as const, message: null }, null]) {
+        const id = second ? 'Mixed-skipped' : 'Mixed-none';
+        await session(`${id}-1`, { build: 'nightly' });
+        await session(`${id}-2`, { build: 'nightly' });
+        await cases.openWindow(A, `${id}-1`, ref(id), at(1));
+        await cases.openWindow(A, `${id}-2`, ref(id), at(1));
+        await cases.closeWindow(A, `${id}-1`, { status: 'passed', message: null }, at(2));
+        await cases.closeWindow(A, `${id}-2`, second, at(2));
+        const tc = await db.testCase.findFirst({ where: { testId: id } });
+        expect(tc.status, id).to.equal('unknown');
+      }
+    });
+
+    it('a session that has ended takes no window', async () => {
+      const s = await session('s1', { build: 'nightly' });
+      await end(s, 'success');
+      expect(await cases.openWindow(A, 's1', ref('Late'), at(6))).to.deep.equal({
+        refused: 'not_running',
+      });
+      expect(await db.testCase.count()).to.equal(0);
+      expect(await db.testCaseSession.count()).to.equal(0);
+    });
+
+    it('a window waiting on the session while it ends is refused once it has ended', async () => {
+      await session('s1', { build: 'nightly' });
+      let opening: Promise<unknown> | undefined;
+      await db.$transaction(async (tx: any) => {
+        await tx.$queryRawUnsafe(`SELECT id FROM "Session" WHERE id = 's1' FOR UPDATE`);
+        opening = cases.openWindow(A, 's1', ref('Late'), at(6));
+        // Wait until openWindow is blocked on this transaction's row lock, then end the session.
+        for (let tries = 0; ; tries++) {
+          const waiting: unknown[] = await db.$queryRawUnsafe(
+            `SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%'`,
+          );
+          if (waiting.length > 0) break;
+          if (tries > 200) throw new Error('openWindow never waited on the session row');
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        await tx.session.update({
+          where: { id: 's1' },
+          data: { status: 'success', endTime: at(5) },
+        });
+        await cases.sessionEnded(tx, A, 's1', 'success', at(5));
+      });
+      expect(await opening).to.deep.equal({ refused: 'not_running' });
+      expect(await db.testCase.count()).to.equal(0);
+      expect(await db.testCaseSession.count()).to.equal(0);
+    });
+
     it('a manual session is never linked', async () => {
       await session('m1', { build: 'nightly', manual: true });
       expect(await cases.openWindow(A, 'm1', ref('A'))).to.deep.equal({ refused: 'manual' });

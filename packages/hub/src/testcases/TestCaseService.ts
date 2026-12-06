@@ -8,6 +8,8 @@
  * it needs in one sorted statement, after any `Session` or link row locks and before it writes a
  * test case, so two of them never wait on each other's keys. Settling is a later statement than
  * the lock, so it reads every change committed by whoever held the key before.
+ * Hence a caller calls `linkSession` or `sessionEnded` at most once per transaction: a second lock
+ * statement could deadlock against `openWindow`'s sorted keys.
  */
 import { randomUUID } from 'crypto';
 import { DEFAULT_ORG_ID } from '../auth/principal';
@@ -19,6 +21,12 @@ export const MAX_WINDOWS_PER_SESSION = 200;
 
 type Verdict = { status: 'passed' | 'failed' | 'skipped'; message: string | null };
 type Tx = any;
+type SessionRow = {
+  status: string;
+  origin: string;
+  buildId: string | null;
+  platform: string | null;
+};
 
 /** A build's id as SessionHistory writes it: per organisation, the default one unprefixed. */
 export function buildIdFor(orgId: string, buildName: string): string {
@@ -60,11 +68,16 @@ export class TestCaseService {
     sessionId: string,
     ref: TestRef,
     now: Date = new Date(),
-  ): Promise<{ testCaseId: string } | { refused: 'too_many' | 'unknown_session' | 'manual' }> {
+  ): Promise<
+    { testCaseId: string } | { refused: 'too_many' | 'unknown_session' | 'manual' | 'not_running' }
+  > {
     return this.db.$transaction(async (tx: Tx) => {
       const session = await this.lockSession(tx, orgId, sessionId);
       if (!session) return { refused: 'unknown_session' as const };
       if (session.origin === 'manual') return { refused: 'manual' as const };
+      // Read under the row lock: an end that committed while this waited is seen here.
+      if (!(STATUS_BUCKETS.running as readonly string[]).includes(session.status))
+        return { refused: 'not_running' as const };
       const windows = await tx.testCaseSession.count({
         where: { organizationId: orgId, sessionId, fromAt: { not: null } },
       });
@@ -328,18 +341,13 @@ export class TestCaseService {
   /**
    * The session row, locked so its windows and links cannot change while the caller reads them.
    */
-  private async lockSession(
-    tx: Tx,
-    orgId: string,
-    sessionId: string,
-  ): Promise<{ origin: string; buildId: string | null; platform: string | null } | null> {
-    const rows: Array<{ origin: string; buildId: string | null; platform: string | null }> =
-      await tx.$queryRawUnsafe(
-        `SELECT origin, build_id AS "buildId", device_platform AS platform
+  private async lockSession(tx: Tx, orgId: string, sessionId: string): Promise<SessionRow | null> {
+    const rows: SessionRow[] = await tx.$queryRawUnsafe(
+      `SELECT status, origin, build_id AS "buildId", device_platform AS platform
            FROM "Session" WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
-        sessionId,
-        orgId,
-      );
+      sessionId,
+      orgId,
+    );
     return rows[0] ?? null;
   }
 
