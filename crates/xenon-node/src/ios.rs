@@ -397,6 +397,13 @@ fn png_from_reply(status: u16, body: &str) -> Result<Vec<u8>> {
     Ok(png)
 }
 
+/// The log of one input runner start: a new file, never the earlier one truncated. An earlier
+/// start's xcodebuild may still be on its way out, and its serving line must not count for this.
+fn new_runner_log(log: &Path) -> std::io::Result<std::fs::File> {
+    let _ = std::fs::remove_file(log);
+    std::fs::File::create(log)
+}
+
 /// The Xenon input runner (a second XCTest runner, not Appium's WebDriverAgent) on one device.
 ///
 /// `xcodebuild` and `iproxy` each run as a [`ProcessTree`], so they end with the runner however
@@ -420,7 +427,7 @@ impl InputRunner {
         // Waits here while a renewal is rebuilding the runner.
         let in_use = crate::renewal::in_use().await;
         let log = std::env::temp_dir().join(format!("xenon-input-runner-{udid}.log"));
-        let log_file = std::fs::File::create(&log)?;
+        let log_file = new_runner_log(&log)?;
         let mut command = Command::new("xcodebuild");
         command
             .arg("test-without-building")
@@ -517,13 +524,16 @@ impl InputRunner {
                     log.display()
                 );
             }
-            if let Some(reason) = crate::wda::waiting_on_the_device(&crate::wda::read_log(log)) {
+            let text = crate::wda::read_log(log);
+            if let Some(reason) = crate::wda::waiting_on_the_device(&text)
+                .or_else(|| crate::wda::launch_refused(&text))
+            {
                 bail!("{reason}; see {}", log.display());
             }
             if started.elapsed() > limit {
                 if answered {
                     bail!(
-                        "another runner answers on the phone's port {INPUT_DEVICE_PORT}, and the one this Node started never said it was serving (restart the iPhone to end the other); see {}",
+                        "something answers on the phone's port {INPUT_DEVICE_PORT}, but the input runner this Node started never said it was serving there (another one may hold the port: restarting the iPhone ends it); see {}",
                         log.display()
                     );
                 }
@@ -1347,6 +1357,22 @@ mod tests {
                 ProcessTree::spawn(xcodebuild, Duration::from_secs(1)).unwrap(),
                 ProcessTree::spawn(iproxy, Duration::from_secs(1)).unwrap(),
             )
+        }
+
+        #[test]
+        fn an_earlier_starts_xcodebuild_cannot_write_into_a_new_starts_log() {
+            use std::io::Write;
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("runner.log");
+            let mut earlier = new_runner_log(&log).unwrap();
+            let _this = new_runner_log(&log).unwrap();
+            writeln!(
+                earlier,
+                "{}",
+                crate::wda::fakes::serving_line(INPUT_DEVICE_PORT)
+            )
+            .unwrap();
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
         }
 
         #[tokio::test]

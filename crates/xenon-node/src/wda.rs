@@ -252,14 +252,16 @@ async fn wait_ready(
                 log.display()
             );
         }
-        // xcodebuild waits without end for these; say so now rather than at the timeout.
-        if let Some(reason) = waiting_on_the_device(&read_log(log)) {
+        // xcodebuild waits without end for an unlock, and a refusal is final: say so now rather
+        // than at the timeout.
+        let text = read_log(log);
+        if let Some(reason) = waiting_on_the_device(&text).or_else(|| launch_refused(&text)) {
             bail!("{reason}; see {}", log.display());
         }
         if started.elapsed() > limit {
             if answered {
                 bail!(
-                    "another runner answers on the phone's port {device_port}, and the one this Node started never said it was serving (restart the iPhone to end the other); see {}",
+                    "something answers on the phone's port {device_port}, but the WebDriverAgent this Node started never said it was serving there (another one may hold the port: restarting the iPhone ends it); see {}",
                     log.display()
                 );
             }
@@ -386,7 +388,7 @@ pub(crate) mod fakes {
 
     /// A line a real runner logged when its server had started (iOS 27.2.1, Xcode 26.6).
     pub(crate) fn serving_line(port: u16) -> String {
-        format!("2026-12-06 06:23:52.514859+0530 WebDriverAgentRunner-Runner[22173:7953075] ServerURLHere->http://192.168.0.101:{port}<-ServerURLHere")
+        format!("2026-12-06 06:23:52.514859+0530 WebDriverAgentRunner-Runner[22173:7953075] ServerURLHere->http://192.0.2.1:{port}<-ServerURLHere")
     }
 
     /// What xcodebuild says when the phone will not launch the runner.
@@ -399,9 +401,7 @@ pub(crate) mod fakes {
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 tokio::spawn(async move {
-                    let mut request = [0u8; 4096];
-                    let n = stream.read(&mut request).await.unwrap_or(0);
-                    let request = String::from_utf8_lossy(&request[..n]);
+                    let request = whole_request(&mut stream).await;
                     let body = if request.contains("/window/size") {
                         r#"{"value":{"width":390,"height":844}}"#
                     } else if request.starts_with("POST /session") {
@@ -418,6 +418,35 @@ pub(crate) mod fakes {
             }
         });
         port
+    }
+
+    /// The request, headers and the body its Content-Length names: closing with bytes unread
+    /// would reset the connection under the client.
+    async fn whole_request(stream: &mut tokio::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let text = String::from_utf8_lossy(&request);
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")?
+                            .trim()
+                            .parse()
+                            .ok()
+                    })
+                    .unwrap_or(0);
+                if body.len() >= length {
+                    return text.into_owned();
+                }
+            }
+            match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => return text.into_owned(),
+                Ok(n) => request.extend_from_slice(&chunk[..n]),
+            }
+        }
     }
 
     /// An xcodebuild that is `script`, with the log it writes to as `$1`.
@@ -682,10 +711,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refusal_is_named_even_if_xcodebuild_stays_running() {
+        let script = format!("echo '{UNTRUSTED}' >> \"$1\"; exec sleep 300");
+        let (ready, took) = start_beside_another_runner(&script, Duration::from_secs(30)).await;
+        let error = ready.unwrap_err().to_string();
+        assert!(error.contains("does not trust"), "{error}");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
+    #[tokio::test]
     async fn a_runner_serving_another_port_is_not_this_one() {
         let script = format!("echo '{}' >> \"$1\"; exec sleep 300", serving_line(8101));
         let (ready, _) = start_beside_another_runner(&script, Duration::from_secs(2)).await;
         let error = ready.unwrap_err().to_string();
-        assert!(error.contains("another runner"), "{error}");
+        assert!(error.contains("never said it was serving"), "{error}");
     }
 }
