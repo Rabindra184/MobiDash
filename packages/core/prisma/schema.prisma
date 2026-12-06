@@ -18,10 +18,83 @@ model Build {
   updatedAt DateTime  @updatedAt
   sessions  Session[]
 
+  /// Where the build came from, as the CI run reported it. All optional.
+  commitSha   String?    @map("commit_sha")
+  branch      String?
+  pullRequest Int?       @map("pull_request")
+  repository  String?
+  runUrl      String?    @map("run_url")
+  ciProvider  String?    @map("ci_provider")
+  testCases   TestCase[]
+
   organizationId String       @default("org_default") @map("organization_id")
   organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@index([organizationId])
+}
+
+/// One test of a build, per variant and attempt: from sessions (`source` session) or an uploaded
+/// report (`source` report). `variant` is '' when there is none, so the unique key needs no NULLs.
+model TestCase {
+  id             String            @id @default(uuid())
+  organizationId String            @map("organization_id")
+  buildId        String?           @map("build_id")
+  suite          String?
+  testId         String            @map("test_id")
+  variant        String            @default("")
+  attempt        Int
+  status         String
+  /// `session` or `report`.
+  source         String
+  startedAt      DateTime          @map("started_at")
+  endedAt        DateTime?         @map("ended_at")
+  durationMs     Int?              @map("duration_ms")
+  failureMessage String?           @map("failure_message")
+  reportId       String?           @map("report_id")
+  createdAt      DateTime          @default(now()) @map("created_at")
+  build          Build?            @relation(fields: [buildId], references: [id], onDelete: SetNull)
+  sessions       TestCaseSession[]
+
+  @@unique([organizationId, buildId, testId, variant, attempt])
+  @@index([organizationId, buildId, status])
+  @@map("test_cases")
+}
+
+/// A window of a session that ran a test case. `Session` has no inbound foreign keys, so
+/// `sessionId` is a plain column.
+model TestCaseSession {
+  id             String    @id @default(uuid())
+  organizationId String    @map("organization_id")
+  testCaseId     String    @map("test_case_id")
+  sessionId      String    @map("session_id")
+  role           String?
+  fromAt         DateTime? @map("from_at")
+  toAt           DateTime? @map("to_at")
+  /// The `endTest` verdict of this window.
+  status         String?
+  testCase       TestCase  @relation(fields: [testCaseId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, sessionId])
+  @@index([testCaseId])
+  @@map("test_case_sessions")
+}
+
+/// An uploaded test report, kept once per content (`sha256`) per build.
+model TestReport {
+  id             String   @id @default(uuid())
+  organizationId String   @map("organization_id")
+  buildId        String   @map("build_id")
+  sha256         String
+  /// `junit` or `json`.
+  format         String
+  variant        String
+  tests          Int
+  createdByType  String   @map("created_by_type")
+  createdById    String   @map("created_by_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@unique([organizationId, buildId, sha256])
+  @@map("test_reports")
 }
 
 model Session {
