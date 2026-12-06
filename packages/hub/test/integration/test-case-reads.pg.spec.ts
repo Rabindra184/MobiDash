@@ -11,7 +11,7 @@ import express from 'express';
 import request from 'supertest';
 import { DEFAULT_ORG_ID, type Principal } from '../../src/auth/principal';
 import { DeviceSetService } from '../../src/device/DeviceSetService';
-import { makeV1BuildRouter } from '../../src/routers/v1-build.router';
+import { makeV1BuildRouter, parsesOwnBody } from '../../src/routers/v1-build.router';
 import { makeV1SessionRouter } from '../../src/routers/v1-session.router';
 import { RunHistory } from '../../src/session/RunHistory';
 import { TeamService } from '../../src/teams/TeamService';
@@ -764,6 +764,61 @@ type Link = { session: string; role?: string; from?: number; to?: number; status
       await request(app(() => as))
         .get('/xenon/api/v1/builds/test-cases?name=secret')
         .expect(404);
+    });
+  });
+
+  describe('writing to a build the caller may not see', () => {
+    /** The build routes with reports, as the Hub mounts them: reports read their own body. */
+    function writer(principal: () => Principal) {
+      const a = express();
+      const json = express.json();
+      a.use((req, res, next) => (parsesOwnBody(req.path) ? next() : json(req, res, next)));
+      a.use((req, _res, next) => {
+        req.principal = principal();
+        next();
+      });
+      a.use(
+        '/xenon/api/v1/builds',
+        makeV1BuildRouter(runs, visibility, { testCases: new TestCaseService({ db }) }, reads),
+      );
+      return a;
+    }
+    const report = JSON.stringify({ tests: [{ testCase: 'S#reported', status: 'failed' }] });
+    const post = (a: express.Express, name: string) =>
+      request(a)
+        .post(`/xenon/api/v1/builds/test-results?name=${name}`)
+        .set('Content-Type', 'application/json')
+        .send(report);
+    const put = (a: express.Express, name: string) =>
+      request(a).put(`/xenon/api/v1/builds/info?name=${name}`).send({ branch: 'leak' });
+
+    it('answers a report and build information to a build whose sessions are all hidden as 404', async () => {
+      await session('only-hidden', { build: 'secret', udid: HIDDEN, minute: 0 });
+      as = outsider;
+      const a = writer(() => as);
+      await post(a, 'secret').expect(404, { error: 'unknown build' });
+      await put(a, 'secret').expect(404, { error: 'unknown build' });
+      expect(await db.testCase.count()).to.equal(0);
+      expect(await db.testReport.count()).to.equal(0);
+      const build = await db.build.findUnique({ where: { id: buildIdFor(A, 'secret') } });
+      expect(build.branch).to.equal(null);
+
+      as = teammate;
+      await post(a, 'secret').expect(200);
+      await put(a, 'secret').expect(200);
+      expect(await db.testCase.count()).to.equal(1);
+    });
+
+    it('lets anyone write to a new build, one with no session, or one with a session they see', async () => {
+      await testCase({ build: 'report-only', testId: 'R#x', status: 'passed' });
+      await session('seen', { build: 'mixed-vis', udid: OPEN, minute: 0 });
+      await session('unseen', { build: 'mixed-vis', udid: HIDDEN, minute: 0 });
+      as = outsider;
+      const a = writer(() => as);
+      for (const name of ['brand-new', 'report-only', 'mixed-vis']) {
+        await post(a, name).expect(200);
+        await put(a, name).expect(200);
+      }
     });
   });
 

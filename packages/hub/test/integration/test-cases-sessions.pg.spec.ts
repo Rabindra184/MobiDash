@@ -22,7 +22,7 @@ import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
-import { TestCaseService, buildIdFor } from '../../src/testcases/TestCaseService';
+import { TestCaseService, buildIdFor, testCaseKey } from '../../src/testcases/TestCaseService';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb, type TestDb } from '../support/testDb';
 
@@ -423,6 +423,112 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         await sessions.end(created.sessionId, ORG, 'assertion failed', 'failed');
         expect(await db.session.findUnique({ where: { id: created.sessionId } })).to.include({
           status: 'failed',
+        });
+      });
+
+      describe('a test key another transaction holds', () => {
+        let lines: string[];
+        beforeEach(() => {
+          lines = [];
+          sinon.stub(console, 'warn').callsFake((line: unknown) => void lines.push(String(line)));
+        });
+        afterEach(() => sinon.restore());
+
+        /**
+         * Holds the key from another connection for `ms`; resolves once it is held, with the
+         * holder's own end (wrapped: an async function returning a promise would wait for it).
+         */
+        async function holdKey(key: string, ms: number): Promise<{ released: Promise<void> }> {
+          let held!: () => void;
+          const isHeld = new Promise<void>((resolve) => (held = resolve));
+          const holder = db.$transaction(
+            async (tx: any) => {
+              await tx.$queryRawUnsafe(
+                `SELECT pg_advisory_xact_lock(hashtext('xenon.test-case'), hashtext($1))::text`,
+                key,
+              );
+              held();
+              await sleep(ms);
+            },
+            { maxWait: 5_000, timeout: ms + 10_000 },
+          );
+          await isHeld;
+          return { released: holder };
+        }
+
+        it('the end fails fast on it, and the session still ends, its test left running', async () => {
+          const created = await sessions.create(ME, {
+            platformName: 'Android',
+            'xenon:build': 'nightly',
+            'xenon:testCase': 'Login#works',
+          });
+          const { released } = await holdKey(
+            testCaseKey(ORG, buildIdFor(ORG, 'nightly'), 'Login#works', 'android'),
+            7_000,
+          );
+          const started = Date.now();
+          await sessions.end(created.sessionId, ORG);
+          expect(Date.now() - started).to.be.lessThan(4_000);
+          expect(await db.session.findUnique({ where: { id: created.sessionId } })).to.include({
+            status: 'success',
+          });
+          expect((await cases())[0].status).to.equal('running');
+          expect(
+            lines.some((l) => l.includes('could not record its test case end')),
+            lines.join('\n'),
+          ).to.equal(true);
+          await released;
+        });
+
+        it('the start fails fast on it, and the session still starts, with no test case', async () => {
+          await db.build.create({
+            data: { id: buildIdFor(ORG, 'nightly'), name: 'nightly', organizationId: ORG },
+          });
+          const { released } = await holdKey(
+            testCaseKey(ORG, buildIdFor(ORG, 'nightly'), 'Login#works', 'android'),
+            7_000,
+          );
+          const started = Date.now();
+          const created = await sessions.create(ME, {
+            platformName: 'Android',
+            'xenon:build': 'nightly',
+            'xenon:testCase': 'Login#works',
+          });
+          expect(Date.now() - started).to.be.lessThan(4_000);
+          expect(created.status).to.equal('ALLOCATED');
+          expect(await db.session.findUnique({ where: { id: created.sessionId } })).to.include({
+            status: 'running',
+          });
+          expect(await db.testCase.count()).to.equal(0);
+          expect(
+            lines.some((l) => l.includes('could not record its test case start')),
+            lines.join('\n'),
+          ).to.equal(true);
+          await released;
+        });
+
+        it("a failed test still fails the end when the open test's key is held", async () => {
+          const created = await sessions.create(ME, {
+            platformName: 'Android',
+            'xenon:build': 'nightly',
+          });
+          const id = created.sessionId;
+          const ref = (testCase: string) => ({ testCase, suite: null, role: null, variant: null });
+          await testCases.openWindow(ORG, id, ref('Pay#cards'));
+          await testCases.closeWindow(ORG, id, { status: 'failed', message: null });
+          await testCases.openWindow(ORG, id, ref('Pay#refunds'));
+          const { released } = await holdKey(
+            testCaseKey(ORG, buildIdFor(ORG, 'nightly'), 'Pay#refunds', 'android'),
+            7_000,
+          );
+          const started = Date.now();
+          expect(await testCases.failedForEnd(ORG, id)).to.equal(true);
+          expect(Date.now() - started).to.be.lessThan(4_000);
+          // Left open, for the session's end to close.
+          expect(
+            await db.testCaseSession.count({ where: { sessionId: id, status: null } }),
+          ).to.equal(1);
+          await released;
         });
       });
 

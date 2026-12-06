@@ -4,9 +4,12 @@
  * make it do (entries, nesting) and refuses anything that could expand entities.
  *
  * Everything returned is storable as is: no NUL, bounded lengths, durations that fit an int4.
- * Report timestamps are the framework's clock (zone-less ones read as UTC, a testcase without its
- * own takes its suite's), so a caller must treat them as approximate.
+ * Report timestamps are the framework's clock (zone-less ones read as UTC), so a caller must treat
+ * them as approximate. A testcase's own timestamp is its `startedAt`; one without its own carries
+ * its suite's apart, as `inheritedStartedAt`, which says when the suite began, not the test.
  */
+import { cut, noNul } from './text';
+
 // Loaded without its type declarations: they pull in the browser's DOM library, which changes
 // how the whole program reads `fetch` and `Buffer` (the same as healing/locatorMatch.ts).
 const { DOMParser } = require('@xmldom/xmldom') as { DOMParser: new (options?: any) => any };
@@ -15,7 +18,13 @@ export interface ReportedTest {
   testCase: string;
   suite: string | null;
   status: 'passed' | 'failed' | 'skipped';
+  /** The test's own start, as the report gives it; only this is matched against attempts. */
   startedAt: Date | null;
+  /**
+   * Its suite's timestamp, for a testcase that has none of its own: the start of a test case the
+   * report creates, never used to match one (every test of the suite would carry it).
+   */
+  inheritedStartedAt?: Date | null;
   durationMs: number | null;
   message: string | null;
 }
@@ -44,14 +53,10 @@ const MAX_TAGS = 200_000;
 const MAX_INT4 = 2_147_483_647;
 
 /** Without NUL (Postgres text refuses it), cut to `max` UTF-16 units, never mid surrogate pair. */
-function clean(text: string, max: number): string {
-  const t = text.includes('\u0000') ? text.split('\u0000').join('') : text;
-  if (t.length <= max) return t;
-  let end = max;
-  const last = t.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return t.slice(0, end);
-}
+const clean = (text: string, max: number): string => cut(noNul(text), max);
+
+/** An id or a suite: as `clean`, without surrounding space (as the JSON reader and scripts read). */
+const labelOf = (text: string, max: number): string => cut(noNul(text).trim(), max);
 
 const cutMessage = (text: string) => clean(text, MAX_MESSAGE);
 
@@ -173,23 +178,28 @@ export function parseJUnit(xml: string): ReportedTest[] {
   };
 
   const readCase = (el: any, suite: string | null, suiteStart: Date | null) => {
-    const name = clean(el.getAttribute('name') ?? '', MAX_TEST_ID);
-    const classname = clean(el.getAttribute('classname') ?? '', MAX_TEST_ID);
+    const name = labelOf(el.getAttribute('name') ?? '', MAX_TEST_ID);
+    const classname = labelOf(el.getAttribute('classname') ?? '', MAX_TEST_ID);
     // A test with no name and no classname cannot be told from any other.
     if (!name && !classname) return;
     const testCase = clean(
       name && classname ? `${classname}#${name}` : name || classname,
       MAX_TEST_ID,
     );
-    const startedAt = dateOf(el.getAttribute('timestamp')) ?? suiteStart;
-    const base = { testCase, suite, startedAt };
+    const startedAt = dateOf(el.getAttribute('timestamp'));
+    // A rerun child is matched by its testcase's own time alone; the suite's is no test's start.
+    const rerunBase = { testCase, suite, startedAt };
+    const base = {
+      ...rerunBase,
+      ...(startedAt === null && suiteStart !== null && { inheritedStartedAt: suiteStart }),
+    };
 
     let failure: any = null;
     let skipped = false;
     for (const child of children(el)) {
       if (RERUN_TAGS.has(child.tagName)) {
         push({
-          ...base,
+          ...rerunBase,
           status: 'failed',
           durationMs: millisOf(child.getAttribute('time')),
           message: messageOf(child),
@@ -212,7 +222,7 @@ export function parseJUnit(xml: string): ReportedTest[] {
       throw new ReportError('too_deep', `Test suites nest at most ${MAX_DEPTH} levels`);
     }
     // An unnamed suite keeps the nearest named one; its own timestamp still wins for its cases.
-    const own = clean(el.getAttribute('name') ?? '', MAX_SUITE);
+    const own = labelOf(el.getAttribute('name') ?? '', MAX_SUITE);
     const suite = own || outer;
     const start = dateOf(el.getAttribute('timestamp')) ?? outerStart;
     for (const child of children(el)) {

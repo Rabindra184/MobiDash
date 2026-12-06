@@ -90,6 +90,8 @@ model TestReport {
   format         String
   variant        String
   tests          Int
+  /// Test ids left out because they had several variants and none was named (at most 50).
+  ambiguous      String[] @default([])
   createdByType  String   @map("created_by_type")
   createdById    String   @map("created_by_id")
   createdAt      DateTime @default(now()) @map("created_at")

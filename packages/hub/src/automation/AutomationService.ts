@@ -21,7 +21,11 @@ import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
 import { endVerdictFromArgs, ignoredCapabilities, testRefFromArgs } from '../testcases/identity';
-import { MAX_WINDOWS_PER_SESSION, type TestCaseService } from '../testcases/TestCaseService';
+import {
+  MAX_TEST_CASES_PER_BUILD,
+  MAX_WINDOWS_PER_SESSION,
+  type TestCaseService,
+} from '../testcases/TestCaseService';
 import {
   AUTOMATION_APP_CAPABILITY,
   CommandError,
@@ -691,7 +695,7 @@ const TEST_START_REFUSALS: Record<
   'too_many' | 'unknown_session' | 'manual' | 'not_running',
   string
 > = {
-  too_many: `a session opens at most ${MAX_WINDOWS_PER_SESSION} tests`,
+  too_many: `too many tests: a session opens at most ${MAX_WINDOWS_PER_SESSION}, a build holds at most ${MAX_TEST_CASES_PER_BUILD}`,
   unknown_session: 'this session has no history to keep tests in',
   manual: 'a manual session is never a test case',
   not_running: 'this session has ended',

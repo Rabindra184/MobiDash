@@ -18,14 +18,25 @@ import { DEFAULT_ORG_ID, type Principal } from '../auth/principal';
 import { STATUS_BUCKETS } from '../session/RunHistory';
 import { buildColumnsOf, defaultVariant, type BuildInfo, type TestRef } from './identity';
 import type { ReportedTest } from './junit';
+import { wellFormed } from './text';
 
 const log = createLogger('TestCaseService');
 
 /** Windows one session may open; a suite looping on `startTest` stops here. */
 export const MAX_WINDOWS_PER_SESSION = 200;
 
-/** Test cases one build may hold; a report that would pass it is refused whole. */
+/**
+ * Test cases one build may hold, a soft bound (counted under the test key, not the build): a
+ * report that would pass it is refused whole, a window past it refused, and a session's link or
+ * a `not_run` past it skipped with a log line.
+ */
 export const MAX_TEST_CASES_PER_BUILD = 20_000;
+
+/** Ambiguous test ids a report answer names; the rest are counted only by the CLI's own read. */
+export const MAX_AMBIGUOUS_NAMED = 50;
+
+/** How long a test-case step on a session's own path waits for a lock before giving up. */
+export const TEST_CASE_LOCK_TIMEOUT = '2s';
 
 /** Within this of a reported start (or the test's duration, if longer) an attempt is the same run. */
 const MATCH_WINDOW_MS = 60_000;
@@ -41,22 +52,32 @@ export type ReportInput = {
   tests: Array<ReportedTest & { variant?: string | null }>;
 };
 
-export type ReportResult = { stored: number; matched: number; created: number; repeated: boolean };
+/**
+ * What a report stored. `ambiguous`, present only when there were some: the test ids (at most
+ * `MAX_AMBIGUOUS_NAMED`, each once) left out because they have several variants in the build and
+ * none was named; nothing of theirs is stored, and `stored` does not count them.
+ */
+export type ReportResult = {
+  stored: number;
+  matched: number;
+  created: number;
+  repeated: boolean;
+  ambiguous?: string[];
+};
 
 /**
- * A report refused whole, nothing stored: a test with several variants and none named
- * (`ambiguous_variant`, naming the test), the build's bound (`too_many`), or variants that kept
+ * A report refused whole, nothing stored: the build's bound (`too_many`), or variants that kept
  * changing under it (`busy`, try again).
  */
 export class ReportRefused extends Error {
-  constructor(
-    readonly code: 'ambiguous_variant' | 'too_many' | 'busy',
-    readonly testCase?: string,
-  ) {
+  constructor(readonly code: 'too_many' | 'busy') {
     super(code);
     this.name = 'ReportRefused';
   }
 }
+
+/** A new attempt would take the build past its bound; thrown before anything is written. */
+class BuildFull extends Error {}
 
 /**
  * A variant resolved before the locks differed once they were held: the round is rolled back and
@@ -96,10 +117,14 @@ export function buildIdFor(orgId: string, buildName: string): string {
   return orgId === DEFAULT_ORG_ID ? `build:${buildName}` : `build@${orgId}:${buildName}`;
 }
 
-/** The test case key; with no build, the session stands in for it so the case stands alone. */
-function keyOf(orgId: string, scope: string, testId: string, variant: string): string {
+/**
+ * The test case key; with no build, the session stands in for it so the case stands alone.
+ * Exported for tests that hold a key from another connection.
+ */
+export function testCaseKey(orgId: string, scope: string, testId: string, variant: string): string {
   return [orgId, scope, testId, variant].join('\u001f');
 }
+const keyOf = testCaseKey;
 
 /** A timestamp parameter for the `TIMESTAMP(3)` columns, which hold UTC. */
 const AT = (n: number) => `($${n}::timestamptz AT TIME ZONE 'utc')`;
@@ -111,10 +136,12 @@ const statusList = (bucket: keyof typeof STATUS_BUCKETS) =>
 export class TestCaseService {
   private readonly db: any;
   private readonly audit?: AuditSink;
+  private readonly maxPerBuild: number;
 
-  constructor(deps: { db: any; audit?: AuditSink }) {
+  constructor(deps: { db: any; audit?: AuditSink; maxTestCasesPerBuild?: number }) {
     this.db = deps.db;
     this.audit = deps.audit;
+    this.maxPerBuild = deps.maxTestCasesPerBuild ?? MAX_TEST_CASES_PER_BUILD;
   }
 
   /**
@@ -135,8 +162,9 @@ export class TestCaseService {
   /**
    * Stores a report's verdicts on the build's attempts, in one transaction: the build row is
    * created if need be and locked, then every test key the report touches, in one statement.
-   * Refused whole (`ReportRefused`), nothing stored, for an ambiguous variant or the build's
-   * bound. A report never changes a `Session` row.
+   * A test with several variants in the build and none named is left out and named in
+   * `ambiguous`; the rest are stored. Refused whole (`ReportRefused`), nothing stored, for the
+   * build's bound. A report never changes a `Session` row.
    */
   async report(p: Principal, buildName: string, given: ReportInput): Promise<ReportResult> {
     const buildId = buildIdFor(p.orgId, buildName);
@@ -221,27 +249,31 @@ export class TestCaseService {
     const repeat = await this.storedReport(tx, orgId, buildId, input.sha256);
     if (repeat) return repeat;
 
-    const testIds = [...new Set(input.tests.map((t) => t.testCase))];
     // Only tests naming no variant, in an upload naming none, take the build's own.
     const unnamed = [
       ...new Set(
         input.tests.filter((t) => !t.variant && input.variant === null).map((t) => t.testCase),
       ),
     ];
-    const variants = resolveVariants(input, await this.variantsOf(tx, orgId, buildId, unnamed));
+    const resolved = resolveVariants(input, await this.variantsOf(tx, orgId, buildId, unnamed));
+    const kept = input.tests.flatMap((test, i) =>
+      resolved[i] === null ? [] : [{ test, variant: resolved[i] as string }],
+    );
+    const ambiguous = [
+      ...new Set(input.tests.filter((_t, i) => resolved[i] === null).map((t) => t.testCase)),
+    ].slice(0, MAX_AMBIGUOUS_NAMED);
     await this.lock(tx, [
-      ...new Set(input.tests.map((t, i) => keyOf(orgId, buildId, t.testCase, variants[i]))),
+      ...new Set(kept.map((k) => keyOf(orgId, buildId, k.test.testCase, k.variant))),
     ]);
     if (unnamed.length > 0) {
-      // A session may have added a variant between that read and the locks.
-      let again: string[] | null = null;
-      try {
-        again = resolveVariants(input, await this.variantsOf(tx, orgId, buildId, unnamed));
-      } catch {
-        // Ambiguous now: the next round refuses it.
-      }
-      if (!again || again.some((v, i) => v !== variants[i])) throw new VariantsMoved();
+      // A session may have added a variant between that read and the locks, making a test
+      // ambiguous (or taking one it would have joined): the round starts again.
+      const again = resolveVariants(input, await this.variantsOf(tx, orgId, buildId, unnamed));
+      if (again.some((v, i) => v !== resolved[i])) throw new VariantsMoved();
     }
+    const tests = kept.map((k) => k.test);
+    const variants = kept.map((k) => k.variant);
+    const testIds = [...new Set(tests.map((t) => t.testCase))];
 
     const rows: Attempt[] = await tx.$queryRawUnsafe(
       `SELECT id, test_id AS "testId", variant, attempt, started_at AS "startedAt",
@@ -253,22 +285,18 @@ export class TestCaseService {
       buildId,
       testIds,
     );
-    const { updates, creates } = planReport(input.tests, variants, rows);
+    const { updates, creates } = planReport(tests, variants, rows);
     if (creates.length > 0) {
-      const [{ total }]: Array<{ total: number }> = await tx.$queryRawUnsafe(
-        `SELECT count(*)::int AS total FROM test_cases WHERE organization_id = $1 AND build_id = $2`,
-        orgId,
-        buildId,
-      );
-      if (total + creates.length > MAX_TEST_CASES_PER_BUILD) throw new ReportRefused('too_many');
+      const total = await this.countOf(tx, orgId, buildId);
+      if (total + creates.length > this.maxPerBuild) throw new ReportRefused('too_many');
     }
 
     const reportId = randomUUID();
     const stored = updates.length + creates.length;
     await tx.$executeRawUnsafe(
       `INSERT INTO test_reports (id, organization_id, build_id, sha256, format, variant, tests,
-                                 created_by_type, created_by_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+                                 created_by_type, created_by_id, ambiguous)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text[])`,
       reportId,
       orgId,
       buildId,
@@ -278,6 +306,7 @@ export class TestCaseService {
       stored,
       p.actor.type,
       p.actor.id,
+      ambiguous,
     );
     if (updates.length > 0) {
       // The report's verdict wins; a failure it gives without text keeps the session's text.
@@ -331,14 +360,30 @@ export class TestCaseService {
             variant: a.variant,
             attempt: a.attempt,
             status: a.test.status,
-            started_at: a.test.startedAt?.toISOString() ?? now,
+            started_at: (a.test.startedAt ?? a.test.inheritedStartedAt)?.toISOString() ?? now,
             duration_ms: a.test.durationMs,
             message: a.test.status === 'failed' ? a.test.message : null,
           })),
         ),
       );
     }
-    return { stored, matched: updates.length, created: creates.length, repeated: false };
+    return {
+      stored,
+      matched: updates.length,
+      created: creates.length,
+      repeated: false,
+      ...(ambiguous.length > 0 && { ambiguous }),
+    };
+  }
+
+  /** How many test cases the build holds. */
+  private async countOf(tx: Tx, orgId: string, buildId: string): Promise<number> {
+    const [{ total }]: Array<{ total: number }> = await tx.$queryRawUnsafe(
+      `SELECT count(*)::int AS total FROM test_cases WHERE organization_id = $1 AND build_id = $2`,
+      orgId,
+      buildId,
+    );
+    return total;
   }
 
   /** Creates the build if it is new, then locks its row against other reports and info. */
@@ -375,17 +420,18 @@ export class TestCaseService {
     buildId: string,
     sha256: string,
   ): Promise<ReportResult | null> {
-    const rows: Array<{ tests: number; total: number; created: number }> = await q.$queryRawUnsafe(
-      `SELECT r.tests, count(tc.id)::int AS total,
-              (count(tc.id) FILTER (WHERE tc.created_at = r.created_at))::int AS created
-         FROM test_reports r
-         LEFT JOIN test_cases tc ON tc.report_id = r.id AND tc.organization_id = r.organization_id
-        WHERE r.organization_id = $1 AND r.build_id = $2 AND r.sha256 = $3
-        GROUP BY r.id, r.tests`,
-      orgId,
-      buildId,
-      sha256,
-    );
+    const rows: Array<{ tests: number; total: number; created: number; ambiguous: string[] }> =
+      await q.$queryRawUnsafe(
+        `SELECT r.tests, r.ambiguous, count(tc.id)::int AS total,
+                (count(tc.id) FILTER (WHERE tc.created_at = r.created_at))::int AS created
+           FROM test_reports r
+           LEFT JOIN test_cases tc ON tc.report_id = r.id AND tc.organization_id = r.organization_id
+          WHERE r.organization_id = $1 AND r.build_id = $2 AND r.sha256 = $3
+          GROUP BY r.id, r.tests, r.ambiguous`,
+        orgId,
+        buildId,
+        sha256,
+      );
     const row = rows[0];
     if (!row) return null;
     return {
@@ -393,6 +439,7 @@ export class TestCaseService {
       matched: row.total - row.created,
       created: row.created,
       repeated: true,
+      ...(row.ambiguous?.length > 0 && { ambiguous: row.ambiguous }),
     };
   }
 
@@ -426,19 +473,98 @@ export class TestCaseService {
       orgId: p.orgId,
       action: 'build.report',
       target: { type: 'build', id: buildName },
-      detail: { format, ...result },
+      // Counts only: the ambiguous ids are test names, kept out of the trail like failure text.
+      detail: {
+        format,
+        stored: result.stored,
+        matched: result.matched,
+        created: result.created,
+        repeated: result.repeated,
+        ...(result.ambiguous && { ambiguous: result.ambiguous.length }),
+      },
     });
   }
 
-  /** Links a whole session to its test case, inside the transaction that writes the session. */
+  /**
+   * Links a whole session to its test case, inside the transaction that writes the session. Null
+   * when it was skipped: a new attempt would take the build past its bound (logged; nothing was
+   * written, so the caller's other work in the transaction stands).
+   */
   async linkSession(
     tx: Tx,
     at: { orgId: string; sessionId: string; buildId: string | null; platform: string | null },
     ref: TestRef,
-  ): Promise<{ testCaseId: string }> {
-    const variant = ref.variant ?? defaultVariant(at.platform);
-    await this.lock(tx, [keyOf(at.orgId, at.buildId ?? at.sessionId, ref.testCase, variant)]);
-    return this.attach(tx, { ...at, ref, variant, fromAt: null, startedAt: new Date() });
+  ): Promise<{ testCaseId: string } | null> {
+    const variant = await this.lockVariant(tx, at.orgId, at.buildId, at.sessionId, ref, {
+      platform: at.platform,
+    });
+    try {
+      return await this.attach(tx, { ...at, ref, variant, fromAt: null, startedAt: new Date() });
+    } catch (err) {
+      if (!(err instanceof BuildFull)) throw err;
+      log.warn(
+        `Session ${at.sessionId}: its test case was not recorded: the build holds ${this.maxPerBuild} test cases`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * The variant a link takes, its key locked in one statement with `alsoLock`: the one the test
+   * names; else, in a build, a running attempt of the same test id, the session's own platform's
+   * first, then the only other one running (the second phone of a test, on another platform);
+   * else its platform's. Candidates are read before the lock and again under it, and only a key
+   * held is used: one that started running in between is as if it started after.
+   */
+  private async lockVariant(
+    tx: Tx,
+    orgId: string,
+    buildId: string | null,
+    sessionId: string,
+    ref: TestRef,
+    o: { platform: string | null; alsoLock?: string[] },
+  ): Promise<string> {
+    const own = defaultVariant(o.platform);
+    const alsoLock = o.alsoLock ?? [];
+    if (ref.variant !== null || buildId === null) {
+      const variant = ref.variant ?? own;
+      await this.lock(tx, [...alsoLock, keyOf(orgId, buildId ?? sessionId, ref.testCase, variant)]);
+      return variant;
+    }
+    const seen = await this.runningVariants(tx, orgId, buildId, ref.testCase);
+    const candidates = [own, ...seen.filter((v) => v !== own)];
+    await this.lock(tx, [
+      ...alsoLock,
+      ...candidates.map((v) => keyOf(orgId, buildId, ref.testCase, v)),
+    ]);
+    const running = (await this.runningVariants(tx, orgId, buildId, ref.testCase)).filter((v) =>
+      candidates.includes(v),
+    );
+    if (running.includes(own)) return own;
+    return running.length === 1 ? running[0] : own;
+  }
+
+  /** The variants of a test id in a build whose newest attempt is running. */
+  private async runningVariants(
+    tx: Tx,
+    orgId: string,
+    buildId: string,
+    testId: string,
+  ): Promise<string[]> {
+    const rows: Array<{ variant: string }> = await tx.$queryRawUnsafe(
+      `SELECT variant FROM (
+         SELECT DISTINCT ON (variant) variant, status
+           FROM test_cases
+          WHERE organization_id = $1 AND build_id = $2 AND test_id = $3
+          ORDER BY variant, attempt DESC
+       ) AS newest
+        WHERE status = 'running'
+        ORDER BY variant`,
+      orgId,
+      buildId,
+      testId,
+    );
+    return rows.map((r) => r.variant);
   }
 
   /** Opens a window on a running test session (`startTest`), closing the open one first. */
@@ -447,6 +573,23 @@ export class TestCaseService {
     sessionId: string,
     ref: TestRef,
     now: Date = new Date(),
+  ): Promise<
+    { testCaseId: string } | { refused: 'too_many' | 'unknown_session' | 'manual' | 'not_running' }
+  > {
+    try {
+      return await this.openWindowTx(orgId, sessionId, ref, now);
+    } catch (err) {
+      // Thrown inside, so the open window it closed is rolled back with it.
+      if (err instanceof BuildFull) return { refused: 'too_many' };
+      throw err;
+    }
+  }
+
+  private openWindowTx(
+    orgId: string,
+    sessionId: string,
+    ref: TestRef,
+    now: Date,
   ): Promise<
     { testCaseId: string } | { refused: 'too_many' | 'unknown_session' | 'manual' | 'not_running' }
   > {
@@ -464,12 +607,10 @@ export class TestCaseService {
 
       const closed = await this.closeOpenWindow(tx, orgId, sessionId, 'unknown', now);
       const previous = closed ? await this.casesOf(tx, orgId, sessionId, closed) : [];
-      const variant = ref.variant ?? defaultVariant(session.platform);
-      const scope = session.buildId ?? sessionId;
-      await this.lock(tx, [
-        ...this.keysOf(orgId, sessionId, previous),
-        keyOf(orgId, scope, ref.testCase, variant),
-      ]);
+      const variant = await this.lockVariant(tx, orgId, session.buildId, sessionId, ref, {
+        platform: session.platform,
+        alsoLock: this.keysOf(orgId, sessionId, previous),
+      });
       if (closed) await this.settle(tx, orgId, [closed], now);
       return this.attach(tx, {
         orgId,
@@ -558,7 +699,7 @@ export class TestCaseService {
     ref: TestRef,
     waitingSince?: Date,
   ): Promise<void> {
-    const variant = ref.variant ?? defaultVariant(platform);
+    let variant = ref.variant ?? defaultVariant(platform);
     await this.db.$transaction(async (tx: Tx) => {
       let buildId: string | null = null;
       let attempt = 1;
@@ -570,6 +711,14 @@ export class TestCaseService {
           create: { id: buildId, name: buildName, organizationId: orgId },
           update: {},
         });
+        if (ref.variant === null && variant === '') {
+          // A request that named no platform: the variant the test already runs under, when it
+          // has only one, rather than a '' attempt beside it that a report could not choose from.
+          const known = (await this.variantsOf(tx, orgId, buildId, [ref.testCase])).get(
+            ref.testCase,
+          );
+          if (known?.length === 1) variant = known[0];
+        }
         await this.lock(tx, [keyOf(orgId, buildId, ref.testCase, variant)]);
         const newest = await tx.testCase.findFirst({
           where: { organizationId: orgId, buildId, testId: ref.testCase, variant },
@@ -578,6 +727,12 @@ export class TestCaseService {
         });
         if (newest?.status === 'running') return;
         if (newest?.endedAt && waitingSince && newest.endedAt >= waitingSince) return;
+        if ((await this.countOf(tx, orgId, buildId)) >= this.maxPerBuild) {
+          log.warn(
+            `A test of build ${buildId} was not recorded as not run: the build holds ${this.maxPerBuild} test cases`,
+          );
+          return;
+        }
         attempt = (newest?.attempt ?? 0) + 1;
       }
       // On the database's clock, the one `waitingSince` (the request's `queued_at`) is on, so the
@@ -624,37 +779,45 @@ export class TestCaseService {
 
   /**
    * Called just before a session's end that names no verdict of its own (the quit, a lease-only
-   * end with no `result`): whether a window of it closed `failed`, so the session ends failed
-   * (`test_failed`). If so, a window still open is closed `unknown` in the same transaction,
+   * end with no `result`): whether a test of it failed, so the session ends failed
+   * (`test_failed`). A test failed when the newest of its closed windows on this session (per
+   * test id and variant) that has a verdict says `failed`: a test that failed and then passed on
+   * a retry in the same session does not fail it, and a retry closed with no verdict leaves the
+   * failure standing. If so, a window still open is closed `unknown` in the same transaction,
    * under the session's row lock: the failing test is another one. That close is best effort: a
-   * failure it meets is rolled back to its savepoint and the answer is still true, since the
-   * failed test is already known.
+   * failure it meets (a lock it waited on past `TEST_CASE_LOCK_TIMEOUT` among them) is rolled
+   * back to its savepoint and the answer is still true, since the failed test is already known.
    */
   async failedForEnd(orgId: string, sessionId: string, now: Date = new Date()): Promise<boolean> {
     return this.db.$transaction(async (tx: Tx) => {
       if (!(await this.lockSession(tx, orgId, sessionId))) return false;
-      const failed = await tx.testCaseSession.count({
-        where: { organizationId: orgId, sessionId, fromAt: { not: null }, status: 'failed' },
-      });
+      const [{ failed }]: Array<{ failed: number }> = await tx.$queryRawUnsafe(
+        `SELECT count(*)::int AS failed FROM (
+           SELECT DISTINCT ON (tc.test_id, tc.variant) l.status
+             FROM test_case_sessions l
+             JOIN test_cases tc ON tc.id = l.test_case_id AND tc.organization_id = l.organization_id
+            WHERE l.organization_id = $1 AND l.session_id = $2 AND l.from_at IS NOT NULL
+              AND l.status IN ('passed', 'failed', 'skipped')
+            ORDER BY tc.test_id, tc.variant, l.to_at DESC, l.from_at DESC, l.id DESC
+         ) AS newest
+          WHERE status = 'failed'`,
+        orgId,
+        sessionId,
+      );
       if (failed === 0) return false;
       await tx.$executeRawUnsafe('SAVEPOINT close_open_test');
       try {
+        await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${TEST_CASE_LOCK_TIMEOUT}'`);
         await this.closeOpenAndSettle(tx, orgId, sessionId, now);
         await tx.$executeRawUnsafe('RELEASE SAVEPOINT close_open_test');
       } catch (err: any) {
         await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT close_open_test');
-        log.warn(`Session ${sessionId}: its open test was left open (${err?.code ?? 'error'})`);
+        log.warn(
+          `Session ${sessionId}: its open test was left open (${err?.meta?.code ?? err?.code ?? 'error'})`,
+        );
       }
       return true;
     });
-  }
-
-  /** Whether a window of this session closed `failed`: such a test fails its session. */
-  async hasFailedTest(orgId: string, sessionId: string): Promise<boolean> {
-    const failed = await this.db.testCaseSession.count({
-      where: { organizationId: orgId, sessionId, fromAt: { not: null }, status: 'failed' },
-    });
-    return failed > 0;
   }
 
   /**
@@ -688,6 +851,9 @@ export class TestCaseService {
     if (newest?.status === 'running') {
       testCaseId = newest.id;
     } else {
+      // Before anything is written: the caller decides what a full build means for it.
+      if (a.buildId !== null && (await this.countOf(tx, a.orgId, a.buildId)) >= this.maxPerBuild)
+        throw new BuildFull();
       testCaseId = randomUUID();
       await tx.testCase.create({
         data: {
@@ -851,11 +1017,6 @@ export class TestCaseService {
   }
 }
 
-/** A lone surrogate (from a `\\ud800` escape or character reference) has no UTF-8 form. */
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
-const wellFormed = <T extends string | null | undefined>(text: T): T =>
-  (typeof text === 'string' ? text.replace(LONE_SURROGATE, '\ufffd') : text) as T;
-
 /** A reported test whose text Postgres can store. */
 function storable(t: ReportInput['tests'][number]): ReportInput['tests'][number] {
   return {
@@ -869,14 +1030,14 @@ function storable(t: ReportInput['tests'][number]): ReportInput['tests'][number]
 
 /**
  * Each reported test's variant: its own, else the upload's, else the only one its test id has in
- * the build, else '' when it has none; several and none named refuses the report.
+ * the build, else '' when it has none; null (ambiguous, left out) for several and none named.
  */
-function resolveVariants(input: ReportInput, inBuild: Map<string, string[]>): string[] {
+function resolveVariants(input: ReportInput, inBuild: Map<string, string[]>): Array<string | null> {
   return input.tests.map((t) => {
     const named = t.variant || input.variant;
     if (named) return named;
     const known = inBuild.get(t.testCase) ?? [];
-    if (known.length > 1) throw new ReportRefused('ambiguous_variant', t.testCase);
+    if (known.length > 1) return null;
     return known[0] ?? '';
   });
 }

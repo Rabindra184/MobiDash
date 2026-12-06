@@ -237,3 +237,48 @@ describe('ignoredCapabilities', () => {
     expect(ignoredCapabilities({ 'xenon:build': 'nightly' })).to.deep.equal([]);
   });
 });
+
+describe('storable text on the session paths', () => {
+  it('refuses a test id, suite or role holding NUL in startTest, naming the field', () => {
+    expect(testRefFromArgs('Login\u0000#ok')).to.be.a('string').and.match(/^testCase/);
+    expect(testRefFromArgs({ testCase: 'Login#ok', suite: 's\u0000' }))
+      .to.be.a('string')
+      .and.match(/^suite/);
+    expect(testRefFromArgs({ testCase: 'Login#ok', role: 'r\u0000' }))
+      .to.be.a('string')
+      .and.match(/^role/);
+  });
+
+  it('drops a capability test id holding NUL and names it', () => {
+    expect(testRefOf({ 'xenon:testCase': 'a\u0000b' })).to.deep.equal({
+      ref: null,
+      dropped: ['xenon:testCase'],
+    });
+  });
+
+  it('replaces a lone surrogate in a test id', () => {
+    expect(testRefFromArgs('Login\ud800#ok')).to.include({ testCase: 'Login�#ok' });
+  });
+
+  it('strips NUL from an endTest message and keeps the failed verdict', () => {
+    expect(endVerdictFromArgs({ status: 'failed', message: 'boom\u0000here' })).to.deep.equal({
+      status: 'failed',
+      message: 'boomhere',
+    });
+  });
+
+  it('cuts an endTest message at 4000 without leaving half a surrogate pair', () => {
+    const verdict = endVerdictFromArgs({
+      status: 'failed',
+      message: 'a'.repeat(3999) + '\u{1F600}' + 'tail',
+    });
+    expect(verdict).to.deep.equal({ status: 'failed', message: 'a'.repeat(3999) });
+  });
+
+  it('replaces a lone surrogate in an endTest message', () => {
+    expect(endVerdictFromArgs({ status: 'failed', message: 'x\udc00y' })).to.deep.equal({
+      status: 'failed',
+      message: 'x�y',
+    });
+  });
+});

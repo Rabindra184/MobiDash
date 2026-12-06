@@ -9,6 +9,7 @@
  */
 import { VARIANT_MAX } from './identity';
 import { MAX_TESTS, type ReportedTest } from './junit';
+import { cut, noNul } from './text';
 
 export type JsonReportedTest = ReportedTest & { variant: string | null };
 
@@ -31,8 +32,6 @@ const STATUSES = ['passed', 'failed', 'skipped'] as const;
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-const noNul = (text: string) => (text.includes('\u0000') ? text.split('\u0000').join('') : text);
-
 const refuse = (message: string): never => {
   throw new JsonReportError('invalid_report', message);
 };
@@ -44,13 +43,6 @@ function label(value: unknown, max: number, path: string): string | null {
   const text = noNul(value as string).trim();
   if (text.length > max) refuse(`${path} must be at most ${max} characters`);
   return text.length > 0 ? text : null;
-}
-
-/** Cut to `max` UTF-16 units, never in the middle of a surrogate pair. */
-function cut(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const last = text.charCodeAt(max - 1);
-  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
 }
 
 function wholeNumber(value: unknown, min: number, max: number, path: string): number | undefined {

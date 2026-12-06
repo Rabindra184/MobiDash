@@ -29,7 +29,8 @@ describe('parseJUnit fixtures', () => {
         testCase: 'login.accepts_valid_credentials#Login flow accepts valid credentials',
         suite: 'Login flow',
         status: 'passed',
-        startedAt: d('2026-12-06T10:00:00.000Z'),
+        startedAt: null,
+        inheritedStartedAt: d('2026-12-06T10:00:00.000Z'),
         durationMs: 3250,
         message: null,
       },
@@ -37,7 +38,8 @@ describe('parseJUnit fixtures', () => {
         testCase: 'login.rejects_bad_password#Login flow rejects a bad password',
         suite: 'Login flow',
         status: 'failed',
-        startedAt: d('2026-12-06T10:00:00.000Z'),
+        startedAt: null,
+        inheritedStartedAt: d('2026-12-06T10:00:00.000Z'),
         durationMs: 5500,
         message: "expected 'Welcome' to equal 'Invalid password'",
       },
@@ -45,7 +47,8 @@ describe('parseJUnit fixtures', () => {
         testCase: 'login.remembers_user#Login flow remembers the user',
         suite: 'Login flow',
         status: 'skipped',
-        startedAt: d('2026-12-06T10:00:00.000Z'),
+        startedAt: null,
+        inheritedStartedAt: d('2026-12-06T10:00:00.000Z'),
         durationMs: 0,
         message: null,
       },
@@ -60,23 +63,26 @@ describe('parseJUnit fixtures', () => {
       status: ReportedTest['status'],
       durationMs: number | null,
       message: string | null,
-      startedAt = at,
+      own: Date | null = null,
+      inherited: Date | null = null,
     ): ReportedTest => ({
       testCase,
       suite: 'com.example.CheckoutTest',
       status,
-      startedAt,
+      startedAt: own,
+      ...(inherited && { inheritedStartedAt: inherited }),
       durationMs,
       message,
     });
     const card = 'com.example.CheckoutTest#paysWithCard';
     const voucher = 'com.example.CheckoutTest#paysWithVoucher';
     expect(parseJUnit(fixture('surefire-rerun.xml'))).to.deep.equal([
+      // Reruns carry their testcase's own time only; the suite's is inherited by the result.
       t(card, 'failed', null, 'element not found'),
       t(card, 'failed', null, 'java.net.SocketTimeoutException: Read timed out'),
-      t(card, 'passed', 1500, null),
+      t(card, 'passed', 1500, null, null, at),
       t(voucher, 'failed', 750, 'voucher rejected'),
-      t(voucher, 'failed', 2000, 'voucher rejected again'),
+      t(voucher, 'failed', 2000, 'voucher rejected again', null, at),
       t(
         'com.example.CheckoutTest#paysWithGiftCard',
         'passed',
@@ -94,7 +100,8 @@ describe('parseJUnit fixtures', () => {
         testCase: 'tests.test_search.TestSearch#test_finds_phone',
         suite: 'pytest',
         status: 'passed',
-        startedAt: at,
+        startedAt: null,
+        inheritedStartedAt: at,
         durationMs: 812,
         message: null,
       },
@@ -102,7 +109,8 @@ describe('parseJUnit fixtures', () => {
         testCase: 'tests.test_search.TestSearch#test_empty_query',
         suite: 'pytest',
         status: 'skipped',
-        startedAt: at,
+        startedAt: null,
+        inheritedStartedAt: at,
         durationMs: 1,
         message: null,
       },
@@ -110,7 +118,8 @@ describe('parseJUnit fixtures', () => {
         testCase: 'tests.test_cart#test_adds_item',
         suite: 'pytest',
         status: 'failed',
-        startedAt: at,
+        startedAt: null,
+        inheritedStartedAt: at,
         durationMs: 1500,
         message: 'failed on setup with "RuntimeError: no device"',
       },
@@ -125,7 +134,8 @@ describe('parseJUnit fixtures', () => {
         testCase: 'outerOnly',
         suite: 'outer',
         status: 'passed',
-        startedAt: outer,
+        startedAt: null,
+        inheritedStartedAt: outer,
         durationMs: 1000,
         message: null,
       },
@@ -133,7 +143,8 @@ describe('parseJUnit fixtures', () => {
         testCase: 'pkg.Inner#innerCase',
         suite: 'inner',
         status: 'passed',
-        startedAt: inner,
+        startedAt: null,
+        inheritedStartedAt: inner,
         durationMs: 500,
         message: null,
       },
@@ -141,7 +152,8 @@ describe('parseJUnit fixtures', () => {
         testCase: 'unnamedSuiteCase',
         suite: 'inner',
         status: 'passed',
-        startedAt: inner,
+        startedAt: null,
+        inheritedStartedAt: inner,
         durationMs: 250,
         message: null,
       },
@@ -149,7 +161,8 @@ describe('parseJUnit fixtures', () => {
         testCase: 'afterInner',
         suite: 'outer',
         status: 'passed',
-        startedAt: outer,
+        startedAt: null,
+        inheritedStartedAt: outer,
         durationMs: 2000,
         message: null,
       },
@@ -317,3 +330,40 @@ describe('parseJUnit storable values', () => {
     expect(t.suite).to.equal('s'.repeat(199));
   });
 });
+
+describe('parseJUnit timestamps and labels', () => {
+  it("keeps a suite's timestamp apart from a testcase's own: only its own is the test's start", () => {
+    const xml =
+      '<testsuite name="s" timestamp="2026-12-06T10:00:00Z">' +
+      '<testcase name="inherits"/>' +
+      '<testcase name="own" timestamp="2026-12-06T10:00:05Z"/>' +
+      '</testsuite>';
+    const [inherits, own] = parseJUnit(xml);
+    expect(inherits.startedAt).to.equal(null);
+    expect(inherits.inheritedStartedAt).to.deep.equal(d('2026-12-06T10:00:00Z'));
+    expect(own.startedAt).to.deep.equal(d('2026-12-06T10:00:05Z'));
+    expect(own).to.not.have.property('inheritedStartedAt');
+  });
+
+  it("gives rerun children their testcase's own timestamp only, never the suite's", () => {
+    const xml =
+      '<testsuite name="s" timestamp="2026-12-06T10:00:00Z">' +
+      '<testcase name="a"><rerunFailure message="r"/></testcase>' +
+      '<testcase name="b" timestamp="2026-12-06T10:00:05Z"><flakyFailure message="f"/></testcase>' +
+      '</testsuite>';
+    const [aRerun, aOwn, bRerun] = parseJUnit(xml);
+    expect(aRerun).to.include({ status: 'failed', startedAt: null });
+    expect(aRerun).to.not.have.property('inheritedStartedAt');
+    expect(aOwn.inheritedStartedAt).to.deep.equal(d('2026-12-06T10:00:00Z'));
+    expect(bRerun.startedAt).to.deep.equal(d('2026-12-06T10:00:05Z'));
+  });
+
+  it('trims test ids and suites as the other readers do', () => {
+    const [t] = parseJUnit(
+      '<testsuite name="  s  "><testcase classname=" C " name="  n "/><testcase name="   "/></testsuite>',
+    );
+    expect(t).to.include({ testCase: 'C#n', suite: 's' });
+    expect(parseJUnit('<testsuite><testcase name="   "/></testsuite>')).to.deep.equal([]);
+  });
+});
+

@@ -722,6 +722,23 @@ export class RunHistory {
     };
   }
 
+  /**
+   * Whether a build of this name has a test session, whoever may see it: then `build` alone says
+   * who may see (and write to) it; without one, any member may.
+   */
+  async buildHasSessions(orgId: string, name: string): Promise<boolean> {
+    const ids = await this.buildIds(orgId, name);
+    if (ids.length === 0) return false;
+    const [row]: Array<{ ran: boolean }> = await this.db.$queryRawUnsafe(
+      `SELECT EXISTS (SELECT 1 FROM "Session" s
+                       WHERE s.organization_id = $1 AND s.build_id = ANY($2::text[])
+                         AND s.origin = 'test') AS ran`,
+      orgId,
+      ids,
+    );
+    return row.ran;
+  }
+
   /** The ids of the organisation's `Build` rows of this name (one, as SessionHistory writes them). */
   async buildIds(orgId: string, name: string): Promise<string[]> {
     return buildIdsOf(this.db, orgId, name);

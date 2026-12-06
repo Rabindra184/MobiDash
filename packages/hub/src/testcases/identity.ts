@@ -3,6 +3,7 @@
  * source. Pure functions: a bad value is dropped and named, never thrown, because a session
  * must not fail to start over a label.
  */
+import { messageText, wellFormed } from './text';
 
 export interface TestRef {
   testCase: string;
@@ -33,10 +34,14 @@ const PROVIDER_MAX = 40;
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** A label: a non-empty string within its limit. Surrounding space is not part of an id. */
+/**
+ * A label: a non-empty string within its limit. Surrounding space is not part of an id. One with
+ * NUL is not one (Postgres text refuses it, and a stripped id would name another test); a lone
+ * surrogate becomes U+FFFD, as the report readers store it.
+ */
 function label(value: unknown, max: number): string | null {
-  if (typeof value !== 'string') return null;
-  const text = value.trim();
+  if (typeof value !== 'string' || value.includes('\u0000')) return null;
+  const text = wellFormed(value.trim());
   return text.length > 0 && text.length <= max ? text : null;
 }
 
@@ -82,7 +87,7 @@ export function testRefFromArgs(arg: unknown): TestRef | string {
     return 'startTest needs a test id, or { testCase, suite?, role?, variant? }';
   const testCase = label(source.testCase, TEST_ID_MAX);
   if (testCase === null)
-    return `testCase must be a non-empty string of at most ${TEST_ID_MAX} characters`;
+    return `testCase must be a non-empty string of at most ${TEST_ID_MAX} characters, without NUL`;
 
   const optional = (name: 'suite' | 'role' | 'variant', max: number): string | null | undefined => {
     const raw = source[name];
@@ -93,9 +98,12 @@ export function testRefFromArgs(arg: unknown): TestRef | string {
   const suite = optional('suite', SUITE_MAX);
   const role = optional('role', ROLE_MAX);
   const variant = optional('variant', VARIANT_MAX);
-  if (suite === undefined) return `suite must be a string of at most ${SUITE_MAX} characters`;
-  if (role === undefined) return `role must be a string of at most ${ROLE_MAX} characters`;
-  if (variant === undefined) return `variant must be a string of at most ${VARIANT_MAX} characters`;
+  if (suite === undefined)
+    return `suite must be a string of at most ${SUITE_MAX} characters, without NUL`;
+  if (role === undefined)
+    return `role must be a string of at most ${ROLE_MAX} characters, without NUL`;
+  if (variant === undefined)
+    return `variant must be a string of at most ${VARIANT_MAX} characters, without NUL`;
   return { testCase, suite, role, variant };
 }
 
@@ -114,7 +122,8 @@ export function endVerdictFromArgs(
   const raw = source.message;
   if (raw === undefined || raw === null) return { status, message: null };
   if (typeof raw !== 'string') return 'message must be a string';
-  return { status, message: raw.slice(0, MESSAGE_MAX) };
+  // As the report readers keep it: a NUL or a split pair must not lose the verdict it explains.
+  return { status, message: messageText(raw, MESSAGE_MAX) };
 }
 
 /** What a build says about its source; a field that does not fit is left out and named. */

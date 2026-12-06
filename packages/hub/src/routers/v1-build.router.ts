@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import express, { Router, type Request, type Response } from 'express';
 import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
+import type { Principal } from '../auth/principal';
 export { parsesOwnBody } from '../http/ownBody';
 import type { RunHistory } from '../session/RunHistory';
 import type { TeamVisibility } from '../teams/TeamVisibility';
@@ -166,7 +167,9 @@ function buildNameOf(req: Request): string | null {
  *
  * A build is addressed by its name in the query, never in the path: names may hold `/` or `%`.
  * Its sessions, totals and export are `/v1/sessions`, `/summary` and `/export` with `?build=`.
- * Writing (a report, build information) needs `sessions:create`.
+ * Writing (a report, build information) needs `sessions:create`, and a build that has sessions
+ * only for a caller who may read it (404 otherwise, as reading answers); a new build, or one
+ * with no session, is anyone's to write.
  */
 export function makeV1BuildRouter(
   runs: RunHistory,
@@ -283,11 +286,23 @@ export function makeV1BuildRouter(
     }
   });
 
-  if (reports) mountReportRoutes(router, reports);
+  if (reports) {
+    // The read path's own rule: a build with sessions none of which the caller may see is unknown.
+    const hidden = async (p: Principal, name: string): Promise<boolean> => {
+      if (!(await runs.buildHasSessions(p.orgId, name))) return false;
+      const scope = (await visibility?.runScope(p)) ?? null;
+      return (await runs.build(p.orgId, name, scope)) === null;
+    };
+    mountReportRoutes(router, reports, hidden);
+  }
   return router;
 }
 
-function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
+function mountReportRoutes(
+  router: Router,
+  deps: BuildReportDeps,
+  hidden: (p: Principal, name: string) => Promise<boolean>,
+): void {
   const canCreate = requirePermission('sessions:create');
   const parse = deps.parse ?? parseJUnit;
   const parseWaitMs = deps.parseWaitMs ?? 10_000;
@@ -299,7 +314,7 @@ function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
   const send = (res: Response, r: Refusal) => res.status(r.status).json(r.body);
 
   // Everything that needs no body is checked before a byte of it is read.
-  router.post('/test-results', canCreate, (req, res) => {
+  router.post('/test-results', canCreate, async (req, res) => {
     const name = buildNameOf(req);
     if (name === null) {
       return res.status(400).json({ error: 'name is required, at most 200 characters' });
@@ -318,6 +333,15 @@ function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
     const declared = Number(req.get('content-length'));
     if (Number.isFinite(declared) && declared > REPORT_MAX_BYTES) {
       return send(res, REFUSE.tooLarge);
+    }
+    // Before the rate limit and the body: a repeat's answer would tell what the build holds.
+    try {
+      if (await hidden(req.principal!, name)) {
+        return res.status(404).json({ error: 'unknown build' });
+      }
+    } catch (err: any) {
+      log.error(`Checking a build before a report failed: ${err?.code ?? err?.name ?? 'error'}`);
+      return res.status(500).json({ error: 'internal error' });
     }
     const wait = limiter.wait(req.principal!.orgId);
     if (wait > 0) {
@@ -431,13 +455,7 @@ function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
       res.json(warning ? { ...result, warning } : result);
     } catch (err: any) {
       if (err instanceof ReportRefused) {
-        if (err.code === 'ambiguous_variant') {
-          res.status(409).json({
-            error: 'ambiguous_variant',
-            testCase: err.testCase,
-            message: 'The test has several variants in this build; name one with ?variant=',
-          });
-        } else if (err.code === 'too_many') {
+        if (err.code === 'too_many') {
           res.status(413).json({
             error: 'too_many',
             message: 'A build may hold at most 20000 test cases',
@@ -478,6 +496,9 @@ function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
       });
     }
     try {
+      if (await hidden(req.principal!, name)) {
+        return res.status(404).json({ error: 'unknown build' });
+      }
       const stored: BuildInfo = await deps.testCases.setBuildInfo(req.principal!, name, info);
       res.json({ name, info: stored });
     } catch (err: any) {

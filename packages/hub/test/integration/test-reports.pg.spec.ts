@@ -388,6 +388,54 @@ const skipped = (name: string) =>
         ]);
       });
 
+      it("a retried test's final pass timed only by its suite never overwrites the first try's failure", async () => {
+        await device();
+        const created = await sessions.create(ME, {
+          platformName: 'Android',
+          'xenon:build': 'nightly',
+        });
+        const id = created.sessionId!;
+        const suiteStart = new Date();
+        await testCases.openWindow(ORG, id, {
+          testCase: 'Login#accepts',
+          suite: null,
+          role: null,
+          variant: null,
+        });
+        await testCases.closeWindow(ORG, id, { status: 'failed', message: 'first try broke' });
+        await testCases.openWindow(ORG, id, {
+          testCase: 'Login#accepts',
+          suite: null,
+          role: null,
+          variant: null,
+        });
+        await testCases.closeWindow(ORG, id, { status: 'passed', message: null });
+        await sessions.end(id, ORG);
+        // One passed entry, carrying only the suite's timestamp, within a minute of both tries.
+        const xml = `<testsuites><testsuite name="Login" timestamp="${suiteStart.toISOString()}">
+          <testcase classname="Login" name="accepts" time="1"/></testsuite></testsuites>`;
+        const res = await upload(xml).expect(200);
+        expect(res.body).to.include({ stored: 1, matched: 1, created: 0 });
+        const rows = await cases();
+        expect(
+          rows.map((c: any) => [c.attempt, c.status, c.source, c.failureMessage]),
+        ).to.deep.equal([
+          [1, 'failed', 'session', 'first try broke'],
+          [2, 'passed', 'report', null],
+        ]);
+        const listed = await new RunHistory(db).build(ORG, 'nightly', null);
+        expect(listed!.tests).to.include({ total: 1, passed: 1, flaky: 1 });
+      });
+
+      it("dates a test the report creates by its suite's timestamp when it has none of its own", async () => {
+        const suiteStart = '2026-12-06T08:00:00.000Z';
+        await upload(
+          `<testsuites><testsuite name="Login" timestamp="${suiteStart}"><testcase classname="Login" name="later"><skipped/></testcase></testsuite></testsuites>`,
+        ).expect(200);
+        const [row] = await cases();
+        expect(row.startedAt.toISOString()).to.equal(suiteStart);
+      });
+
       it('keeps failure text only for failed results', async () => {
         await upload(
           JSON.stringify({
@@ -431,14 +479,65 @@ const skipped = (name: string) =>
         ]);
       });
 
-      it('refuses a test with two variants and none named, naming it, and stores nothing', async () => {
+      it('stores every unambiguous test and names the ambiguous ones, 200', async () => {
         await runTest('Login#accepts', { platform: 'android' });
         await runTest('Login#accepts', { platform: 'ios' });
         const before = await summary();
-        const res = await upload(suite(passed('other') + failed('accepts'))).expect(409);
-        expect(res.body).to.include({ error: 'ambiguous_variant', testCase: 'Login#accepts' });
-        expect(await summary()).to.deep.equal(before);
-        expect(await reports()).to.equal(0);
+        const res = await upload(suite(passed('other') + failed('accepts'))).expect(200);
+        expect(res.body).to.deep.equal({
+          stored: 1,
+          matched: 0,
+          created: 1,
+          repeated: false,
+          ambiguous: ['Login#accepts'],
+        });
+        // The ambiguous test's attempts are untouched; the other test is stored.
+        expect(await summary()).to.deep.equal([
+          ...before,
+          ['Login#other', '', 1, 'passed', 'report'],
+        ]);
+        expect(await reports()).to.equal(1);
+
+        // The same file again answers the same, ambiguous ids included, and stores nothing more.
+        const again = await upload(suite(passed('other') + failed('accepts'))).expect(200);
+        expect(again.body).to.deep.equal({ ...res.body, repeated: true });
+        expect(await reports()).to.equal(1);
+
+        // Sent per platform, it lands.
+        await upload(suite(failed('accepts')), { variant: 'ios' }).expect(200);
+        expect((await summary()).filter((r: any) => r[0] === 'Login#accepts')).to.deep.equal([
+          ['Login#accepts', 'android', 1, 'passed', 'session'],
+          ['Login#accepts', 'ios', 1, 'failed', 'report'],
+        ]);
+      });
+
+      it('names at most 50 ambiguous tests, once each', async () => {
+        await db.build.upsert({
+          where: { id: buildIdFor(ORG, 'nightly') },
+          create: { id: buildIdFor(ORG, 'nightly'), name: 'nightly', organizationId: ORG },
+          update: {},
+        });
+        for (let i = 0; i < 52; i++) {
+          for (const platform of ['android', 'ios'] as const) {
+            await db.testCase.create({
+              data: {
+                organizationId: ORG,
+                buildId: buildIdFor(ORG, 'nightly'),
+                testId: `Login#t${i}`,
+                variant: platform,
+                attempt: 1,
+                status: 'passed',
+                source: 'session',
+                startedAt: new Date(),
+              },
+            });
+          }
+        }
+        const tests = Array.from({ length: 52 }, (_, i) => passed(`t${i}`)).join('');
+        const res = await upload(suite(tests + passed('t0'))).expect(200);
+        expect(res.body.stored).to.equal(0);
+        expect(res.body.ambiguous).to.have.length(50);
+        expect(new Set(res.body.ambiguous).size).to.equal(50);
       });
 
       it('a test joins the only variant its test id has in the build', async () => {

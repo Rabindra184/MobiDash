@@ -14,7 +14,7 @@ import {
   type TestRef,
 } from '../testcases/identity';
 // A type only: TestCaseService reads RunHistory, which reads this module.
-import type { TestCaseService } from '../testcases/TestCaseService';
+import { TEST_CASE_LOCK_TIMEOUT, type TestCaseService } from '../testcases/TestCaseService';
 
 const log = createLogger('SessionHistory');
 
@@ -234,7 +234,11 @@ export class SessionHistory {
 
   /**
    * Test-case work inside a history transaction, behind a savepoint: a failure there is undone
-   * on its own and logged by its code, never losing the session's row or its end with it.
+   * on its own and logged by its code, never losing the session's row or its end with it. A lock
+   * it waits on (a test key another transaction holds) gives up after `TEST_CASE_LOCK_TIMEOUT`
+   * (55P03), well inside the transaction's own timeout, so the session's row still commits and
+   * the test case is left to recovery. The timeout is undone after the step: `SET LOCAL` outlives
+   * a released savepoint.
    */
   private async testCaseStep(
     tx: any,
@@ -244,11 +248,15 @@ export class SessionHistory {
   ): Promise<void> {
     await tx.$executeRawUnsafe('SAVEPOINT test_case');
     try {
+      await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${TEST_CASE_LOCK_TIMEOUT}'`);
       await step();
+      await tx.$executeRawUnsafe('SET LOCAL lock_timeout = DEFAULT');
       await tx.$executeRawUnsafe('RELEASE SAVEPOINT test_case');
     } catch (err) {
       await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT test_case');
-      const code = (err as { code?: string }).code ?? (err as Error).name;
+      // A raw query's Postgres code (55P03 for a lock timeout) is under `meta`, Prisma's outside.
+      const e = err as { code?: string; meta?: { code?: string } };
+      const code = e.meta?.code ?? e.code ?? (err as Error).name;
       log.warn(`Session ${sessionId}: could not record its test case ${what} (${code})`);
     }
   }

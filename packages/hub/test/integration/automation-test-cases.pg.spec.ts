@@ -275,6 +275,70 @@ const engineer = (id: string, orgId = ORG): Principal => ({
         await quit(appiumId);
       });
 
+      it('a test that failed and then passed on a retry does not fail its session', async () => {
+        const { appiumId, sessionId } = await open();
+        await run(appiumId, 'xenon: startTest', 'Login#A').expect(200);
+        await run(appiumId, 'xenon: endTest', { status: 'failed', message: 'flaked' }).expect(200);
+        await run(appiumId, 'xenon: startTest', 'Login#A').expect(200);
+        await run(appiumId, 'xenon: endTest', 'passed').expect(200);
+        await quit(appiumId);
+        const session = await db.session.findUnique({ where: { id: sessionId } });
+        expect(session).to.include({ status: 'success', failureReason: null });
+        expect((await cases()).map((r: any) => [r.attempt, r.status])).to.deep.equal([
+          [1, 'failed'],
+          [2, 'passed'],
+        ]);
+      });
+
+      it('a failure message holding NUL keeps its failed verdict and fails the session', async () => {
+        const { appiumId, sessionId } = await open();
+        await run(appiumId, 'xenon: startTest', 'Login#A').expect(200);
+        await run(appiumId, 'xenon: endTest', {
+          status: 'failed',
+          message: 'saw \u0000 in the field',
+        }).expect(200);
+        await quit(appiumId);
+        expect(await db.session.findUnique({ where: { id: sessionId } })).to.include({
+          status: 'failed',
+          failureReason: 'test_failed',
+        });
+        const [tc] = await cases();
+        expect(tc).to.include({ status: 'failed', failureMessage: 'saw  in the field' });
+      });
+
+      it('a failure message cut at 4000 inside a surrogate pair keeps its failed verdict', async () => {
+        const { appiumId, sessionId } = await open();
+        await run(appiumId, 'xenon: startTest', 'Login#A').expect(200);
+        await run(appiumId, 'xenon: endTest', {
+          status: 'failed',
+          message: 'a'.repeat(3999) + '\u{1F600}',
+        }).expect(200);
+        await run(appiumId, 'xenon: startTest', 'Login#B').expect(200);
+        await run(appiumId, 'xenon: endTest', {
+          status: 'failed',
+          message: 'lone \ud800 surrogate',
+        }).expect(200);
+        await quit(appiumId);
+        expect(await db.session.findUnique({ where: { id: sessionId } })).to.include({
+          status: 'failed',
+        });
+        const rows = await cases();
+        expect(rows.map((r: any) => [r.testId, r.status, r.failureMessage])).to.deep.equal([
+          ['Login#A', 'failed', 'a'.repeat(3999)],
+          ['Login#B', 'failed', 'lone \ufffd surrogate'],
+        ]);
+      });
+
+      it('startTest with a test id holding NUL is an invalid argument, never a 500', async () => {
+        const { appiumId } = await open();
+        const res = await run(appiumId, 'xenon: startTest', { testCase: 'Login\u0000#A' }).expect(
+          400,
+        );
+        expect(res.body.value.error).to.equal('invalid argument');
+        expect(await cases()).to.deep.equal([]);
+        await quit(appiumId);
+      });
+
       it('answers the plugin prefix too', async () => {
         const { appiumId } = await open();
         await run(appiumId, 'xe: startTest', { testCase: 'Login#A' }).expect(200);
@@ -478,6 +542,17 @@ const engineer = (id: string, orgId = ORG): Principal => ({
         await post(id, 'end', { status: 'passed' }).expect(200);
         const again = await post(id, 'end', { status: 'passed' }).expect(409);
         expect(again.body.error).to.equal('no_open_test');
+      });
+
+      it('refuses a test id, suite or role holding NUL with 400', async () => {
+        const id = await leaseOnly();
+        await post(id, 'start', { testCase: 'Pay\u0000#cards' }).expect(400);
+        await post(id, 'start', { testCase: 'Pay#cards', suite: 'a\u0000' }).expect(400);
+        await post(id, 'start', { testCase: 'Pay#cards', role: 'a\u0000' }).expect(400);
+        expect(await cases()).to.deep.equal([]);
+        await post(id, 'start', { testCase: 'Pay#cards' }).expect(200);
+        await post(id, 'end', { status: 'failed', message: 'nul \u0000 here' }).expect(200);
+        expect((await cases())[0]).to.include({ status: 'failed', failureMessage: 'nul  here' });
       });
 
       it('refuses a manual session: it is never a test case (409 manual)', async () => {

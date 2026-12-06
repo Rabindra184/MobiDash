@@ -4,6 +4,7 @@
  * Postgres. Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
+import * as sinon from 'sinon';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import type { TestRef } from '../../src/testcases/identity';
 import { TestCaseService, buildIdFor } from '../../src/testcases/TestCaseService';
@@ -87,8 +88,15 @@ const ref = (testCase: string, extra: Partial<TestRef> = {}): TestRef => ({
       return { orgId: org, sessionId: id, buildId, platform };
     }
 
-    const link = (s: Awaited<ReturnType<typeof session>>, r: TestRef) =>
-      db.$transaction((tx: any) => cases.linkSession(tx, s, r));
+    /** A link that may be skipped (the build's bound): null then. */
+    const linkMaybe = (
+      s: Awaited<ReturnType<typeof session>>,
+      r: TestRef,
+      service: TestCaseService = cases,
+    ): Promise<{ testCaseId: string } | null> =>
+      db.$transaction((tx: any) => service.linkSession(tx, s, r));
+    const link = async (s: Awaited<ReturnType<typeof session>>, r: TestRef) =>
+      (await linkMaybe(s, r))!;
 
     /** Ends a session as SessionHistory.ended does: the row closes, then its test cases settle. */
     const end = (
@@ -168,7 +176,9 @@ const ref = (testCase: string, extra: Partial<TestRef> = {}): TestRef => ({
     });
 
     it('the same test on an Android and an iOS session is two results, not two attempts', async () => {
-      await link(await session('a', { build: 'nightly', platform: 'android' }), ref('Login#works'));
+      const android = await session('a', { build: 'nightly', platform: 'android' });
+      await link(android, ref('Login#works'));
+      await end(android, 'success');
       await link(await session('i', { build: 'nightly', platform: 'iOS' }), ref('Login#works'));
       const rows = await testCases();
       expect(rows.map((r: any) => [r.variant, r.attempt])).to.deep.equal([
@@ -207,7 +217,7 @@ const ref = (testCase: string, extra: Partial<TestRef> = {}): TestRef => ({
       expect(
         await cases.closeWindow(A, 's1', { status: 'passed', message: null }, at(2)),
       ).to.deep.equal({ testCaseId: (a as any).testCaseId, failed: false });
-      expect(await cases.hasFailedTest(A, 's1')).to.equal(false);
+      expect(await cases.failedForEnd(A, 's1')).to.equal(false);
       const b = await cases.openWindow(A, 's1', ref('B'), at(3));
       expect(
         await cases.closeWindow(A, 's1', { status: 'failed', message: 'expected 2, got 3' }, at(4)),
@@ -222,7 +232,7 @@ const ref = (testCase: string, extra: Partial<TestRef> = {}): TestRef => ({
       expect(rows[0].sessions[0].toAt.toISOString()).to.equal(at(2).toISOString());
       expect(rows[0].durationMs).to.equal(60_000);
       expect(rows[1].failureMessage).to.equal('expected 2, got 3');
-      expect(await cases.hasFailedTest(A, 's1')).to.equal(true);
+      expect(await cases.failedForEnd(A, 's1')).to.equal(true);
     });
 
     it('closing with nothing open answers null', async () => {
@@ -261,7 +271,7 @@ const ref = (testCase: string, extra: Partial<TestRef> = {}): TestRef => ({
       expect(tc.status).to.equal('failed');
       expect(tc.sessions[0].status).to.equal('failed');
       expect(tc.sessions[0].toAt.toISOString()).to.equal(at(3).toISOString());
-      expect(await cases.hasFailedTest(A, 's1')).to.equal(true);
+      expect(await cases.failedForEnd(A, 's1')).to.equal(true);
     });
 
     it('a session that ends well leaves the test it had open with no verdict, never passed', async () => {
@@ -522,6 +532,192 @@ const ref = (testCase: string, extra: Partial<TestRef> = {}): TestRef => ({
       // Every window was closed, exactly once.
       expect(await db.testCaseSession.count({ where: { status: null } })).to.equal(0);
       expect(await db.testCaseSession.count()).to.equal(22);
+    });
+
+    describe('a link naming no variant', () => {
+      it("joins a running attempt of the test on another platform, taking that attempt's variant", async () => {
+        const sender = await session('android-1', { build: 'nightly', platform: 'android' });
+        const receiver = await session('ios-1', { build: 'nightly', platform: 'iOS' });
+        const x = await link(sender, ref('Chat#delivers', { role: 'sender' }));
+        const y = await link(receiver, ref('Chat#delivers', { role: 'receiver' }));
+        expect(y.testCaseId).to.equal(x.testCaseId);
+        const rows = await testCases();
+        expect(rows.map((r: any) => [r.variant, r.attempt, r.sessions.length])).to.deep.equal([
+          ['android', 1, 2],
+        ]);
+      });
+
+      it('joins it from a window too', async () => {
+        await link(await session('android-1', { build: 'nightly' }), ref('Chat#delivers'));
+        await session('ios-1', { build: 'nightly', platform: 'iOS' });
+        const opened = await cases.openWindow(A, 'ios-1', ref('Chat#delivers'), at(1));
+        const rows = await testCases();
+        expect(rows.map((r: any) => [r.variant, r.sessions.length])).to.deep.equal([
+          ['android', 2],
+        ]);
+        expect((opened as any).testCaseId).to.equal(rows[0].id);
+      });
+
+      it("prefers its own platform's running attempt over another's", async () => {
+        const android = await session('android-1', { build: 'nightly' });
+        await link(android, ref('Chat#delivers', { variant: 'ios' }));
+        await link(await session('android-2', { build: 'nightly' }), ref('Chat#delivers'));
+        await link(
+          await session('android-3', { build: 'nightly' }),
+          ref('Chat#delivers', { variant: null }),
+        );
+        const rows = (await testCases()).filter((r: any) => r.testId === 'Chat#delivers');
+        // android-2 joined the iOS-named attempt (the only one running); android-3 joined it too.
+        expect(rows.map((r: any) => [r.variant, r.sessions.length])).to.deep.equal([['ios', 3]]);
+
+        const ios = await session('ios-9', { build: 'mixed', platform: 'iOS' });
+        await link(await session('android-9', { build: 'mixed' }), ref('Both'));
+        await link(ios, ref('Both', { variant: 'ios' }));
+        await link(await session('ios-10', { build: 'mixed', platform: 'iOS' }), ref('Both'));
+        const both = (await testCases()).filter((r: any) => r.testId === 'Both');
+        expect(both.map((r: any) => [r.variant, r.sessions.length])).to.deep.equal([
+          ['android', 1],
+          ['ios', 2],
+        ]);
+      });
+
+      it('a link naming its variant never joins another variant', async () => {
+        await link(await session('android-1', { build: 'nightly' }), ref('Login#works'));
+        await link(
+          await session('ios-1', { build: 'nightly', platform: 'iOS' }),
+          ref('Login#works', { variant: 'ios' }),
+        );
+        expect((await testCases()).map((r: any) => r.variant)).to.deep.equal(['android', 'ios']);
+      });
+    });
+
+    describe('a not_run with no platform known', () => {
+      it('takes the only variant the test already has in the build, else none', async () => {
+        const s = await session('ios-1', { build: 'nightly', platform: 'iOS' });
+        await link(s, ref('Login#works'));
+        await end(s, 'failed');
+        await cases.notRun(A, 'nightly', null, ref('Login#works'));
+        expect((await testCases()).map((r: any) => [r.variant, r.attempt, r.status])).to.deep.equal(
+          [
+            ['ios', 1, 'failed'],
+            ['ios', 2, 'not_run'],
+          ],
+        );
+
+        const a = await session('android-1', { build: 'nightly' });
+        await link(a, ref('Login#works'));
+        await end(a, 'success');
+        await cases.notRun(A, 'nightly', null, ref('Login#works'));
+        await cases.notRun(A, 'nightly', null, ref('Fresh#test'));
+        expect(
+          (await testCases()).map((r: any) => [r.testId, r.variant, r.attempt, r.status]),
+        ).to.deep.equal([
+          ['Fresh#test', '', 1, 'not_run'],
+          ['Login#works', '', 1, 'not_run'],
+          ['Login#works', 'android', 1, 'passed'],
+          ['Login#works', 'ios', 1, 'failed'],
+          ['Login#works', 'ios', 2, 'not_run'],
+        ]);
+      });
+    });
+
+    describe('a test that failed and then passed in one session', () => {
+      const pass = { status: 'passed' as const, message: null };
+      const fail = { status: 'failed' as const, message: 'broke' };
+
+      it('does not fail the session when its retry passed', async () => {
+        await session('s1', { build: 'nightly' });
+        await cases.openWindow(A, 's1', ref('A'), at(1));
+        await cases.closeWindow(A, 's1', fail, at(2));
+        await cases.openWindow(A, 's1', ref('A'), at(3));
+        await cases.closeWindow(A, 's1', pass, at(4));
+        expect(await cases.failedForEnd(A, 's1')).to.equal(false);
+        // Each attempt keeps its own verdict.
+        expect((await testCases()).map((r: any) => [r.attempt, r.status])).to.deep.equal([
+          [1, 'failed'],
+          [2, 'passed'],
+        ]);
+      });
+
+      it('fails it when one test failed and another passed', async () => {
+        await session('s1', { build: 'nightly' });
+        await cases.openWindow(A, 's1', ref('A'), at(1));
+        await cases.closeWindow(A, 's1', fail, at(2));
+        await cases.openWindow(A, 's1', ref('B'), at(3));
+        await cases.closeWindow(A, 's1', pass, at(4));
+        expect(await cases.failedForEnd(A, 's1')).to.equal(true);
+      });
+
+      it('fails it when the test passed and then failed', async () => {
+        await session('s1', { build: 'nightly' });
+        await cases.openWindow(A, 's1', ref('A'), at(1));
+        await cases.closeWindow(A, 's1', pass, at(2));
+        await cases.openWindow(A, 's1', ref('A'), at(3));
+        await cases.closeWindow(A, 's1', fail, at(4));
+        expect(await cases.failedForEnd(A, 's1')).to.equal(true);
+      });
+
+      it('a retry closed with no verdict leaves the failure standing', async () => {
+        await session('s1', { build: 'nightly' });
+        await cases.openWindow(A, 's1', ref('A'), at(1));
+        await cases.closeWindow(A, 's1', fail, at(2));
+        await cases.openWindow(A, 's1', ref('A'), at(3));
+        await cases.openWindow(A, 's1', ref('B'), at(4));
+        expect(await cases.failedForEnd(A, 's1')).to.equal(true);
+      });
+    });
+
+    describe("a build's bound of test cases", () => {
+      let small: TestCaseService;
+      let lines: string[];
+      beforeEach(() => {
+        small = new TestCaseService({ db, maxTestCasesPerBuild: 2 });
+        lines = [];
+        // The logger writes each line to the console method of its level.
+        for (const level of ['info', 'warn'] as const) {
+          sinon.stub(console, level).callsFake((line: unknown) => void lines.push(String(line)));
+        }
+      });
+      afterEach(() => sinon.restore());
+
+      it('skips a link past it with a log line, and still joins a running attempt', async () => {
+        await linkMaybe(await session('s1', { build: 'nightly' }), ref('A'), small);
+        await linkMaybe(await session('s2', { build: 'nightly' }), ref('B'), small);
+        const skipped = await linkMaybe(await session('s3', { build: 'nightly' }), ref('C'), small);
+        expect(skipped).to.equal(null);
+        expect(lines.some((l) => l.includes('s3') && l.includes('2 test cases'))).to.equal(true);
+        const joined = await linkMaybe(await session('s4', { build: 'nightly' }), ref('A'), small);
+        expect(joined).to.have.property('testCaseId');
+        expect((await testCases()).map((r: any) => [r.testId, r.sessions.length])).to.deep.equal([
+          ['A', 2],
+          ['B', 1],
+        ]);
+      });
+
+      it('refuses a window past it, leaving the open window open', async () => {
+        await session('s1', { build: 'nightly' });
+        await small.openWindow(A, 's1', ref('A'), at(1));
+        await small.openWindow(A, 's1', ref('B'), at(2));
+        expect(await small.openWindow(A, 's1', ref('C'), at(3))).to.deep.equal({
+          refused: 'too_many',
+        });
+        const rows = await testCases();
+        expect(rows.map((r: any) => [r.testId, r.status])).to.deep.equal([
+          ['A', 'unknown'],
+          ['B', 'running'],
+        ]);
+        expect(await db.testCaseSession.count({ where: { status: null } })).to.equal(1);
+      });
+
+      it('skips a not_run past it with a log line', async () => {
+        await small.notRun(A, 'nightly', 'android', ref('A'));
+        await small.notRun(A, 'nightly', 'android', ref('B'));
+        await small.notRun(A, 'nightly', 'android', ref('C'));
+        expect((await testCases()).map((r: any) => r.testId)).to.deep.equal(['A', 'B']);
+        expect(lines.some((l) => l.includes('not run') && l.includes('2 test cases'))).to.equal(
+          true,
+        );
+      });
     });
   },
 );
