@@ -36,6 +36,8 @@ async fn payloads_are_not_logged_at_trace_level() {
             tracing_subscriber::EnvFilter::new("trace,tungstenite=trace,idevice=trace"),
             move || writer.clone(),
         ))
+        // As in `main.rs`, where the spans layer is absent without an OTLP endpoint.
+        .with(None::<tracing_subscriber::layer::Identity>)
         .init();
 
     // A channel to the Hub, as the Node opens one: its credential on the upgrade request.
@@ -69,11 +71,9 @@ async fn payloads_are_not_logged_at_trace_level() {
         written.contains("the Node's own trace line") && written.contains("tokio_tungstenite"),
         "trace logging is off, so this test proves nothing"
     );
-    for secret in ["copied-secret", "node-credential", "phone-secret"] {
-        assert!(!written.contains(secret), "{secret} is in the log");
-        assert!(
-            !written.contains(&hex(secret)),
-            "{secret} is in the log, in hex"
-        );
-    }
+    let leaked: Vec<&str> = ["copied-secret", "node-credential", "phone-secret"]
+        .into_iter()
+        .filter(|secret| written.contains(secret) || written.contains(&hex(secret)))
+        .collect();
+    assert!(leaked.is_empty(), "in the log: {leaked:?}");
 }
