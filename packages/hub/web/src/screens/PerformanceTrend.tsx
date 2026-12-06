@@ -20,11 +20,12 @@ const METRICS: { key: PerfMetric; label: string; unit: '%' | 'MB'; app: boolean 
 const fmt = (v: number | null, unit: '%' | 'MB') =>
   v === null ? '—' : unit === '%' ? `${v.toFixed(1)}%` : `${Math.round(v)} MB`;
 
-// Whether a collapsible trend is open, per browser: on the Sessions page the list comes first.
+// Whether a collapsible trend is open, per browser and per page that folds it: the page's own
+// list comes first.
 const OPEN_KEY = 'xenon.sessions.trendOpen';
-const readOpen = () => {
+const readOpen = (key: string) => {
   try {
-    return localStorage.getItem(OPEN_KEY) === '1';
+    return localStorage.getItem(key) === '1';
   } catch {
     return false;
   }
@@ -231,7 +232,10 @@ export function PerformanceTrend({
   by,
   highlight,
   collapsible,
+  openKey = OPEN_KEY,
 }: {
+  /** Where a collapsible trend remembers being open; the Sessions page's by default. */
+  openKey?: string;
   filter: RunFilter;
   by: 'day' | 'build';
   /** A build to mark on the chart (the one being looked at). */
@@ -242,11 +246,11 @@ export function PerformanceTrend({
    */
   collapsible?: boolean;
 }) {
-  const [open, setOpenState] = useState(() => !collapsible || readOpen());
+  const [open, setOpenState] = useState(() => !collapsible || readOpen(openKey));
   const setOpen = (v: boolean) => {
     setOpenState(v);
     try {
-      localStorage.setItem(OPEN_KEY, v ? '1' : '0');
+      localStorage.setItem(openKey, v ? '1' : '0');
     } catch {
       // Private mode: the choice lasts for this page only.
     }
@@ -416,7 +420,14 @@ export function PerformanceTrend({
             {title}
           </figcaption>
           <SizedChart data={data} metric={metric} highlight={highlight} />
-          <p style={{ margin: '8px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
+          <p
+            style={{
+              margin: '8px 0 0',
+              maxWidth: '75ch',
+              color: 'var(--text-muted)',
+              fontSize: 12,
+            }}
+          >
             avg is every sample of every session; p95 is the mean of each session's 95th percentile.
             Peaks are in the table. CPU is a share of the whole device; sessions without this figure
             are left out.

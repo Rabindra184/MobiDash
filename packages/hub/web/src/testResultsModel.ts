@@ -55,9 +55,6 @@ export const testCountParts = (
 ): { key: keyof TestCounts; count: number; word: string; tone: Tone }[] =>
   COUNT_ORDER.filter((p) => t[p.key] > 0).map((p) => ({ ...p, count: t[p.key] }));
 
-export const testTotalWord = (total: number): string =>
-  `${total} test result${total === 1 ? '' : 's'}`;
-
 /**
  * A run URL is a link only when it is the shape the Hub stores (`buildInfoOf`,
  * src/testcases/identity.ts): at most 2000 characters, parseable, https, no user or password.
@@ -105,6 +102,38 @@ export function sourceParts(info: BuildInfo | null | undefined): {
 export function mergeTestPages(shown: TestRow[], page: TestRow[]): TestRow[] {
   const seen = new Set(shown.map((r) => r.testCase));
   return [...shown, ...page.filter((r) => !seen.has(r.testCase))];
+}
+
+/**
+ * A test id as the list words it. Runners write `suite#test`, so the row's line is the test's
+ * own words (what follows the first `#`) and the caption under it the suite the Hub stored, or
+ * else the id's own prefix. Only a `#` that joins the two is a cut: one after a space or an
+ * opening bracket (`item #2`, `pays[#3]`), or with no words after it, is part of the name, and
+ * the id is shown whole. The full id stays in the row's title and in the opened row.
+ */
+export function testWords(row: Pick<TestRow, 'testCase' | 'suite'>): {
+  title: string;
+  caption: string | null;
+} {
+  const at = row.testCase.indexOf('#');
+  const prefix = at > 0 ? row.testCase.slice(0, at) : '';
+  const own = at > 0 ? row.testCase.slice(at + 1).trim() : '';
+  const joins = /[^\s[({]$/.test(prefix) && own.length >= 3 && /\p{L}/u.test(own);
+  if (!joins) return { title: row.testCase, caption: row.suite || null };
+  return { title: own, caption: row.suite || prefix.trim() || null };
+}
+
+/**
+ * Whether the list names each verdict's variant. When every test shown ran as the one same
+ * variant (a build on Android only), the word on every row says nothing.
+ */
+export function variantsDiffer(rows: Pick<TestRow, 'variants'>[]): boolean {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (row.variants.length > 1) return true;
+    for (const v of row.variants) seen.add(v.variant);
+  }
+  return seen.size > 1;
 }
 
 export const newestAttempt = (v: TestVariant): TestAttempt | null =>

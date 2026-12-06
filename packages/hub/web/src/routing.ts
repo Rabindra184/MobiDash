@@ -3,6 +3,10 @@
  * bookmarked and reloaded, and the browser's back and forward move between pages. The hash is the
  * page; `xenon.route` in localStorage only remembers the last one for a bare `/xenon/`.
  *
+ * A page may name the one thing it has open: a device or a session by its id in the path
+ * (`#/devices/<id>`), a build by its name in the query (`#/builds?name=<name>`, as the API takes
+ * it: a build's name is any text, so it is never a path).
+ *
  * Other hash routes are not pages and are left alone: `#/wall`, `#/watch/<token>`,
  * `#/oauth/consent/<id>`, `#/invite/<token>`, `#/reset/<token>`, `#/sso-denied` and `#/sso-test`.
  * Nothing secret ever goes in a page's hash.
@@ -53,9 +57,25 @@ export function routeKey(name: string | null | undefined): RouteKey | null {
 const ITEM_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>(['devices', 'sessions']);
 const ITEM = /^[A-Za-z0-9_.-]{1,128}$/;
 
+// A build is named in the query. The Hub reads a build by a name of at most this (`MAX_TEXT` in
+// v1-build.router.ts); a longer one opens the page alone.
+const BUILD_NAME_MAX = 200;
+
+/** A build's name from a hash's query, or null when it names none this dashboard can open. */
+function buildNameOf(query: string | undefined): string | null {
+  if (!query) return null;
+  let name: string | null;
+  try {
+    name = new URLSearchParams(query).get('name');
+  } catch {
+    return null;
+  }
+  return name && name.length <= BUILD_NAME_MAX ? name : null;
+}
+
 export interface AppLocation {
   route: RouteKey;
-  /** The one device or session the hash opens, or null. */
+  /** The one device, session (its id) or build (its name) the hash opens, or null. */
   item: string | null;
 }
 
@@ -66,9 +86,10 @@ export interface AppLocation {
  * alone.
  */
 export function parseAppLocation(hash: string | null | undefined): AppLocation | null {
-  const m = /^#\/([a-z]+)(?:\/([^/?#]*))?\/?(?:\?.*)?$/.exec(hash ?? '');
+  const m = /^#\/([a-z]+)(?:\/([^/?#]*))?\/?(?:\?(.*))?$/.exec(hash ?? '');
   const route = m ? routeKey(m[1]) : null;
   if (!route) return null;
+  if (route === 'builds') return { route, item: m![2] ? null : buildNameOf(m![3]) };
   const item = m![2] && ITEM_ROUTES.has(route) && ITEM.test(m![2]) ? m![2] : null;
   return { route, item };
 }
@@ -113,8 +134,13 @@ export function pageHash(
     item && ITEM_ROUTES.has(route) && ITEM.test(item)
       ? `${routeHash(route)}/${item}`
       : routeHash(route);
+  const query: string[] = [];
+  if (route === 'builds' && item && item.length <= BUILD_NAME_MAX) {
+    query.push(`name=${encodeURIComponent(item)}`);
+  }
   const org = /[?&]org=([^&]+)/.exec(current ?? '');
-  return org ? `${path}?org=${org[1]}` : path;
+  if (org) query.push(`org=${org[1]}`);
+  return query.length ? `${path}?${query.join('&')}` : path;
 }
 
 type StoreWrite = { setItem(key: string, value: string): void };
@@ -137,7 +163,8 @@ export function rememberLinkedPage(
   if (!linked) return;
   try {
     store.setItem('xenon.route', linked.route);
-    if (linked.item) tab?.setItem(LINKED_ITEM, `${linked.route}/${linked.item}`);
+    // Kept as the page's own hash without its `#/`, so a build's name reads back as one too.
+    if (linked.item) tab?.setItem(LINKED_ITEM, pageHash(linked.route, null, linked.item).slice(2));
   } catch {
     /* storage off: the dashboard opens on its default page */
   }
