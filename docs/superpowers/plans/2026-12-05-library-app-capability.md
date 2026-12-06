@@ -202,7 +202,7 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
 
 - Produces: `AutomationStartResult.app?: { path: string }` (schema title `StartAppAnswer`; Rust `Option<StartAppAnswer>` with `#[serde(default, skip_serializing_if = "Option::is_none")]`); TypeScript `nodeProtocol.AutomationStartResult['app']`.
 
-- [ ] **Step 1:** Add `app` to `AutomationStartResult` in the schema (`path`: string, 1 to 4096 characters). Append to the `Command.params` description: "automation.start may also carry app {app_id, platform, package_id, size_bytes, sha256, download {url, expires_at}} (docs/adr/0059), as app.install's params: the Node fetches the build, checks its size and SHA-256, keeps it until the session stops and answers its local path in AutomationStartResult.app; a fetch or check that fails fails the start with app.install's codes and starts no Appium. Sent only to Nodes that list automation.app in supported_commands; an older Node ignores it."
+- [ ] **Step 1:** Add `app` to `AutomationStartResult` in the schema (`path`: string, 1 to 4096 characters). Append to the `Command.params` description: "automation.start may also carry app {app_id, platform, package_id, size_bytes, sha256, download {url, expires_at}} (docs/adr/0060), as app.install's params: the Node fetches the build, checks its size and SHA-256, keeps it until the session stops and answers its local path in AutomationStartResult.app; a fetch or check that fails fails the start with app.install's codes and starts no Appium. Sent only to Nodes that list automation.app in supported_commands; an older Node ignores it."
 - [ ] **Step 2:** Add a `command.result` fixture to `valid.json` whose result has `app: { path: "/var/xenon/session-apps/0a1b2c.apk" }`.
 - [ ] **Step 3:** `pnpm --filter @xenon/core proto:gen`; add the Rust field and struct.
 - [ ] **Step 4: Run** `pnpm --filter @xenon/core test` and `cargo test -p xenon-proto` → PASS (the stale-generated-file test and the fixture round trip).
@@ -298,11 +298,11 @@ Spellings are `app` and `appium:app`, at the top level and inside `appium:option
 
 **Files:**
 
-- Create: `docs/adr/0059-library-app-in-session-capabilities.md`
+- Create: `docs/adr/0060-library-app-in-session-capabilities.md`
 - Modify: `docs/spec/feature-catalogue.md` (row `APP-019`, P1; INT-019 note; Summary counts for area 7 and the total; delete the three repeated Summary tables), `docs/cli.md` ("A CI job": upload, then tests with `xenon://$APP`), `AGENTS.md` (App library paragraph), `docs/adr/0058-crash-and-anr-detection.md` (the `appium:app`-only limit no longer holds for library apps), `CHANGELOG.md` (Unreleased → Added)
 
 - [ ] **Step 1:** Write the ADR (context, the three approaches, decision, the reference rules, permission exception, what is not built: `otherApps`, lease-only sessions, a Node cache, "latest"). Update the other documents.
 - [ ] **Step 2: Run** `pnpm lint && pnpm build && pnpm test`, the Postgres suites (`XENON_TEST_DATABASE_URL`, MinIO for the artifact and app-library suites), and `cargo test && cargo clippy --all-targets -- -D warnings`. All green three times for the new Postgres files. Remove the test containers.
 - [ ] **Step 3: Real devices** (needs the person: redeploys the local Hub and Node; keep the deployment's compose file). Upload the demo APK and the re-signed demo IPA; run one WebdriverIO session per phone with `appium:app: xenon://<id>`, once plain, once `appium:noReset: true`, once `appium:fullReset: true`; confirm the app launches, the session's `sessionCapabilities` and Appium debug log (`xenon:debugLog`) show no storage URL, and the file is gone from the Node's `session-apps` directory after the session. Record what ran and what did not (simulator, a large build) in the ADR and the catalogue row's status (🟡 until both phones pass).
-- [ ] **Step 4: Commit** `docs: library apps in session capabilities (ADR-0059)`
+- [ ] **Step 4: Commit** `docs: library apps in session capabilities (ADR-0060)`
 - [ ] **Step 5:** `/code-review`, then push and open the PR.

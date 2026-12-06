@@ -213,7 +213,7 @@ The usual procedure applies: schema, `proto:gen`, `crates/xenon-proto`, a fixtur
 
 ## Documentation
 
-- ADR-0059 recording the choice and the reference rules.
+- ADR-0060 recording the choice and the reference rules.
 - Feature catalogue: a new row APP-019, "Name a library app in session capabilities"; INT-019 notes
   the plugin's form is accepted.
 - `docs/cli.md`: the CI example uses the reference in place of the install-then-test steps.
