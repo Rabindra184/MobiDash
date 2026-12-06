@@ -106,28 +106,34 @@ Results go to standard output, everything else (errors, warnings) to standard er
 ```bash
 set -uo pipefail
 APP=$(xenon apps upload build/app-debug.apk --json | jq -r .app.id) || exit $?
-SESSION=$(xenon sessions start --platform android --ttl 30m --wait 10m --json | jq -r .sessionId) || exit $?
+BUILD="ci-$(date +%Y%m%d-%H%M%S)"
 
+# The suite connects to the Hub's /wd/hub with appium:app "$XENON_APP" and xenon:build "$BUILD".
 STATUS=0
-xenon apps install "$APP" --session "$SESSION" && ./run-tests.sh "$SESSION" || STATUS=$?
+XENON_APP="xenon://$APP" XENON_BUILD="$BUILD" ./run-tests.sh || STATUS=$?
 
-if [ "$STATUS" -eq 0 ]; then
-  xenon sessions end "$SESSION"
-else
-  xenon sessions commands "$SESSION" --all --failed
-  xenon sessions end "$SESSION" --failed --reason "tests failed"
+if [ "$STATUS" -ne 0 ]; then
+  mkdir -p artifacts
+  for SESSION in $(xenon sessions list --build "$BUILD" --status failed --json | jq -r '.sessions[].id'); do
+    xenon sessions failure "$SESSION"
+    xenon sessions commands "$SESSION" --all --failed
+    for id in $(xenon artifacts list --session "$SESSION" --json | jq -r '.items[].id'); do
+      xenon artifacts download "$id" --output artifacts/
+    done
+  done
 fi
-
-# The session's video and device log are complete only once it has ended.
-mkdir -p artifacts
-for id in $(xenon artifacts list --session "$SESSION" --json | jq -r '.items[].id'); do
-  xenon artifacts download "$id" --output artifacts/
-done
 exit "$STATUS"
 ```
 
-A Node uploads a session's video and device log after the session ends, so they can take a few
-seconds to appear in the list.
+`appium:app: xenon://<app id>` (or the bare id) names that exact library build: the Hub refuses an
+app the key cannot see or that cannot run where the test asks before any phone is leased, and the
+phone's Node downloads the build and checks it, so Appium installs it as it would a local file.
+The key needs `artifacts:read` with `sessions:create`; the signed download address never reaches
+Appium or the test (ADR-0060). A Node uploads a session's video and device log after the session
+ends, so they can take a few seconds to appear in the list.
+
+Without Appium, take a device with `xenon sessions start` and put the build on it with
+`xenon apps install <appId> --session <id>` (which needs `devices:control`).
 
 ## What it does not do
 

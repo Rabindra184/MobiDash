@@ -31,9 +31,27 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - **A manual session's end writes no `xenon.session` span** and is not counted in
   `xenon.sessions.ended` (OTLP): it never passed or failed. Its `xenon.session.create` span and
   start count stay, since they record how the request settled.
+- **A bare UUID in `appium:app` is now a library app reference** (ADR-0060): it is refused when
+  the library does not hold it, or the Hub has no app library, instead of being passed to Appium
+  as a file name.
+- **A session's app is read in every spelling Appium reads**: `appPackage` / `bundleId` bare or
+  prefixed, at the top level or inside `appium:options` or `options` (only `appium:appPackage` and
+  `appium:bundleId` at the top level before). Metrics, `appCpu` / `appMemMb` limits, crash filing
+  and the app the Node stops at the end now see an app named those ways.
+- **Every `/wd/hub` start renews its lease** every 60 s until Appium has the session; a lease lost
+  meanwhile ends the create (500 `session not created`).
 
 ### Added
 
+- **Name a library app in an Appium session's capabilities** (ADR-0060): `appium:app:
+  xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the caller cannot see or
+  use (`artifacts:read`, not `devices:control`), or one that cannot run where the test asks, before
+  a phone is leased; narrows the choice of device to what the build runs on; and sends the phone's
+  Node a signed URL, which never reaches Appium, the test, a log or the database. The Node fetches
+  and checks the build and gives Appium its local path, which the Hub replaces with the reference
+  in every reply. **Needs upgraded Nodes**: a request naming a library app waits for a device whose
+  Node lists `automation.app` (a simulator only with `XENON_SIMULATOR_APP_INSTALL=1`). Not in
+  `otherApps`, `mobile: installApp` or lease-only sessions. Not yet run on a real device.
 - **Read an iPhone's clipboard** from Remote control and
   `GET /xenon/api/v1/sessions/:id/clipboard` (iOS 17.4 or later, on a Node with an iOS runner
   configured; ADR-0029, amended). **The Node now empties such an iPhone's clipboard every time a

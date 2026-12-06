@@ -1,6 +1,7 @@
 # ADR-0035: CPU and memory per session (XEN-138)
 
-Status: accepted, 2026-11-28; thresholds, trends and iOS app figures 2026-11-29
+Status: accepted, 2026-11-28; thresholds, trends and iOS app figures 2026-11-29; the session's
+app in any spelling, or a library app, 2026-12-06 (ADR-0060)
 
 ## Context
 
@@ -24,9 +25,11 @@ On by default for every `/wd/hub` session, like failure screenshots (ADR-0026). 
 
 `automation.start` carries `metrics { app_package? }`, but only to a Node that lists
 `session.metrics` in `supported_commands`. The Node's batches are a message type an older Hub
-would refuse, so a Node sends them only when the Hub asked. `app_package` is
-`appium:appPackage` only when it is a Java package name; the Node checks the same pattern again
-before anything reaches the device's shell, including a name read from `dumpsys`.
+would refuse, so a Node sends them only when the Hub asked. `app_package` is the session's app
+(`session/sessionApp.ts`: the test's `appPackage` in any spelling Appium reads, bare or prefixed,
+at the top level or inside `appium:options` or `options`, else the library app it names in
+`appium:app`, ADR-0060) only when it is a Java package name; the Node checks the same pattern
+again before anything reaches the device's shell, including a name read from `dumpsys`.
 
 ### On the Node: `metrics.rs`
 
@@ -62,9 +65,10 @@ hours). Stored off the gateway's message queue; a connection with 8 batches bein
 next rather than queue it. Kept `XENON_METRICS_RETENTION_DAYS` (30; 0 forever), swept hourly in
 chunks.
 
-**What it reveals.** Without `appPackage`, each sample names the foreground app, so on a personal
-phone the stored figures say which apps were open during the session, readable by the session's
-organisation. A session that names its app records only that app's figures.
+**What it reveals.** Without an app (`appPackage` or a library app), each sample names the
+foreground app, so on a personal phone the stored figures say which apps were open during the
+session, readable by the session's organisation. A session that names its app records only that
+app's figures.
 
 **Read** at `GET /xenon/api/v1/sessions/:id/metrics?after=<epoch ms>`, in the plugin's shape
 (`platform`, `intervalMs`, `appId`, `series`, `recording`, `samples`). Readable like the session's
@@ -83,15 +87,16 @@ names are Xenon's own, and the figures are the read's sample fields: `appCpu`, `
 `deviceCpu`, `deviceMemMb`.
 
 **Asking for it.** `xenon:performanceThresholds` is an object of figure to a number (its `max`) or
-to `{ max?, avg?, p95? }` over the session, e.g. `{ "appCpu": { "max": 80, "avg": 40 },
-"appMemMb": 400 }`. It is checked before any device is leased: anything else is refused 400, as is
-asking for it with `xenon:metrics: false`. `appCpu` and `appMemMb` limits need the session to
-name its app (`appium:appPackage` on Android, `appium:bundleId` on iOS): without one, an Android
-Node follows whatever app is in front and an iPhone records no app, so an app limit would judge
-other apps' figures or none. A session whose Node does not list `session.metrics` is
-not started (500 `session not created`): limits with nothing to judge them by would read as a
-pass. The limits are stored once Appium has the session (below), so a Hub restart keeps them; a
-row the sweep already made from early batches gets them too, and is judged again at its roll-up.
+to `{ max?, avg?, p95? }` over the session, e.g. `{ "appCpu": { "max": 80, "avg": 40 }, "appMemMb":
+400 }`. It is checked before any device is leased: anything else is refused 400, as is asking for it
+with `xenon:metrics: false`. `appCpu` and `appMemMb` limits need the session to name its app
+(`appPackage` on Android, `bundleId` on iOS, in any spelling, or a library app in `appium:app`):
+without one, an Android Node follows whatever app is in front and an iPhone records no app, so an
+app limit would judge other apps' figures or none. A session whose Node does not list
+`session.metrics` is not started (500 `session not created`): limits with nothing to judge them by
+would read as a pass. The limits are stored once Appium has the session (below), so a Hub restart
+keeps them; a row the sweep already made from early batches gets them too, and is judged again at
+its roll-up.
 
 **Rolled up once per session.** `session_performance` has one row per session: for each series
 its count, sum, peak and 95th percentile (`percentile_cont` over `jsonb_array_elements` of its
@@ -150,9 +155,10 @@ same figures.
 Built and checked on an iPhone (iPhone18,2, iOS 27.2.1) with `examples/ios_app_metrics.rs`, which
 runs the Node's sampler and prints what it would send.
 
-- **Asking for it.** The Hub sends `metrics.app_bundle_id` for an iOS session whose
-  `appium:bundleId` is a bundle id; both sides check it. Without it the iPhone sampler asks the
-  phone for what it did before (`procAttrs` `[pid]`) and records device CPU only.
+- **Asking for it.** The Hub sends `metrics.app_bundle_id` for an iOS session whose app (its
+  `bundleId` in any spelling, else a library app it names) is a bundle id; both sides check it.
+  Without it the iPhone sampler asks the phone for what it did before (`procAttrs` `[pid]`) and
+  records device CPU only.
 - **Which process.** Instruments' process control answers `processIdentifierForBundleIdentifier:`
   with the app's pid (0 when it is not running). It is asked every 2 s until the app runs, then
   every 10 s, so a restarted app is picked up. A second instruments connection over the same

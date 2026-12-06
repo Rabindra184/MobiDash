@@ -35,23 +35,24 @@ nothing, so an older Hub never receives the new message.
   both sides; the Node says so once, with the count only.
 - **Storage.** `session_crashes` (one row each, index `(session_id, at)`), kept like
   `session_commands`: no retention sweep, bounded by the 50 per session. `app` is true when the
-  process is the session's own app (its `app_package` or `appium:bundleId`, or an Android
-  sub-process `<package>:<name>`), false for another process, null when the session names no
-  app.
+  process is the session's own app (its `appPackage` or `bundleId`, else the library app it names
+  in `appium:app`, ADR-0060; or an Android sub-process `<package>:<name>`), false for another
+  process, null when the session names no app.
 - **Intake rule.** The Hub believes a crash only from the device's own Node, for a session holding
   its lease or whose lease ended within **15 minutes** (an iPhone's reports are sent after
   uploads that retry for up to 10 minutes). The organisation comes from the Node's row. More than
   50, an oversize summary or process, or an unknown session: dropped. Nothing a crash says is
   ever logged or audited; no webhook, no live event.
-- **Filing.** When a v1 session fails, or a crash arrives for a session already failed, the
-  earliest crash of the session's app files it under `APP_CRASH` (crash) or the new
-  `APP_NOT_RESPONDING` (ANR, its own runbook text). When the session names no app (`app` null:
-  only `appium:app` given), no crash files it: Play services, a system app or Appium's own server
-  crash often enough to misfile it; the crashes are still recorded and shown. Every crash the Hub attributed to the session counts; the phone's own clock
-  only orders them, so a skewed phone cannot move a crash outside the session. A session that
-  passed is never re-filed. The Hub's own end reasons (`HUB_*`, lease ends) keep their category:
-  they say why the Hub ended it. Re-filing runs under the same lock as the first filing, so a late
-  report cannot leave a stale category; the listener never waits on the AI path.
+- **Filing.** When a v1 session fails, or a crash arrives for a session already failed, the earliest
+  crash of the session's app files it under `APP_CRASH` (crash) or the new `APP_NOT_RESPONDING`
+  (ANR, its own runbook text). When the session names no app (`app` null: only `appium:app` given,
+  with a URL or path rather than a library app), no crash files it: Play services, a system app or
+  Appium's own server crash often enough to misfile it; the crashes are still recorded and shown.
+  Every crash the Hub attributed to the session counts; the phone's own clock only orders them, so a
+  skewed phone cannot move a crash outside the session. A session that passed is never re-filed. The
+  Hub's own end reasons (`HUB_*`, lease ends) keep their category: they say why the Hub ended it.
+  Re-filing runs under the same lock as the first filing, so a late report cannot leave a stale
+  category; the listener never waits on the AI path.
 - **Reading.** `GET /xenon/api/v1/sessions/:id/crashes` (`artifacts:read`, the session's
   visibility), `crashes.json` in the bug report ZIP, and a Crashes section on the dashboard's
   session page above the device log: time, the word "Crash" or "Not responding", the process, "app"
@@ -75,8 +76,10 @@ nothing, so an older Hub never receives the new message.
 - A crash during a lease timeout shows as the timeout (Hub end reasons win).
 - A spool write or rename error, or the 5 s stop timeout when the capture ends, can lose a
   detection still open.
-- A session naming its app only by `appium:app` (no `appium:appPackage` / `appium:bundleId`) is
-  never filed by a crash, even its app's own; the crash is still shown. A crash of another app is recorded with `app: false` and never files the session.
+- A session naming its app only by a URL or path in `appium:app` (no `appPackage` / `bundleId`)
+  is never filed by a crash, even its app's own; the crash is still shown. A library app named
+  there (ADR-0060) is the session's app. A crash of another app is recorded with `app: false`
+  and never files the session.
 - An Android process renamed away from the package or `package:name` is `app: false`.
 - A crash in an unusual iPhone report type (not 309/109) is missed.
 - An ANR detection can be continued by unrelated `ActivityManager` lines for up to 2 s.
