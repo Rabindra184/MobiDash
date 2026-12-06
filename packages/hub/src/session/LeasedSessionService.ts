@@ -229,7 +229,10 @@ export interface LeasedSessionOptions {
   deviceAdmin?: Pick<DeviceAdminService, 'recordGrantFailure' | 'recordGrantSuccess'>;
   /** When given, allocated sessions are recorded as dashboard `Session` rows. */
   history?: Pick<SessionHistory, 'started' | 'ended'> & Partial<Pick<SessionHistory, 'list'>>;
-  /** When given, a request naming a test that never gets a device leaves a `not_run` attempt. */
+  /**
+   * When given, a request naming a test and a build that never gets a device leaves a `not_run`
+   * attempt.
+   */
   testCases?: Pick<TestCaseService, 'notRun'>;
   /** Told when a session's device needs cleaning, so it does not wait for the next sweep. */
   cleanup?: Pick<DeviceCleanupService, 'kick'>;
@@ -690,7 +693,7 @@ export class LeasedSessionService {
 
   /**
    * Requests that settled without a device (timed out, refused, cancelled): each test they name
-   * leaves a `not_run` attempt (docs/superpowers/specs/2026-12-06-test-case-results-design.md),
+   * in a build leaves a `not_run` attempt (docs/superpowers/specs/2026-12-06-test-case-results-design.md),
    * decided once per test for all the rows given, so a group's members count once. Never for an
    * SDK lease's place in line or a manual session, and never a reason to fail what settled them.
    */
@@ -715,7 +718,9 @@ export class LeasedSessionService {
       try {
         await this.testCases.notRun(row.organizationId, build, platform, ref, row.queuedAt);
       } catch (err) {
-        const code = (err as { code?: string }).code ?? (err as Error).name;
+        // A raw query's Postgres code (55P03 for a held test key) is under `meta`, Prisma's outside.
+        const e = err as { code?: string; meta?: { code?: string } };
+        const code = e.meta?.code ?? e.code ?? (err as Error).name;
         log.warn(`Session ${row.id}: could not record its test as not run (${code})`);
       }
     }

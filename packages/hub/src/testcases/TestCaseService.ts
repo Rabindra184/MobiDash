@@ -705,7 +705,9 @@ export class TestCaseService {
    * build's newest attempt of the test is still running, or ended after the request began
    * waiting (`waitingSince`): the request was part of that attempt (the second phone of a test,
    * a group's other member), and an attempt above a running one would make its next joiner start
-   * another.
+   * another. Nothing without a build either: such a row could never be read or bounded. A test
+   * key held past `TEST_CASE_LOCK_TIMEOUT` throws (55P03): this runs where a request settles,
+   * which must not stall on a test, and the caller logs it and writes nothing.
    */
   async notRun(
     orgId: string,
@@ -714,46 +716,44 @@ export class TestCaseService {
     ref: TestRef,
     waitingSince?: Date,
   ): Promise<void> {
+    if (buildName === null) return;
+    const buildId = buildIdFor(orgId, buildName);
     let variant = ref.variant ?? defaultVariant(platform);
     await this.db.$transaction(async (tx: Tx) => {
-      let buildId: string | null = null;
-      let attempt = 1;
-      if (buildName !== null) {
-        buildId = buildIdFor(orgId, buildName);
-        // It may be the build's first word: no session of it has started.
-        await tx.build.upsert({
-          where: { id: buildId },
-          create: { id: buildId, name: buildName, organizationId: orgId },
-          update: {},
-        });
-        if (ref.variant === null && variant === '') {
-          // A request that named no platform: the variant the test already runs under, when it
-          // has only one, rather than a '' attempt beside it that a report could not choose from.
-          const known = (await this.variantsOf(tx, orgId, buildId, [ref.testCase])).get(
-            ref.testCase,
-          );
-          if (known?.length === 1) variant = known[0];
-        }
-        // As a link would have: a running attempt of the test on another platform is the one
-        // this request belonged to (the second phone of the test), so nothing is written for it.
-        variant = await this.lockVariant(tx, orgId, buildId, buildId, ref, {
-          platform,
-          own: variant,
-        });
-        const newest = await tx.testCase.findFirst({
-          where: { organizationId: orgId, buildId, testId: ref.testCase, variant },
-          orderBy: { attempt: 'desc' },
-          select: { attempt: true, status: true, endedAt: true },
-        });
-        if (newest?.status === 'running') return;
-        if (newest?.endedAt && waitingSince && newest.endedAt >= waitingSince) return;
-        if ((await this.countOf(tx, orgId, buildId)) >= this.maxPerBuild) {
-          log.warn(
-            `A test of build ${buildId} was not recorded as not run: the build holds ${this.maxPerBuild} test cases`,
-          );
-          return;
-        }
-        attempt = (newest?.attempt ?? 0) + 1;
+      await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${TEST_CASE_LOCK_TIMEOUT}'`);
+      // It may be the build's first word: no session of it has started. DO NOTHING takes no lock
+      // on a row that exists, so a report holding it does not hold this up.
+      await tx.$executeRawUnsafe(
+        `INSERT INTO "Build" (id, name, organization_id, "updatedAt") VALUES ($1, $2, $3, ${NOW})
+         ON CONFLICT (id) DO NOTHING`,
+        buildId,
+        buildName,
+        orgId,
+      );
+      if (ref.variant === null && variant === '') {
+        // A request that named no platform: the variant the test already runs under, when it
+        // has only one, rather than a '' attempt beside it that a report could not choose from.
+        const known = (await this.variantsOf(tx, orgId, buildId, [ref.testCase])).get(ref.testCase);
+        if (known?.length === 1) variant = known[0];
+      }
+      // As a link would have: a running attempt of the test on another platform is the one
+      // this request belonged to (the second phone of the test), so nothing is written for it.
+      variant = await this.lockVariant(tx, orgId, buildId, buildId, ref, {
+        platform,
+        own: variant,
+      });
+      const newest = await tx.testCase.findFirst({
+        where: { organizationId: orgId, buildId, testId: ref.testCase, variant },
+        orderBy: { attempt: 'desc' },
+        select: { attempt: true, status: true, endedAt: true },
+      });
+      if (newest?.status === 'running') return;
+      if (newest?.endedAt && waitingSince && newest.endedAt >= waitingSince) return;
+      if ((await this.countOf(tx, orgId, buildId)) >= this.maxPerBuild) {
+        log.warn(
+          `A test of build ${buildId} was not recorded as not run: the build holds ${this.maxPerBuild} test cases`,
+        );
+        return;
       }
       // On the database's clock, the one `waitingSince` (the request's `queued_at`) is on, so the
       // next request's comparison with this end is one clock: a Hub whose clock trails the
@@ -770,7 +770,7 @@ export class TestCaseService {
           suite: ref.suite,
           testId: ref.testCase,
           variant,
-          attempt,
+          attempt: (newest?.attempt ?? 0) + 1,
           status: 'not_run',
           source: 'session',
           startedAt: now,

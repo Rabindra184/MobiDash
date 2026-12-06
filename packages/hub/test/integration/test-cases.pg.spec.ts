@@ -7,7 +7,7 @@ import { expect } from 'chai';
 import * as sinon from 'sinon';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import type { TestRef } from '../../src/testcases/identity';
-import { TestCaseService, buildIdFor } from '../../src/testcases/TestCaseService';
+import { TestCaseService, buildIdFor, testCaseKey } from '../../src/testcases/TestCaseService';
 import { TEST_DATABASE_URL, createTestDb, type TestDb } from '../support/testDb';
 
 const A = DEFAULT_ORG_ID;
@@ -440,9 +440,72 @@ const ref = (testCase: string, extra: Partial<TestRef> = {}): TestRef => ({
         [2, 'running'],
       ]);
 
+      // Without a build nothing could ever read it or bound it: nothing is written.
       await cases.notRun(B, null, null, ref('Orphan'));
-      const orphan = await db.testCase.findFirst({ where: { testId: 'Orphan' } });
-      expect(orphan).to.include({ buildId: null, variant: '', attempt: 1, status: 'not_run' });
+      expect(await db.testCase.count({ where: { testId: 'Orphan' } })).to.equal(0);
+    });
+
+    describe('a not_run meeting held locks', () => {
+      /**
+       * Runs `sql` from another connection and holds what it locks for `ms`; resolves once held,
+       * with the holder's end (wrapped: an async function returning a promise would wait for it).
+       */
+      async function hold(
+        sql: string,
+        args: unknown[],
+        ms: number,
+      ): Promise<{ released: Promise<void> }> {
+        let held!: () => void;
+        const isHeld = new Promise<void>((resolve) => (held = resolve));
+        const holder = db.$transaction(
+          async (tx: any) => {
+            await tx.$queryRawUnsafe(sql, ...args);
+            held();
+            await new Promise((resolve) => setTimeout(resolve, ms));
+          },
+          { maxWait: 5_000, timeout: ms + 10_000 },
+        );
+        await isHeld;
+        return { released: holder };
+      }
+
+      it('gives up on a held test key within the lock timeout and writes nothing', async () => {
+        await db.build.create({
+          data: { id: buildIdFor(A, 'nightly'), name: 'nightly', organizationId: A },
+        });
+        const { released } = await hold(
+          `SELECT pg_advisory_xact_lock(hashtext('xenon.test-case'), hashtext($1))::text`,
+          [testCaseKey(A, buildIdFor(A, 'nightly'), 'Login#works', 'android')],
+          7_000,
+        );
+        const started = Date.now();
+        const err: any = await cases.notRun(A, 'nightly', 'android', ref('Login#works')).then(
+          () => null,
+          (e) => e,
+        );
+        expect(Date.now() - started).to.be.lessThan(4_000);
+        expect(err?.meta?.code ?? err?.code).to.equal('55P03');
+        expect(await db.testCase.count()).to.equal(0);
+        await released;
+      });
+
+      it('is written while a report holds the build row', async () => {
+        await db.build.create({
+          data: { id: buildIdFor(A, 'nightly'), name: 'nightly', organizationId: A },
+        });
+        const { released } = await hold(
+          `SELECT 1 FROM "Build" WHERE id = $1 FOR NO KEY UPDATE`,
+          [buildIdFor(A, 'nightly')],
+          7_000,
+        );
+        const started = Date.now();
+        await cases.notRun(A, 'nightly', 'android', ref('Login#works'));
+        expect(Date.now() - started).to.be.lessThan(4_000);
+        expect((await testCases()).map((r: any) => [r.testId, r.status])).to.deep.equal([
+          ['Login#works', 'not_run'],
+        ]);
+        await released;
+      });
     });
 
     it('a not_run never lands on top of a running attempt or one its request overlapped', async () => {

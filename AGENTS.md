@@ -534,7 +534,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   the `Build` row (`FOR NO KEY UPDATE`, since `FOR UPDATE` deadlocks with the foreign key's
   `KEY SHARE`), then `Session` and link rows, then every advisory key sorted in one statement; the
   session paths run inside `SAVEPOINT test_case` with `lock_timeout` 2 s, so a held key never
-  holds up a session's start or end. A new route family here still needs its OpenAPI
+  holds up a session's start or end. A session's start links first and merges `xenon:buildInfo`
+  last, taking the `Build` row `NOWAIT` (a wait there, holding a key, deadlocks with a report), so
+  that information is skipped while the row is held. `notRun` sets the same timeout and writes
+  nothing without a build. A new route family here still needs its OpenAPI
   operations and isolation-matrix rows.
 - **Live device logs and clipboard** (ADR-0029): `GET /xenon/api/v1/sessions/:id/device-log/live`
   (`DeviceLogService`) is a streamed NDJSON response, not a WebSocket, so it goes through the normal

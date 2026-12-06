@@ -188,7 +188,7 @@ none (`''`), so it does not add a `''` variant a later report could not choose f
 a request that names no variant belongs to a running attempt of its test id on another platform
 when its own platform has none running, so nothing is written for it then. So the two phones of one test that never get a
 device are one `not_run`, a group's members count once, and a request asked for after the last
-attempt settled is the next attempt. With no build the `not_run` stands alone.
+attempt settled is the next attempt. With no build nothing is written: no list or bound could reach it.
 
 ## The report (B)
 
@@ -258,7 +258,8 @@ The CLI wraps it: `xenon builds report <file.xml>... --build <name>`.
 --commit ... | --from-ci`). `--from-ci` reads the usual variables of GitHub Actions, GitLab CI,
   Jenkins and Azure DevOps; this is all the "integration" the first version has.
 - the capability `xenon:buildInfo` (the same object) on any session of the build, so a suite with
-  no CI step can still send it.
+  no CI step can still send it. Best effort: skipped, with a log line, when a report or another
+  writer holds the build at that instant; the session and its test link never wait for it.
 
 Fields merge: a value given replaces the stored one, a field not given is kept. `runUrl` is only
 ever rendered as a link (`rel="noopener noreferrer"`); the Hub never fetches it.

@@ -182,7 +182,8 @@ export class SessionHistory {
               false,
             ),
           );
-          // Last: it takes the test case's lock, after every row this transaction writes.
+          // Last: it takes the test case's lock (and the Build row's, without waiting), after
+          // every other row this transaction writes.
           if (this.testCases) await this.startTestCase(tx, row, capabilities, options.groupRole);
         }
       });
@@ -207,11 +208,28 @@ export class SessionHistory {
     // Given fields replace the stored ones; a field not given is kept.
     const buildData = buildColumnsOf(info);
     const mergeBuild = row.buildId !== null && Object.keys(buildData).length > 0;
-    if (!mergeBuild && !ref) return;
-    await this.testCaseStep(tx, row.id, 'start', async () => {
-      if (mergeBuild) await tx.build.update({ where: { id: row.buildId }, data: buildData });
-      if (ref) await this.link(tx, row, ref, groupRole);
-    });
+    // Two steps, so a Build row a report holds costs only the information, never the link. The
+    // link takes only test keys (its inserts' foreign keys take KEY SHARE on the Build row, which
+    // a report's NO KEY UPDATE allows). The merge comes after and takes the row with NOWAIT: a
+    // report holds the row and then waits for keys, so a merge that waited on the row while this
+    // transaction holds a key would close a cycle (the deadlock detector, at 1 s, inside the 2 s
+    // lock timeout, could pick the report). Never waiting there leaves no wait edge from this
+    // transaction to a report, so no cycle; the price is that the information is skipped
+    // whenever the row is locked at that instant (a report, build information, another
+    // session's merge), logged.
+    if (ref)
+      await this.testCaseStep(tx, row.id, 'test case start', () =>
+        this.link(tx, row, ref, groupRole),
+      );
+    if (mergeBuild) {
+      await this.testCaseStep(tx, row.id, 'build information', async () => {
+        await tx.$queryRawUnsafe(
+          `SELECT 1 FROM "Build" WHERE id = $1 FOR NO KEY UPDATE NOWAIT`,
+          row.buildId,
+        );
+        await tx.build.update({ where: { id: row.buildId }, data: buildData });
+      });
+    }
   }
 
   private async link(
@@ -233,12 +251,12 @@ export class SessionHistory {
   }
 
   /**
-   * Test-case work inside a history transaction, behind a savepoint: a failure there is undone
-   * on its own and logged by its code, never losing the session's row or its end with it. A lock
-   * it waits on (a test key another transaction holds) gives up after `TEST_CASE_LOCK_TIMEOUT`
-   * (55P03), well inside the transaction's own timeout, so the session's row still commits and
-   * the test case is left to recovery. The timeout is undone after the step: `SET LOCAL` outlives
-   * a released savepoint.
+   * Test-case work (or a session's build information) inside a history transaction, behind a
+   * savepoint: a failure there is undone on its own and logged by its code, never losing the
+   * session's row or its end with it. A lock it waits on (a test key another transaction holds)
+   * gives up after `TEST_CASE_LOCK_TIMEOUT` (55P03), well inside the transaction's own timeout, so
+   * the session's row still commits and the test case is left to recovery. The timeout is undone
+   * after the step: `SET LOCAL` outlives a released savepoint.
    */
   private async testCaseStep(
     tx: any,
@@ -257,7 +275,7 @@ export class SessionHistory {
       // A raw query's Postgres code (55P03 for a lock timeout) is under `meta`, Prisma's outside.
       const e = err as { code?: string; meta?: { code?: string } };
       const code = e.meta?.code ?? e.code ?? (err as Error).name;
-      log.warn(`Session ${sessionId}: could not record its test case ${what} (${code})`);
+      log.warn(`Session ${sessionId}: could not record its ${what} (${code})`);
     }
   }
 
@@ -310,7 +328,7 @@ export class SessionHistory {
             )?.traced === true;
         // With the close, after the row's lock: its test cases settle on this result.
         if (this.testCases && row.origin !== 'manual') {
-          await this.testCaseStep(tx, sessionId, 'end', () =>
+          await this.testCaseStep(tx, sessionId, 'test case end', () =>
             this.testCases!.sessionEnded(tx, row.organizationId, sessionId, result, endTime),
           );
         }

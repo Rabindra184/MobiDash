@@ -212,7 +212,11 @@ the global 100 kB JSON parser off this path. The rate limit and the parse gate a
   one build cannot deadlock. Settling re-reads under the key, so concurrent ends never leave a test
   case `running`.
 - Order: the `Build` row first (reports and build information), then `Session` and link rows, then
-  the advisory keys, then `test_cases` writes.
+  the advisory keys, then `test_cases` writes. A session's start is the one exception: it links
+  first (keys only) and merges `xenon:buildInfo` last, taking the `Build` row `NOWAIT` in a step of
+  its own. A report holds the row and then waits for keys, so a session waiting on the row while
+  holding a key would close a cycle (the deadlock detector, at 1 s, could abort the report); never
+  waiting there leaves none, and a held row costs the session only its build information.
 - The `Build` row is locked **`FOR NO KEY UPDATE`**, not `FOR UPDATE`: `test_cases.build_id` is a
   foreign key, so a session inserting an attempt holds its advisory key and then takes `KEY SHARE`
   on the Build row. `FOR UPDATE` conflicts with `KEY SHARE` and deadlocked a report against such a
@@ -224,7 +228,8 @@ the global 100 kB JSON parser off this path. The rate limit and the parse gate a
   transaction holds fails it with 55P03 well inside the history transaction's own 5 s timeout
   instead of expiring the transaction and losing the session's end with it; the test case is left
   to recovery. `failedForEnd`'s best-effort close of an open test (`SAVEPOINT close_open_test`)
-  does the same.
+  does the same, and so does `notRun` for its whole transaction (it runs where a request settles;
+  a held key skips the `not_run`, logged).
 
 ### `not_run`
 
@@ -233,7 +238,8 @@ cancelled, refused after queueing; on `/v1` and `/wd/hub`, `LeasedSessionService
 `not_run` attempt with no link, decided once per key across a group's rows. It is written only when
 nothing is running for the key and no attempt of it ended after the request began waiting
 (`clock_timestamp()` in the database), so two phones of one test that never get a device are one
-`not_run`. A request refused before it is queued (4xx) leaves nothing.
+`not_run`. A request refused before it is queued (4xx) leaves nothing, and neither does one that
+names no build (no list or bound could ever reach such a row).
 
 ### Flaky
 
@@ -287,6 +293,11 @@ ids or `runUrl`.
 - **REST start/end write no timeline entry** on an Appium session; only the script form does.
 - **A NULL `build_id` is not deduplicated by the unique key** (Postgres treats NULLs as distinct);
   build-less attempts rely on the advisory key alone.
+- **Build information from a session start can be skipped while a report is being stored**: the
+  merge takes the `Build` row without waiting (see Locking), so `xenon:buildInfo` is dropped, with
+  a log line, whenever a report, `PUT /builds/info` or another session's merge holds the row at
+  that instant. The session and its test link are unaffected; `xenon builds info` from CI is the
+  dependable way in.
 - A failed `sessionEnded` inside the savepoint (a lock wait past 2 s among them), or a crash
   between orphan recovery's commit and its settle, leaves a test case `running` until something
   else touches its key.

@@ -507,6 +507,96 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
           await released;
         });
 
+        it('a report holding the build keeps neither the start nor its test link waiting; only the build info is skipped', async () => {
+          const buildId = buildIdFor(ORG, 'nightly');
+          await db.build.create({ data: { id: buildId, name: 'nightly', organizationId: ORG } });
+          // As a report storing a big file does: the build's row held for seconds.
+          let held!: () => void;
+          const isHeld = new Promise<void>((resolve) => (held = resolve));
+          const released = db.$transaction(
+            async (tx: any) => {
+              await tx.$queryRawUnsafe(
+                `SELECT 1 FROM "Build" WHERE id = $1 FOR NO KEY UPDATE`,
+                buildId,
+              );
+              held();
+              await sleep(6_000);
+            },
+            { maxWait: 5_000, timeout: 20_000 },
+          );
+          await isHeld;
+          const started = Date.now();
+          const created = await sessions.create(ME, {
+            platformName: 'Android',
+            'xenon:build': 'nightly',
+            'xenon:testCase': 'Login#works',
+            'xenon:buildInfo': { commit: 'abc1234' },
+          });
+          expect(Date.now() - started).to.be.lessThan(4_000);
+          expect(created.status).to.equal('ALLOCATED');
+          const rows = await cases();
+          expect(rows.map((r: any) => [r.testId, r.status])).to.deep.equal([
+            ['Login#works', 'running'],
+          ]);
+          expect(rows[0].sessions.map((l: any) => l.sessionId)).to.deep.equal([created.sessionId]);
+          expect(
+            lines.some((l) => l.includes('could not record its build information')),
+            lines.join('\n'),
+          ).to.equal(true);
+          await released;
+          expect((await db.build.findUnique({ where: { id: buildId } })).commitSha).to.equal(null);
+        });
+
+        it('a report that holds the build and then wants the linking session key does not deadlock with it', async () => {
+          const buildId = buildIdFor(ORG, 'nightly');
+          const key = testCaseKey(ORG, buildId, 'Login#works', 'android');
+          await db.build.create({ data: { id: buildId, name: 'nightly', organizationId: ORG } });
+          // As a report does: the build's row, then the keys, here the one the session links under,
+          // asked for once the session holds it (so a session then waiting on the row would close
+          // a cycle).
+          let held!: () => void;
+          const isHeld = new Promise<void>((resolve) => (held = resolve));
+          const report = db.$transaction(
+            async (tx: any) => {
+              await tx.$queryRawUnsafe(
+                `SELECT 1 FROM "Build" WHERE id = $1 FOR NO KEY UPDATE`,
+                buildId,
+              );
+              held();
+              for (let i = 0; i < 80; i++) {
+                const [{ n }]: Array<{ n: number }> = await tx.$queryRawUnsafe(
+                  `SELECT count(*)::int AS n FROM pg_locks
+                    WHERE locktype = 'advisory' AND granted AND objsubid = 2
+                      AND pid <> pg_backend_pid()
+                      AND objid::bigint = (hashtext($1)::bigint & 4294967295)`,
+                  key,
+                );
+                if (n > 0) break;
+                await sleep(25);
+              }
+              await tx.$queryRawUnsafe(
+                `SELECT pg_advisory_xact_lock(hashtext('xenon.test-case'), hashtext($1))::text`,
+                key,
+              );
+            },
+            { maxWait: 5_000, timeout: 20_000 },
+          );
+          await isHeld;
+          const created = await sessions.create(ME, {
+            platformName: 'Android',
+            'xenon:build': 'nightly',
+            'xenon:testCase': 'Login#works',
+            'xenon:buildInfo': { commit: 'abc1234' },
+          });
+          await report;
+          expect(
+            lines.filter((l) => l.includes('40P01')),
+            lines.join('\n'),
+          ).to.deep.equal([]);
+          const rows = await cases();
+          expect(rows[0].sessions.map((l: any) => l.sessionId)).to.deep.equal([created.sessionId]);
+        });
+
         it("a failed test still fails the end when the open test's key is held", async () => {
           const created = await sessions.create(ME, {
             platformName: 'Android',
