@@ -1756,7 +1756,12 @@ export const fetchFarmDevices = (): Promise<FarmDevice[]> => apiFetch<FarmDevice
 export const configureSessionDevice = (
   sessionId: string,
   body: Record<string, unknown>,
-): Promise<{ applied?: string[] } & Record<string, unknown>> =>
+): Promise<
+  { applied?: string[]; orientation?: { requested: string; current: string } } & Record<
+    string,
+    unknown
+  >
+> =>
   apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/device-config`, jsonBody('POST', body));
 
 /** A held device's network profile or airplane mode (docs/adr/0032). */

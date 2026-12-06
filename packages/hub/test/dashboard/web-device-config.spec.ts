@@ -2,8 +2,11 @@ import { expect } from 'chai';
 import {
   availableSettings,
   buildDeviceConfig,
+  canRotate,
   configErrorText,
   emptySettingsForm,
+  rotateTarget,
+  rotationNote,
 } from '../../web/src/deviceConfigModel';
 
 const ALL = availableSettings([
@@ -76,5 +79,38 @@ describe('dashboard: device settings during a session', () => {
     expect(configErrorText('lease_not_held')).to.contain('control');
     expect(configErrorText('device_busy')).to.contain('busy');
     expect(configErrorText('something_new')).to.contain('something_new');
+  });
+
+  it('offers Rotate only while holding control of a device that can turn', () => {
+    expect(canRotate(['device.orientation'], true)).to.equal(true);
+    expect(canRotate(['device.locale'], true)).to.equal(false);
+    expect(canRotate(null, true)).to.equal(false);
+    expect(canRotate(['device.orientation'], false)).to.equal(false);
+  });
+
+  it('turns to the other orientation of the picture on screen', () => {
+    expect(rotateTarget(1080, 2220)).to.equal('landscape');
+    expect(rotateTarget(2220, 1080)).to.equal('portrait');
+  });
+
+  it('says when the app stays as it was, and nothing otherwise', () => {
+    const o = (current: string) => ({ orientation: { requested: 'landscape', current } });
+    expect(rotationNote(o('portrait'))).to.equal('The app on screen stays in portrait');
+    expect(rotationNote(o('landscape'))).to.equal(null);
+    expect(rotationNote(o('unknown'))).to.equal(null);
+    expect(rotationNote({})).to.equal(null);
+  });
+
+  it('words the rotation refusals', () => {
+    expect(configErrorText('no_runner')).to.equal(
+      "The iPhone's input is still starting. Try again in a moment.",
+    );
+    expect(configErrorText('appium_session')).to.equal(
+      'A test is driving this device; rotate it from the test.',
+    );
+  });
+
+  it('keeps orientation out of the settings panel', () => {
+    expect(availableSettings(['device.orientation'])).to.deep.equal([]);
   });
 });
