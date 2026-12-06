@@ -56,11 +56,14 @@ describe('actionEffect', () => {
       });
     });
 
+    it('reads null as absent, like autowait', () => {
+      assert.deepEqual(parseActionEffect(null), { props: { enabled: false, settleMs: 1000 } });
+    });
+
     it('refuses a wrong type or an out-of-range settle time', () => {
       for (const bad of [
         'true',
         7,
-        null,
         [],
         { settleMs: 'x' },
         { enabled: true, settleMs: 3001 },
@@ -111,6 +114,11 @@ describe('actionEffect', () => {
 
     it('ignores an iOS status bar clock', () => {
       assert.equal(signatureOf(ios('9:41'), 'ios'), signatureOf(ios('9:42'), 'ios'));
+    });
+
+    it('changes with an iOS label outside the status bar', () => {
+      const base = signatureOf(ios('9:41'), 'ios');
+      assert.notEqual(signatureOf(ios('9:41').replace('label="Go"', 'label="Stop"'), 'ios'), base);
     });
 
     it('changes with text, checked or bounds', () => {

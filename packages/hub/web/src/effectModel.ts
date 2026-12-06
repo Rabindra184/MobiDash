@@ -36,6 +36,8 @@ export const hasNoEffectFinding = (e: TimelineEntry): boolean =>
   e.kind === 'command' && (e.effect?.result === 'no_effect' || e.effect?.typed === 'mismatch');
 
 /**
+ * Anchored on the first failed command, as the failure panel's "First failed command" is: a later
+ * failure is usually fallout, so a no-effect between two failures is not offered for the second.
  * The nearest command with no effect before the first failed command, and how many steps (by the
  * timeline's own numbering) it was before that failure; null with no failure or none before it.
  */

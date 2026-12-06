@@ -44,13 +44,13 @@ export const MAX_SETTLE_MS = 3000;
 const BLIND_SHARE = 0.25;
 
 /**
- * `xenon:actionEffect`: `true`, `false` or `{ enabled, settleMs }`. Anything else is refused, so a
+ * `xenon:actionEffect`: `true`, `false` or `{ enabled, settleMs }` (null is absent). Anything else is refused, so a
  * typo never silently leaves the diagnostic off.
  */
 export function parseActionEffect(
   value: unknown,
 ): { props: ActionEffectProps } | { error: string } {
-  if (value === undefined) return { props: { ...ACTION_EFFECT_DEFAULTS } };
+  if (value === undefined || value === null) return { props: { ...ACTION_EFFECT_DEFAULTS } };
   if (typeof value === 'boolean') {
     return { props: { enabled: value, settleMs: ACTION_EFFECT_DEFAULTS.settleMs } };
   }
@@ -264,7 +264,7 @@ export function sentTextOf(body: string | undefined): string | null {
 
 // WebDriver special keys (Enter, Tab, arrows...) live in this private-use block: the field shows
 // no text for them, so the comparison would say nothing.
-const SPECIAL_KEYS = /[-]/;
+const SPECIAL_KEYS = /[\uE000-\uF8FF]/;
 
 /** Whether the field's text contains what was sent. Neither string is kept. */
 export function typedCheck(

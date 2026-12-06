@@ -324,13 +324,18 @@ export function startCommandSpan(parent: Context, method: string, command: strin
 }
 
 /** End a span with the WebDriver reply's status: 4xx and 5xx are errors with W3C's error code. */
-export function endWithReply(span: Span, status: number, error?: string | null): void {
+export function endWithReply(
+  span: Span,
+  status: number,
+  error?: string | null,
+  endTime?: number,
+): void {
   span.setAttribute(ATTR.HTTP_STATUS, status);
   if (status >= 400) {
     if (error) span.setAttribute(ATTR.WEBDRIVER_ERROR, error);
     span.setStatus({ code: SpanStatusCode.ERROR, message: error ?? `status ${status}` });
   }
-  span.end();
+  span.end(endTime);
 }
 
 /**

@@ -232,6 +232,9 @@ describe('ActionEffectChecker', () => {
       a.act,
     );
     assert.equal(out.effect, null);
+    // The before-reads were the check's time though there is no verdict, so the caller can leave
+    // them out of the command's duration.
+    assert.ok(out.ms >= 0 && Number.isFinite(out.ms));
     assert.equal(out.result.reply.status, 404);
     assert.deepEqual(t.calls, [SOURCE, 'GET /element/e1/rect', 'act']);
   });

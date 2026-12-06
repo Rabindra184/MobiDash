@@ -75,11 +75,27 @@ describe('actionEffectRequested', () => {
   });
 
   it('answers an error naming the capability for a value of the wrong type', () => {
-    for (const value of ['true', 1, { settleMs: 'x' }, { enabled: 'yes' }, [true], null]) {
+    for (const value of ['true', 1, { settleMs: 'x' }, { enabled: 'yes' }, [true]]) {
       const answer = actionEffectRequested({ 'xenon:actionEffect': value });
       expect(answer, JSON.stringify(value))
         .to.have.property('error')
         .that.contains('xenon:actionEffect');
+    }
+  });
+});
+
+describe('actionEffectRequested placement', () => {
+  it('reads null as absent', () => {
+    expect(actionEffectRequested({ 'xenon:actionEffect': null })).to.deep.equal({
+      enabled: false,
+      settleMs: 1000,
+    });
+  });
+
+  it('refuses the capability inside appium:options or options, which would be dropped silently', () => {
+    for (const key of ['appium:options', 'options']) {
+      const answer = actionEffectRequested({ [key]: { 'xenon:actionEffect': true } });
+      expect(answer, key).to.have.property('error').that.contains('top-level');
     }
   });
 });

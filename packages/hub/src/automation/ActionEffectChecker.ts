@@ -94,6 +94,17 @@ interface RunClock {
   signal?: AbortSignal;
 }
 
+/**
+ * What `run` answers. `ms` is the check's own time, set even when there is no verdict (a failed
+ * command), so the caller can leave it out of the command's duration.
+ */
+export interface CheckRun<T> {
+  result: T;
+  effect: EffectOutcome | null;
+  correct: string | null;
+  ms: number;
+}
+
 export class ActionEffectChecker {
   private readonly platform: Platform | null;
   private readonly supported: boolean;
@@ -149,7 +160,7 @@ export class ActionEffectChecker {
     body: string | undefined,
     act: () => Promise<T>,
     signal?: AbortSignal,
-  ): Promise<{ result: T; effect: EffectOutcome | null; correct: string | null }> {
+  ): Promise<CheckRun<T>> {
     const previous = this.tail;
     let release!: () => void;
     this.tail = new Promise<void>((resolve) => (release = resolve));
@@ -185,7 +196,7 @@ export class ActionEffectChecker {
     body: string | undefined,
     act: () => Promise<T>,
     signal?: AbortSignal,
-  ): Promise<{ result: T; effect: EffectOutcome | null; correct: string | null }> {
+  ): Promise<CheckRun<T>> {
     const run: RunClock = { start: this.clock.now(), actMs: 0, signal };
     // A slot is good for the very next run only: whatever this run does is an action in between.
     const late = this.late;
@@ -209,7 +220,10 @@ export class ActionEffectChecker {
     } finally {
       run.actMs = this.clock.now() - actStart;
     }
-    if (result.reply.status >= 400) return { result, effect: null, correct };
+    // A failed command has no verdict, but its before-read was the check's time all the same.
+    if (result.reply.status >= 400) {
+      return { result, effect: null, correct, ms: this.checkMs(run) };
+    }
 
     let verdict: { result: EffectResult; reason: EffectReason | null };
     let typed: TypedCheck | null = null;
@@ -225,12 +239,12 @@ export class ActionEffectChecker {
         typed = await this.typed(run, action, body, before).catch(() => 'unreadable' as const);
       }
     }
-    const ms = Math.max(0, Math.round(this.elapsed(run)));
+    const ms = this.checkMs(run);
     const effect: EffectOutcome = { result: verdict.result, reason: verdict.reason, typed, ms };
     // A `no_effect`'s screen is the before-screen: it never changed.
     if (effect.result === 'no_effect' && before)
       this.noEffects.set(effect, { sig: before.sig, seq });
-    return { result, effect, correct };
+    return { result, effect, correct, ms };
   }
 
   /** The before-read, and the element's rectangle for element commands. */
@@ -374,6 +388,10 @@ export class ActionEffectChecker {
     } catch {
       throw new Stop('read_failed');
     }
+  }
+
+  private checkMs(run: RunClock): number {
+    return Math.max(0, Math.round(this.elapsed(run)));
   }
 
   /** The check's own time so far: wall time minus the action's. */

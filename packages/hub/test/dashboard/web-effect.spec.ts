@@ -90,6 +90,18 @@ describe('dashboard action effect model', () => {
       expect(lastNoEffectBeforeFailure(entries)).to.equal(null);
     });
 
+    it('anchors on the first of two failed commands, ignoring a no-effect between them', () => {
+      const entries = [
+        entry(3, { effect: noEffect }),
+        entry(5, { status: 404 }),
+        entry(7, { effect: noEffect }),
+        entry(9, { status: 500 }),
+      ];
+      const found = lastNoEffectBeforeFailure(entries);
+      expect(found?.entry.seq).to.equal(3);
+      expect(found?.stepsBefore).to.equal(2);
+    });
+
     it('works in order even when entries arrive unsorted', () => {
       const entries = [entry(5, { status: 404 }), entry(2, { effect: noEffect }), entry(1)];
       expect(lastNoEffectBeforeFailure(entries)?.stepsBefore).to.equal(3);

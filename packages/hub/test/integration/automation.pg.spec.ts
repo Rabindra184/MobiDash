@@ -1003,6 +1003,44 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         expect(click.durationMs).to.be.below(wall - click.effect!.ms + 5);
       });
 
+      it('suspends checking while a timed-out read is still running on the device, and resumes once it answers', async function () {
+        // The read timeout is a constant (5 s), so the held read must outlast it for real.
+        this.timeout(30_000);
+        await start();
+        scriptDevice();
+        const plain = node.appium!;
+        let held = 0;
+        node.appium = (req) => {
+          const sub = req.path.replace(/^\/session\/[^/]+/, '');
+          // Only the first page-source read is slow: held past our 5 s timeout, then answered.
+          if (req.method === 'GET' && sub === '/source' && held++ === 0) {
+            return { status: 200, value: screen, delayMs: 6500 };
+          }
+          return plain(req);
+        };
+        const s = await open();
+        const first = await s.post('/element/el-1/click').expect(200);
+        expect(first.headers['x-xenon-effect']).to.equal('unknown');
+        const readsAfterFirst = hubReads().length;
+        // The device is still busy with the held read: no read is queued behind it.
+        const second = await s.post('/element/el-1/click').expect(200);
+        expect(second.headers['x-xenon-effect']).to.equal('unknown');
+        expect(hubReads().length).to.equal(readsAfterFirst);
+        // Once the late answer is in, the next click is checked again.
+        await new Promise((r) => setTimeout(r, 2500));
+        onClick = () => (screen = B);
+        const third = await s.post('/element/el-1/click').expect(200);
+        expect(third.headers['x-xenon-effect']).to.equal('changed');
+        await s.quit();
+        const items = await commandItems(s.sessionId);
+        const clicks = items.filter((i) => i.name === 'click');
+        expect(clicks.map((c) => [c.effect!.result, c.effect!.reason])).to.deep.equal([
+          ['unknown', 'timeout'],
+          ['unknown', 'timeout'],
+          ['changed', null],
+        ]);
+      });
+
       it('checks typed text without the text reaching the timeline, the headers or a log line', async () => {
         // Every log line goes through the console (packages/core logger).
         const lines: string[] = [];

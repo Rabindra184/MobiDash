@@ -530,6 +530,8 @@ const ACTION_EFFECT_CAPABILITY = 'xenon:actionEffect';
 interface EffectRun {
   result: { reply: WebDriverReply; requestId: number | null };
   effect: EffectOutcome | null;
+  /** The check's own time, also when the command failed and there is no verdict. */
+  ms: number;
   /** An earlier `no_effect` row the screen proved late. */
   correct: string | null;
 }
@@ -809,6 +811,14 @@ export function stepScreenshotsRequested(requested: Record<string, unknown>): bo
 export function actionEffectRequested(
   requested: Record<string, unknown>,
 ): ActionEffectProps | { error: string } {
+  // Only the top level is read: one inside `appium:options` would be dropped before Appium and
+  // leave the check off silently, so it is refused instead.
+  for (const key of ['appium:options', 'options']) {
+    const nested = requested[key];
+    if (nested && typeof nested === 'object' && ACTION_EFFECT_CAPABILITY in nested) {
+      return { error: `${ACTION_EFFECT_CAPABILITY} must be a top-level capability, not in ${key}` };
+    }
+  }
   const parsed = parseActionEffect(requested[ACTION_EFFECT_CAPABILITY]);
   return 'error' in parsed ? parsed : parsed.props;
 }
@@ -1999,6 +2009,8 @@ export class AutomationService {
     const span = startCommandSpan(parent, method, routeOf(rest));
     span.setAttribute(ATTR.APPIUM_SESSION_ID, appiumId);
     const began = Date.now();
+    // Filled in by `runCommand` when an action effect check ran around the command.
+    const timing = { checkMs: 0 };
     try {
       const reply = await this.runCommand(
         principal,
@@ -2008,11 +2020,15 @@ export class AutomationService {
         body,
         context,
         nodeTraceOf(span),
+        timing,
       );
       const effect = reply.headers?.['X-Xenon-Effect'];
       if (effect) span.setAttribute(ATTR.COMMAND_EFFECT, effect);
-      endWithReply(span, reply.status, errorOf(reply.status, reply.body)?.error);
-      countCommand(reply.status, Date.now() - began);
+      // The check's time is not the command's (as the timeline's duration), never below its start.
+      const now = Date.now();
+      const ended = Math.max(began, now - timing.checkMs);
+      endWithReply(span, reply.status, errorOf(reply.status, reply.body)?.error, ended);
+      countCommand(reply.status, ended - began);
       return reply;
     } catch (err) {
       endWithReply(span, 500, 'unknown error');
@@ -2028,6 +2044,7 @@ export class AutomationService {
     body?: string,
     context: CommandContext = {},
     trace: NodeTraceContext | null = null,
+    timing: { checkMs: number } = { checkMs: 0 },
   ): Promise<WebDriverReply> {
     const session = this.active.get(appiumId);
     // Another organisation's session answers exactly like an unknown one.
@@ -2155,6 +2172,7 @@ export class AutomationService {
           session.actionEffect!.run(checked, body, send, context.signal),
         );
         ({ reply, requestId } = effectRun.result);
+        timing.checkMs = effectRun.ms;
       } else {
         ({ reply, requestId } = await send());
       }
@@ -2210,7 +2228,7 @@ export class AutomationService {
       ...(refusalShot?.artifactId ? { screenshotArtifactId: refusalShot.artifactId } : {}),
       startedAt,
       // The check's own time is not the command's, so durations compare with sessions without it.
-      durationMs: Date.now() - startedAt.getTime() - (effect?.ms ?? 0),
+      durationMs: Math.max(0, Date.now() - startedAt.getTime() - (effectRun?.ms ?? 0)),
       tunnelRequestId: requestId,
       effect,
       ...correlation,
