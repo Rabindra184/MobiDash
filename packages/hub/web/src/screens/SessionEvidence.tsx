@@ -114,13 +114,12 @@ function Result({ entry, label }: { entry: TimelineEntry; label?: TestEntryLabel
   return (
     <Status tone={ok ? 'ok' : 'error'} size="sm">
       <span className="tabnum">{entry.status ?? '—'}</span>
-      {!ok && entry.error && <span className="mono">{entry.error}</span>}
     </Status>
   );
 }
 
 /** A screenshot artifact shown inline from a short-lived signed link. */
-function Shot({ id, label }: { id: string; label: string }) {
+function Shot({ id, label, maxHeight }: { id: string; label: string; maxHeight?: number }) {
   const [src, setSrc] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
@@ -140,44 +139,13 @@ function Shot({ id, label }: { id: string; label: string }) {
       alt={label}
       style={{
         display: 'block',
-        maxHeight: '60vh',
+        maxHeight: maxHeight ?? '60vh',
         maxWidth: '100%',
         border: '1px solid var(--line)',
         borderRadius: 6,
         background: 'var(--surface-inset)',
       }}
     />
-  );
-}
-
-/** One figure at the top of a session: what it is, and a line under it. */
-function Tile({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
-  return (
-    <div
-      className="rounded-card border border-line bg-raised px-4 py-3 min-w-0"
-      style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
-    >
-      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{label}</span>
-      <span
-        className="tabnum"
-        style={{ fontSize: 20, lineHeight: '28px', fontWeight: 600, color: 'var(--text-primary)' }}
-      >
-        {value}
-      </span>
-      {note && (
-        <span
-          style={{
-            fontSize: 12,
-            color: 'var(--text-muted)',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {note}
-        </span>
-      )}
-    </div>
   );
 }
 
@@ -188,73 +156,99 @@ const RESULT: Record<string, { tone: 'ok' | 'error' | 'busy' | 'off'; label: str
   running: { tone: 'busy', label: 'Running' },
 };
 
-/** The session at a glance, as the plugin's: result, commands, heals, and the slowest command. */
-function SummaryTiles({
+/** A fact that is also the way to its row in the timeline. */
+function FactLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title="Show in the timeline"
+      style={{
+        background: 'none',
+        border: 0,
+        padding: 0,
+        font: 'inherit',
+        cursor: 'pointer',
+        color: 'var(--text-primary)',
+        textDecoration: 'underline',
+        textUnderlineOffset: 3,
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+/**
+ * The session in one line: its result, how long it took, its commands and heals. A count that
+ * names rows of the timeline opens the timeline at the first of them.
+ */
+function SummaryLine({
   session,
   entries,
+  onShow,
 }: {
   session: V1Session;
   entries: TimelineEntry[] | null;
+  onShow: (entryId: string) => void;
 }) {
   const commands = (entries ?? []).filter((e) => e.kind === 'command');
-  const failedCount = commands.filter(failed).length;
-  const heals = (entries ?? []).filter((e) => e.kind === 'heal').length;
-  const slowest = commands.reduce<TimelineEntry | null>(
-    (a, e) => (!a || e.durationMs > a.durationMs ? e : a),
-    null,
-  );
+  const failedCommands = commands.filter(failed);
+  const heals = (entries ?? []).filter((e) => e.kind === 'heal');
   // A manual session (take control) has no result: it runs, then ends, with its stored reason.
   const manual = manualStatus(session);
   const result =
     manual === 'Ended'
       ? { tone: 'off' as const, label: 'Ended' }
       : (RESULT[session.status] ?? { tone: 'off' as const, label: 'Ended' });
-  const took =
-    (session.endedAt !== null ? formatDur(session.endedAt - session.startedAt) : 'still running') +
-    (manual === 'Ended' && session.failureReason ? ` · ${session.failureReason}` : '');
+  // A running session's result word already says so; only an ended one has a length.
+  const facts: ReactNode[] = [];
+  if (session.endedAt !== null)
+    facts.push(`took ${formatDur(session.endedAt - session.startedAt)}`);
+  if (manual === 'Ended' && session.failureReason) facts.push(session.failureReason);
+  if (commands.length > 0)
+    facts.push(
+      <>
+        {commands.length} {commands.length === 1 ? 'command' : 'commands'},{' '}
+        {failedCommands.length > 0 ? (
+          <FactLink onClick={() => onShow(failedCommands[0].id)}>
+            {failedCommands.length} failed
+          </FactLink>
+        ) : (
+          'none failed'
+        )}
+      </>,
+    );
+  if (heals.length > 0)
+    facts.push(
+      <FactLink onClick={() => onShow(heals[0].id)}>
+        {heals.length} {heals.length === 1 ? 'self-heal' : 'self-heals'}
+      </FactLink>,
+    );
   return (
-    <div
+    <p
+      className="tabnum"
       style={{
-        display: 'grid',
-        // Two by two: four tiles never leave one alone on a row, at any panel width.
-        gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-        gap: 12,
+        margin: 0,
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: '2px 8px',
+        color: 'var(--text-secondary)',
       }}
     >
-      <Tile
-        label="Result"
-        value={
-          <Status
-            tone={result.tone}
-            style={{ fontSize: 20, lineHeight: '28px', color: 'var(--text-primary)' }}
-          >
-            {result.label}
-          </Status>
-        }
-        note={took}
-      />
-      <Tile
-        label="Commands"
-        value={entries ? commands.length : '—'}
-        note={entries ? (failedCount ? `${failedCount} failed` : 'None failed') : undefined}
-      />
-      <Tile
-        label="Self-healing"
-        value={entries ? heals : '—'}
-        note={
-          entries
-            ? heals
-              ? 'Locators rescued; see Selector health'
-              : 'No locator needed healing'
-            : undefined
-        }
-      />
-      <Tile
-        label="Slowest command"
-        value={slowest ? `${slowest.durationMs.toLocaleString()} ms` : '—'}
-        note={slowest ? slowest.name : entries ? 'No commands' : undefined}
-      />
-    </div>
+      <Status tone={result.tone} style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+        {result.label}
+      </Status>
+      {facts.map((fact, i) => (
+        <Fragment key={i}>
+          <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
+            ·
+          </span>
+          <span>{fact}</span>
+        </Fragment>
+      ))}
+    </p>
   );
 }
 
@@ -586,6 +580,10 @@ export function SessionEvidence({
   const [failure, setFailure] = useState<string | null>(null);
   const [onlyFailures, setOnlyFailures] = useState(false);
   const [openShot, setOpenShot] = useState<string | null>(null);
+  // The failed command's screenshot leads the Summary: open until hidden.
+  const [summaryShot, setSummaryShot] = useState(true);
+  // A row the Summary pointed at: marked in the timeline, and scrolled to when it opens there.
+  const [shownId, setShownId] = useState<string | null>(null);
   const [tab, setTab] = useState(at ? 'timeline' : 'summary');
   const running = session.status === 'running';
   const { can, me } = useMe();
@@ -638,7 +636,7 @@ export function SessionEvidence({
   // Over every entry, not the filtered ones: an end takes its test from the start before it.
   const labels = useMemo(() => testEntryLabels(entries ?? []), [entries]);
   const atIndex = useMemo(() => entryIndexAt(entries ?? [], at ?? null), [entries, at]);
-  const atId = entries && atIndex >= 0 ? entries[atIndex].id : null;
+  const atId = shownId ?? (entries && atIndex >= 0 ? entries[atIndex].id : null);
   const atRow = useRef<HTMLTableRowElement>(null);
   // The moment's row is scrolled to when the timeline first loads, not on a running session's polls.
   const scrolledToAt = useRef(false);
@@ -647,6 +645,16 @@ export function SessionEvidence({
     scrolledToAt.current = true;
     atRow.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
   }, [at, entries]);
+  const showInTimeline = (entryId: string) => {
+    setShownId(entryId);
+    setTab('timeline');
+  };
+  useEffect(() => {
+    if (tab !== 'timeline' || !shownId) return;
+    // The control that asked left with the Summary: the row takes the focus it had.
+    atRow.current?.focus({ preventScroll: true });
+    atRow.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
+  }, [tab, shownId]);
   const failures = (entries ?? []).filter((e) => e.kind === 'command' && failed(e)).length;
   const firstFailed = (entries ?? []).find((e) => e.kind === 'command' && failed(e));
   // A log viewer opens on its own, once; Hide then keeps it shut.
@@ -756,13 +764,46 @@ export function SessionEvidence({
 
           {tab === 'summary' && (
             <>
-              <SummaryTiles session={session} entries={entries} />
+              <SummaryLine session={session} entries={entries} onShow={showInTimeline} />
 
               <SessionFailure
                 sessionId={session.id}
                 // A manual session's lapsed lease is not a test failure (none is filed for it).
                 failed={session.status === 'failed' && session.origin !== 'manual'}
                 firstFailed={firstFailed}
+                commandEvidence={
+                  firstFailed && (
+                    <>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, margin: '8px 0' }}>
+                        <Btn
+                          variant="outline"
+                          size="sm"
+                          onClick={() => showInTimeline(firstFailed.id)}
+                        >
+                          Show in timeline
+                        </Btn>
+                        {firstFailed.screenshotArtifactId && (
+                          <Btn
+                            variant="outline"
+                            size="sm"
+                            active={summaryShot}
+                            aria-expanded={summaryShot}
+                            onClick={() => setSummaryShot(!summaryShot)}
+                          >
+                            {summaryShot ? 'Hide screenshot' : 'Screenshot'}
+                          </Btn>
+                        )}
+                      </div>
+                      {summaryShot && firstFailed.screenshotArtifactId && (
+                        <Shot
+                          id={firstFailed.screenshotArtifactId}
+                          label={`Screen at ${firstFailed.name}`}
+                          maxHeight={320}
+                        />
+                      )}
+                    </>
+                  )
+                }
               />
 
               {!running && <BugReportButtons sessionId={session.id} />}
@@ -777,7 +818,13 @@ export function SessionEvidence({
             <>
               <section aria-label="Command timeline">
                 <div
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    columnGap: 12,
+                  }}
                 >
                   {sectionHead(
                     'Command timeline',
@@ -806,16 +853,17 @@ export function SessionEvidence({
                     <table className="ds-table">
                       <thead>
                         <tr>
-                          <th scope="col" className="num">
+                          <th scope="col" className="num hidden sm:table-cell">
                             #
                           </th>
                           <th scope="col">Time</th>
-                          <th scope="col">Command</th>
                           <th scope="col">Result</th>
-                          <th scope="col" className="num">
+                          <th scope="col" style={{ width: '100%' }}>
+                            Command
+                          </th>
+                          <th scope="col" className="num hidden sm:table-cell">
                             Took
                           </th>
-                          <th scope="col">Evidence</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -828,23 +876,27 @@ export function SessionEvidence({
                                 title={`Command id ${e.id}`}
                                 ref={current ? atRow : undefined}
                                 aria-current={current ? 'true' : undefined}
+                                tabIndex={e.id === shownId ? -1 : undefined}
                                 style={current ? { background: 'var(--surface-inset)' } : undefined}
                               >
-                                <td className="num tabnum" style={{ color: 'var(--text-muted)' }}>
+                                <td
+                                  className="num tabnum hidden sm:table-cell"
+                                  style={{ color: 'var(--text-muted)' }}
+                                >
                                   {e.seq}
                                 </td>
                                 <td className="mono" style={{ whiteSpace: 'nowrap' }}>
                                   {offset(e.at, start)}
                                 </td>
-                                <td>
+                                <td style={{ whiteSpace: 'nowrap' }}>
+                                  <Result entry={e} label={label} />
+                                </td>
+                                {/* The one column that gives: a long locator wraps here, so the
+                                    table never grows wider than the panel. */}
+                                <td style={{ overflowWrap: 'anywhere' }}>
                                   {label ? (
                                     <>
-                                      <span
-                                        style={{
-                                          color: 'var(--text-primary)',
-                                          whiteSpace: 'nowrap',
-                                        }}
-                                      >
+                                      <span style={{ color: 'var(--text-primary)' }}>
                                         {label.phase === 'start' ? 'Test started' : 'Test ended'}
                                       </span>
                                       {label.testCase && (
@@ -882,7 +934,6 @@ export function SessionEvidence({
                                       style={{
                                         color: 'var(--text-primary)',
                                         fontWeight: e.kind === 'step' ? 600 : 400,
-                                        whiteSpace: 'nowrap',
                                       }}
                                     >
                                       {e.kind === 'status' && e.name !== 'session ended'
@@ -897,6 +948,18 @@ export function SessionEvidence({
                                     >
                                       {e.detail}
                                     </span>
+                                  )}
+                                  {failed(e) && e.kind === 'command' && e.error && (
+                                    <div
+                                      className="mono"
+                                      style={{
+                                        color: 'var(--text-primary)',
+                                        fontSize: 12,
+                                        marginTop: 2,
+                                      }}
+                                    >
+                                      {e.error}
+                                    </div>
                                   )}
                                   {e.message && (
                                     <div
@@ -927,30 +990,38 @@ export function SessionEvidence({
                                       </span>
                                     </div>
                                   )}
-                                </td>
-                                <td style={{ whiteSpace: 'nowrap' }}>
-                                  <Result entry={e} label={label} />
-                                </td>
-                                <td className="num tabnum" style={{ whiteSpace: 'nowrap' }}>
-                                  {e.kind === 'command' ? `${e.durationMs} ms` : '—'}
-                                </td>
-                                <td className="actions">
-                                  {e.screenshotArtifactId && (
-                                    <Btn
-                                      variant="outline"
-                                      size="sm"
-                                      active={openShot === e.id}
-                                      aria-expanded={openShot === e.id}
-                                      onClick={() => setOpenShot(openShot === e.id ? null : e.id)}
+                                  {e.kind === 'command' && (
+                                    <div
+                                      className="tabnum sm:hidden"
+                                      style={{ color: 'var(--text-muted)', fontSize: 12 }}
                                     >
-                                      Screenshot
-                                    </Btn>
+                                      Took {e.durationMs} ms
+                                    </div>
                                   )}
+                                  {e.screenshotArtifactId && (
+                                    <div style={{ marginTop: 6, marginBottom: 2 }}>
+                                      <Btn
+                                        variant="outline"
+                                        size="sm"
+                                        active={openShot === e.id}
+                                        aria-expanded={openShot === e.id}
+                                        onClick={() => setOpenShot(openShot === e.id ? null : e.id)}
+                                      >
+                                        {openShot === e.id ? 'Hide screenshot' : 'Screenshot'}
+                                      </Btn>
+                                    </div>
+                                  )}
+                                </td>
+                                <td
+                                  className="num tabnum hidden sm:table-cell"
+                                  style={{ whiteSpace: 'nowrap' }}
+                                >
+                                  {e.kind === 'command' ? `${e.durationMs} ms` : '—'}
                                 </td>
                               </tr>
                               {openShot === e.id && e.screenshotArtifactId && (
                                 <tr>
-                                  <td colSpan={6} style={{ background: 'var(--surface-inset)' }}>
+                                  <td colSpan={5} style={{ background: 'var(--surface-inset)' }}>
                                     <Shot
                                       id={e.screenshotArtifactId}
                                       label={`Screen at ${e.name}`}

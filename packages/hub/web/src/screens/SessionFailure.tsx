@@ -2,6 +2,7 @@
 // the likely cause when the Hub has a provider, and the bug report.
 
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Btn, FieldError, IconCopy, IconDownload, Skeleton, Status } from '../primitives';
 import { downloadBugReport, fetchSessionFailure } from '../api';
 import type { SessionFailure as Failure, TimelineEntry } from '../types';
@@ -142,11 +143,14 @@ export function SessionFailure({
   sessionId,
   failed,
   firstFailed,
+  commandEvidence,
 }: {
   sessionId: string;
   failed: boolean;
   /** From the command timeline, when it has loaded. */
   firstFailed?: TimelineEntry;
+  /** Shown under the first failed command: the way to its timeline row, and its screenshot. */
+  commandEvidence?: ReactNode;
 }) {
   const [data, setData] = useState<Failure | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -238,6 +242,7 @@ export function SessionFailure({
               >
                 {commandLine(firstFailed)}
               </p>
+              {commandEvidence}
             </div>
           )}
           {runbook && (
