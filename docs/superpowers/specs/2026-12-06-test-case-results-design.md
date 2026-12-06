@@ -184,7 +184,9 @@ The `not_run` is written only when nothing is running for the test case key (bui
 variant) and no attempt of that key ended after the request began waiting; otherwise the request
 was part of that attempt and nothing is written. A request that named no platform (and no
 variant) takes the variant its test id already has in the build when it has exactly one, else
-none (`''`), so it does not add a `''` variant a later report could not choose from. So the two phones of one test that never get a
+none (`''`), so it does not add a `''` variant a later report could not choose from. Like a link,
+a request that names no variant belongs to a running attempt of its test id on another platform
+when its own platform has none running, so nothing is written for it then. So the two phones of one test that never get a
 device are one `not_run`, a group's members count once, and a request asked for after the last
 attempt settled is the next attempt. With no build the `not_run` stands alone.
 

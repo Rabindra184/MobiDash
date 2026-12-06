@@ -107,7 +107,9 @@ its test id: its own platform's when one runs, else the only other variant runni
 variant; else its platform's default (`lockVariant`: the candidates are read, every candidate key
 is locked in the same statement as the rest, and they are read again under the lock). So the
 Android and iPhone of one test are one test case. A `not_run` from a request that named no platform
-takes the variant its test id already has in the build when it has exactly one, else `''`.
+takes the variant its test id already has in the build when it has exactly one, else `''`. A
+`not_run` naming no variant picks its variant the same way as a link (`lockVariant`), so the
+iPhone of a running Android test that never got a device writes nothing.
 
 ### Grouping
 

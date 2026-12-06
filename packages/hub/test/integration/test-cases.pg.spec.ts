@@ -591,6 +591,30 @@ const ref = (testCase: string, extra: Partial<TestRef> = {}): TestRef => ({
       });
     });
 
+    describe('a not_run on another platform', () => {
+      it('never lands beside a running attempt of the test it would have joined', async () => {
+        const android = await session('android-1', { build: 'nightly' });
+        await link(android, ref('Chat#delivers'));
+        // The iPhone of the running test never got a device: part of that attempt.
+        await cases.notRun(A, 'nightly', 'ios', ref('Chat#delivers'), at(1));
+        expect((await testCases()).map((r: any) => [r.variant, r.attempt, r.status])).to.deep.equal(
+          [['android', 1, 'running']],
+        );
+        // Naming its variant, it is its own result.
+        await cases.notRun(A, 'nightly', 'ios', ref('Chat#delivers', { variant: 'ios' }), at(1));
+        await end(android, 'success', at(5));
+        // Once that attempt ended, nothing to join: its own platform's next attempt.
+        await cases.notRun(A, 'nightly', 'ios', ref('Chat#delivers'));
+        expect((await testCases()).map((r: any) => [r.variant, r.attempt, r.status])).to.deep.equal(
+          [
+            ['android', 1, 'passed'],
+            ['ios', 1, 'not_run'],
+            ['ios', 2, 'not_run'],
+          ],
+        );
+      });
+    });
+
     describe('a not_run with no platform known', () => {
       it('takes the only variant the test already has in the build, else none', async () => {
         const s = await session('ios-1', { build: 'nightly', platform: 'iOS' });

@@ -522,9 +522,9 @@ export class TestCaseService {
     buildId: string | null,
     sessionId: string,
     ref: TestRef,
-    o: { platform: string | null; alsoLock?: string[] },
+    o: { platform: string | null; alsoLock?: string[]; own?: string },
   ): Promise<string> {
-    const own = defaultVariant(o.platform);
+    const own = o.own ?? defaultVariant(o.platform);
     const alsoLock = o.alsoLock ?? [];
     if (ref.variant !== null || buildId === null) {
       const variant = ref.variant ?? own;
@@ -719,7 +719,12 @@ export class TestCaseService {
           );
           if (known?.length === 1) variant = known[0];
         }
-        await this.lock(tx, [keyOf(orgId, buildId, ref.testCase, variant)]);
+        // As a link would have: a running attempt of the test on another platform is the one
+        // this request belonged to (the second phone of the test), so nothing is written for it.
+        variant = await this.lockVariant(tx, orgId, buildId, buildId, ref, {
+          platform,
+          own: variant,
+        });
         const newest = await tx.testCase.findFirst({
           where: { organizationId: orgId, buildId, testId: ref.testCase, variant },
           orderBy: { attempt: 'desc' },
@@ -1046,7 +1051,7 @@ function resolveVariants(input: ReportInput, inBuild: Map<string, string[]>): Ar
  * Which attempt each reported test sets, or that it is a new one. Per test key, among attempts no
  * report has named: a test with a start first takes the attempt that started nearest, within its
  * duration or a minute. Every test still without one (no start, or none inside its window: report
- * times are the framework's clock, a suite's timestamp is inherited by its tests) then goes from
+ * times are the framework's clock; a suite's timestamp is never a test's start) then goes from
  * the newest attempt backwards, last entry first, since a report lists a rerun's earlier tries
  * before its final one. Only what is left is a new attempt, numbered in report order; so when a
  * report lists a test more often than it has free attempts, numbering can run against time.

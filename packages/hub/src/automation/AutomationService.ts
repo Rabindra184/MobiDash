@@ -21,6 +21,7 @@ import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
 import { endVerdictFromArgs, ignoredCapabilities, testRefFromArgs } from '../testcases/identity';
+import { cut } from '../testcases/text';
 import {
   MAX_TEST_CASES_PER_BUILD,
   MAX_WINDOWS_PER_SESSION,
@@ -2210,7 +2211,7 @@ export class AutomationService {
         const opened = await testCases.openWindow(orgId, sessionId, ref, startedAt);
         if ('refused' in opened) return refuse(TEST_START_REFUSALS[opened.refused]);
         testCaseId = opened.testCaseId;
-        name = ref.testCase.slice(0, 200);
+        name = cut(ref.testCase, 200);
         detail = ref.suite;
       } else {
         const verdict = endVerdictFromArgs(args[0] ?? null);
