@@ -14,10 +14,11 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useState,
 } from 'react';
-import { ArrowLeft, Eye, EyeOff, KeyRound, Link2Off, Lock, MailCheck } from 'lucide-react';
+import { ArrowLeft, KeyRound } from 'lucide-react';
 import type { FormEvent, ReactNode } from 'react';
 import {
   BackLink,
@@ -27,6 +28,7 @@ import {
   GateFrame,
   GateNotice,
   Head,
+  PasswordInput,
   PrimaryButton,
   SecondaryButton,
   gateInput,
@@ -59,11 +61,20 @@ import {
   hasPermission,
   modeFromMe,
   readGatePhase,
+  signInErrorText,
   stripGateHash,
   type AuthMode,
   type LinkRoute,
 } from './auth';
-import { deniedMessage, orgSlugFrom, type SsoRoute } from './ssoModel';
+import {
+  deniedMessage,
+  namedProvider,
+  orgSlugFrom,
+  recalledSsoProvider,
+  rememberSsoProvider,
+  testResultNote,
+  type SsoRoute,
+} from './ssoModel';
 import { rememberLinkedPage } from './routing';
 import { tabStore } from './consentReturn';
 import { SecondStepForm } from './MfaStep';
@@ -111,6 +122,8 @@ type Phase =
   | { kind: 'link'; link: LinkRoute }
   | { kind: 'sso'; route: SsoRoute }
   | { kind: 'unreachable'; message: string }
+  // The Hub answered, and refused this caller (an IP allowlist): not a connection problem.
+  | { kind: 'refused'; message: string }
   | { kind: 'authed'; value: MeContextValue };
 
 export function LoginGate({ children }: { children: ReactNode }) {
@@ -145,7 +158,10 @@ export function LoginGate({ children }: { children: ReactNode }) {
         setKeyTransport(null);
         toLogin(hadKey ? 'The stored API key was rejected.' : null, hadKey ? 'key' : 'password');
       } else {
-        setPhase({ kind: 'unreachable', message: e?.message ?? String(err) });
+        setPhase({
+          kind: e?.status === 403 ? 'refused' : 'unreachable',
+          message: signInErrorText(err),
+        });
       }
     }
   }, [toLogin]);
@@ -204,15 +220,36 @@ export function LoginGate({ children }: { children: ReactNode }) {
       </GateFrame>
     );
   }
-  if (phase.kind === 'unreachable') {
+  if (phase.kind === 'unreachable' || phase.kind === 'refused') {
+    const refused = phase.kind === 'refused';
     return (
       <GateFrame>
         <div className="space-y-6">
-          <Head title="Can't reach the Hub" />
-          <GateAlert>Could not reach the Hub: {phase.message}</GateAlert>
-          <PrimaryButton busy={false} busyLabel="" type="button" onClick={() => void probe()}>
-            Retry
-          </PrimaryButton>
+          <Head
+            focus
+            title={refused ? 'Xenon did not let you in' : "Can't reach the Hub"}
+            note={
+              refused
+                ? 'Your sign-in is not accepted from here.'
+                : 'Check your connection, or ask whoever runs the Hub whether it is up.'
+            }
+          />
+          <GateAlert>{phase.message}</GateAlert>
+          <div className="space-y-3">
+            <PrimaryButton busy={false} busyLabel="" type="button" onClick={() => void probe()}>
+              Retry
+            </PrimaryButton>
+            {refused && (
+              <SecondaryButton
+                onClick={() => {
+                  setKeyTransport(null);
+                  toLogin();
+                }}
+              >
+                Go to sign in
+              </SecondaryButton>
+            )}
+          </div>
         </div>
       </GateFrame>
     );
@@ -243,14 +280,21 @@ export function LoginGate({ children }: { children: ReactNode }) {
 }
 
 // ───────── Microsoft Entra results ─────────
-/** Where a Microsoft sign-in ends when it did not sign anyone in: refused, or a test. */
+const ROLE_NAMES: Record<string, string> = {
+  org_admin: 'Organisation admin',
+  engineer: 'Engineer',
+  viewer: 'Viewer',
+};
+
+/** Where a single sign-on ends when it did not sign anyone in: refused, or a test. */
 function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () => void }) {
+  const provider = namedProvider(recalledSsoProvider(tabStore()));
   if (route.kind === 'denied') {
     return (
       <div className="space-y-6">
-        <Head title="Could not sign you in" note={deniedMessage(route.reason)} />
+        <Head focus title="Could not sign you in" note={deniedMessage(route.reason, provider)} />
         <PrimaryButton busy={false} busyLabel="" type="button" onClick={onContinue}>
-          Back to sign-in
+          Back to sign in
         </PrimaryButton>
       </div>
     );
@@ -269,16 +313,9 @@ function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () 
   return (
     <div className="space-y-6">
       <Head
+        focus
         title={passed ? 'The test sign-in worked' : 'The test did not pass'}
-        note={
-          none
-            ? "Microsoft signed you in, but you don't hold any of the Xenon roles in Entra, so nobody could sign in with these settings. Assign yourself an app role, check the role names in the settings, and test again."
-            : route.email === 'missing'
-              ? "Microsoft signed you in, but it sent no email address (or a user name that looks like one), so a first sign-in would be turned away. Add the email claim in Entra's token configuration and test again."
-              : route.email === 'taken'
-                ? "Microsoft signed you in, but a local account already uses your address, so a first sign-in would be turned away. Change that local account's address (xenon-hub admin set-email) and test again."
-                : 'Microsoft signed you in and Xenon read your role. Nobody was signed in by this test.'
-        }
+        note={testResultNote(route, provider)}
       />
       <dl
         className="m-0 divide-y divide-line rounded-card text-[13px]"
@@ -292,7 +329,7 @@ function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () 
               className="h-1.5 w-1.5 rounded-full"
               style={{ background: none ? 'var(--state-error)' : 'var(--state-ok)' }}
             />
-            {none ? 'None' : route.role.replace('_', ' ')}
+            {none ? 'None' : (ROLE_NAMES[route.role] ?? route.role.replace('_', ' '))}
           </dd>
         </div>
         <div className="flex items-baseline justify-between gap-4 px-3.5 py-3">
@@ -307,7 +344,7 @@ function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () 
           </dd>
         </div>
         <div className="px-3.5 py-3">
-          <dt className="text-text-muted">Claims Microsoft sent</dt>
+          <dt className="text-text-muted">Claims {provider ?? 'your provider'} sent</dt>
           <dd className="mono m-0 mt-1 break-words text-[13px] text-ink">
             {route.claims.length ? route.claims.join(', ') : 'None'}
           </dd>
@@ -324,8 +361,10 @@ function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () 
 function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: () => void }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [show, setShow] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set when the Hub said the address or password is wrong: the fields are marked then.
+  const [wrong, setWrong] = useState(false);
+  const errorId = useId();
   const [busy, setBusy] = useState(false);
   // A self-service reset only when the Hub emails links (XENON_SMTP_URL and XENON_PUBLIC_URL).
   const [canReset, setCanReset] = useState(false);
@@ -363,6 +402,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
     if (!email.trim() || !password) return;
     setBusy(true);
     setError(null);
+    setWrong(false);
     setKeyTransport(null);
     try {
       const res = await login(email.trim(), password);
@@ -375,7 +415,8 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
       window.location.reload();
     } catch (err) {
       const e2 = err as ApiError;
-      setError(e2?.status === 401 ? 'Invalid email or password' : (e2?.message ?? String(err)));
+      setWrong(e2?.status === 401);
+      setError(e2?.status === 401 ? 'Invalid email or password' : signInErrorText(err));
       setBusy(false);
     }
   };
@@ -384,14 +425,14 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
     <form onSubmit={submit} className="space-y-6">
       <Head title="Sign in to Xenon" />
       {(restartNotice ?? notice) && <GateNotice>{restartNotice ?? notice}</GateNotice>}
-      {error && <GateAlert>{error}</GateAlert>}
       {sso && (
         <>
-          {/* A navigation, not a fetch: the Hub sets a cookie and redirects to Microsoft. */}
+          {/* A navigation, not a fetch: the Hub sets a cookie and redirects to the provider. */}
           <SecondaryButton
             onClick={() => {
               // The provider comes back to a bare /xenon/: keep the page a link named.
               rememberLinkedPage(window.location.hash, localStorage, tabStore());
+              rememberSsoProvider(tabStore(), sso);
               window.location.assign(
                 `/xenon/api/v1/auth/sso/start?org=${encodeURIComponent(orgSlug)}`,
               );
@@ -403,60 +444,51 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
         </>
       )}
       <div className="space-y-4">
-        <GateField label="Work email">
-          <input
-            autoFocus
-            required
-            type="email"
-            autoComplete="username"
-            placeholder="you@company.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className={gateInput}
-          />
+        <GateField label="Work email" errorId={wrong ? errorId : undefined}>
+          {(field) => (
+            <input
+              {...field}
+              autoFocus
+              required
+              type="email"
+              autoComplete="username"
+              placeholder="you@company.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className={gateInput}
+            />
+          )}
         </GateField>
         <GateField
           label="Password"
+          errorId={wrong ? errorId : undefined}
           aside={
             canReset ? (
               <button
                 type="button"
                 onClick={() => setForgot(true)}
-                className="text-[13px] font-medium text-text-secondary transition-colors duration-150 hover:text-ink"
+                className="rounded text-[13px] font-medium text-ink underline underline-offset-2"
               >
                 Forgot password?
               </button>
             ) : undefined
           }
         >
-          <span className="relative block">
-            <input
+          {(field) => (
+            <PasswordInput
+              {...field}
               required
-              type={show ? 'text' : 'password'}
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className={`${gateInput} pr-11`}
             />
-            <button
-              type="button"
-              aria-label={show ? 'Hide password' : 'Show password'}
-              onClick={() => setShow(!show)}
-              className="absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded text-text-muted transition-colors duration-150 hover:bg-inset hover:text-ink"
-            >
-              {show ? (
-                <EyeOff size={16} aria-hidden="true" />
-              ) : (
-                <Eye size={16} aria-hidden="true" />
-              )}
-            </button>
-          </span>
+          )}
         </GateField>
       </div>
+      {error && <GateAlert id={errorId}>{error}</GateAlert>}
       <PrimaryButton busy={busy} busyLabel="Signing in…">
         Sign in
       </PrimaryButton>
-      <Divider />
       <SecondaryButton onClick={onUseKey} icon={<KeyRound size={16} aria-hidden="true" />}>
         Use an API key instead
       </SecondaryButton>
@@ -467,17 +499,22 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
 function ForgotForm({ initialEmail, onBack }: { initialEmail: string; onBack: () => void }) {
   const [email, setEmail] = useState(initialEmail);
   const [done, setDone] = useState<string | null>(null);
+  const errorId = useId();
   const [error, setError] = useState<string | null>(null);
+  // The Hub rejected the address itself, not the request (a rate limit, no mail, no network).
+  const [wrong, setWrong] = useState(false);
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!email.trim()) return;
     setBusy(true);
     setError(null);
+    setWrong(false);
     try {
       setDone((await forgotPassword(email.trim())).message);
     } catch (err) {
-      setError((err as ApiError)?.message ?? String(err));
+      setWrong((err as ApiError)?.status === 400);
+      setError(signInErrorText(err));
     } finally {
       setBusy(false);
     }
@@ -485,13 +522,7 @@ function ForgotForm({ initialEmail, onBack }: { initialEmail: string; onBack: ()
   if (done) {
     return (
       <div className="space-y-6">
-        <span
-          className="grid h-11 w-11 place-items-center rounded-card bg-canvas text-ink"
-          style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
-        >
-          <MailCheck size={20} aria-hidden="true" />
-        </span>
-        <Head title="Check your email" note={done} />
+        <Head focus title="Check your email" note={done} />
         <SecondaryButton onClick={onBack} icon={<ArrowLeft size={16} aria-hidden="true" />}>
           Back to sign in
         </SecondaryButton>
@@ -502,18 +533,22 @@ function ForgotForm({ initialEmail, onBack }: { initialEmail: string; onBack: ()
     <form onSubmit={submit} className="space-y-6">
       <BackLink onClick={onBack}>Back to sign in</BackLink>
       <Head title="Reset your password" note="We'll email you a link to set a new password." />
-      {error && <GateAlert>{error}</GateAlert>}
-      <GateField label="Email">
-        <input
-          autoFocus
-          type="email"
-          autoComplete="username"
-          placeholder="you@company.com"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          className={gateInput}
-        />
+      <GateField label="Email" errorId={wrong ? errorId : undefined}>
+        {(field) => (
+          <input
+            {...field}
+            autoFocus
+            required
+            type="email"
+            autoComplete="username"
+            placeholder="you@company.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className={gateInput}
+          />
+        )}
       </GateField>
+      {error && <GateAlert id={errorId}>{error}</GateAlert>}
       <PrimaryButton busy={busy} busyLabel="Sending…">
         Email me a link
       </PrimaryButton>
@@ -524,7 +559,9 @@ function ForgotForm({ initialEmail, onBack }: { initialEmail: string; onBack: ()
 // ───────── API key ─────────
 function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePassword: () => void }) {
   const [keyInput, setKey] = useState('');
+  const errorId = useId();
   const [error, setError] = useState<string | null>(null);
+  const [wrong, setWrong] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const submit = async (e: FormEvent) => {
@@ -533,6 +570,7 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
     if (!key) return;
     setBusy(true);
     setError(null);
+    setWrong(false);
     setKeyTransport(key);
     try {
       await fetchMe();
@@ -541,7 +579,8 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
     } catch (err) {
       const e2 = err as ApiError;
       setKeyTransport(null);
-      setError(e2?.status === 401 ? 'Invalid API key.' : `Check failed: ${e2?.message ?? err}`);
+      setWrong(e2?.status === 401);
+      setError(e2?.status === 401 ? 'Invalid API key.' : `Check failed: ${signInErrorText(err)}`);
       setBusy(false);
     }
   };
@@ -560,25 +599,21 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
         }
       />
       {notice && <GateNotice>{notice}</GateNotice>}
-      {error && <GateAlert>{error}</GateAlert>}
-      <GateField label="API key">
-        <span className="relative block">
-          <Lock
-            size={16}
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-text-faint"
-          />
+      <GateField label="API key" errorId={wrong ? errorId : undefined}>
+        {(field) => (
           <input
+            {...field}
             required
             autoFocus
             type="password"
-            placeholder="paste api key"
+            placeholder="xk_…"
             value={keyInput}
             onChange={(e) => setKey(e.target.value)}
-            className={`${gateInput} mono pl-10`}
+            className={`${gateInput} mono`}
           />
-        </span>
+        )}
       </GateField>
+      {error && <GateAlert id={errorId}>{error}</GateAlert>}
       <PrimaryButton busy={busy} busyLabel="Verifying…">
         Continue
       </PrimaryButton>
@@ -600,8 +635,11 @@ function LinkPage({
   const [password, setPassword] = useState('');
   const [repeat, setRepeat] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // The field the error is about; none for a rate limit or a lost connection.
+  const [wrong, setWrong] = useState<'password' | 'repeat' | null>(null);
   const [busy, setBusy] = useState(false);
   const [mfa, setMfa] = useState<MfaChallenge | null>(null);
+  const errorId = useId();
 
   useEffect(() => {
     let cancelled = false;
@@ -612,7 +650,7 @@ function LinkPage({
         setInvalid(
           err?.status === 404 || err?.status === 400
             ? 'This link is invalid, has expired or was already used. Ask an administrator for a new one.'
-            : (err?.message ?? String(err)),
+            : signInErrorText(err),
         );
       });
     return () => {
@@ -623,15 +661,9 @@ function LinkPage({
   if (invalid) {
     return (
       <div className="space-y-6">
-        <span
-          className="grid h-11 w-11 place-items-center rounded-card bg-canvas text-ink"
-          style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
-        >
-          <Link2Off size={20} aria-hidden="true" />
-        </span>
-        <Head title="This link no longer works" note={invalid} />
+        <Head focus title="This link no longer works" note={invalid} />
         <PrimaryButton busy={false} busyLabel="" type="button" onClick={() => onSignIn(null)}>
-          Go to sign-in
+          Go to sign in
         </PrimaryButton>
       </div>
     );
@@ -647,10 +679,12 @@ function LinkPage({
     if (!password) return;
     if (!invite && password !== repeat) {
       setError('The passwords do not match.');
+      setWrong('repeat');
       return;
     }
     setBusy(true);
     setError(null);
+    setWrong(null);
     setKeyTransport(null);
     try {
       if (invite) {
@@ -668,6 +702,8 @@ function LinkPage({
       onSignIn('Your password was changed. Sign in with the new one.');
     } catch (err) {
       const e2 = err as ApiError;
+      // A wrong current password (401) or one the policy refuses (400).
+      setWrong(e2?.status === 401 || e2?.status === 400 ? 'password' : null);
       if (e2?.status === 401) {
         setError(
           'An account with this email already exists: enter its current password to accept.',
@@ -675,7 +711,7 @@ function LinkPage({
       } else if (e2?.status === 404) {
         setInvalid('This link is invalid, has expired or was already used.');
       } else {
-        setError(e2?.message ?? String(err));
+        setError(signInErrorText(err));
       }
       setBusy(false);
     }
@@ -702,7 +738,7 @@ function LinkPage({
                 .toUpperCase()}
             </span>
             <div className="min-w-0 text-[13px] leading-snug">
-              <div className="truncate font-medium text-ink">{orgName}</div>
+              <div className="break-words font-medium text-ink">{orgName}</div>
               <div className="text-text-muted">You are invited</div>
             </div>
           </div>
@@ -710,7 +746,8 @@ function LinkPage({
             title="Accept your invitation"
             note={
               <>
-                You&rsquo;ll join as <span className="font-medium text-ink">{info.email}</span>.
+                You&rsquo;ll join as{' '}
+                <span className="break-words font-medium text-ink">{info.email}</span>.
               </>
             }
           />
@@ -720,7 +757,7 @@ function LinkPage({
           title="Choose a new password"
           note={
             <>
-              For <span className="font-medium text-ink">{info.email}</span>.
+              For <span className="break-words font-medium text-ink">{info.email}</span>.
             </>
           }
         />
@@ -728,13 +765,16 @@ function LinkPage({
       <div className="space-y-4">
         {invite && (
           <GateField label="Your name (optional)">
-            <input
-              type="text"
-              autoComplete="name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className={gateInput}
-            />
+            {(field) => (
+              <input
+                {...field}
+                type="text"
+                autoComplete="name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className={gateInput}
+              />
+            )}
           </GateField>
         )}
         <GateField
@@ -744,41 +784,40 @@ function LinkPage({
               ? 'New to Xenon: choose one (at least 12 characters). Already have an account: enter its current password.'
               : 'At least 12 characters.'
           }
+          errorId={wrong === 'password' ? errorId : undefined}
         >
-          <input
-            required
-            autoFocus
-            type="password"
-            autoComplete={invite ? 'current-password' : 'new-password'}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className={gateInput}
-          />
+          {(field) => (
+            // No minLength on an invitation: the field may take an existing account's password.
+            <PasswordInput
+              {...field}
+              required
+              autoFocus
+              minLength={invite ? undefined : 12}
+              autoComplete={invite ? 'current-password' : 'new-password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          )}
         </GateField>
         {!invite && (
-          <GateField label="Repeat new password">
-            <input
-              required
-              type="password"
-              autoComplete="new-password"
-              value={repeat}
-              onChange={(e) => setRepeat(e.target.value)}
-              className={gateInput}
-            />
+          <GateField label="Repeat new password" errorId={wrong === 'repeat' ? errorId : undefined}>
+            {(field) => (
+              <PasswordInput
+                {...field}
+                required
+                autoComplete="new-password"
+                value={repeat}
+                onChange={(e) => setRepeat(e.target.value)}
+              />
+            )}
           </GateField>
         )}
       </div>
-      {error && <GateAlert>{error}</GateAlert>}
+      {error && <GateAlert id={errorId}>{error}</GateAlert>}
       <PrimaryButton busy={busy} busyLabel="Saving…">
         {invite ? 'Accept invitation' : 'Set password'}
       </PrimaryButton>
-      <button
-        type="button"
-        onClick={() => onSignIn(null)}
-        className="block w-full text-center text-[13px] font-medium text-text-secondary hover:text-ink"
-      >
-        Go to sign-in
-      </button>
+      <SecondaryButton onClick={() => onSignIn(null)}>Go to sign in</SecondaryButton>
     </form>
   );
 }
