@@ -519,16 +519,22 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   value dropped and noted, never a failed start); `xenon: startTest` / `endTest` scripts
   (`XENON_SCRIPT_KINDS`, timeline kind `test`) or `POST /sessions/:id/test-cases/start|end`; and a
   JUnit XML or JSON report at `POST /builds/test-results` (`junit.ts`, deduped by SHA-256 of the
-  variant and bytes, limits in the ADR). A new link joins the key's newest attempt while it runs,
-  else starts the next. A report's verdict wins for the attempts it names (`source = 'report'`,
-  never settled again) and never changes a `Session`. A session in which an `endTest` said `failed`
-  ends `failed` / `test_failed` unless the test declared its own verdict or the DELETE names a
-  `result` (`TestCaseService.failedForEnd`); crashes may still re-file it (`keepsHubCategory`).
+  variant and bytes, limits in the ADR; a test with several variants and none named is left out
+  and answered in `ambiguous`, the rest stored; only a testcase's own timestamp is matched). A new
+  link joins the key's newest attempt while it runs, else starts the next; one naming no variant
+  first joins a running attempt of its test id under another variant (`lockVariant`). A report's
+  verdict wins for the attempts it names (`source = 'report'`, never settled again) and never
+  changes a `Session`; writing one (or build information) to a build whose sessions the caller
+  cannot see is 404. A session in which a test's last `endTest` (per test id and variant) said
+  `failed` ends `failed` / `test_failed` unless the test declared its own verdict or the DELETE
+  names a `result` (`TestCaseService.failedForEnd`); crashes may still re-file it
+  (`keepsHubCategory`). Text from a test goes through `testcases/text.ts` (NUL, surrogates, cuts).
   Every read of test cases goes through `visibleTestCases` (`RunHistory.ts`): a new surface that
   names a test case's device or session link must ask `TeamVisibility` the same way. Lock order:
   the `Build` row (`FOR NO KEY UPDATE`, since `FOR UPDATE` deadlocks with the foreign key's
   `KEY SHARE`), then `Session` and link rows, then every advisory key sorted in one statement; the
-  session paths run inside `SAVEPOINT test_case`. A new route family here still needs its OpenAPI
+  session paths run inside `SAVEPOINT test_case` with `lock_timeout` 2 s, so a held key never
+  holds up a session's start or end. A new route family here still needs its OpenAPI
   operations and isolation-matrix rows.
 - **Live device logs and clipboard** (ADR-0029): `GET /xenon/api/v1/sessions/:id/device-log/live`
   (`DeviceLogService`) is a streamed NDJSON response, not a WebSocket, so it goes through the normal

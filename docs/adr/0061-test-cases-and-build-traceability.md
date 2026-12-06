@@ -48,8 +48,9 @@ capabilities and script arguments), `junit.ts` and `jsonReport.ts` (report reade
   `xenon:testCase` (the test id, at most 512), `xenon:suite` (200), `xenon:role` (40),
   `xenon:testVariant` (100), read from `appium:options`, `xenon:options` and the top level. The
   whole session is linked. In a session group the member's group role is the default role. A value
-  it cannot read is dropped, never fails the start, and is named (names only) in a timeline `note`
-  `test identity ignored` and the log.
+  it cannot read (over its limit, not text, or holding NUL) is dropped, never fails the start, and
+  is named (names only) in a timeline `note` `test identity ignored` and the log. A lone surrogate
+  is stored as U+FFFD.
 - **`xenon:buildInfo`** (the same object as the REST body) on any session of the build merges into
   the `Build` row: a given field replaces the stored one, an absent one is kept; a refused field is
   dropped and named on the timeline as `xenon:buildInfo.<field>`. `commit` 7 to 64 hex, `branch` and
@@ -60,8 +61,11 @@ capabilities and script arguments), `junit.ts` and `jsonReport.ts` (report reade
   `XENON_SCRIPT_KINDS` (`automation/pluginCompat.ts`), answered by the Hub in
   `AutomationService.testCaseScript`. They open and close a window on the session; each writes a
   timeline entry of kind `test` (the test id or the verdict, never the message). A `startTest` while
-  one is open closes it with no verdict; the session's end closes an open one. A bad argument or a
-  refusal is 400 `invalid argument` with a `note` entry. The same pair is REST for sessions without
+  one is open closes it with no verdict; the session's end closes an open one. A bad argument (a
+  test id, suite or role holding NUL among them) or a refusal is 400 `invalid argument` with a
+  `note` entry, never a 500. The `endTest` message is made storable the way the report readers
+  make theirs (`testcases/text.ts`: NUL removed, cut at 4000 without splitting a surrogate pair,
+  lone surrogates replaced), so a message can never cost the verdict it explains. The same pair is REST for sessions without
   Appium: `POST /xenon/api/v1/sessions/:id/test-cases/start|end` (`sessions:create`, the session's
   creator or a role acting on others'; 409 `not_running`, `manual`, `too_many`, `no_open_test`).
 - **The plugin has no test-name or suite capability or script** (the sibling `xenon` checkout was
@@ -88,8 +92,22 @@ in one build is two results, not two attempts. The variant defaults to the platf
 case's sessions (`android`, `ios`; `''` when none is known); a suite may set its own
 (`xenon:testVariant`, `variant` in `startTest`, at most 100). Attempts and the flaky mark are per
 variant. In a report a test's own variant wins, then the upload's (`?variant=` or the JSON body's;
-both given and different is 400), then the only variant its test id has in the build; with several
-to choose from the whole upload is refused 409 `ambiguous_variant` naming the test.
+both given and different is 400), then the only variant its test id has in the build. A test with
+several to choose from is left out, nothing of it stored, and named in the answer's `ambiguous`
+(at most 50 ids, kept in `test_reports.ambiguous` so a repeat answers them too; migration
+`20261206200000_test_report_ambiguous`); the rest of the upload is stored and `stored` counts only
+those. The audit records how many, never the ids. The CLI prints the ids, says `--variant <name>`,
+and exits 1. (Controller's ruling: the whole upload was refused 409 `ambiguous_variant` before,
+which made a multi-platform build's single upload fail outright.) **A build that ran on more than
+one platform uploads once per platform with `--variant`** (wdio: one file name pattern per platform
+through the JUnit reporter's `outputFileFormat`).
+
+A link that names no variant (`linkSession`, `openWindow`) joins, in a build, a running attempt of
+its test id: its own platform's when one runs, else the only other variant running, taking that
+variant; else its platform's default (`lockVariant`: the candidates are read, every candidate key
+is locked in the same statement as the rest, and they are read again under the lock). So the
+Android and iPhone of one test are one test case. A `not_run` from a request that named no platform
+takes the variant its test id already has in the build when it has exactly one, else `''`.
 
 ### Grouping
 
@@ -97,7 +115,9 @@ Under the key (build, test id, variant): a new link joins the newest attempt if 
 still `running`, else it starts attempt newest + 1. With no build the test case stands alone,
 reachable from its session only. **Shard limit:** two shards running the same test id at the same
 time in one build join one attempt. Accepted: shards of one build normally split tests, not repeat
-them.
+them. **Platform limit:** for the same reason, two platforms running the same test id at the same
+time, neither naming a variant, join one attempt (Variant above); a suite that runs its platforms
+side by side names the variant.
 
 ### Verdict without a report
 
@@ -109,16 +129,18 @@ lost lease, a lost device), else `unknown`; never `passed`.
 
 ### A failed test fails its session
 
-Decided with the user. A session in which an `endTest` said `failed` ends `failed` with reason
-`test_failed` (in `HUB_REASONS`, filed `UNKNOWN`), so failure filing, the likely cause, bug reports
+Decided with the user. A session in which a test's last `endTest` said `failed` ends `failed` with
+reason `test_failed` (in `HUB_REASONS`, filed `UNKNOWN`), so failure filing, the likely cause, bug reports
 and session webhooks work as for any failed session. The order on the `/wd/hub` quit
 (`AutomationService`) and the lease-only `DELETE /sessions/:id` (`v1-session.router.ts`):
 
 1. the session's own declared verdict (`xenon: status` / `setSessionStatus`), or on DELETE an
    explicit `?result=`, always stands;
 2. else a failed test: `failed` / `test_failed` (`TestCaseService.failedForEnd`, which locks the
-   Session row, counts failed windows and closes a still-open window as `unknown`, because the
-   failing test is a different one);
+   Session row, counts the test ids (per variant) whose newest closed window with a verdict in
+   this session is `failed`, and closes a still-open window as `unknown`, because the failing test
+   is a different one). A test that failed and then passed on a retry in the same session does not
+   fail it; a retry closed with no verdict leaves the failure standing (controller's ruling);
 3. else the result as before.
 
 A read error falls back to step 3, so the end always happens. `test_failed` is the one Hub reason
@@ -137,9 +159,13 @@ its derived verdict. **A report never changes a `Session` row**: it sets test ve
 
 Per (build, test id, variant), among attempts no report has named yet:
 
-1. a test with a `timestamp`/`startedAt` joins the attempt whose start is nearest within
+1. a test with its **own** `timestamp`/`startedAt` joins the attempt whose start is nearest within
    `max(duration, 60 s)` (report times are the framework's clock; a zone-less time is read as
-   UTC; a suite's timestamp is inherited by its tests, so most of a long suite falls through);
+   UTC). A suite's timestamp is never matched: `junit.ts` carries it apart
+   (`inheritedStartedAt`), only as the start of a test case the report creates. Matching on it
+   let a report holding only a retried test's final pass, near the suite's start, land on the
+   first (failed) try and clear its failure (controller's ruling). A rerun child keeps its
+   testcase's own timestamp only;
 2. everything else, and a timed test that found no attempt in its window, joins from the newest
    free attempt backwards, walking the report's entries for that key last to first (so a rerun's
    failure lands before its final pass);
@@ -159,18 +185,18 @@ different reports (one per worker, shard or platform) add up.
 
 ### Limits
 
-| Bound                                      | Answer                                    |
-| ------------------------------------------ | ----------------------------------------- |
-| Body 10 MiB (declared and while streaming) | 413 `too_large`; no `Content-Encoding`    |
-| Charset other than UTF-8                   | 415                                       |
-| 5000 tests per report                      | 413 `too_many`                            |
-| 20 000 test cases per build                | 413, nothing stored                       |
-| Test suites nested deeper than 16          | 400 `too_deep`                            |
-| 200 000 elements                           | 400 `not_junit`                           |
-| 200 test-case windows per session          | script 400, REST 409 `too_many`           |
-| 30 uploads a minute per organisation       | 429 `rate_limited`, `Retry-After`         |
-| JUnit parse concurrency 1, 10 s wait       | 429 `busy`, `Retry-After`                 |
-| Failure text                               | cut to 4000; never logged, audited, timed |
+| Bound                                      | Answer                                          |
+| ------------------------------------------ | ----------------------------------------------- |
+| Body 10 MiB (declared and while streaming) | 413 `too_large`; no `Content-Encoding`          |
+| Charset other than UTF-8                   | 415                                             |
+| 5000 tests per report                      | 413 `too_many`                                  |
+| 20 000 test cases per build (soft)         | report 413; window 409; link, `not_run` skipped |
+| Test suites nested deeper than 16          | 400 `too_deep`                                  |
+| 200 000 elements                           | 400 `not_junit`                                 |
+| 200 test-case windows per session          | script 400, REST 409 `too_many`                 |
+| 30 uploads a minute per organisation       | 429 `rate_limited`, `Retry-After`               |
+| JUnit parse concurrency 1, 10 s wait       | 429 `busy`, `Retry-After`                       |
+| Failure text                               | cut to 4000; never logged, audited, timed       |
 
 The body is read only after the permission is checked; `parsesOwnBody` (`http/ownBody.ts`) keeps
 the global 100 kB JSON parser off this path. The rate limit and the parse gate are per Hub process.
@@ -189,7 +215,12 @@ the global 100 kB JSON parser off this path. The rate limit and the parse gate a
   session (40P01, reproduced in `test-reports.pg.spec.ts`); `NO KEY UPDATE` still serialises
   reports and build information on one build.
 - The session paths run their test-case step inside `SAVEPOINT test_case`, so a failure there never
-  loses the Session insert or close.
+  loses the Session insert or close. The step sets `lock_timeout` to 2 s (`TEST_CASE_LOCK_TIMEOUT`)
+  first and puts it back after (`SET LOCAL` outlives a released savepoint), so a key another
+  transaction holds fails it with 55P03 well inside the history transaction's own 5 s timeout
+  instead of expiring the transaction and losing the session's end with it; the test case is left
+  to recovery. `failedForEnd`'s best-effort close of an open test (`SAVEPOINT close_open_test`)
+  does the same.
 
 ### `not_run`
 
@@ -235,9 +266,13 @@ ids or `runUrl`.
   report, the CI's). A database-stamped settle time would need a migration.
 - **`GET /builds` omits builds with only reports or information**: it pages by sessions' start;
   they are found by name.
-- **Team visibility on report writes**: any member with `sessions:create` can report on any build
-  name of the organisation, overwriting verdicts of tests that ran on team-hidden devices; the
-  `matched` count in the answer is a weak oracle of what exists there.
+- **Team visibility on report writes**: a report or build information for a build that has
+  sessions is 404 when the caller may not read the build (`runs.build` with their scope, the read
+  path's rule), checked before the rate limit, the body and the repeat lookup. A build with a
+  visible session and also hidden ones is writable, so a report can still set the verdict of a
+  test that ran only on hidden devices of it. The check is not under the build's lock.
+- **A later per-platform upload of tests an earlier upload already named** makes new attempts for
+  them (an attempt a report named is not free): upload per platform from the start.
 - **Attempt numbering can invert** when a report's entries outnumber free attempts (above).
 - **The rate limit and parse gate are per Hub**; several Hubs multiply them.
 - **`DELETE /session-groups/:id` (`endGroup`) applies no failed-test rule**; a member's DELETE ends
@@ -245,8 +280,9 @@ ids or `runUrl`.
 - **REST start/end write no timeline entry** on an Appium session; only the script form does.
 - **A NULL `build_id` is not deduplicated by the unique key** (Postgres treats NULLs as distinct);
   build-less attempts rely on the advisory key alone.
-- A failed `sessionEnded` inside the savepoint, or a crash between orphan recovery's commit and its
-  settle, leaves a test case `running` until something else touches its key.
+- A failed `sessionEnded` inside the savepoint (a lock wait past 2 s among them), or a crash
+  between orphan recovery's commit and its settle, leaves a test case `running` until something
+  else touches its key.
 - A suite whose hook and report disagree on the test id gets every test twice (one with a session,
   one with the verdict); `xenon-acceptance` pins the two together.
 

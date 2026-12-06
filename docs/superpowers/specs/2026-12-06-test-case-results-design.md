@@ -83,7 +83,9 @@ Build            + commit, branch, pull request, CI run URL, repository
   `xenon:testVariant` or `variant` in `startTest` (at most 100 characters, for example
   `android-14-tablet`). A test is identified in a build by test id and variant; attempts and the
   flaky mark are counted per variant. The Tests list shows one row per test id with a verdict per
-  variant.
+  variant. A link that names no variant joins a running attempt of its test id in the build
+  under another variant when its own platform has none running (the second phone of a test, on
+  another platform; Grouping below). (Controller's ruling, 2026-12-06.)
 - A **test case** is one attempt. The same test id again in the same build is attempt 2, 3, ...
   in order of start.
 - A **link** says "this test case used this session, as this role, from T1 to T2". A whole-session
@@ -136,6 +138,14 @@ attempt of that test id in the build if that attempt is still `running`; otherwi
 next attempt. No build (`xenon:build` absent): the test case stands alone under no build and is
 reachable from its session only.
 
+A link that names no variant (no `xenon:testVariant`, no `variant` in `startTest`) first looks
+for a running attempt of its test id in the build: its own platform's if one runs, else the only
+other variant running, whose attempt it joins and whose variant it takes; else its platform's
+default as above. So an Android and an iPhone used by one messaging test are one test case.
+The cost: two platforms running the same test id at the same time in one build, each naming no
+variant, become one attempt. A suite that runs its platforms side by side names the variant
+(`xenon:testVariant`). (Controller's ruling, 2026-12-06.)
+
 ### Verdict without a report
 
 In order: the `endTest` status; else for a whole-session link the session's own result (its
@@ -151,9 +161,13 @@ test is a different one. (Controller's ruling, 2026-12-06.)
 
 ### A failed test fails its session
 
-Decided with the user, 2026-12-06. A session in which an `endTest` said `failed` ends as failed
-(reason `test_failed`, in `HUB_REASONS`), unless the test set the session's own verdict
-(`xenon: status` / `setSessionStatus`), which always stands. So failure filing, the likely cause,
+Decided with the user, 2026-12-06. A session in which a test's last `endTest` said `failed` ends
+as failed (reason `test_failed`, in `HUB_REASONS`), unless the test set the session's own verdict
+(`xenon: status` / `setSessionStatus`), which always stands. "Last" is per test id and variant:
+the newest of that test's closed windows in this session that carries a verdict. A test that
+failed and then passed on a retry in the same session does not fail it; one test failing and
+another passing does; a test that passed and then failed does; a retry closed with no verdict
+leaves the earlier failure standing. (Controller's ruling, 2026-12-06.) So failure filing, the likely cause,
 bug reports and the session webhooks work for it as for any failed session, and a build never reads
 "sessions all passed, tests failed" for tests that reported during the session. A window closed
 without a verdict changes nothing about its session. A report uploaded later never changes a
@@ -168,7 +182,9 @@ request still waiting shows nothing. A later grant for the same test is the next
 
 The `not_run` is written only when nothing is running for the test case key (build, test id,
 variant) and no attempt of that key ended after the request began waiting; otherwise the request
-was part of that attempt and nothing is written. So the two phones of one test that never get a
+was part of that attempt and nothing is written. A request that named no platform (and no
+variant) takes the variant its test id already has in the build when it has exactly one, else
+none (`''`), so it does not add a `''` variant a later report could not choose from. So the two phones of one test that never get a
 device are one `not_run`, a group's members count once, and a request asked for after the last
 attempt settled is the next attempt. With no build the `not_run` stands alone.
 
@@ -181,8 +197,16 @@ attempt settled is the next attempt. With no build the `not_run` stands alone.
 durationMs?, message? }] }` (5000 tests at most), the form a reporter would send.
 
 Both take `&variant=` (CLI `--variant`): the variant of every test in that upload that names none.
-Without it, a reported test joins the only variant its test id has in the build, and is refused
-(409, naming the test) when there are several to choose from.
+Without it, a reported test joins the only variant its test id has in the build. A test with
+several to choose from is left out, nothing of it stored, and named in the answer's `ambiguous`
+(at most 50 test ids); every other test of the upload is stored, and `stored` counts only those.
+The CLI prints the ambiguous ids, says to pass `--variant <name>`, and exits 1. (Controller's
+ruling, 2026-12-06: before, the whole upload was refused 409.)
+
+**A build that ran on more than one platform uploads once per platform, with `--variant`**
+(`android`, `ios`, or the suite's own variant names). With WebdriverIO, give each platform's
+reports their own file names with the JUnit reporter's `outputFileFormat` (for example
+`junit-android-*.xml` and `junit-ios-*.xml`) and send each set with its variant.
 
 The CLI wraps it: `xenon builds report <file.xml>... --build <name>`.
 
@@ -192,13 +216,17 @@ The CLI wraps it: `xenon builds report <file.xml>... --build <name>`.
   Parsed with DTDs and entities off, depth and size bounded; a document that does not parse is 400
   and stores nothing.
 - Matching: a reported test joins an existing attempt of the same build, test id and variant that
-  no report has yet named: by its `timestamp` when the report gives one (the attempt whose start is
-  nearest, within the test's duration or a minute, whichever is longer: report times are the
-  framework's clock), else from the newest attempt backwards, so a report that
+  no report has yet named: by its own `timestamp` when the report gives one (the attempt whose
+  start is nearest, within the test's duration or a minute, whichever is longer: report times are
+  the framework's clock), else from the newest attempt backwards, so a report that
   holds only the final attempt of a retried test lands on the last one and the earlier failure
-  stays. A test whose timestamp finds no attempt inside its window (a suite's timestamp inherited
-  by its tests, a zone-less time read as UTC, clock skew, a rerun's children) joins from the newest
-  attempt backwards like one without. Only when no attempt is left to join is a test case with no
+  stays. Only a `testcase`'s own `timestamp` (or a JSON test's `startedAt`) is matched: a suite's
+  timestamp is carried apart and never matched (every test of the suite would carry it, and a
+  retried test's final pass would land on its first, failed try), so a test with only its suite's
+  joins from the newest backwards; a test case the report creates for it starts at the suite's
+  timestamp. A rerun child keeps its testcase's own timestamp only. A test whose timestamp finds
+  no attempt inside its window (a zone-less time read as UTC, clock skew) joins from the newest
+  attempt backwards like one without. (Controller's ruling, 2026-12-06.) Only when no attempt is left to join is a test case with no
   session created; that is how skipped and never-started tests appear. (Builder's call.) When a
   report lists a test more often than it has free attempts, the extra entries become new, higher
   attempts, so attempt numbers can run against time for that test: a read of a test's current
@@ -211,8 +239,7 @@ The CLI wraps it: `xenon builds report <file.xml>... --build <name>`.
   reports for one build (one per wdio worker, one per shard, one per platform) add up.
 - A build need not have a session yet: the upload creates the build row.
 - The body is read only after the caller's permission is checked, in UTF-8 only (another charset
-  is 415), bounded while it streams; uploads are limited per organisation (30 a minute, per Hub,
-  429) and JUnit documents are read one at a time per Hub.
+  is 415), bounded while it streams; uploads are limited per organisation (30 a minute, per Hub, 429) and JUnit documents are read one at a time per Hub.
 - Failure text (`message`, the body of `failure`) is kept, cut to 4000 characters, and is never
   logged or audited. It is a test's own output, shown to whoever may see the build.
 
@@ -257,15 +284,27 @@ ever rendered as a link (`rel="noopener noreferrer"`); the Hub never fetches it.
   anyone who may see the build (a build is visible when the viewer may see one of its sessions, as
   today, or when it has no sessions and the viewer is a member).
 - **Permissions.** Writing (report, info, start/end over REST) needs `sessions:create`; the script
-  form runs as the session's creator like any command. Reading is as for sessions today. An OAuth
-  agent grant gets no new scope.
+  form runs as the session's creator like any command. A report or build information for a build
+  that has sessions needs the caller to be able to read the build, else it is 404 like the read
+  (a build whose sessions are all on team-hidden devices); a new build, or one with no session, is
+  writable by anyone with the permission. (Controller's ruling, 2026-12-06.) Reading is as for
+  sessions today. An OAuth agent grant gets no new scope.
 - **Manual sessions** (ADR-0059) are never test cases: the capabilities and scripts are ignored
   for them.
 - **Nothing here grants, renews or ends a lease**, and a refused or malformed `xenon:testCase`
   never fails a session's start: a bad value is dropped and said so in the timeline. The scripts
-  answer `invalid argument` for a bad one.
-- **Bounds.** At most 200 test-case windows per session and 20 000 test cases per build; over that,
-  the write is refused (the script answers an error, the report 413) and nothing partial is kept.
+  answer `invalid argument` for a bad one, and REST 400; a test id, suite or role holding NUL is
+  such a value. A failure message has NUL removed, lone surrogates replaced and is cut at 4000
+  without splitting a pair, as the report readers do, so it never costs the verdict it explains.
+- **A test case never holds up a session.** The session paths' test-case step (at the start, at
+  the end, and closing an open test before a failed test's end) waits at most 2 s for a lock
+  (`lock_timeout`); past that it is rolled back to its savepoint, logged, and the session's row
+  still commits. The test case is left to recovery.
+- **Bounds.** At most 200 test-case windows per session and 20 000 test cases per build (a soft
+  bound: counted under the test key, not the build). Over that, the write is refused (the script
+  answers an error, REST 409 `too_many`, the report 413) and nothing partial is kept; a session's
+  whole-session link and a `not_run` past the build's bound are skipped with a log line, never
+  failing the session.
 - **Storage.** Two new tables (`test_cases`, `test_case_sessions`) and new nullable columns on
   `Build`; a migration, no backfill. A session's purge (manual retention aside, sessions are not
   purged today) removes its links, not the test case.

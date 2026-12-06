@@ -104,7 +104,10 @@ Three commands tell the Hub how a build went and read it back. `--build <name>` 
   and the file retried up to 3 times. A refused file (`400`, `413`, `415`, a file it cannot read,
   or a `429` that kept coming) does not stop the rest; the exit code is then 1. A Hub that cannot
   be reached stops the run and lists the files not tried (exit 1). A refused key (401, 403) stops
-  it too with exit 3, after printing what the earlier files stored (`--json` included).
+  it too with exit 3, after printing what the earlier files stored (`--json` included). A test
+  with several variants in the build that the upload names none for is not stored: the file's
+  line says `ambiguous <n>`, the ids are printed on stderr with the hint to pass
+  `--variant <name>`, the rest of the file is stored, and the exit code is 1.
 - `xenon builds tests [--status <verdict>] [--all] [--json]` pages through the build's tests
   (200 a page) and prints test id, variant, verdict (`flaky` marks a test that failed and later
   passed), attempts and the devices the newest attempt used. By default only `failed`, `unknown`,
@@ -113,6 +116,11 @@ Three commands tell the Hub how a build went and read it back. `--build <name>` 
 
 A test can run in several **variants** (a device model, an OS, a configuration); each variant has
 its own verdict, and `--variant` names the one a report's tests belong to when they do not say.
+The variant defaults to the platform of the test's sessions, so **a build that ran on more than one
+platform uploads once per platform, with `--variant`** (`android`, `ios`, or the suite's own
+variant names): a report that names none cannot say which platform's result it holds. With
+WebdriverIO, give each platform's reports their own file names through the JUnit reporter's
+`outputFileFormat` (for example `junit-android-*.xml` and `junit-ios-*.xml`).
 
 `builds tests` exits 1 when any fetched variant's newest attempt is `failed`, else 0, so a CI step
 can gate on it. It decides over what was fetched, not what is shown. `--status` keeps a test with any variant of that verdict, so a test with a
@@ -135,14 +143,14 @@ naming the field, never its value:
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                  |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | Done                                                                                                                                                     |
-| 1    | The Hub refused, the session failed, a file did not verify, or the Hub was not reachable; `builds report`: a file refused; `builds tests`: a test failed |
-| 2    | Bad arguments or configuration; nothing was sent                                                                                                         |
-| 3    | The key was refused (401) or lacks the permission (403)                                                                                                  |
-| 4    | No device in the time allowed (`--wait`, `sessions wait`, or the Hub's queue timeout)                                                                    |
-| 130  | Stopped by Ctrl-C; 143 by SIGTERM. A wait cancels its queued request first                                                                               |
+| Code | Meaning                                                                                                                                                                                   |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Done                                                                                                                                                                                      |
+| 1    | The Hub refused, the session failed, a file did not verify, or the Hub was not reachable; `builds report`: a file refused, or a test left out as ambiguous; `builds tests`: a test failed |
+| 2    | Bad arguments or configuration; nothing was sent                                                                                                                                          |
+| 3    | The key was refused (401) or lacks the permission (403)                                                                                                                                   |
+| 4    | No device in the time allowed (`--wait`, `sessions wait`, or the Hub's queue timeout)                                                                                                     |
+| 130  | Stopped by Ctrl-C; 143 by SIGTERM. A wait cancels its queued request first                                                                                                                |
 
 Results go to standard output, everything else (errors, warnings) to standard error, so
 `--json` output can be piped as it is.
@@ -169,7 +177,9 @@ if [ "$STATUS" -ne 0 ]; then
   done
 fi
 xenon builds info --from-ci
-xenon builds report reports/junit-*.xml
+# One upload per platform: each report names its variant.
+xenon builds report reports/junit-android-*.xml --variant android
+xenon builds report reports/junit-ios-*.xml --variant ios
 exit "$STATUS"
 ```
 
