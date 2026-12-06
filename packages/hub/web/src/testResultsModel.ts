@@ -4,7 +4,7 @@
  */
 import type { Tone } from './enrollmentModel';
 import type { BuildInfo, TestCounts } from './runModel';
-import type { TestAttempt, TestRow, TestVariant } from './types';
+import type { TestAttempt, TestRow, TestSessionLink, TestVariant } from './types';
 
 /** The longest search the Hub's Tests list takes (`TEST_QUERY_MAX` there). */
 export const TEST_QUERY_MAX = 100;
@@ -111,6 +111,22 @@ export const newestAttempt = (v: TestVariant): TestAttempt | null =>
   v.attempts.length > 0 ? v.attempts[v.attempts.length - 1] : null;
 
 export const attemptsWord = (n: number): string | null => (n > 1 ? `${n} attempts` : null);
+
+/** Every attempt before the newest, newest first (the expanded row's "Earlier attempts"). */
+export const earlierAttempts = (v: TestVariant): TestAttempt[] => v.attempts.slice(0, -1).reverse();
+
+/**
+ * A linked session's platform as the dashboard's badge knows it. The Hub stores what the session
+ * said (`ANDROID`, `iOS`, ...); anything else gets no badge rather than a wrong one.
+ */
+export function linkPlatform(raw: string | null): 'android' | 'ios' | null {
+  const p = raw?.toLowerCase();
+  return p === 'android' || p === 'ios' ? p : null;
+}
+
+/** The open button's words: at the test's start when the link has a window. */
+export const openWord = (link: TestSessionLink): string =>
+  link.from ? 'Open at test start' : 'Open session';
 
 /** Why an attempt links to no session, or null when it links to one. */
 export function noSessionWord(a: TestAttempt): string | null {

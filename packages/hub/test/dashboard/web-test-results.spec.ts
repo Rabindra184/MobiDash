@@ -3,9 +3,12 @@ import {
   TEST_STATUS_FILTERS,
   attemptsWord,
   boundedMessage,
+  earlierAttempts,
+  linkPlatform,
   mergeTestPages,
   newestAttempt,
   noSessionWord,
+  openWord,
   runLinkText,
   safeRunUrl,
   shortCommit,
@@ -146,6 +149,23 @@ describe('Test results view model (testResultsModel.ts)', () => {
     expect(newestAttempt(variant([]))).to.equal(null);
     expect(attemptsWord(1)).to.equal(null);
     expect(attemptsWord(3)).to.equal('3 attempts');
+  });
+  it('lists earlier attempts newest first, leaving out the newest', () => {
+    const v = variant([attempt({ attempt: 1 }), attempt({ attempt: 2 }), attempt({ attempt: 3 })]);
+    expect(earlierAttempts(v).map((a) => a.attempt)).to.deep.equal([2, 1]);
+    expect(v.attempts.map((a) => a.attempt)).to.deep.equal([1, 2, 3]);
+    expect(earlierAttempts(variant([attempt()]))).to.deep.equal([]);
+    expect(earlierAttempts(variant([]))).to.deep.equal([]);
+  });
+  it("narrows a linked session's platform to the badge's, whatever its case", () => {
+    expect(linkPlatform('ANDROID')).to.equal('android');
+    expect(linkPlatform('iOS')).to.equal('ios');
+    expect(linkPlatform('windows')).to.equal(null);
+    expect(linkPlatform(null)).to.equal(null);
+  });
+  it('opens at the test start only when the link has a window', () => {
+    expect(openWord(link({ from: '2026-12-07T10:00:01.000Z' }))).to.equal('Open at test start');
+    expect(openWord(link({ from: null }))).to.equal('Open session');
   });
   it('says why an attempt has no session', () => {
     expect(noSessionWord(attempt({ sessions: [link()] }))).to.equal(null);

@@ -31,6 +31,7 @@ import { SessionEvidence } from './SessionEvidence';
 import { Player } from './RecordingPlayer';
 import { PerformanceTrend } from './PerformanceTrend';
 import { BuildSource } from './BuildSource';
+import { TestsPanel } from './BuildTests';
 import {
   downloadRuns,
   fetchFailedRuns,
@@ -1660,6 +1661,13 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
   const [q, setQ] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
+  // The session whose evidence is open, and the moment to open it at (a test's start, from the
+  // Tests list); a row of the sessions table opens it plainly.
+  const [open, setOpen] = useState<{ id: string; at: string | null } | null>(null);
+  const onOpenChange = useCallback(
+    (id: string | null) => setOpen(id ? { id, at: null } : null),
+    [],
+  );
   useEffect(() => {
     let live = true;
     fetchV1Build(name)
@@ -1849,6 +1857,11 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
         </section>
       )}
 
+      {/* Only a build with test results (an older Hub sends no `tests`) asks for its tests. */}
+      {build?.tests ? (
+        <TestsPanel build={name} onOpenSession={(id, at) => setOpen({ id, at })} />
+      ) : null}
+
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
         <Panel noPad style={{ ...sectionStyle, minWidth: 0 }}>
           <StatusTabs
@@ -1889,6 +1902,9 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
             filter={filter}
             onTag={setTag}
             hideBuild
+            openId={open?.id ?? null}
+            openAt={open?.at ?? null}
+            onOpenChange={onOpenChange}
             empty={<EmptyState icon={IconSessions} title="No sessions match" compact />}
           />
         </Panel>
