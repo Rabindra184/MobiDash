@@ -234,6 +234,14 @@ The usual procedure applies: schema, `proto:gen`, `crates/xenon-proto`, a fixtur
   with `noReset` and `fullReset`, and one large build to see the timing. A simulator run needs an
   opted-in Node.
 
+**Premise checked (2026-12-06), before the Node work.** On the deployed Hub, `appium:app` set to
+a file's absolute path on the Node's Mac started on a Galaxy S9+ (Android 10) and an iPhone18,2
+(iOS 27.2.1, free team), each plain and with `appium:fullReset: true`. Appium's log shows it
+installed that file in both iPhone sessions and the Android `fullReset` one; the Node logged no
+capture warning. The My Demo App on Android also needs
+`appium:appWaitActivity: com.saucelabs.mydemoapp.android.view.activities.*`: without it Appium
+fails waiting for its splash activity.
+
 ## Left to the builder
 
 - Method and type names, and where the fetch code is shared between `apps.rs` and
