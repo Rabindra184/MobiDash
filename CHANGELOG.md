@@ -53,6 +53,17 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Action effect** (ADR-0062, DBG-027): with the capability `xenon:actionEffect`, the Hub reads
+  the page source before and after each click, typing, clear, actions or back command on `/wd/hub`
+  and records on the command's timeline entry whether the screen changed (`changed`, `no_effect`,
+  `unknown` with a reason), and after typing whether the field held the text. Additive: one
+  migration adds four nullable columns to `session_commands` (`effect`, `effect_reason`,
+  `typed_check`, `effect_ms`), one capability, two reply headers (`X-Xenon-Effect`,
+  `X-Xenon-Typed`) and one field on `GET /xenon/api/v1/sessions/:id/commands` (`effect`); the
+  dashboard's timeline shows it. A diagnostic mode that makes each checked action slower, tested
+  with `FakeNode` and Postgres only, not yet on a device. A checked command's `durationMs` leaves
+  out the check's time.
+
 - **Test results on the History page** (INT-016): a build's page shows its commit, branch, pull
   request, repository and CI run, its test counts and a Tests list (verdict per variant, attempts,
   flaky, suite; filter, search, paging); a test expands to its sessions side by side by role, each
