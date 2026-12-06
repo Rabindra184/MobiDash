@@ -868,6 +868,428 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(shots).to.equal(2);
     });
 
+    describe('xenon:actionEffect', () => {
+      const androidScreen = (inner: string) =>
+        `<?xml version="1.0" encoding="UTF-8"?><hierarchy rotation="0">` +
+        `<android.widget.FrameLayout resource-id="root" bounds="[0,0][1000,2000]">${inner}` +
+        `</android.widget.FrameLayout></hierarchy>`;
+      const A = androidScreen(
+        '<android.widget.Button resource-id="go" text="Go" enabled="true" bounds="[100,100][300,200]"/>' +
+          '<android.widget.EditText resource-id="name" text="" bounds="[100,300][900,400]"/>',
+      );
+      const B = androidScreen(
+        '<android.widget.Button resource-id="go" text="Done" enabled="true" bounds="[100,100][300,200]"/>',
+      );
+      const C = androidScreen(
+        '<android.widget.TextView resource-id="end" text="Thanks" bounds="[100,100][300,200]"/>',
+      );
+      const SENTINEL = 'zq-typed-sentinel-71';
+      const CLICK_ANSWER = { clicked: 'by-the-device' };
+
+      /** The fake device: what its screen shows, and what each scripted command does to it. */
+      let screen: string;
+      let sourceFails: boolean;
+      let fieldText: string;
+      let onClick: (() => void) | null;
+
+      const caps = (extra: Record<string, unknown> = {}) => ({
+        capabilities: {
+          alwaysMatch: {
+            platformName: 'Android',
+            'xenon:actionEffect': { enabled: true, settleMs: 200 },
+            ...extra,
+          },
+        },
+      });
+
+      function scriptDevice() {
+        screen = A;
+        sourceFails = false;
+        fieldText = '';
+        onClick = null;
+        node.appium = (req) => {
+          const sub = req.path.replace(/^\/session\/[^/]+/, '');
+          if (req.method === 'GET' && sub === '/source') {
+            return sourceFails
+              ? { status: 500, value: { error: 'unknown error', message: 'dump failed' } }
+              : { status: 200, value: screen };
+          }
+          if (req.method === 'GET' && sub === '/element/el-1/rect') {
+            return { status: 200, value: { x: 100, y: 100, width: 200, height: 100 } };
+          }
+          if (req.method === 'GET' && sub === '/element/el-2/rect') {
+            return { status: 200, value: { x: 100, y: 300, width: 800, height: 100 } };
+          }
+          if (req.method === 'GET' && sub === '/element/el-2/attribute/text') {
+            return { status: 200, value: fieldText };
+          }
+          if (req.method === 'POST' && sub === '/element/el-1/click') {
+            onClick?.();
+            return { status: 200, value: CLICK_ANSWER };
+          }
+          if (req.method === 'POST' && sub === '/element/el-2/value') {
+            fieldText = JSON.parse(req.body ?? '{}').text ?? '';
+            return { status: 200, value: null };
+          }
+          if (req.method === 'POST' && (sub === '/context' || sub === '/url')) {
+            if (sub === '/url') screen = C;
+            return { status: 200, value: null };
+          }
+          return undefined;
+        };
+      }
+
+      async function open(body: object = caps()) {
+        const created = await wd()
+          .post('/wd/hub/session')
+          .set('Authorization', BASIC)
+          .send(body)
+          .expect(200);
+        const appiumId = created.body.value.sessionId as string;
+        return {
+          appiumId,
+          sessionId: created.headers['x-xenon-session-id'] as string,
+          post: (path: string, payload: object = {}) =>
+            wd()
+              .post(`/wd/hub/session/${appiumId}${path}`)
+              .set('Authorization', BASIC)
+              .send(payload),
+          quit: () =>
+            wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC).expect(200),
+        };
+      }
+
+      const commandItems = async (sessionId: string, of: CommandTimeline = timeline) => {
+        await of.flush();
+        return (await of.list('org_default', sessionId))!.items.filter(
+          (i) => i.kind === 'command' && i.name !== 'new session',
+        );
+      };
+      const hubReads = () =>
+        node.tunnelRequests.filter(
+          (r) => r.method === 'GET' && /\/(source|rect|attribute\/text)$/.test(r.path),
+        );
+
+      it('answers changed on the entry and the header when a click changes the screen', async () => {
+        await start();
+        scriptDevice();
+        onClick = () => (screen = B);
+        const s = await open();
+        const reply = await s.post('/element/el-1/click').expect(200);
+        expect(reply.headers['x-xenon-effect']).to.equal('changed');
+        expect(reply.headers).to.not.have.property('x-xenon-typed');
+        // The reply is the device's own.
+        expect(reply.body).to.deep.equal({ value: CLICK_ANSWER });
+        await s.quit();
+        const [click] = await commandItems(s.sessionId);
+        expect(click.name).to.equal('click');
+        expect(click.effect).to.include({ result: 'changed', reason: null, typed: null });
+      });
+
+      it('answers no_effect for a screen that stays the same, and keeps the check out of the duration', async () => {
+        await start();
+        scriptDevice();
+        const s = await open();
+        const began = Date.now();
+        const reply = await s.post('/element/el-1/click').expect(200);
+        const wall = Date.now() - began;
+        expect(reply.headers['x-xenon-effect']).to.equal('no_effect');
+        await s.quit();
+        const [click] = await commandItems(s.sessionId);
+        expect(click.effect!.result).to.equal('no_effect');
+        // At least the settle time was spent checking, and not counted as the command's own.
+        expect(click.effect!.ms).to.be.at.least(150);
+        expect(click.durationMs + click.effect!.ms).to.be.at.most(wall + 5);
+        expect(click.durationMs).to.be.below(wall - click.effect!.ms + 5);
+      });
+
+      it('checks typed text without the text reaching the timeline, the headers or a log line', async () => {
+        // Every log line goes through the console (packages/core logger).
+        const lines: string[] = [];
+        const levels = ['log', 'info', 'warn', 'error'] as const;
+        const saved = levels.map((l) => console[l]);
+        for (const l of levels)
+          console[l] = (...args: unknown[]) => void lines.push(args.join(' '));
+        try {
+          await start();
+          scriptDevice();
+          const s = await open();
+          const reply = await s
+            .post('/element/el-2/value', { text: SENTINEL, value: [...SENTINEL] })
+            .expect(200);
+          expect(reply.headers['x-xenon-typed']).to.equal('matched');
+          expect(JSON.stringify(reply.headers)).to.not.contain(SENTINEL);
+          await s.quit();
+          const [typed] = await commandItems(s.sessionId);
+          expect(typed.effect!.typed).to.equal('matched');
+          const rows = await db.sessionCommand.findMany({ where: { sessionId: s.sessionId } });
+          expect(
+            JSON.stringify(rows, (_k, v) => (typeof v === 'bigint' ? String(v) : v)),
+          ).to.not.contain(SENTINEL);
+          expect(lines.join('\n')).to.not.contain(SENTINEL);
+        } finally {
+          levels.forEach((l, i) => (console[l] = saved[i]));
+        }
+      });
+
+      it('sends no read and stores no effect for a session that did not ask', async () => {
+        await start();
+        scriptDevice();
+        onClick = () => (screen = B);
+        const s = await open(ANDROID);
+        const reply = await s.post('/element/el-1/click').expect(200);
+        expect(reply.headers).to.not.have.property('x-xenon-effect');
+        await s.post('/element/el-2/value', { text: 'abc' }).expect(200);
+        await s.quit();
+        expect(hubReads()).to.deep.equal([]);
+        const items = await commandItems(s.sessionId);
+        expect(items).to.have.length(3);
+        for (const item of items) expect(item.effect).to.equal(null);
+      });
+
+      it('makes its reads with evidence off and leaves them off the timeline', async () => {
+        await start();
+        scriptDevice();
+        onClick = () => (screen = B);
+        const s = await open();
+        await s.post('/element/el-1/click').expect(200);
+        await s.post('/element/el-2/value', { text: 'abc' }).expect(200);
+        await s.quit();
+        const reads = hubReads();
+        expect(reads.length).to.be.at.least(4);
+        for (const r of reads) expect(r.evidence, r.path).to.equal(false);
+        const click = node.tunnelRequests.find((r) => r.path.endsWith('/element/el-1/click'))!;
+        expect(click.evidence).to.equal(undefined);
+        // Two client commands and a quit: the Hub's reads are not entries.
+        expect(await commandItems(s.sessionId)).to.have.length(3);
+      });
+
+      it("answers the device's status and body even when the screen cannot be read", async () => {
+        await start();
+        scriptDevice();
+        sourceFails = true;
+        const s = await open();
+        const reply = await s.post('/element/el-1/click').expect(200);
+        expect(reply.body).to.deep.equal({ value: CLICK_ANSWER });
+        expect(reply.headers['x-xenon-effect']).to.equal('unknown');
+        await s.quit();
+        const [click] = await commandItems(s.sessionId);
+        expect(click.effect).to.include({ result: 'unknown', reason: 'read_failed' });
+      });
+
+      it('rewrites an earlier no_effect to unknown/late when the next check finds the screen changed', async () => {
+        await start();
+        scriptDevice();
+        const s = await open();
+        const first = await s.post('/element/el-1/click').expect(200);
+        expect(first.headers['x-xenon-effect']).to.equal('no_effect');
+        // The screen changes after the settle time, with no action in between.
+        screen = B;
+        await s.post('/element/el-1/click').expect(200);
+        await s.quit();
+        const [click1, click2] = await commandItems(s.sessionId);
+        expect(click1.effect).to.include({ result: 'unknown', reason: 'late' });
+        expect(click2.effect!.result).to.equal('no_effect');
+      });
+
+      it('leaves an earlier no_effect alone when an unchecked command changed the screen in between', async () => {
+        await start();
+        scriptDevice();
+        const s = await open();
+        await s.post('/element/el-1/click').expect(200);
+        // Navigation is not checked, but may change the screen: the next change proves nothing.
+        await s.post('/url', { url: 'https://shop.example/done' }).expect(200);
+        await s.post('/element/el-1/click').expect(200);
+        await s.quit();
+        const [click1] = await commandItems(s.sessionId);
+        expect(click1.effect!.result).to.equal('no_effect');
+      });
+
+      it("leaves an earlier no_effect alone when the Hub's own vision tap ran in between", async () => {
+        const white = (
+          await sharp({ create: { width: 20, height: 20, channels: 3, background: '#fff' } })
+            .png()
+            .toBuffer()
+        ).toString('base64');
+        const ocr = {
+          read: async () => ({
+            text: 'OK',
+            words: [{ text: 'OK', x0: 6, y0: 8, x1: 14, y1: 12, confidence: 95 }],
+          }),
+        };
+        await start({ vision: new VisionCommands({ ocr, ai: null, aiOff: NO_PROVIDER }) });
+        scriptDevice();
+        const device = node.appium!;
+        node.appium = (req) => {
+          if (req.path.endsWith('/screenshot')) return { status: 200, value: white };
+          // The vision tap reaches the device as W3C actions and changes the screen.
+          if (req.method === 'POST' && req.path.endsWith('/actions')) {
+            screen = C;
+            return { status: 200, value: null };
+          }
+          return device(req);
+        };
+        const s = await open();
+        await s.post('/element/el-1/click').expect(200);
+        await s
+          .post('/execute/sync', { script: 'xe:smartTap', args: [{ text: 'ok' }] })
+          .expect(200);
+        await s.post('/element/el-1/click').expect(200);
+        await s.quit();
+        const [click1] = await commandItems(s.sessionId);
+        expect(click1.name).to.equal('click');
+        expect(click1.effect!.result).to.equal('no_effect');
+      });
+
+      it('still answers the effect in the headers once the timeline is full, and arms nothing for the unrecorded command', async () => {
+        // The create takes the first entry, the first click the second; nothing more is kept.
+        const capped = new CommandTimeline(db, { maxPerSession: 2 });
+        await start({ timeline: capped });
+        scriptDevice();
+        const s = await open();
+        const first = await s.post('/element/el-1/click').expect(200);
+        expect(first.headers).to.have.property('x-xenon-command-id');
+        screen = B;
+        const second = await s.post('/element/el-1/click').expect(200);
+        expect(second.headers).to.not.have.property('x-xenon-command-id');
+        expect(second.headers['x-xenon-effect']).to.equal('no_effect');
+        // The second click has no row, so the change before the third corrects nothing.
+        screen = C;
+        const third = await s.post('/element/el-1/click').expect(200);
+        expect(third.headers['x-xenon-effect']).to.equal('no_effect');
+        await s.quit();
+        const items = await commandItems(s.sessionId, capped);
+        expect(items).to.have.length(1);
+        // The first click's row exists, so the second click's before-read still corrects it.
+        expect(items[0].effect).to.include({ result: 'unknown', reason: 'late' });
+      });
+
+      it('answers unknown/webview after a switch to a webview, with self-healing off', async () => {
+        await start();
+        scriptDevice();
+        const s = await open(caps({ 'xenon:selfHealing': false }));
+        await s.post('/context', { name: 'WEBVIEW_com.shop' }).expect(200);
+        const before = hubReads().length;
+        const reply = await s.post('/element/el-1/click').expect(200);
+        expect(reply.headers['x-xenon-effect']).to.equal('unknown');
+        expect(hubReads()).to.have.length(before);
+        await s.post('/context', { name: 'NATIVE_APP' }).expect(200);
+        const native = await s.post('/element/el-1/click').expect(200);
+        expect(native.headers['x-xenon-effect']).to.equal('no_effect');
+        await s.quit();
+        const [, click] = await commandItems(s.sessionId);
+        expect(click.effect).to.include({ result: 'unknown', reason: 'webview' });
+      });
+
+      it('answers unknown/webview from the start for a session that starts in a browser', async () => {
+        await start();
+        scriptDevice();
+        const s = await open(caps({ browserName: 'Chrome' }));
+        const reply = await s.post('/element/el-1/click').expect(200);
+        expect(reply.headers['x-xenon-effect']).to.equal('unknown');
+        await s.quit();
+        expect(hubReads()).to.deep.equal([]);
+        const [click] = await commandItems(s.sessionId);
+        expect(click.effect).to.include({ result: 'unknown', reason: 'webview' });
+      });
+
+      it('answers unknown/unsupported for a driver it cannot read, and reads nothing', async () => {
+        await start();
+        scriptDevice();
+        const s = await open(caps({ 'appium:automationName': 'Espresso' }));
+        const reply = await s.post('/element/el-1/click').expect(200);
+        expect(reply.headers['x-xenon-effect']).to.equal('unknown');
+        await s.quit();
+        expect(hubReads()).to.deep.equal([]);
+        const [click] = await commandItems(s.sessionId);
+        expect(click.effect).to.include({ result: 'unknown', reason: 'unsupported' });
+      });
+
+      it('goes by the driver Appium answered, not only the one asked for', async () => {
+        await start();
+        scriptDevice();
+        const device = node.appium!;
+        // Appium lifted an automationName from appium:options over the default the Hub filled in.
+        node.appium = (req) =>
+          req.method === 'POST' && req.path === '/session'
+            ? {
+                status: 200,
+                value: {
+                  sessionId: 'appium-espresso',
+                  capabilities: { platformName: 'Android', automationName: 'Espresso' },
+                },
+              }
+            : device(req);
+        const s = await open(caps({ 'appium:options': { automationName: 'Espresso' } }));
+        const reply = await s.post('/element/el-1/click').expect(200);
+        expect(reply.headers['x-xenon-effect']).to.equal('unknown');
+        await s.quit();
+        expect(hubReads()).to.deep.equal([]);
+        const [click] = await commandItems(s.sessionId);
+        expect(click.effect).to.include({ result: 'unknown', reason: 'unsupported' });
+      });
+
+      it('refuses a value of the wrong type before leasing a device', async () => {
+        await start();
+        for (const value of ['true', 1, { settleMs: 'x' }]) {
+          const refused = await wd()
+            .post('/wd/hub/session')
+            .set('Authorization', BASIC)
+            .send({
+              capabilities: {
+                alwaysMatch: { platformName: 'Android', 'xenon:actionEffect': value },
+              },
+            })
+            .expect(400);
+          expect(refused.body.value.error).to.equal('invalid argument');
+          expect(refused.body.value.message).to.contain('xenon:actionEffect');
+        }
+        expect(commandsOf('lease.grant')).to.have.length(0);
+        expect(commandsOf('automation.start')).to.have.length(0);
+      });
+
+      it('keeps the capability from Appium and from the Node', async () => {
+        await start();
+        scriptDevice();
+        const s = await open();
+        await s.quit();
+        const create = node.tunnelRequests.find(
+          (r) => r.method === 'POST' && r.path === '/session',
+        )!;
+        const sent = JSON.parse(create.body!).capabilities.alwaysMatch;
+        expect(sent).to.not.have.property('xenon:actionEffect');
+        expect(sent['appium:automationName']).to.equal('UiAutomator2');
+        const [startCmd] = commandsOf('automation.start');
+        expect(JSON.stringify(startCmd.params)).to.not.contain('actionEffect');
+      });
+
+      it('puts the result on the command span, and joins its reads to that span', async () => {
+        const exporter = new InMemorySpanExporter();
+        const provider = new BasicTracerProvider();
+        provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
+        trace.setGlobalTracerProvider(provider);
+        try {
+          await start();
+          scriptDevice();
+          onClick = () => (screen = B);
+          const s = await open();
+          await s.post('/element/el-1/click').expect(200);
+          await s.quit();
+          const [click] = exporter
+            .getFinishedSpans()
+            .filter((sp) => sp.name.startsWith('xenon.command') && sp.name.endsWith('/click'));
+          expect(click.attributes['xenon.command.effect']).to.equal('changed');
+          const reads = hubReads();
+          expect(reads.length).to.be.at.least(2);
+          for (const r of reads) {
+            expect(r.trace?.traceparent).to.contain(click.spanContext().spanId);
+          }
+        } finally {
+          trace.disable();
+        }
+      });
+    });
+
     it('keeps the screenshot of xenon: captureEvidence on the timeline', async () => {
       await start();
       // The Node stores the screenshot as an artifact and answers with its id (XEN-113).

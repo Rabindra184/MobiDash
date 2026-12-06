@@ -1,5 +1,9 @@
 import { expect } from 'chai';
-import { capabilitiesForDevice, sessionAppPackage } from '../../src/automation/AutomationService';
+import {
+  actionEffectRequested,
+  capabilitiesForDevice,
+  sessionAppPackage,
+} from '../../src/automation/AutomationService';
 
 const iphone = { id: 'd', udid: 'u1', nodeId: 'n', platform: 'ios', sdk: '27' };
 
@@ -34,6 +38,49 @@ describe('capabilitiesForDevice', () => {
   it('leaves an appium:options that is not an object for Appium to refuse', () => {
     const caps = capabilitiesForDevice({ 'appium:options': 'x' }, iphone);
     expect(caps['appium:options']).to.equal('x');
+  });
+
+  it('keeps xenon:actionEffect, the Hub own, from Appium at the top level and in appium:options', () => {
+    const caps = capabilitiesForDevice(
+      {
+        platformName: 'iOS',
+        'xenon:actionEffect': { enabled: true, settleMs: 500 },
+        'appium:options': { 'xenon:actionEffect': true, wdaLaunchTimeout: 60000 },
+      },
+      iphone,
+    );
+    expect(caps).to.not.have.property('xenon:actionEffect');
+    expect(caps['appium:options']).to.deep.equal({ wdaLaunchTimeout: 60000 });
+    expect(caps.platformName).to.equal('iOS');
+  });
+});
+
+describe('actionEffectRequested', () => {
+  it('is off when the session does not ask', () => {
+    expect(actionEffectRequested({})).to.deep.equal({ enabled: false, settleMs: 1000 });
+    expect(actionEffectRequested({ 'xenon:actionEffect': false })).to.deep.equal({
+      enabled: false,
+      settleMs: 1000,
+    });
+  });
+
+  it('is on with the default settle time for true, and with its own for an object', () => {
+    expect(actionEffectRequested({ 'xenon:actionEffect': true })).to.deep.equal({
+      enabled: true,
+      settleMs: 1000,
+    });
+    expect(
+      actionEffectRequested({ 'xenon:actionEffect': { enabled: true, settleMs: 1500 } }),
+    ).to.deep.equal({ enabled: true, settleMs: 1500 });
+  });
+
+  it('answers an error naming the capability for a value of the wrong type', () => {
+    for (const value of ['true', 1, { settleMs: 'x' }, { enabled: 'yes' }, [true], null]) {
+      const answer = actionEffectRequested({ 'xenon:actionEffect': value });
+      expect(answer, JSON.stringify(value))
+        .to.have.property('error')
+        .that.contains('xenon:actionEffect');
+    }
   });
 });
 

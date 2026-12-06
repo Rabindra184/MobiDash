@@ -42,6 +42,8 @@ export const ATTR = {
   /** `lease` (POST /xenon/api/v1/sessions) or `webdriver` (/wd/hub). Also a metric attribute. */
   PATH: 'xenon.session.path',
   HEALING_TIER: 'xenon.healing.tier',
+  /** `xenon:actionEffect`'s result word on the command span: `changed`, `no_effect`, `unknown`. */
+  COMMAND_EFFECT: 'xenon.command.effect',
 } as const;
 
 /** The way a session came in: a metric attribute, never an id. */
