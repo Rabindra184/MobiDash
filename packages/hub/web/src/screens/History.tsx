@@ -30,6 +30,7 @@ import { FilterPill, stickyTh } from './Sessions';
 import { SessionEvidence } from './SessionEvidence';
 import { Player } from './RecordingPlayer';
 import { PerformanceTrend } from './PerformanceTrend';
+import { BuildSource } from './BuildSource';
 import {
   downloadRuns,
   fetchFailedRuns,
@@ -1779,6 +1780,8 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
           {message}
         </div>
       )}
+
+      {build && <BuildSource info={build.info} tests={build.tests} />}
 
       {build && (
         <section
