@@ -1161,6 +1161,62 @@ describe('xenon commands against a fake Hub', () => {
       }
     });
 
+    it('prints what earlier files stored before a refused key, and tries no later file', async () => {
+      let n = 0;
+      hub.on('POST', `${V1}/builds/test-results`, () =>
+        ++n === 2 ? { status: 401, body: { error: 'unauthorized' } } : { body: STORED },
+      );
+      const files = ['a.xml', 'b.xml', 'c.xml'].map((f) => write(f, '<x/>'));
+      const r = await xenon(hub.url, ['builds', 'report', ...files, '--build', 'b1']);
+      expect(r.code).to.equal(3);
+      expect(hub.calls('POST', `${V1}/builds/test-results`)).to.have.length(2);
+      expect(r.out).to.contain('a.xml').and.to.contain('matched 1');
+      expect(r.out).to.not.contain('b.xml').and.to.not.contain('c.xml');
+      n = 0;
+      const j = await xenon(hub.url, ['builds', 'report', ...files, '--build', 'b1', '--json']);
+      expect(j.code).to.equal(3);
+      expect(JSON.parse(j.out)).to.have.length(1);
+    });
+
+    it('stops at an unreachable Hub and lists the files not tried', async () => {
+      hub.on('POST', `${V1}/builds/test-results`, {
+        status: 302,
+        headers: { Location: `${storage.url}/x` },
+      });
+      const files = ['a.xml', 'b.xml', 'c.xml'].map((f) => write(f, '<x/>'));
+      const r = await xenon(hub.url, ['builds', 'report', ...files, '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      expect(hub.calls('POST', `${V1}/builds/test-results`)).to.have.length(1);
+      expect(r.err).to.match(/not tried: .*b\.xml.*c\.xml/);
+    });
+
+    it('refuses a directory and a file over 10 MiB without sending them', async () => {
+      hub.on('POST', `${V1}/builds/test-results`, { body: STORED });
+      const big = write('big.xml', '');
+      writeFileSync(big, Buffer.alloc(10 * 1024 * 1024 + 1));
+      const r = await xenon(hub.url, ['builds', 'report', dir, big, '--build', 'b1']);
+      expect(r.code).to.equal(1);
+      expect(hub.seen).to.have.length(0);
+      expect(r.err).to.contain('not a regular file').and.to.contain('10 MiB');
+    });
+
+    it('--from-ci leaves out an http run link, naming it on stderr, and still sends the rest', async () => {
+      hub.on('PUT', `${V1}/builds/info`, (req) => ({ body: { name: 'b1', info: req.body } }));
+      const r = await xenon(hub.url, ['builds', 'info', '--build', 'b1', '--from-ci'], {
+        JENKINS_URL: 'https://j/',
+        GIT_COMMIT: 'cafe1234',
+        GIT_BRANCH: 'main',
+        BUILD_URL: 'http://j/job/1/',
+      });
+      expect(r.code, r.err).to.equal(0);
+      expect(hub.calls('PUT', `${V1}/builds/info`)[0].body).to.deep.equal({
+        provider: 'jenkins',
+        commit: 'cafe1234',
+        branch: 'main',
+      });
+      expect(r.err).to.contain('runUrl').and.to.not.contain('http://j');
+    });
+
     it('says a repeated report and a warning, and a missing file exits 1 after the rest', async () => {
       hub.on('POST', `${V1}/builds/test-results`, {
         body: { stored: 0, matched: 0, created: 0, repeated: true, warning: 'no_tests_found' },

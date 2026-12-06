@@ -8,7 +8,7 @@ import {
   type FlagKind,
   type ParsedArgs,
 } from './args';
-import { ciBuildInfo } from './ciEnv';
+import { ciBuildInfoChecked } from './ciEnv';
 import { ApiError, downloadFile, fingerprint, putFile, type HubClient } from './client';
 import { UNPRINTABLE, bytes, clean, fields, json, span, table, type Io } from './output';
 
@@ -921,9 +921,11 @@ const buildsInfo: Command = {
     noPositionals(ctx);
     const s = ctx.args.strings;
     const name = buildName(ctx);
-    const info: Record<string, unknown> = ctx.args.booleans['from-ci']
-      ? { ...ciBuildInfo(ctx.env) }
-      : {};
+    const ci = ctx.args.booleans['from-ci'] ? ciBuildInfoChecked(ctx.env) : null;
+    const info: Record<string, unknown> = { ...ci?.info };
+    for (const field of ci?.dropped ?? []) {
+      ctx.io.err(`xenon: --from-ci: leaving out ${field}, which the Hub would not accept\n`);
+    }
     // A flag replaces what the CI environment said, field by field.
     if (s.commit !== undefined) info.commit = s.commit;
     if (s.branch !== undefined) info.branch = s.branch;
@@ -957,7 +959,8 @@ const buildsInfo: Command = {
 
 type ReportOutcome =
   | { file: string; ok: true; result: any }
-  | { file: string; ok: false; error: string };
+  /** `fatal`: the Hub could not be reached at all, so the remaining files are not tried. */
+  | { file: string; ok: false; error: string; fatal: boolean };
 
 async function sendReport(
   ctx: Context,
@@ -967,12 +970,28 @@ async function sendReport(
 ): Promise<ReportOutcome> {
   let data: Buffer;
   try {
-    if (statSync(file).size > MAX_REPORT_BYTES) {
-      return { file, ok: false, error: 'larger than the 10 MiB a report may be' };
+    const handle = await fsp.open(file, 'r');
+    try {
+      if (!(await handle.stat()).isFile()) {
+        return { file, ok: false, error: 'not a regular file', fatal: false };
+      }
+      // One byte over the limit tells a too-large file without reading the rest of it.
+      const buf = Buffer.alloc(MAX_REPORT_BYTES + 1);
+      let n = 0;
+      for (;;) {
+        const { bytesRead } = await handle.read(buf, n, buf.length - n, null);
+        if (bytesRead === 0) break;
+        n += bytesRead;
+        if (n > MAX_REPORT_BYTES) {
+          return { file, ok: false, error: 'larger than the 10 MiB a report may be', fatal: false };
+        }
+      }
+      data = buf.subarray(0, n);
+    } finally {
+      await handle.close();
     }
-    data = await fsp.readFile(file);
   } catch (err: any) {
-    return { file, ok: false, error: `cannot read it (${err?.code ?? 'error'})` };
+    return { file, ok: false, error: `cannot read it (${err?.code ?? 'error'})`, fatal: false };
   }
   const contentType = /\.json$/i.test(file) ? 'application/json' : 'application/xml';
   for (let attempt = 0; ; attempt++) {
@@ -992,7 +1011,7 @@ async function sendReport(
         if (stopped) throw stopped;
         continue;
       }
-      return { file, ok: false, error: err.message };
+      return { file, ok: false, error: err.message, fatal: err.status === 0 };
     }
   }
 }
@@ -1008,17 +1027,17 @@ const buildsReport: Command = {
     const name = buildName(ctx);
     const variant = ctx.args.strings.variant;
     const outcomes: ReportOutcome[] = [];
-    for (const file of files) outcomes.push(await sendReport(ctx, name, variant, file));
-    const failed = outcomes.filter((o) => !o.ok);
-    if (ctx.json) {
-      ctx.io.out(
-        json(
-          outcomes.map((o) =>
-            o.ok ? { file: o.file, ...o.result } : { file: o.file, error: o.error },
+    const printed = () => {
+      if (ctx.json) {
+        ctx.io.out(
+          json(
+            outcomes.map((o) =>
+              o.ok ? { file: o.file, ...o.result } : { file: o.file, error: o.error },
+            ),
           ),
-        ),
-      );
-    } else {
+        );
+        return;
+      }
       for (const o of outcomes) {
         if (!o.ok) continue;
         const r = o.result ?? {};
@@ -1034,9 +1053,29 @@ const buildsReport: Command = {
               .join('')}\n`,
         );
       }
+    };
+    let notTried: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      let outcome: ReportOutcome;
+      try {
+        outcome = await sendReport(ctx, name, variant, files[i]);
+      } catch (err) {
+        // A refused key or a stop: what the earlier files stored is still worth knowing.
+        printed();
+        throw err;
+      }
+      outcomes.push(outcome);
+      if (!outcome.ok && outcome.fatal) {
+        notTried = files.slice(i + 1);
+        break;
+      }
     }
-    for (const o of failed) if (!o.ok) ctx.io.err(`xenon: ${clean(o.file)}: ${clean(o.error)}\n`);
-    return failed.length > 0 ? EXIT.failed : EXIT.ok;
+    printed();
+    for (const o of outcomes) if (!o.ok) ctx.io.err(`xenon: ${clean(o.file)}: ${clean(o.error)}\n`);
+    if (notTried.length > 0) {
+      ctx.io.err(`xenon: not tried: ${notTried.map(clean).join(', ')}\n`);
+    }
+    return outcomes.some((o) => !o.ok) ? EXIT.failed : EXIT.ok;
   },
 };
 
@@ -1092,8 +1131,8 @@ const buildsTests: Command = {
       cursor = body.next;
     }
     const rows = testRows(tests);
-    // The gate looks at everything fetched, whatever is shown: `--status passed` fetches no
-    // failures, so it cannot gate.
+    // The gate looks at everything fetched, whatever is shown: `--status passed` still fetches
+    // a test with a passed and a failed variant, so the gate can fire on its failed one.
     const failed = rows.some((r) => r.status === 'failed');
     const shown = rows.filter((r) =>
       status !== undefined

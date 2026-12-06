@@ -28,8 +28,43 @@ function compact(info: CiBuildInfo): CiBuildInfo {
   return out as CiBuildInfo;
 }
 
-/** The first provider found, in the order GitHub, GitLab, Jenkins, Azure; `{}` outside CI. */
+/** The Hub's own limits (`testcases/identity.ts`): a field outside them would refuse the whole call. */
+function usable(info: CiBuildInfo): { info: CiBuildInfo; dropped: string[] } {
+  const dropped: string[] = [];
+  const out: CiBuildInfo = { ...info };
+  const drop = (field: keyof CiBuildInfo) => {
+    delete out[field];
+    dropped.push(field);
+  };
+  if (out.commit !== undefined && !/^[0-9a-f]{7,64}$/i.test(out.commit)) drop('commit');
+  if (out.branch !== undefined && out.branch.length > 200) drop('branch');
+  if (out.repository !== undefined && out.repository.length > 200) drop('repository');
+  if (out.runUrl !== undefined) {
+    let ok = out.runUrl.length <= 2000;
+    if (ok) {
+      try {
+        const u = new URL(out.runUrl);
+        ok = u.protocol === 'https:' && u.username === '' && u.password === '';
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) drop('runUrl');
+  }
+  return { info: out, dropped };
+}
+
+/** What the CI environment says, with the fields the Hub would refuse left out and named. */
+export function ciBuildInfoChecked(env: Env): { info: CiBuildInfo; dropped: string[] } {
+  return usable(detect(env));
+}
+
 export function ciBuildInfo(env: Env): CiBuildInfo {
+  return ciBuildInfoChecked(env).info;
+}
+
+/** The first provider found, in the order GitHub, GitLab, Jenkins, Azure; `{}` outside CI. */
+function detect(env: Env): CiBuildInfo {
   if (get(env, 'GITHUB_ACTIONS')) {
     const repository = get(env, 'GITHUB_REPOSITORY');
     const server = get(env, 'GITHUB_SERVER_URL');

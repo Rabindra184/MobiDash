@@ -102,7 +102,9 @@ Three commands tell the Hub how a build went and read it back. `--build <name>` 
   file as the Hub's JSON report form, anything else as JUnit XML. It prints what each matched and
   created, and never the file's content. A `429` is waited out (its `Retry-After`, at most 60 s)
   and the file retried up to 3 times. A refused file (`400`, `413`, `415`, a file it cannot read,
-  or a `429` that kept coming) does not stop the rest; the exit code is then 1.
+  or a `429` that kept coming) does not stop the rest; the exit code is then 1. A Hub that cannot
+  be reached stops the run and lists the files not tried (exit 1). A refused key (401, 403) stops
+  it too with exit 3, after printing what the earlier files stored (`--json` included).
 - `xenon builds tests [--status <verdict>] [--all] [--json]` pages through the build's tests
   (200 a page) and prints test id, variant, verdict (`flaky` marks a test that failed and later
   passed), attempts and the devices the newest attempt used. By default only `failed`, `unknown`,
@@ -113,12 +115,16 @@ A test can run in several **variants** (a device model, an OS, a configuration);
 its own verdict, and `--variant` names the one a report's tests belong to when they do not say.
 
 `builds tests` exits 1 when any fetched variant's newest attempt is `failed`, else 0, so a CI step
-can gate on it. It decides over what was fetched, not what is shown: with `--status passed` no
-failed test is fetched, so it exits 0. A report file is at most 10 MiB; the Hub accepts 30 uploads
+can gate on it. It decides over what was fetched, not what is shown. `--status` keeps a test with any variant of that verdict, so a test with a
+passed and a failed variant is fetched and still fails the gate; the filter is a way to look, not
+to hide a failure from the gate. A report file is at most 10 MiB; the Hub accepts 30 uploads
 a minute per organisation.
 
 `--from-ci` reads, for the first provider found (GitHub, GitLab, Jenkins, Azure DevOps, in that
-order; an empty variable counts as unset):
+order; an empty variable counts as unset). A value the Hub would refuse (a commit that is not 7 to
+64 hex characters, a branch or repository over 200 characters, a run link that is not `https`, has
+a user name or password or is over 2000 characters) is left out with a line on standard error
+naming the field, never its value:
 
 | Provider | Detected by      | Commit                | Branch                                    | Pull request                           | Repository              | Run link                                                                                  |
 | -------- | ---------------- | --------------------- | ----------------------------------------- | -------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------- |

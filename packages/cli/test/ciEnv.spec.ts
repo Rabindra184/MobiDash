@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { ciBuildInfo } from '../src/ciEnv';
+import { ciBuildInfo, ciBuildInfoChecked } from '../src/ciEnv';
 
 describe('ciBuildInfo', () => {
   it('reads GitHub Actions, with the pull request from refs/pull/<n>/merge', () => {
@@ -119,5 +119,39 @@ describe('ciBuildInfo', () => {
         GITHUB_REF: 'refs/pull/x/merge',
       }),
     ).to.deep.equal({ provider: 'github' });
+  });
+
+  it('takes the pull request from the ref when GITHUB_HEAD_REF is empty', () => {
+    expect(
+      ciBuildInfo({
+        GITHUB_ACTIONS: 'true',
+        GITHUB_HEAD_REF: '',
+        GITHUB_REF_NAME: '12/merge',
+        GITHUB_REF: 'refs/pull/12/merge',
+      }),
+    ).to.deep.equal({ provider: 'github', branch: '12/merge', pullRequest: 12 });
+  });
+
+  it('drops what the Hub would refuse, and names it', () => {
+    const { info, dropped } = ciBuildInfoChecked({
+      JENKINS_URL: 'https://j/',
+      GIT_COMMIT: 'cafe1234',
+      GIT_BRANCH: 'main',
+      BUILD_URL: 'http://j/job/1/',
+    });
+    expect(info).to.deep.equal({ provider: 'jenkins', commit: 'cafe1234', branch: 'main' });
+    expect(dropped).to.deep.equal(['runUrl']);
+    const bad = ciBuildInfoChecked({
+      GITLAB_CI: 'true',
+      CI_COMMIT_SHA: 'xyz',
+      CI_COMMIT_REF_NAME: 'b'.repeat(201),
+      CI_PIPELINE_URL: 'https://user:pw@gitlab.example.com/p/1',
+    });
+    expect(bad.info).to.deep.equal({ provider: 'gitlab' });
+    expect(bad.dropped).to.have.members(['commit', 'branch', 'runUrl']);
+    expect(
+      ciBuildInfoChecked({ GITLAB_CI: 'true', CI_PIPELINE_URL: `https://x/${'a'.repeat(2000)}` })
+        .dropped,
+    ).to.deep.equal(['runUrl']);
   });
 });
