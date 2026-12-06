@@ -79,7 +79,8 @@ model TestCaseSession {
   @@map("test_case_sessions")
 }
 
-/// An uploaded test report, kept once per content (`sha256`) per build.
+/// An uploaded test report, kept once per upload variant and content per build (`sha256` covers
+/// both).
 model TestReport {
   id             String   @id @default(uuid())
   organizationId String   @map("organization_id")

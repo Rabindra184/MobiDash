@@ -559,7 +559,6 @@ export class TestCaseService {
     waitingSince?: Date,
   ): Promise<void> {
     const variant = ref.variant ?? defaultVariant(platform);
-    const now = new Date();
     await this.db.$transaction(async (tx: Tx) => {
       let buildId: string | null = null;
       let attempt = 1;
@@ -581,6 +580,13 @@ export class TestCaseService {
         if (newest?.endedAt && waitingSince && newest.endedAt >= waitingSince) return;
         attempt = (newest?.attempt ?? 0) + 1;
       }
+      // On the database's clock, the one `waitingSince` (the request's `queued_at`) is on, so the
+      // next request's comparison with this end is one clock: a Hub whose clock trails the
+      // database's would otherwise date this end before a request queued ahead of it, and that
+      // request would add a second attempt. clock_timestamp(), not now(): taken after the lock.
+      const [{ now }]: Array<{ now: Date }> = await tx.$queryRawUnsafe(
+        `SELECT clock_timestamp() AT TIME ZONE 'utc' AS now`,
+      );
       await tx.testCase.create({
         data: {
           id: randomUUID(),

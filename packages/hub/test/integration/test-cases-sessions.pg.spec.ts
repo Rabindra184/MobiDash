@@ -9,6 +9,7 @@ import { once } from 'events';
 import express from 'express';
 import http from 'http';
 import type { AddressInfo } from 'net';
+import * as sinon from 'sinon';
 import request from 'supertest';
 import { DeviceState } from '@xenon/core';
 import { DEFAULT_ORG_ID, BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
@@ -231,6 +232,45 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
           [1, 'not_run'],
           [2, 'not_run'],
         ]);
+      });
+
+      it('the Hub clock minutes off the database clock either way still leaves one not_run per attempt', async () => {
+        // A request's waiting begins on the database's clock (`queued_at`); a Hub's own clock off
+        // it must not split the two phones into two attempts, nor fold the retry into the first.
+        const caps = (role: string) => ({
+          platformName: 'iOS',
+          'xenon:build': 'nightly',
+          'xenon:testCase': 'Chat#delivers',
+          'xenon:role': role,
+        });
+        for (const offsetMs of [-10 * 60_000, 10 * 60_000]) {
+          await db.testCase.deleteMany();
+          await db.sessionRequest.deleteMany();
+          await db.build.deleteMany();
+          const clock = sinon.useFakeTimers({
+            now: Date.now() + offsetMs,
+            toFake: ['Date'],
+            shouldAdvanceTime: true,
+          });
+          try {
+            const sender = await sessions.create(ME, caps('sender'));
+            const receiver = await sessions.create(ME, caps('receiver'));
+            await sessions.end(sender.sessionId, ORG);
+            await sessions.end(receiver.sessionId, ORG);
+            const retry = await sessions.create(ME, caps('sender'));
+            await sessions.end(retry.sessionId, ORG);
+          } finally {
+            clock.restore();
+          }
+          const rows = await cases();
+          expect(
+            rows.map((r: any) => [r.attempt, r.status]),
+            `Hub clock ${offsetMs} ms off`,
+          ).to.deep.equal([
+            [1, 'not_run'],
+            [2, 'not_run'],
+          ]);
+        }
       });
 
       it('a phone that never gets a device adds no not_run on top of a running test', async () => {

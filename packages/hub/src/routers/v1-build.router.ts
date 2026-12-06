@@ -252,6 +252,8 @@ function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
     ) {
       return res.status(400).json({ error: 'variant must be given once, at most 100 characters' });
     }
+    // An empty `?variant=` names none: the same report, hash and tests as no `variant` at all.
+    const upload = typeof variant === 'string' && variant.trim() !== '' ? variant.trim() : null;
     const format = reportFormat(req.get('content-type'));
     if (!format) return send(res, REFUSE.mediaType);
     const declared = Number(req.get('content-length'));
@@ -273,7 +275,6 @@ function mountReportRoutes(router: Router, deps: BuildReportDeps): void {
           .status(400)
           .json({ error: 'bad_request', message: 'The body could not be read' });
       }
-      const upload = typeof variant === 'string' && variant.trim() !== '' ? variant.trim() : null;
       void receive(req, res, name, format, upload);
     });
   });

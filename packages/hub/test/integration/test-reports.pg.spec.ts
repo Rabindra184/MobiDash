@@ -493,6 +493,23 @@ const skipped = (name: string) =>
         expect(await reports()).to.equal(2);
       });
 
+      it('an empty ?variant= is the same report as none', async () => {
+        await runTest('Login#accepts');
+        const xml = suite(failed('accepts'));
+        const first = await upload(xml, { variant: '' }).expect(200);
+        expect(first.body.repeated).to.equal(false);
+        const rows = await summary();
+        expect(rows).to.deep.equal([['Login#accepts', 'android', 1, 'failed', 'report']]);
+        const absent = await upload(xml).expect(200);
+        expect(absent.body).to.deep.equal({ ...first.body, repeated: true });
+        expect(parsed).to.equal(1);
+        expect(await summary()).to.deep.equal(rows);
+        expect(await reports()).to.equal(1);
+        const stored = await db.testReport.findFirst({ select: { variant: true } });
+        // Stored as no upload variant (the column's '').
+        expect(stored.variant).to.equal('');
+      });
+
       it('two uploads of the same bytes at once store it once, from no build at all', async () => {
         const xml = suite(passed('a') + passed('b') + failed('c'));
         const [one, two] = await Promise.all([
