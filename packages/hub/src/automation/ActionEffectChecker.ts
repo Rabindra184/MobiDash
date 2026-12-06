@@ -5,13 +5,7 @@
  * source and typed text are compared in memory and dropped; only hashes are kept between runs.
  */
 import type { TunnelAnswer } from '../healing/SelfHealing';
-import {
-  nodeAt,
-  parseSource,
-  type Platform,
-  type Rect,
-  type SourceNode,
-} from '../healing/locatorMatch';
+import { parseSource, type Platform, type Rect, type SourceNode } from '../healing/locatorMatch';
 import {
   EFFECT_BUDGET_MS,
   EFFECT_READ_TIMEOUT_MS,
@@ -29,8 +23,11 @@ import {
 } from './actionEffect';
 
 /**
- * A Hub request down the session's tunnel with its own timeout. `onSettled` fires once the device
- * has really answered, which after a timeout (answered 504 to us) may be much later.
+ * A Hub request down the session's tunnel with its own timeout. The checker relies on two things:
+ * the promise resolves by `timeoutMs` (answering 504 itself when the device has not), since that
+ * is what bounds the check; and `onSettled` fires once the device has really answered, which after
+ * a timeout may be much later but must happen eventually (`forward` has a ceiling), or checking
+ * stays suspended for the rest of the session.
  */
 export type TimedRequest = (
   method: 'GET' | 'POST',
@@ -46,7 +43,7 @@ export interface Clock {
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
 }
 
-const realClock: Clock = {
+export const realClock: Clock = {
   now: () => performance.now(),
   sleep: (ms, signal) =>
     new Promise<void>((resolve) => {
@@ -76,6 +73,14 @@ const reasonOf = (err: unknown): EffectReason => (err instanceof Stop ? err.reas
 /** The first element's name: a webview DOM or a proxy's error page is never a native screen. */
 const rootIsHtml = (xml: string) => /<(?![?!])([^\s>/]+)/.exec(xml)?.[1].toLowerCase() === 'html';
 
+/** The rect a found element has in the page source, within a pixel of rounding (as `nodeAt`). */
+const sameRect = (a: Rect | null, b: Rect) =>
+  !!a &&
+  Math.abs(a.x - b.x) <= 1 &&
+  Math.abs(a.y - b.y) <= 1 &&
+  Math.abs(a.width - b.width) <= 1 &&
+  Math.abs(a.height - b.height) <= 1;
+
 interface Before {
   sig: string;
   nodes: SourceNode[];
@@ -98,8 +103,13 @@ export class ActionEffectChecker {
   /** Reads answered 504 by our timeout whose device answer has not arrived yet. */
   private waitingOn = 0;
   private tail: Promise<void> = Promise.resolve();
-  /** The last run's after-signature when it said `no_effect`, until `noteRecorded` takes it. */
-  private lastNoEffect: string | null = null;
+  /**
+   * Bumped by every run and every unchecked command: a `no_effect` can only be corrected by the
+   * very next action's before-read.
+   */
+  private seq = 0;
+  /** Each `no_effect` outcome's after-signature, and the `seq` of the run that answered it. */
+  private readonly noEffects = new WeakMap<EffectOutcome, { sig: string; seq: number }>();
   /** A recorded `no_effect` row the next before-read may prove was only late. */
   private late: { entryId: string; sig: string } | null = null;
 
@@ -147,11 +157,27 @@ export class ActionEffectChecker {
     return previous.then(() => this.check(action, body, act, signal)).finally(() => release());
   }
 
-  /** The row `run` just answered for, so a later screen change can correct a `no_effect`. */
+  /**
+   * The row a run's outcome was recorded as, so a later screen change can correct a `no_effect`.
+   * `effect` must be the very object `run` returned (a copy is not recognised and arms nothing).
+   * Nothing is armed once another run or an unchecked command has started since that run: the
+   * screen may then have changed because of it, so a correction would be a guess.
+   */
   noteRecorded(entryId: string | null, effect: EffectOutcome): void {
-    const sig = this.lastNoEffect;
-    this.lastNoEffect = null;
-    if (entryId && sig && effect.result === 'no_effect') this.late = { entryId, sig };
+    const known = this.noEffects.get(effect);
+    this.noEffects.delete(effect);
+    if (entryId && known && known.seq === this.seq && effect.result === 'no_effect') {
+      this.late = { entryId, sig: known.sig };
+    }
+  }
+
+  /**
+   * A command that may change the screen but is not checked (navigation, a `mobile:` script...)
+   * ran: a screen change seen next proves nothing about the last `no_effect`.
+   */
+  noteUncheckedAction(): void {
+    this.seq++;
+    this.late = null;
   }
 
   private async check<T extends { reply: { status: number } }>(
@@ -164,7 +190,7 @@ export class ActionEffectChecker {
     // A slot is good for the very next run only: whatever this run does is an action in between.
     const late = this.late;
     this.late = null;
-    this.lastNoEffect = null;
+    const seq = ++this.seq;
 
     let before: Before | null = null;
     let skipped: EffectReason | null = null;
@@ -200,7 +226,11 @@ export class ActionEffectChecker {
       }
     }
     const ms = Math.max(0, Math.round(this.elapsed(run)));
-    return { result, effect: { ...verdict, typed, ms }, correct };
+    const effect: EffectOutcome = { result: verdict.result, reason: verdict.reason, typed, ms };
+    // A `no_effect`'s screen is the before-screen: it never changed.
+    if (effect.result === 'no_effect' && before)
+      this.noEffects.set(effect, { sig: before.sig, seq });
+    return { result, effect, correct };
   }
 
   /** The before-read, and the element's rectangle for element commands. */
@@ -240,15 +270,14 @@ export class ActionEffectChecker {
       // A client that hung up gets no reply anyway; stop loading the device.
       if (run.signal?.aborted) throw new Stop('read_failed');
     }
-    this.lastNoEffect = before.sig;
-    if (this.blind(action, body, before)) {
-      this.lastNoEffect = null;
-      return { result: 'unknown', reason: 'blind' };
-    }
+    if (this.blind(action, body, before)) return { result: 'unknown', reason: 'blind' };
     return { result: 'no_effect', reason: null };
   }
 
-  /** Whether the before-tree could not describe where the action landed. */
+  /**
+   * Whether the before-tree could not describe where the action landed. For an element command
+   * only the centre of its rect is judged (where Appium taps), not the whole rect.
+   */
   private blind(action: CheckedAction, body: string | undefined, before: Before): boolean {
     if (action.kind === 'back') return false;
     if (action.kind === 'actions') {
@@ -261,11 +290,13 @@ export class ActionEffectChecker {
   }
 
   /**
-   * Whether the field holds what was typed. The node (from the before-tree, at the element's
-   * exact rect) says whether it is a password field; with no node the answer is `unreadable`,
-   * since a password field read as dots would otherwise be a false `mismatch`. An empty Android
-   * field may answer its hint as its text (iOS its placeholder), so text equal to the node's hint
-   * counts as empty: a hint could otherwise only cause a false `matched`. Neither string is kept.
+   * Whether the field holds what was typed. The nodes of the before-tree at the element's exact
+   * rect (a field and any wrapper sharing its rect) say whether it is a password field: if any is,
+   * or none is found, the answer is `unreadable` with no read, since a password field read as dots
+   * would otherwise be a false `mismatch`. An empty Android field may answer its hint as its text
+   * (iOS its placeholder): text equal to the hint counts as empty, so a hint never gives a false
+   * `matched`; and when that hint itself holds the typed text, typed text and an empty field look
+   * the same, so the answer is `unreadable`. Neither string is kept.
    */
   private async typed(
     run: RunClock,
@@ -275,16 +306,22 @@ export class ActionEffectChecker {
   ): Promise<TypedCheck> {
     const platform = this.platform!;
     const sent = sentTextOf(body);
-    const node = before.rect ? nodeAt(before.nodes, before.rect) : null;
-    if (sent === null || !node) return 'unreadable';
+    const r = before.rect;
+    const nodes = r ? before.nodes.filter((n) => sameRect(n.rect, r)) : [];
+    if (sent === null || !nodes.length) return 'unreadable';
     // A secret field or special keys say nothing whatever the field holds: do not read it.
-    if (typedCheck(sent, '', node, platform) === 'unreadable') return 'unreadable';
+    if (nodes.some((n) => typedCheck(sent, '', n, platform) === 'unreadable')) return 'unreadable';
     const attr = platform === 'ios' ? 'value' : 'text';
     const v = await this.read(run, `/element/${action.elementId}/attribute/${attr}`);
     let field = typeof v === 'string' ? v : null;
-    const hint = node.attrs[platform === 'ios' ? 'placeholderValue' : 'hint'];
-    if (field !== null && hint && field === hint) field = '';
-    return typedCheck(sent, field, node, platform);
+    const hintAttr = platform === 'ios' ? 'placeholderValue' : 'hint';
+    // A wrapper comes first in document order and has no hint: take it from whichever has one.
+    const hint = nodes.map((n) => n.attrs[hintAttr]).find((h) => !!h);
+    if (field !== null && hint && field === hint) {
+      if (hint.includes(sent)) return 'unreadable';
+      field = '';
+    }
+    return typedCheck(sent, field, nodes[nodes.length - 1], platform);
   }
 
   /** A page-source read as a signature (and the tree, for the before-read). */

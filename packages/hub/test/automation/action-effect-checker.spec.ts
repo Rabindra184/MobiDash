@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ActionEffectChecker,
+  realClock,
   type Clock,
   type TimedRequest,
 } from '../../src/automation/ActionEffectChecker';
@@ -23,7 +24,15 @@ const android = (inner: string) =>
 const screenA = android(
   '<android.widget.Button resource-id="go" text="Go" enabled="true" bounds="[100,100][300,200]"/>' +
     '<android.widget.EditText resource-id="name" text="" hint="Name" bounds="[100,300][900,400]"/>' +
-    '<android.widget.EditText resource-id="pin" text="" password="true" bounds="[100,500][900,600]"/>',
+    '<android.widget.EditText resource-id="pin" text="" password="true" bounds="[100,500][900,600]"/>' +
+    '<android.widget.EditText resource-id="q" text="" hint="Search" bounds="[100,700][900,800]"/>' +
+    // Fields inside a wrapper with the very same rect, as Material's text input layout dumps.
+    '<android.widget.LinearLayout resource-id="wrap" bounds="[100,900][900,1000]">' +
+    '<android.widget.EditText resource-id="email" text="" hint="Email" bounds="[100,900][900,1000]"/>' +
+    '</android.widget.LinearLayout>' +
+    '<android.widget.LinearLayout resource-id="wrap2" bounds="[100,1100][900,1200]">' +
+    '<android.widget.EditText resource-id="pin2" text="" password="true" bounds="[100,1100][900,1200]"/>' +
+    '</android.widget.LinearLayout>',
 );
 const screenB = android(
   '<android.widget.Button resource-id="go" text="Done" enabled="true" bounds="[100,100][300,200]"/>',
@@ -329,8 +338,33 @@ describe('ActionEffectChecker', () => {
 
     it('treats a field that shows only its hint as empty', async () => {
       // An empty Android field may answer its hint as its text.
-      const { out } = await typedRun(ok('Name'), 'Na');
+      const { out } = await typedRun(ok('Name'), 'xyz');
       assert.equal(out.effect?.typed, 'mismatch');
+    });
+
+    it('says unreadable when the field shows its hint and the hint holds the typed text', async () => {
+      // "Search" typed into a field hinted "Search": typed, or empty showing its hint? No telling.
+      const search = await typedRun(ok('Search'), 'Search', rect(100, 700, 800, 100));
+      assert.equal(search.out.effect?.typed, 'unreadable');
+      const name = await typedRun(ok('Name'), 'Na');
+      assert.equal(name.out.effect?.typed, 'unreadable');
+    });
+
+    it('reads a field that shares its rect with a wrapper', async () => {
+      const { out, calls } = await typedRun(ok('a@b.c'), 'a@b.c', rect(100, 900, 800, 100));
+      assert.equal(out.effect?.typed, 'matched');
+      assert.ok(calls.includes('GET /element/e2/attribute/text'));
+    });
+
+    it('takes the hint from the wrapped field, not the wrapper before it', async () => {
+      const { out } = await typedRun(ok('Email'), 'Em', rect(100, 900, 800, 100));
+      assert.equal(out.effect?.typed, 'unreadable');
+    });
+
+    it('says unreadable, without reading, for a password field inside a same-rect wrapper', async () => {
+      const { out, calls } = await typedRun(ok('••••'), '1234', rect(100, 1100, 800, 100));
+      assert.equal(out.effect?.typed, 'unreadable');
+      assert.ok(!calls.includes('GET /element/e2/attribute/text'));
     });
 
     it('says unreadable for a password field, without reading it', async () => {
@@ -626,6 +660,103 @@ describe('ActionEffectChecker', () => {
       routes[SOURCE] = [ok(screenB)];
       const second = await checker.run(back, undefined, actor(clock, t.calls).act);
       assert.equal(second.correct, null);
+    });
+
+    it('arms each row with its own signature when two checked commands were queued', async () => {
+      const { clock, routes, t, checker } = setup();
+      // A ends no_effect on screen A, B ends no_effect on screen B.
+      routes[SOURCE] = [ok(screenA), ok(screenA), ok(screenB), ok(screenB)];
+      const [a, b] = await Promise.all([
+        checker.run(back, undefined, actor(clock, t.calls).act),
+        checker.run(back, undefined, actor(clock, t.calls).act),
+      ]);
+      assert.equal(a.effect?.result, 'no_effect');
+      assert.equal(b.effect?.result, 'no_effect');
+      checker.noteRecorded('rowA', a.effect!);
+      checker.noteRecorded('rowB', b.effect!);
+
+      routes[SOURCE] = [ok(canvas)];
+      const c = await checker.run(back, undefined, actor(clock, t.calls).act);
+      assert.equal(c.correct, 'rowB');
+    });
+
+    it('arms nothing for a row whose next command has already run', async () => {
+      // Not a regression test: it held before the per-outcome signatures too.
+      const { clock, routes, t, checker } = setup();
+      routes[SOURCE] = [ok(screenA), ok(screenA), ok(screenB), ok(canvas)];
+      const [a, b] = await Promise.all([
+        checker.run(back, undefined, actor(clock, t.calls).act),
+        checker.run(back, undefined, actor(clock, t.calls).act),
+      ]);
+      assert.equal(a.effect?.result, 'no_effect');
+      assert.equal(b.effect?.result, 'changed');
+      checker.noteRecorded('rowA', a.effect!);
+      routes[SOURCE] = [ok(screenB)];
+      const c = await checker.run(back, undefined, actor(clock, t.calls).act);
+      assert.equal(c.correct, null);
+    });
+
+    it('forgets the no_effect once an unchecked command ran after it', async () => {
+      const { clock, routes, t, checker } = setup();
+      const first = await checker.run(back, undefined, actor(clock, t.calls).act);
+      checker.noteRecorded('row-1', first.effect!);
+      checker.noteUncheckedAction();
+      routes[SOURCE] = [ok(screenB)];
+      const second = await checker.run(back, undefined, actor(clock, t.calls).act);
+      assert.equal(second.correct, null);
+    });
+
+    it('forgets it too when the unchecked command comes before the row is recorded', async () => {
+      const { clock, routes, t, checker } = setup();
+      const first = await checker.run(back, undefined, actor(clock, t.calls).act);
+      checker.noteUncheckedAction();
+      checker.noteRecorded('row-1', first.effect!);
+      routes[SOURCE] = [ok(screenB)];
+      const second = await checker.run(back, undefined, actor(clock, t.calls).act);
+      assert.equal(second.correct, null);
+    });
+  });
+
+  describe('the real clock', () => {
+    it('resolves a sleep early when the signal aborts', async () => {
+      const controller = new AbortController();
+      const started = Date.now();
+      const pending = realClock.sleep(10_000, controller.signal);
+      setImmediate(() => controller.abort());
+      await pending;
+      assert.ok(Date.now() - started < 1000);
+    });
+
+    it('resolves at once for a signal already aborted', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const started = Date.now();
+      await realClock.sleep(10_000, controller.signal);
+      assert.ok(Date.now() - started < 1000);
+    });
+
+    it('removes its abort listener when the sleep ends either way', async () => {
+      for (const abort of [false, true]) {
+        const controller = new AbortController();
+        const signal = controller.signal;
+        const added: unknown[] = [];
+        const removed: unknown[] = [];
+        const add = signal.addEventListener.bind(signal);
+        const remove = signal.removeEventListener.bind(signal);
+        (signal as any).addEventListener = (type: string, listener: any, options?: any) => {
+          added.push(listener);
+          add(type, listener, options);
+        };
+        (signal as any).removeEventListener = (type: string, listener: any, options?: any) => {
+          removed.push(listener);
+          remove(type, listener, options);
+        };
+        const pending = realClock.sleep(abort ? 10_000 : 5, signal);
+        if (abort) setImmediate(() => controller.abort());
+        await pending;
+        assert.equal(added.length, 1);
+        assert.deepEqual(removed, added);
+      }
     });
   });
 
