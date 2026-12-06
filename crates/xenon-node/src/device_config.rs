@@ -41,6 +41,8 @@ const LOCATION_WAIT: Duration = Duration::from_secs(8);
 /// up to 2 s (measured on the Galaxy S9+).
 const ROTATION_POLL: Duration = Duration::from_millis(200);
 const ROTATION_LIMIT: Duration = Duration::from_secs(2);
+/// The least a final read is given once the limit has run out, so a zero limit still reads once.
+const MIN_READ: Duration = Duration::from_millis(500);
 
 /// Appium Settings: sets the locale (it holds `CHANGE_CONFIGURATION`) and mock locations.
 pub const SETTINGS_APP: &str = "io.appium.settings";
@@ -877,7 +879,11 @@ dumpsys() {{
     location) if [ -f "$S/mock" ]; then
         echo "    gps: Location[gps $(cat "$S/mock" | awk -F, '{{printf "%.6f,%.6f", $1, $2}}') hAcc=1 mock]"; fi ;;
     activity) if [ -f "$S/mock" ]; then echo "  * ServiceRecord{{1 u0 io.appium.settings/.LocationService}}"; fi ;;
-    window) if [ -f "$S/display_cur" ]; then
+    window) if [ -f "$S/display_seq" ]; then
+        cur=$(cut -d' ' -f1 "$S/display_seq"); rest=$(cut -s -d' ' -f2- "$S/display_seq")
+        if [ -n "$rest" ]; then printf '%s' "$rest" > "$S/display_cur_next"; mv "$S/display_cur_next" "$S/display_seq"; fi
+        echo "    cur=$cur app=1"
+      elif [ -f "$S/display_cur" ]; then
         echo "    init=1440x2960 560dpi base=1080x2220 420dpi cur=$(cat "$S/display_cur") app=1080x2094"; fi ;;
     uimode) if [ -f "$S/night_locked" ]; then echo "mNightModeLocked=true"; fi ;;
   esac
@@ -984,9 +990,9 @@ impl DeviceConfig {
     }
 
     /// Read the display once after a rotation instead of waiting for it to settle (tests).
-    pub fn with_rotation_settle(mut self, settle: Duration) -> Self {
-        self.rotation_poll = settle;
-        self.rotation_limit = settle;
+    pub fn with_rotation_settle(mut self, poll: Duration, limit: Duration) -> Self {
+        self.rotation_poll = poll;
+        self.rotation_limit = limit;
         self
     }
 
@@ -1162,7 +1168,7 @@ impl DeviceConfig {
             adb,
             udid,
             &format!(
-                "settings put system accelerometer_rotation 0; \
+                "settings put system accelerometer_rotation 0 && \
                  settings put system user_rotation {rotation}"
             ),
         )
@@ -1172,7 +1178,15 @@ impl DeviceConfig {
         let started = std::time::Instant::now();
         let mut last = Shown::Unknown;
         loop {
-            if let Ok(output) = shell(adb, udid, "dumpsys window displays").await {
+            // Bounded by what is left of the limit: a hung read must not hold the command for
+            // `shell`'s whole step timeout. A read that fails or times out changes nothing.
+            let left = self.rotation_limit.saturating_sub(started.elapsed());
+            if let Ok(Ok(output)) = timeout(
+                left.max(MIN_READ),
+                shell(adb, udid, "dumpsys window displays"),
+            )
+            .await
+            {
                 last = parse_shown(&output);
             }
             if last == wanted || started.elapsed() >= self.rotation_limit {
@@ -1426,7 +1440,17 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     async fn rotate(device: &fake::FakeAndroid, orientation: &str) -> CommandResult {
-        let config = android_config(&device.adb, granted()).with_rotation_settle(Duration::ZERO);
+        rotate_within(device, orientation, Duration::ZERO, Duration::ZERO).await
+    }
+
+    #[cfg(unix)]
+    async fn rotate_within(
+        device: &fake::FakeAndroid,
+        orientation: &str,
+        poll: Duration,
+        limit: Duration,
+    ) -> CommandResult {
+        let config = android_config(&device.adb, granted()).with_rotation_settle(poll, limit);
         config
             .run(
                 &configure(json!({ "orientation": orientation }), 7),
@@ -1498,7 +1522,43 @@ pub(crate) mod tests {
         std::fs::remove_file(device.store.join("size")).unwrap();
         let result = rotate(&device, "landscape").await;
         assert_eq!(result.error.unwrap().code, "configure_failed");
+        assert_eq!(device.get("settings/system.accelerometer_rotation"), None);
         assert_eq!(device.get("settings/system.user_rotation"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn keeps_reading_until_the_device_shows_the_shape_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        device.set("display_seq", "1080x2220 2220x1080");
+        let result = rotate_within(
+            &device,
+            "landscape",
+            Duration::from_millis(5),
+            Duration::from_secs(5),
+        )
+        .await;
+        let body = result.result.unwrap();
+        assert_eq!(body["orientation"]["current"], "landscape");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn answers_the_last_shape_when_the_device_never_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        device.set("display_cur", "1080x2220");
+        let result = rotate_within(
+            &device,
+            "landscape",
+            Duration::from_millis(5),
+            Duration::from_millis(100),
+        )
+        .await;
+        let body = result.result.unwrap();
+        assert_eq!(body["orientation"]["current"], "portrait");
+        assert_eq!(body["applied"], json!(["orientation"]));
     }
 
     #[test]
