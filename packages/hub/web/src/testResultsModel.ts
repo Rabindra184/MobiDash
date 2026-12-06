@@ -141,3 +141,80 @@ const MESSAGE_MAX = 4000;
 /** A failure message cut at the Hub's bound; callers render it as text, never markup. */
 export const boundedMessage = (m: string | null): string | null =>
   m == null ? null : m.length > MESSAGE_MAX ? `${m.slice(0, MESSAGE_MAX)}…` : m;
+
+/**
+ * The build page's Result card. A build with tests that have a verdict (`passed` or `failed`)
+ * reports them, the same ones its header verdict comes from; its sessions go to one quiet line,
+ * since a suite may end a session as failed on purpose. Any other build reports its sessions.
+ */
+export interface ResultCard {
+  byTests: boolean;
+  /** Finished: tests with a verdict, or sessions that passed or failed. */
+  done: number;
+  /** "of 10 tests finished" / "of 12 sessions finished". */
+  of: string;
+  /** Passed, Failed, Running, and No verdict when there are any, in this order. */
+  counts: { label: 'Passed' | 'Failed' | 'Running' | 'No verdict'; value: number }[];
+  /** Whole percent of finished ones that passed; null when none finished. */
+  rate: number | null;
+  bar: { passed: number; failed: number; running: number; total: number };
+  /** The sessions beside a test card; null when the card is the sessions. */
+  sessions: string | null;
+}
+
+interface CardBuild {
+  total: number;
+  passed: number;
+  failed: number;
+  running: number;
+  tests?: TestCounts | null;
+}
+
+const pct = (passed: number, failed: number): number | null =>
+  passed + failed > 0 ? Math.round((passed / (passed + failed)) * 100) : null;
+
+export function resultCard(b: CardBuild): ResultCard {
+  const t = b.tests;
+  if (t && t.passed + t.failed > 0) {
+    const noVerdict = t.skipped + t.notRun + t.unknown;
+    return {
+      byTests: true,
+      done: t.passed + t.failed,
+      of: `of ${t.total} ${t.total === 1 ? 'test' : 'tests'} finished`,
+      counts: [
+        { label: 'Passed', value: t.passed },
+        { label: 'Failed', value: t.failed },
+        { label: 'Running', value: t.running },
+        ...(noVerdict > 0 ? [{ label: 'No verdict' as const, value: noVerdict }] : []),
+      ],
+      rate: pct(t.passed, t.failed),
+      bar: { passed: t.passed, failed: t.failed, running: t.running, total: t.total },
+      sessions: `Sessions: ${b.passed} passed, ${b.failed} failed, ${b.running} running`,
+    };
+  }
+  return {
+    byTests: false,
+    done: b.passed + b.failed,
+    of: `of ${b.total} sessions finished`,
+    counts: [
+      { label: 'Passed', value: b.passed },
+      { label: 'Failed', value: b.failed },
+      { label: 'Running', value: b.running },
+    ],
+    rate: pct(b.passed, b.failed),
+    bar: { passed: b.passed, failed: b.failed, running: b.running, total: b.total },
+    sessions: null,
+  };
+}
+
+/**
+ * A line for a session that ended failed under a test that passed, so that reads as what it is
+ * (the report decides, ADR-0061) and not as a contradiction; null for any other pair.
+ */
+export const failedSessionNote = (
+  attemptStatus: string,
+  sessionStatus: string | null,
+): string | null =>
+  attemptStatus === 'passed' && sessionStatus === 'failed'
+    ? 'The test passed; this session ended failed, which the test did not count against itself.'
+    : null;

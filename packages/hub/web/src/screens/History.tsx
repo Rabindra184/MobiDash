@@ -1,6 +1,7 @@
 // The organisation's session history on the v1 API (EXE-012, EXE-019): the Sessions page with its
 // totals, filters and export, and the Builds page, which groups sessions by `xenon:build`.
 
+import { resultCard } from '../testResultsModel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import {
@@ -120,6 +121,13 @@ const statusWord = (status: string): string =>
   ] ?? status;
 
 const titleOf = (s: RunSession) => s.name ?? s.id.slice(0, 8);
+const RESULT_COLOR = {
+  Passed: 'var(--state-ok)',
+  Failed: 'var(--state-error)',
+  Running: 'var(--state-busy)',
+  'No verdict': 'var(--state-off)',
+} as const;
+
 const rate = (passed: number, failed: number) =>
   passed + failed > 0 ? Math.round((passed / (passed + failed)) * 100) : null;
 
@@ -1739,8 +1747,7 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
     }
   };
 
-  const done = build ? build.passed + build.failed : 0;
-  const r = build ? rate(build.passed, build.failed) : null;
+  const card = build ? resultCard(build) : null;
   const reasons = whole?.failureCategories ?? [];
 
   return (
@@ -1806,24 +1813,19 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
               </div>
               <div className="mt-1.5 flex items-baseline gap-2">
                 <span className="tabnum text-[34px] leading-none font-semibold tracking-[-1px]">
-                  {done}
+                  {card!.done}
                 </span>
-                <span className="tabnum text-[15px] text-text-muted">
-                  of {build.total} sessions finished
-                </span>
+                <span className="tabnum text-[15px] text-text-muted">{card!.of}</span>
               </div>
+              {card!.sessions && (
+                <div className="tabnum mt-2 text-xs text-text-muted">{card!.sessions}</div>
+              )}
             </div>
             <dl className="m-0 flex flex-wrap gap-x-8 gap-y-3">
-              {(
-                [
-                  ['Passed', build.passed, 'var(--state-ok)'],
-                  ['Failed', build.failed, 'var(--state-error)'],
-                  ['Running', build.running, 'var(--state-busy)'],
-                ] as const
-              ).map(([label, value, color]) => (
+              {card!.counts.map(({ label, value }) => (
                 <div key={label}>
                   <dt className="flex items-center gap-1.5 text-xs text-text-muted">
-                    <StatusDot color={color} size={8} />
+                    <StatusDot color={RESULT_COLOR[label]} size={8} />
                     {label}
                   </dt>
                   <dd
@@ -1850,12 +1852,12 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
               <div className="border-l border-line pl-8">
                 <dt className="text-xs text-text-muted">Pass rate</dt>
                 <dd className="tabnum m-0 mt-0.5 text-xl font-semibold">
-                  {r === null ? '—' : `${r}%`}
+                  {card!.rate === null ? '—' : `${card!.rate}%`}
                 </dd>
               </div>
             </dl>
           </div>
-          <ResultBar {...build} className="mt-5 h-2.5 w-full" />
+          <ResultBar {...card!.bar} className="mt-5 h-2.5 w-full" />
         </section>
       )}
 

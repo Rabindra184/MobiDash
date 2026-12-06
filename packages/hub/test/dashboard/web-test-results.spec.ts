@@ -1,5 +1,7 @@
 import { expect } from 'chai';
 import {
+  failedSessionNote,
+  resultCard,
   TEST_STATUS_FILTERS,
   attemptsWord,
   boundedMessage,
@@ -189,5 +191,64 @@ describe('Test results view model (testResultsModel.ts)', () => {
   it("trims the search and cuts it to the Hub's 100 characters", () => {
     expect(testQuery('  Login ')).to.equal('Login');
     expect(testQuery('a'.repeat(150))).to.have.length(100);
+  });
+});
+
+describe("The build page's Result card (resultCard)", () => {
+  const tests = {
+    total: 10,
+    passed: 10,
+    failed: 0,
+    skipped: 0,
+    notRun: 0,
+    running: 0,
+    unknown: 0,
+    flaky: 0,
+  };
+
+  it('reports the tests when they have a verdict, and the sessions on one quiet line', () => {
+    const card = resultCard({ total: 12, passed: 10, failed: 2, running: 0, tests });
+    expect(card).to.include({ byTests: true, done: 10, of: 'of 10 tests finished', rate: 100 });
+    expect(card.counts).to.deep.equal([
+      { label: 'Passed', value: 10 },
+      { label: 'Failed', value: 0 },
+      { label: 'Running', value: 0 },
+    ]);
+    expect(card.sessions).to.equal('Sessions: 10 passed, 2 failed, 0 running');
+    expect(card.bar).to.deep.equal({ passed: 10, failed: 0, running: 0, total: 10 });
+  });
+
+  it('counts skipped, not run and unknown tests as no verdict, and leaves them out of the rate', () => {
+    const card = resultCard({
+      total: 3,
+      passed: 3,
+      failed: 0,
+      running: 0,
+      tests: { ...tests, total: 4, passed: 2, failed: 1, skipped: 1 },
+    });
+    expect(card.rate).to.equal(67);
+    expect(card.counts.at(-1)).to.deep.equal({ label: 'No verdict', value: 1 });
+  });
+
+  it('reports the sessions for a build with no test verdict', () => {
+    for (const t of [null, undefined, { ...tests, total: 2, passed: 0, skipped: 2 }]) {
+      const card = resultCard({ total: 12, passed: 10, failed: 2, running: 0, tests: t });
+      expect(card).to.include({
+        byTests: false,
+        done: 12,
+        of: 'of 12 sessions finished',
+        rate: 83,
+      });
+      expect(card.sessions).to.equal(null);
+    }
+  });
+});
+
+describe('A failed session under a passed test (failedSessionNote)', () => {
+  it('says the test passed, and says nothing for any other pair', () => {
+    expect(failedSessionNote('passed', 'failed')).to.contain('The test passed');
+    expect(failedSessionNote('failed', 'failed')).to.equal(null);
+    expect(failedSessionNote('passed', 'passed')).to.equal(null);
+    expect(failedSessionNote('passed', null)).to.equal(null);
   });
 });
