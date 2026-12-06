@@ -20,12 +20,14 @@ import {
   formOfConfig,
   hasBreakGlassAdmin,
   isSafeSsoRedirect,
+  rememberSsoProvider,
   secretHint,
   ssoErrorText,
   validateSsoForm,
   type SsoConfigView,
   type SsoForm,
 } from '../ssoModel';
+import { tabStore } from '../consentReturn';
 
 const body: CSSProperties = { fontSize: 14, lineHeight: '20px', color: 'var(--text-secondary)' };
 
@@ -164,7 +166,8 @@ export function SsoSettingsScreen() {
         setBusy(null);
         return;
       }
-      // The Entra page replaces this one; the Hub brings the browser back to #/sso-test.
+      // The provider's page replaces this one; the Hub brings the browser back to #/sso-test.
+      rememberSsoProvider(tabStore(), providerName);
       window.location.assign(redirectUrl);
     } catch (err) {
       setFailure(failText(err));

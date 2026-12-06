@@ -4,6 +4,9 @@ import {
   DENIED_REASONS,
   buildSavePayload,
   deniedMessage,
+  recalledSsoProvider,
+  rememberSsoProvider,
+  testResultNote,
   emptySsoForm,
   formOfConfig,
   hasBreakGlassAdmin,
@@ -50,6 +53,48 @@ describe('dashboard SSO (web/src/ssoModel)', () => {
     }
     expect(deniedMessage('no_role')).to.contain('Ask your administrator');
     expect(deniedMessage('nope' as DeniedReason)).to.equal(deniedMessage('unavailable'));
+  });
+
+  it('names the provider the person used, never Microsoft for another one', () => {
+    for (const r of DENIED_REASONS) {
+      expect(deniedMessage(r, 'Okta'), r).to.not.contain('Microsoft');
+      expect(deniedMessage(r), r).to.not.contain('Microsoft');
+    }
+    expect(deniedMessage('no_role', 'Okta')).to.contain('Xenon role in Okta');
+    expect(deniedMessage('no_role', 'Microsoft')).to.contain('Microsoft Entra');
+    expect(deniedMessage('bad_token')).to.match(/^Your identity provider/);
+  });
+
+  it('says what a test sign-in found, in the provider it tested', () => {
+    const note = testResultNote({ role: 'none', email: 'ok' }, 'Okta');
+    expect(note).to.contain('Okta').and.not.contain('Entra');
+    expect(testResultNote({ role: 'viewer', email: 'missing' })).to.contain('no email address');
+    expect(testResultNote({ role: 'viewer', email: 'taken' })).to.contain('admin set-email');
+    expect(testResultNote({ role: 'viewer', email: 'ok' }, 'Microsoft')).to.contain(
+      'Nobody was signed in',
+    );
+  });
+
+  it('keeps the provider name for the tab, and copes without storage', () => {
+    const items = new Map<string, string>();
+    const store = {
+      getItem: (k: string) => items.get(k) ?? null,
+      setItem: (k: string, v: string) => void items.set(k, v),
+    };
+    expect(recalledSsoProvider(store)).to.equal(null);
+    rememberSsoProvider(store, 'Okta');
+    expect(recalledSsoProvider(store)).to.equal('Okta');
+    const broken = {
+      getItem: (): string => {
+        throw new Error('off');
+      },
+      setItem: (): void => {
+        throw new Error('off');
+      },
+    };
+    expect(() => rememberSsoProvider(broken, 'Okta')).to.not.throw();
+    expect(recalledSsoProvider(broken)).to.equal(null);
+    expect(recalledSsoProvider(null)).to.equal(null);
   });
 
   it('a tenant that is not a GUID is flagged', () => {
