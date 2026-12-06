@@ -262,20 +262,46 @@ pub fn not_exported(meta: &tracing::Metadata<'_>) -> bool {
     meta.target() != TARGET
 }
 
-/// The Node's log output, filtered by `filter` (`RUST_LOG`) alone: the filter never decides what
-/// spans are exported, and the Node's exported spans never show in the log.
+/// Libraries that log what they carry below `info`, so `RUST_LOG` cannot take them there:
+/// `tungstenite` every frame and the upgrade request (the Node's credential, command results,
+/// clipboard text, device log lines), `idevice` the messages to and from an iPhone (pairing
+/// material, files read from it).
+const LOGS_PAYLOADS: [&str; 2] = ["tungstenite", "idevice"];
+
+fn no_payloads(meta: &tracing::Metadata<'_>) -> bool {
+    let library = meta.target().split("::").next().unwrap_or_default();
+    // Levels order by verbosity: DEBUG and TRACE are greater than INFO.
+    *meta.level() <= tracing::Level::INFO || !LOGS_PAYLOADS.contains(&library)
+}
+
+/// The Node's log output, filtered by `filter` (`RUST_LOG`): the filter never decides what spans
+/// are exported, the Node's exported spans never show in the log, and no filter makes a library
+/// log payloads.
 pub fn log_layer<S>(filter: tracing_subscriber::EnvFilter) -> impl Layer<S>
 where
     S: tracing::Subscriber + for<'a> LookupSpan<'a>,
 {
+    log_layer_to(filter, std::io::stdout)
+}
+
+/// [`log_layer`] written to `writer`.
+pub fn log_layer_to<S, W>(filter: tracing_subscriber::EnvFilter, writer: W) -> impl Layer<S>
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
     use tracing_subscriber::filter::FilterExt;
-    tracing_subscriber::fmt::layer().with_filter(
-        filter.and(
-            // No hint of its own would leave the global maximum level unbounded (TRACE).
-            tracing_subscriber::filter::filter_fn(not_exported)
+    tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .with_filter(
+            filter.and(
+                // No hint of its own would leave the global maximum level unbounded (TRACE).
+                tracing_subscriber::filter::filter_fn(|meta| {
+                    not_exported(meta) && no_payloads(meta)
+                })
                 .with_max_level_hint(tracing::level_filters::LevelFilter::TRACE),
-        ),
-    )
+            ),
+        )
 }
 
 struct Carrier<'a> {

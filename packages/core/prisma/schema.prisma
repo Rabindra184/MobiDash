@@ -52,6 +52,17 @@ model Session {
   /// is written from it when the session ends, by whichever Hub process ends it. Null on /wd/hub,
   /// whose spans live in the process holding the Appium session.
   traceParent           String?   @map("trace_parent")
+  /// `test`, or `manual`: the dashboard's take control. A manual row is session history only once
+  /// kept (`keptAt` set); unkept ones are hidden and purged after a grace period. A partial index
+  /// on unkept manual rows (raw SQL in its migration) serves the purge sweep.
+  origin                String    @default("test")
+  /// When the tester kept a manual session, explicitly or by storing evidence; null while unkept.
+  keptAt                DateTime? @map("kept_at")
+  /// The actor who kept it, or whose action did.
+  keptByType            String?   @map("kept_by_type")
+  keptById              String?   @map("kept_by_id")
+  /// `keep`, `recording`, `screenshot`, `mark`, `bookmark` or `backfill`.
+  keptReason            String?   @map("kept_reason")
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
@@ -370,6 +381,8 @@ model SessionRequest {
   /// An Appium session of /wd/hub (ADR-0032), set when the request is stored: its network is its
   /// own, so the take-control route refuses it whichever Hub process asks, after a restart too.
   webdriver      Boolean      @default(false)
+  /// A manual session (the dashboard's take control): its history row starts unkept.
+  manual         Boolean      @default(false)
   organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@unique([groupId, groupIndex])

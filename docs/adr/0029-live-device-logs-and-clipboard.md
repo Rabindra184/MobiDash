@@ -72,6 +72,10 @@ read it remembers a `not_kept` error instead of the text, so a re-sent read must
 never the text filter) and `session.clipboard_read` (length and whether it was cut), success or
 failure.
 
+That holds for the Node's own logging at any `RUST_LOG`: the WebSocket library (which would write
+every frame at trace level) and the `idevice` library (which writes an iPhone's messages at debug)
+are held at `info` by the log layer (`telemetry.rs`, `tests/payload_log.rs`).
+
 **Android clipboard.** Appium Settings' input method is made the default for one broadcast
 (`io.appium.settings.clipboard.get`), under the device lock, and the one before is put back on
 every path (and disabled again if it was not enabled). Cleanup also restores

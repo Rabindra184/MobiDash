@@ -23,6 +23,11 @@ import { deviceSupports, type CapabilitiesOf } from '../device/capabilities';
 import type { LeaseService } from '../lease/LeaseService';
 import { CommandError, type NodeGateway } from '../node-gateway/NodeGateway';
 import type { RecordingLimits } from '../session/LeasedSessionService';
+import {
+  MANUAL_NOT_KEPT_MESSAGE,
+  ManualNotKeptError,
+  type ManualSessions,
+} from '../session/manualSessions';
 
 export const RECORDING_START_COMMAND = 'recording.start';
 export const RECORDING_STOP_COMMAND = 'recording.stop';
@@ -91,6 +96,8 @@ export interface RecordingControlOptions {
   limits: () => RecordingLimits | null;
   capabilitiesOf?: CapabilitiesOf;
   audit?: AuditSink;
+  /** Nothing is stored under an unkept manual session; its tester's start keeps it. */
+  manual?: Pick<ManualSessions, 'beforeStore'>;
   /** The clock, for tests. */
   now?: () => number;
 }
@@ -177,7 +184,7 @@ export class RecordingControl {
     via: string,
     what: 'start' | 'stop',
   ): Promise<RecordingAnswer> {
-    const { db, sessions, leases, gateway, capabilitiesOf, audit } = this.options;
+    const { db, sessions, leases, gateway, capabilitiesOf, audit, manual } = this.options;
     const p = caller.principal;
     const orgId = p.orgId;
     const creator = await sessions.creatorOf(sessionId, orgId);
@@ -280,6 +287,15 @@ export class RecordingControl {
         );
       }
       take = { maxSeconds: seconds, maxBytes: bytes };
+      // After every refusal the Hub can give itself (those keep nothing), before the Node is
+      // asked: the Hub refuses the Node's upload for an unkept manual session, so the tester's
+      // start keeps it first. A stop stores nothing new.
+      try {
+        await manual?.beforeStore(p, sessionId, 'recording');
+      } catch (err) {
+        if (!(err instanceof ManualNotKeptError)) throw err;
+        return refuse(new RecordingControlError(409, err.code, MANUAL_NOT_KEPT_MESSAGE));
+      }
       if (ledger.runningSince === null) ledger.lastStartAt = this.now();
     }
     let result: Record<string, unknown>;

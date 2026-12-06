@@ -614,7 +614,9 @@ function reportTools(readers: ReportReaders): McpTool[] {
     // The only gate on the report's crashes: the builder returns them to whoever it is asked by.
     permission: 'artifacts:read',
     description:
-      "One session's detail: status, why it failed, firstFailure (the first failed command or " +
+      "One session's detail: status (passed, failed, running or other; for a person's take " +
+      'control on the dashboard, origin manual, only running or ended: not a test run), why it ' +
+      'failed, firstFailure (the first failed command or ' +
       "the test's failed verdict, which may be an expected miss such as a client polling for an " +
       'element, so check recent and failure too), ' +
       `the last ${RECENT_COMMANDS} commands (timelineTruncated when the timeline filled up and ` +

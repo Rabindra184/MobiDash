@@ -1,4 +1,5 @@
 import type { RunScope } from '../teams/TeamVisibility';
+import { UNKEPT_MANUAL_SQL } from './manualSessions';
 import { parseTags, type SessionSummary } from './SessionHistory';
 
 /**
@@ -8,6 +9,11 @@ import { parseTags, type SessionSummary } from './SessionHistory';
  *
  * The `Session` table still holds rows the retired legacy path wrote, whose statuses differ, so
  * every filter, count and export goes through one mapping: `STATUS_BUCKETS`.
+ *
+ * Manual sessions (the dashboard's take control) are not test runs: an unkept one is never read
+ * here at all (its tester sees it only through `recentManual`), and a kept one is listed only
+ * when asked for (`origin`) and is never passed, failed or running, whatever its stored status
+ * (`inBucket`).
  */
 
 /** How a stored status reads: older rows hold more than `running`, `success`, `failed`. */
@@ -18,6 +24,12 @@ export const STATUS_BUCKETS = {
 } as const;
 export type StatusBucket = keyof typeof STATUS_BUCKETS | 'other';
 const BUCKETED: string[] = Object.values(STATUS_BUCKETS).flat();
+
+/** Only a test run has a result: a manual session that ended `failed` (a lapsed lease) is other. */
+const TEST_RUN = `s.origin = 'test'`;
+const inBucket = (bucket: keyof typeof STATUS_BUCKETS) =>
+  `(${TEST_RUN} AND s.status = ANY('{${STATUS_BUCKETS[bucket].join(',')}}'))`;
+const IN_NO_BUCKET = `(NOT ${TEST_RUN} OR NOT (s.status = ANY('{${BUCKETED.join(',')}}')))`;
 
 export function bucketOf(status: string): StatusBucket {
   for (const [bucket, statuses] of Object.entries(STATUS_BUCKETS)) {
@@ -46,12 +58,17 @@ export interface RunFilter {
   /** Sessions that started at or after `since` and before `until`. */
   since?: Date;
   until?: Date;
+  /** Test runs (unset: the default), kept manual sessions, or both. Unkept ones never. */
+  origin?: RunOrigin;
   /**
    * Set by the router, never from a query: what the caller may not see (team pools, ADR-0038).
    * Runs on those devices are left out, except the caller's own.
    */
   scope?: RunScope | null;
 }
+
+export type RunOrigin = 'test' | 'manual' | 'all';
+const ORIGINS: RunOrigin[] = ['test', 'manual', 'all'];
 
 export class RunFilterError extends Error {
   constructor(message: string) {
@@ -84,6 +101,10 @@ export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
   if (status !== undefined && !STATUSES.includes(status as StatusBucket)) {
     throw new RunFilterError(`status must be one of ${STATUSES.join(', ')}`);
   }
+  const origin = text('origin');
+  if (origin !== undefined && !ORIGINS.includes(origin as RunOrigin)) {
+    throw new RunFilterError(`origin must be one of ${ORIGINS.join(', ')}`);
+  }
   const recordedText = text('recorded');
   if (recordedText !== undefined && recordedText !== 'true' && recordedText !== 'false') {
     throw new RunFilterError('recorded must be true or false');
@@ -104,6 +125,7 @@ export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
     ...(text('q') ? { q: text('q') } : {}),
     ...(time('since') ? { since: time('since') } : {}),
     ...(time('until') ? { until: time('until') } : {}),
+    ...(origin ? { origin: origin as RunOrigin } : {}),
   };
   if (filter.since && filter.until && filter.since >= filter.until) {
     throw new RunFilterError('since must be before until');
@@ -134,9 +156,9 @@ export class Where {
   }
 
   filter(f: RunFilter): this {
-    this.scoped(f.scope);
-    if (f.status === 'other') this.add('NOT (s.status = ANY(?::text[]))', BUCKETED);
-    else if (f.status) this.add('s.status = ANY(?::text[])', [...STATUS_BUCKETS[f.status]]);
+    this.scoped(f.scope).origin(f.origin);
+    if (f.status === 'other') this.add(IN_NO_BUCKET);
+    else if (f.status) this.add(inBucket(f.status));
     if (f.build !== undefined) this.add('b.name = ?', f.build);
     // The JSON-encoded tag as a substring of the stored array: exact, and no cast that one
     // malformed row could make fail for every row.
@@ -156,6 +178,17 @@ export class Where {
     }
     if (f.since) this.add('s."startTime" >= ?', f.since);
     if (f.until) this.add('s."startTime" < ?', f.until);
+    return this;
+  }
+
+  /**
+   * Never an unkept manual session, for anyone (its creator included); then test runs, kept
+   * manual sessions or both.
+   */
+  origin(origin: RunOrigin = 'test'): this {
+    this.add(`NOT ${UNKEPT_MANUAL_SQL('s')}`);
+    if (origin === 'test') this.add(TEST_RUN);
+    if (origin === 'manual') this.add(`s.origin = 'manual'`);
     return this;
   }
 
@@ -185,9 +218,9 @@ const OVER_LIMIT = `EXISTS (SELECT 1 FROM session_performance sp
 const COUNTS = `
   count(*) FILTER (WHERE ${OVER_LIMIT})::int AS over_limit,
   count(*)::int AS total,
-  count(*) FILTER (WHERE s.status = ANY('{${STATUS_BUCKETS.passed.join(',')}}'))::int AS passed,
-  count(*) FILTER (WHERE s.status = ANY('{${STATUS_BUCKETS.failed.join(',')}}'))::int AS failed,
-  count(*) FILTER (WHERE s.status = ANY('{${STATUS_BUCKETS.running.join(',')}}'))::int AS running`;
+  count(*) FILTER (WHERE ${inBucket('passed')})::int AS passed,
+  count(*) FILTER (WHERE ${inBucket('failed')})::int AS failed,
+  count(*) FILTER (WHERE ${inBucket('running')})::int AS running`;
 
 export interface RunCounts {
   total: number;
@@ -241,7 +274,7 @@ const counts = (row: any): RunCounts => ({
 const SELECT_SESSION = `
   SELECT s.id, s.name, s.status, b.name AS build, s."startTime", s."endTime", s.failure_reason,
          s.failure_category, s.device_udid, s.device_name, s.device_platform, s.device_version,
-         s.video_recording_enabled, s.tags, sp.verdict AS performance
+         s.video_recording_enabled, s.tags, sp.verdict AS performance, s.origin
     FROM "Session" s
     LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
     LEFT JOIN session_performance sp
@@ -267,10 +300,13 @@ function summaryOf(row: any): SessionSummary {
     recording: row.video_recording_enabled,
     tags: parseTags(row.tags),
     performance: row.performance ?? null,
+    origin: row.origin === 'manual' ? 'manual' : 'test',
   };
 }
 
 export const EXPORT_LIMIT = 5000;
+/** A tester has a handful at most: each is purged a grace period after it ends. */
+const RECENT_MANUAL_LIMIT = 100;
 
 export class RunHistory {
   constructor(private readonly db: any) {}
@@ -330,6 +366,39 @@ export class RunHistory {
     return new Set(rows.map((r) => r.id));
   }
 
+  /**
+   * The actor's own unkept manual sessions, newest first: the only place they are listed, so the
+   * tester can keep one before it is purged. Nobody else's, whatever their role. Running ones,
+   * and ended ones within `graceMs` of their end (on the database's clock, as the purge sweep
+   * reads it); one past it is only waiting for the sweep.
+   */
+  async recentManual(
+    orgId: string,
+    actor: { type: string; id: string },
+    graceMs: number,
+  ): Promise<SessionSummary[]> {
+    const where = new Where(orgId)
+      .add(UNKEPT_MANUAL_SQL('s'))
+      .add(
+        `EXISTS (SELECT 1 FROM session_requests xr
+                  WHERE xr.id = s.id AND xr.organization_id = s.organization_id
+                    AND xr.created_by_type = ? AND xr.created_by_id = ?)`,
+        actor.type,
+        actor.id,
+      )
+      .add(
+        `(s."endTime" IS NULL OR s."endTime" >
+          (now() AT TIME ZONE 'utc') - make_interval(secs => ?::double precision / 1000))`,
+        graceMs,
+      );
+    const rows: any[] = await this.db.$queryRawUnsafe(
+      `${SELECT_SESSION} WHERE ${where.sql} ORDER BY s."startTime" DESC, s.id DESC
+        LIMIT ${RECENT_MANUAL_LIMIT}`,
+      ...where.params,
+    );
+    return rows.map(summaryOf);
+  }
+
   /** At most `EXPORT_LIMIT` rows, newest first; `truncated` when there were more. */
   async export(
     orgId: string,
@@ -385,6 +454,8 @@ export class RunHistory {
       ...(filter.build !== undefined ? { build: filter.build } : {}),
       status: 'running',
       scope: filter.scope,
+      // With the totals' origin: manual sessions alone have no running tests to show.
+      origin: filter.origin,
     });
     const [now]: any[] = await this.db.$queryRawUnsafe(
       `SELECT count(*)::int AS n FROM "Session" s
@@ -408,7 +479,7 @@ export class RunHistory {
     const failedWhere = new Where(orgId)
       .filter(filter)
       .add('s.failure_category IS NOT NULL')
-      .add('s.status = ANY(?::text[])', [...STATUS_BUCKETS.failed]);
+      .add(inBucket('failed'));
     const categories: any[] = await this.db.$queryRawUnsafe(
       `SELECT s.failure_category AS category, count(*)::int AS n
          FROM "Session" s
@@ -449,7 +520,8 @@ export class RunHistory {
     nextBeforeName: string | null;
   }> {
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 200);
-    const where = new Where(orgId).scoped(options.scope);
+    // Builds are test runs: no origin is asked for, so no manual session is in one.
+    const where = new Where(orgId).scoped(options.scope).origin('test');
     if (options.q) where.add('b.name ILIKE ?', `%${likeLiteral(options.q)}%`);
     const having: string[] = [];
     if (options.since) {
@@ -487,7 +559,7 @@ export class RunHistory {
 
   /** One build by name, or null when this organisation has no session in it. */
   async build(orgId: string, name: string, scope?: RunScope | null): Promise<BuildSummary | null> {
-    const where = new Where(orgId).add('b.name = ?', name).scoped(scope);
+    const where = new Where(orgId).add('b.name = ?', name).scoped(scope).origin('test');
     const [row]: any[] = await this.db.$queryRawUnsafe(
       `SELECT b.name, min(s."startTime") AS started,
               max(coalesce(s."endTime", s."startTime")) AS last_activity, ${COUNTS}
@@ -553,6 +625,8 @@ const CSV_COLUMNS = [
   'failure_category',
   // Its verdict against its performance limits (docs/adr/0035).
   'performance',
+  // `test`, or `manual` for a kept take-control session, whose result is always `other`.
+  'origin',
 ] as const;
 
 /**
@@ -574,7 +648,7 @@ export function sessionsCsv(sessions: SessionSummary[]): string {
       build: s.build,
       name: s.name,
       status: s.status,
-      result: bucketOf(s.status),
+      result: s.origin === 'manual' ? 'other' : bucketOf(s.status),
       failure_reason: s.failureReason,
       failure_category: s.failureCategory ?? null,
       device_platform: s.device.platform,
@@ -586,6 +660,7 @@ export function sessionsCsv(sessions: SessionSummary[]): string {
       duration_ms: duration,
       tags: s.tags.join(' '),
       performance: s.performance ?? null,
+      origin: s.origin,
     };
     return CSV_COLUMNS.map((c) => csvCell(cells[c])).join(',');
   });

@@ -54,6 +54,10 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
         recorded?: boolean;
         caps?: string;
         device?: { udid: string; name: string; platform?: string };
+        /** A manual session (take control); kept unless `kept` is false. */
+        manual?: { kept: boolean };
+        /** Who asked for it: a `session_requests` row, as a lease-only session leaves. */
+        creator?: string;
       } = {},
     ) {
       const org = o.org ?? A;
@@ -84,13 +88,219 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
           deviceVersion: '17',
           deviceName: o.device?.name ?? 'Pixel 9',
           tags: o.tags === undefined ? null : o.tags,
+          origin: o.manual ? 'manual' : 'test',
+          keptAt: o.manual?.kept ? (o.end ?? o.start ?? T0) : null,
+          keptReason: o.manual?.kept ? 'keep' : null,
         },
       });
+      if (o.creator) {
+        await db.sessionRequest.create({
+          data: {
+            id,
+            state: 'ENDED',
+            capabilities: {},
+            leaseTtlMs: 120_000,
+            organizationId: org,
+            createdByType: 'user',
+            createdById: o.creator,
+            deadlineAt: new Date(Date.now() + 60_000),
+          },
+        });
+      }
     }
 
     beforeEach(async () => {
       await db.session.deleteMany();
+      await db.sessionRequest.deleteMany();
       await db.build.deleteMany();
+    });
+
+    const UNKEPT = { kept: false };
+    const KEPT = { kept: true };
+    const idsOf = (page: { sessions: { id: string }[] }) => page.sessions.map((s) => s.id).sort();
+
+    it('list, summary, export and builds leave out unkept manual rows for everyone, the creator included', async () => {
+      await session('t1', { build: 'nightly', status: 'success', start: at(1), creator: 'tester' });
+      await session('m-ended', {
+        build: 'nightly',
+        status: 'failed',
+        failure: 'lease expired',
+        start: at(2),
+        manual: UNKEPT,
+        creator: 'tester',
+      });
+      await session('m-live', {
+        build: 'nightly',
+        status: 'running',
+        end: null,
+        start: at(3),
+        manual: UNKEPT,
+        creator: 'tester',
+      });
+      // The tester's own scope: runs on hidden devices stay theirs, but not unkept manual ones.
+      const own = { hidden: ['pixel'], actorType: 'user', actorId: 'tester' };
+      for (const scope of [undefined, own]) {
+        for (const origin of [undefined, 'test', 'manual', 'all'] as const) {
+          const f = { ...(origin ? { origin } : {}), scope };
+          const label = `${origin ?? 'default'} ${scope ? 'tester' : 'org'}`;
+          expect(idsOf(await runs.list(A, f)), label).to.deep.equal(
+            origin === 'manual' ? [] : ['t1'],
+          );
+          expect(idsOf(await runs.export(A, f)), label).to.deep.equal(
+            origin === 'manual' ? [] : ['t1'],
+          );
+          const summary = await runs.summary(A, { ...f, since: at(0) });
+          expect(summary.current.total, label).to.equal(origin === 'manual' ? 0 : 1);
+          expect(summary.runningNow, label).to.equal(0);
+          expect(summary.failureCategories, label).to.deep.equal([]);
+          expect(idsOf(await runs.failed(A, f)), label).to.deep.equal([]);
+        }
+        const [nightly] = (await runs.builds(A, { scope })).builds;
+        expect(nightly).to.include({ name: 'nightly', total: 1, passed: 1, running: 0 });
+        expect(nightly.status).to.equal('passed');
+        const one = await runs.build(A, 'nightly', scope);
+        expect(one).to.include({ total: 1, passed: 1, failed: 0, running: 0 });
+        expect(one!.devices!.map((d) => d.total)).to.deep.equal([1]);
+      }
+    });
+
+    it("recent manual lists only the creator's unkept sessions within the grace period, running ones always", async () => {
+      const H = 3_600_000;
+      const ago = (ms: number) => new Date(Date.now() - ms);
+      const tester = { type: 'user', id: 'tester' };
+      await session('live', {
+        status: 'running',
+        start: ago(48 * H),
+        end: null,
+        manual: UNKEPT,
+        creator: 'tester',
+      });
+      await session('inside', {
+        status: 'failed',
+        start: ago(3 * H),
+        end: ago(2 * H),
+        manual: UNKEPT,
+        creator: 'tester',
+      });
+      // Past the grace, not yet purged by the sweep: no longer the tester's to see here.
+      await session('past', {
+        status: 'failed',
+        start: ago(26 * H),
+        end: ago(25 * H),
+        manual: UNKEPT,
+        creator: 'tester',
+      });
+      await session('kept', {
+        status: 'failed',
+        start: ago(3 * H),
+        end: ago(2 * H),
+        manual: KEPT,
+        creator: 'tester',
+      });
+      await session('theirs', {
+        status: 'failed',
+        start: ago(3 * H),
+        end: ago(2 * H),
+        manual: UNKEPT,
+        creator: 'colleague',
+      });
+      await session('test', {
+        status: 'success',
+        start: ago(3 * H),
+        end: ago(2 * H),
+        creator: 'tester',
+      });
+      const ids = async (graceMs: number) =>
+        (await runs.recentManual(A, tester, graceMs)).map((s) => s.id).sort();
+      expect(await ids(24 * H)).to.deep.equal(['inside', 'live']);
+      expect(await ids(H)).to.deep.equal(['live']);
+      expect(await ids(48 * H)).to.deep.equal(['inside', 'live', 'past']);
+    });
+
+    it('origin=test (default) leaves out kept manual rows; origin=manual lists only them; origin=all lists both; neither ever counts a manual row as passed, failed or running', async () => {
+      const day = (n: number) => new Date(Date.UTC(2026, 10, 20 + n, 12));
+      await session('t-pass', { build: 'nightly', status: 'success', start: day(0) });
+      await session('t-fail', { build: 'nightly', status: 'failed', start: day(0) });
+      // A test running since before the range: running now, whatever the range.
+      await session('t-live', { status: 'running', end: null, start: day(-5) });
+      await session('k-fail', {
+        build: 'nightly',
+        status: 'failed',
+        failure: 'lease expired',
+        start: day(1),
+        manual: KEPT,
+      });
+      await session('k-ok', { build: 'nightly', status: 'success', start: day(1), manual: KEPT });
+      await session('k-live', {
+        build: 'nightly',
+        status: 'running',
+        end: null,
+        start: day(1),
+        manual: KEPT,
+      });
+      await db.session.updateMany({
+        where: { id: { in: ['t-fail', 'k-fail'] } },
+        data: { failureCategory: 'ELEMENT_NOT_FOUND' },
+      });
+
+      const tests = await runs.list(A, {});
+      expect(idsOf(tests)).to.deep.equal(['t-fail', 't-live', 't-pass']);
+      expect(tests.sessions.map((s) => s.origin)).to.deep.equal(['test', 'test', 'test']);
+      expect(idsOf(await runs.list(A, { origin: 'test' }))).to.deep.equal([
+        't-fail',
+        't-live',
+        't-pass',
+      ]);
+      const manual = await runs.list(A, { origin: 'manual' });
+      expect(idsOf(manual)).to.deep.equal(['k-fail', 'k-live', 'k-ok']);
+      expect(manual.sessions.map((s) => s.origin)).to.deep.equal(['manual', 'manual', 'manual']);
+      expect(idsOf(await runs.list(A, { origin: 'all' }))).to.have.length(6);
+      expect(idsOf(await runs.export(A, { origin: 'all' }))).to.have.length(6);
+
+      // A manual row is never passed, failed or running: it reads as other, in lists and counts.
+      for (const origin of ['manual', 'all'] as const) {
+        expect(idsOf(await runs.list(A, { origin, status: 'failed' })), origin).to.deep.equal(
+          origin === 'all' ? ['t-fail'] : [],
+        );
+        expect(idsOf(await runs.list(A, { origin, status: 'running' })), origin).to.deep.equal(
+          origin === 'all' ? ['t-live'] : [],
+        );
+        expect(idsOf(await runs.list(A, { origin, status: 'other' })), origin).to.deep.equal([
+          'k-fail',
+          'k-live',
+          'k-ok',
+        ]);
+        expect(idsOf(await runs.failed(A, { origin })), origin).to.deep.equal(
+          origin === 'all' ? ['t-fail'] : [],
+        );
+      }
+      const all = await runs.summary(A, { origin: 'all', since: day(-1) });
+      expect(all.current).to.include({ total: 5, passed: 1, failed: 1, running: 0, other: 3 });
+      expect(all.failureCategories).to.deep.equal([{ category: 'ELEMENT_NOT_FOUND', count: 1 }]);
+      expect(all.daily).to.deep.equal([
+        { day: '2026-11-20', passed: 1, failed: 1 },
+        { day: '2026-11-21', passed: 0, failed: 0 },
+      ]);
+      expect(all.runningNow).to.equal(1);
+      const onlyManual = await runs.summary(A, { origin: 'manual' });
+      expect(onlyManual.current).to.include({
+        total: 3,
+        passed: 0,
+        failed: 0,
+        running: 0,
+        other: 3,
+      });
+      expect(onlyManual.runningNow).to.equal(0);
+      const tested = await runs.summary(A, { since: day(-1) });
+      expect(tested.current).to.include({ total: 2, passed: 1, failed: 1, running: 0, other: 0 });
+      expect(tested.runningNow).to.equal(1);
+      // Someone else's kept manual sessions follow team visibility like any run.
+      const outsider = { hidden: ['pixel'], actorType: 'user', actorId: 'outsider' };
+      expect(idsOf(await runs.list(A, { origin: 'manual', scope: outsider }))).to.deep.equal([]);
+      // Builds are test runs: a kept manual session in one is neither counted nor running.
+      const [nightly] = (await runs.builds(A)).builds;
+      expect(nightly).to.include({ total: 2, passed: 1, failed: 1, running: 0, status: 'failed' });
+      expect(await runs.build(A, 'nightly')).to.include({ total: 2, running: 0 });
     });
 
     it('narrows to recorded or unrecorded sessions on request', async () => {
@@ -299,7 +509,7 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
       const csv = sessionsCsv((await runs.export(A, {})).sessions);
       const [header, row] = csv.trim().split('\r\n');
       expect(header).to.equal(
-        'id,build,name,status,result,failure_reason,device_platform,device_version,device_name,device_udid,started_at,ended_at,duration_ms,tags,failure_category,performance',
+        'id,build,name,status,result,failure_reason,device_platform,device_version,device_name,device_udid,started_at,ended_at,duration_ms,tags,failure_category,performance,origin',
       );
       expect(row).to.contain(`"'=HYPERLINK(""http://evil"")"`);
       expect(row).to.contain('"said ""no"", then left"');

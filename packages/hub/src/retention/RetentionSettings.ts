@@ -10,6 +10,7 @@ import { audited, type AuditSink } from '../audit/AuditService';
 import { HOLD_LOCK } from './ArtifactRetentionSweeper';
 import { actorOf } from '../audit/context';
 import type { Principal } from '../auth/principal';
+import { PURGED_MANUAL_SQL } from '../session/manualSessions';
 import {
   expiryAfter,
   isRetainedKind,
@@ -147,7 +148,8 @@ export class RetentionSettingsService implements ArtifactExpiryPolicy {
             create: { organizationId: orgId, ...data },
             update: data,
           });
-          // What is already stored follows the new value.
+          // What is already stored follows the new value, except what a purged manual session
+          // left: the purge made it due, and the artifact sweep is about to delete it.
           for (const kind of Object.keys(change.artifacts) as RetainedKind[]) {
             const own = row[COLUMN[kind]];
             const days = typeof own === 'number' ? own : this.hubArtifacts[kind];
@@ -155,7 +157,9 @@ export class RetentionSettingsService implements ArtifactExpiryPolicy {
               `UPDATE "artifacts"
                   SET "expires_at" = CASE WHEN $3::int = 0 THEN NULL
                         ELSE COALESCE("completed_at", "created_at") + $3::int * interval '1 day' END
-                WHERE "organization_id" = $1 AND "kind" = $2 AND "status" = 'AVAILABLE'`,
+                WHERE "organization_id" = $1 AND "kind" = $2 AND "status" = 'AVAILABLE'
+                  AND NOT ("session_id" IS NOT NULL
+                           AND ${PURGED_MANUAL_SQL('"artifacts"."session_id"', '$1')})`,
               orgId,
               kind,
               days,
