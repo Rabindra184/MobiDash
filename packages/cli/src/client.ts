@@ -36,6 +36,10 @@ export const OPERATIONS = {
   listArtifacts: ['GET', '/xenon/api/v1/artifacts'],
   getArtifact: ['GET', '/xenon/api/v1/artifacts/{artifactId}'],
   getArtifactDownload: ['GET', '/xenon/api/v1/artifacts/{artifactId}/download'],
+  setBuildInfo: ['PUT', '/xenon/api/v1/builds/info'],
+  uploadBuildTestResults: ['POST', '/xenon/api/v1/builds/test-results'],
+  listBuildTestCases: ['GET', '/xenon/api/v1/builds/test-cases'],
+  listSessionTestCases: ['GET', '/xenon/api/v1/sessions/{sessionId}/test-cases'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type OperationId = keyof typeof OPERATIONS;
@@ -48,6 +52,8 @@ export class ApiError extends Error {
     readonly code: string | null,
     message: string,
     readonly body: unknown = null,
+    /** The `Retry-After` of a 429, in seconds, when the Hub sent a whole number. */
+    readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -58,6 +64,8 @@ export interface CallOptions {
   path?: Record<string, string>;
   query?: Record<string, string | number | undefined>;
   body?: unknown;
+  /** Bytes sent as they are (a report file) with their own content type, instead of `body`. */
+  raw?: { contentType: string; data: Buffer };
   /** Statuses besides 2xx whose body is an answer, not a failure (a session's 408 and 503). */
   accept?: number[];
   timeoutMs?: number;
@@ -101,8 +109,11 @@ export class HubClient {
       Accept: 'application/json',
       'User-Agent': this.userAgent,
     };
-    let body: string | undefined;
-    if (options.body !== undefined) {
+    let body: string | Buffer | undefined;
+    if (options.raw) {
+      headers['Content-Type'] = options.raw.contentType;
+      body = options.raw.data;
+    } else if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(options.body);
     }
@@ -144,7 +155,16 @@ export class HubClient {
       }
       return { status: res.status, body: parsed as T };
     }
-    throw new ApiError(res.status, errorCode(parsed), describeFailure(res.status, parsed), parsed);
+    const after = /^\d{1,6}$/.test(res.headers.get('retry-after') ?? '')
+      ? Number(res.headers.get('retry-after'))
+      : null;
+    throw new ApiError(
+      res.status,
+      errorCode(parsed),
+      describeFailure(res.status, parsed),
+      parsed,
+      after,
+    );
   }
 }
 

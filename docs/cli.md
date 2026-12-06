@@ -71,6 +71,9 @@ Lengths of time are written with a unit: `90s`, `10m`, `2h`.
 | `xenon apps delete <appId>`                                               | Remove an app and its file                                |
 | `xenon artifacts list [--session <id>] [--kind video]`                    | Screenshots, videos, logs                                 |
 | `xenon artifacts download <id> [--output <path>] [--force]`               | Save an artifact, checked against its recorded checksum   |
+| `xenon builds info --build <name> [--from-ci] [--commit ...]`             | Where a build came from (commit, branch, PR, CI run)      |
+| `xenon builds report <file>... --build <name> [--variant <v>]`            | Upload JUnit XML or JSON test reports                     |
+| `xenon builds tests --build <name> [--status <s>] [--all]`                | A build's tests, failed first; exit 1 when one failed     |
 
 ### Choosing a device for `sessions start`
 
@@ -87,16 +90,53 @@ Without `--wait` a request that has to queue prints `QUEUED` and exits 0; follow
 `xenon sessions wait <id>`. A lease runs out unless it is renewed: a job longer than `--ttl`
 must call `xenon sessions renew`.
 
+## Test results
+
+Three commands tell the Hub how a build went and read it back. `--build <name>` names the build
+(default: `XENON_BUILD`); neither given is a usage error (exit 2).
+
+- `xenon builds info [--from-ci] [--commit <sha>] [--branch <b>] [--pr <n>] [--repository <owner/name>] [--run-url <https url>] [--provider <p>]`
+  stores the build's source. `--from-ci` reads the CI provider's variables (below); a flag wins
+  over it, field by field. `--pr` must be a positive whole number. Nothing to send is exit 2.
+- `xenon builds report <file>... [--variant <v>]` uploads each file in its own request: a `.json`
+  file as the Hub's JSON report form, anything else as JUnit XML. It prints what each matched and
+  created, and never the file's content. A `429` is waited out (its `Retry-After`, at most 60 s)
+  and the file retried up to 3 times. A refused file (`400`, `413`, `415`, a file it cannot read,
+  or a `429` that kept coming) does not stop the rest; the exit code is then 1.
+- `xenon builds tests [--status <verdict>] [--all] [--json]` pages through the build's tests
+  (200 a page) and prints test id, variant, verdict (`flaky` marks a test that failed and later
+  passed), attempts and the devices the newest attempt used. By default only `failed`, `unknown`,
+  `not_run` and `running` variants are shown; `--all` adds the rest. `--status` is sent to the
+  Hub and shows that verdict only. `--json` prints the rows as the Hub sent them.
+
+A test can run in several **variants** (a device model, an OS, a configuration); each variant has
+its own verdict, and `--variant` names the one a report's tests belong to when they do not say.
+
+`builds tests` exits 1 when any fetched variant's newest attempt is `failed`, else 0, so a CI step
+can gate on it. It decides over what was fetched, not what is shown: with `--status passed` no
+failed test is fetched, so it exits 0. A report file is at most 10 MiB; the Hub accepts 30 uploads
+a minute per organisation.
+
+`--from-ci` reads, for the first provider found (GitHub, GitLab, Jenkins, Azure DevOps, in that
+order; an empty variable counts as unset):
+
+| Provider | Detected by      | Commit                | Branch                                    | Pull request                           | Repository              | Run link                                                                                  |
+| -------- | ---------------- | --------------------- | ----------------------------------------- | -------------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------- |
+| github   | `GITHUB_ACTIONS` | `GITHUB_SHA`          | `GITHUB_HEAD_REF`, else `GITHUB_REF_NAME` | `GITHUB_REF` as `refs/pull/<n>/merge`  | `GITHUB_REPOSITORY`     | `GITHUB_SERVER_URL`/`GITHUB_REPOSITORY`/actions/runs/`GITHUB_RUN_ID`                      |
+| gitlab   | `GITLAB_CI`      | `CI_COMMIT_SHA`       | `CI_COMMIT_REF_NAME`                      | `CI_MERGE_REQUEST_IID`                 | `CI_PROJECT_PATH`       | `CI_PIPELINE_URL`                                                                         |
+| jenkins  | `JENKINS_URL`    | `GIT_COMMIT`          | `GIT_BRANCH`                              | `CHANGE_ID`                            |                         | `BUILD_URL`                                                                               |
+| azure    | `TF_BUILD`       | `BUILD_SOURCEVERSION` | `BUILD_SOURCEBRANCHNAME`                  | `SYSTEM_PULLREQUEST_PULLREQUESTNUMBER` | `BUILD_REPOSITORY_NAME` | `SYSTEM_COLLECTIONURI` + `SYSTEM_TEAMPROJECT` + `_build/results?buildId=` `BUILD_BUILDID` |
+
 ## Exit codes
 
-| Code | Meaning                                                                                  |
-| ---- | ---------------------------------------------------------------------------------------- |
-| 0    | Done                                                                                     |
-| 1    | The Hub refused, the session failed, a file did not verify, or the Hub was not reachable |
-| 2    | Bad arguments or configuration; nothing was sent                                         |
-| 3    | The key was refused (401) or lacks the permission (403)                                  |
-| 4    | No device in the time allowed (`--wait`, `sessions wait`, or the Hub's queue timeout)    |
-| 130  | Stopped by Ctrl-C; 143 by SIGTERM. A wait cancels its queued request first               |
+| Code | Meaning                                                                                                                                                  |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Done                                                                                                                                                     |
+| 1    | The Hub refused, the session failed, a file did not verify, or the Hub was not reachable; `builds report`: a file refused; `builds tests`: a test failed |
+| 2    | Bad arguments or configuration; nothing was sent                                                                                                         |
+| 3    | The key was refused (401) or lacks the permission (403)                                                                                                  |
+| 4    | No device in the time allowed (`--wait`, `sessions wait`, or the Hub's queue timeout)                                                                    |
+| 130  | Stopped by Ctrl-C; 143 by SIGTERM. A wait cancels its queued request first                                                                               |
 
 Results go to standard output, everything else (errors, warnings) to standard error, so
 `--json` output can be piped as it is.
@@ -122,6 +162,8 @@ if [ "$STATUS" -ne 0 ]; then
     done
   done
 fi
+xenon builds info --from-ci
+xenon builds report reports/junit-*.xml
 exit "$STATUS"
 ```
 

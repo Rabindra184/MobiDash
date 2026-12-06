@@ -8,6 +8,7 @@ import {
   type FlagKind,
   type ParsedArgs,
 } from './args';
+import { ciBuildInfo } from './ciEnv';
 import { ApiError, downloadFile, fingerprint, putFile, type HubClient } from './client';
 import { UNPRINTABLE, bytes, clean, fields, json, span, table, type Io } from './output';
 
@@ -43,6 +44,7 @@ export interface Context {
   args: ParsedArgs;
   io: Io;
   json: boolean;
+  env: Record<string, string | undefined>;
   now(): number;
   sleep(ms: number): Promise<void>;
   /** Aborted, with the signal's name as its reason, when the process is asked to stop. */
@@ -880,6 +882,247 @@ const artifactsDownload: Command = {
   },
 };
 
+// ── builds: source information, test reports, tests ─────────────────────────────────────────
+
+/** The Hub's own limit on a report; a larger file is not read here at all. */
+const MAX_REPORT_BYTES = 10 * 1024 * 1024;
+/** A 429's Retry-After is waited at most this long, and a file is retried this many times. */
+const MAX_RETRY_WAIT_S = 60;
+const MAX_REPORT_RETRIES = 3;
+/** A variant in these states is what a CI step looks at first; `--all` adds the rest. */
+const OPEN_VERDICTS = new Set(['failed', 'unknown', 'not_run', 'running']);
+/** Stops a list whose `next` never ends (a Hub that is not one) from running for ever. */
+const MAX_TEST_PAGES = 500;
+
+function buildName(ctx: Context): string {
+  const name = ctx.args.strings.build ?? ctx.env.XENON_BUILD;
+  if (!name || name.trim() === '') {
+    throw new UsageError('--build <name> is required (or set XENON_BUILD)');
+  }
+  return name;
+}
+
+const buildsInfo: Command = {
+  name: 'builds info',
+  synopsis:
+    '--build <name> [--from-ci] [--commit <sha>] [--branch <b>] [--pr <n>] [--repository <owner/name>] [--run-url <https url>] [--provider <p>]',
+  summary: 'Tell the Hub where a build came from (commit, branch, pull request, CI run)',
+  flags: {
+    build: 'string',
+    'from-ci': 'boolean',
+    commit: 'string',
+    branch: 'string',
+    pr: 'string',
+    repository: 'string',
+    'run-url': 'string',
+    provider: 'string',
+  },
+  async run(ctx) {
+    noPositionals(ctx);
+    const s = ctx.args.strings;
+    const name = buildName(ctx);
+    const info: Record<string, unknown> = ctx.args.booleans['from-ci']
+      ? { ...ciBuildInfo(ctx.env) }
+      : {};
+    // A flag replaces what the CI environment said, field by field.
+    if (s.commit !== undefined) info.commit = s.commit;
+    if (s.branch !== undefined) info.branch = s.branch;
+    if (s.pr !== undefined) info.pullRequest = parseInteger(s.pr, '--pr', 1);
+    if (s.repository !== undefined) info.repository = s.repository;
+    if (s['run-url'] !== undefined) info.runUrl = s['run-url'];
+    if (s.provider !== undefined) info.provider = s.provider;
+    if (Object.keys(info).length === 0) {
+      throw new UsageError(
+        ctx.args.booleans['from-ci']
+          ? 'no CI environment was recognised and no field was given; nothing to send'
+          : 'nothing to send: give --from-ci or one of --commit, --branch, --pr, --repository, --run-url, --provider',
+      );
+    }
+    const { body } = await ctx.client.call('setBuildInfo', { query: { name }, body: info });
+    const stored = body?.info ?? {};
+    emit(ctx, body, () =>
+      fields([
+        ['Build', body?.name ?? name],
+        ['Commit', stored.commit],
+        ['Branch', stored.branch],
+        ['Pull request', stored.pullRequest],
+        ['Repository', stored.repository],
+        ['Run', stored.runUrl],
+        ['Provider', stored.provider],
+      ]),
+    );
+    return EXIT.ok;
+  },
+};
+
+type ReportOutcome =
+  | { file: string; ok: true; result: any }
+  | { file: string; ok: false; error: string };
+
+async function sendReport(
+  ctx: Context,
+  name: string,
+  variant: string | undefined,
+  file: string,
+): Promise<ReportOutcome> {
+  let data: Buffer;
+  try {
+    if (statSync(file).size > MAX_REPORT_BYTES) {
+      return { file, ok: false, error: 'larger than the 10 MiB a report may be' };
+    }
+    data = await fsp.readFile(file);
+  } catch (err: any) {
+    return { file, ok: false, error: `cannot read it (${err?.code ?? 'error'})` };
+  }
+  const contentType = /\.json$/i.test(file) ? 'application/json' : 'application/xml';
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const { body } = await ctx.client.call('uploadBuildTestResults', {
+        query: { name, variant },
+        raw: { contentType, data },
+        timeoutMs: 120_000,
+      });
+      return { file, ok: true, result: body };
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status === 401 || err.status === 403) throw err;
+      if (err.status === 429 && attempt < MAX_REPORT_RETRIES) {
+        const wait = Math.min(Math.max(err.retryAfterSeconds ?? 1, 0), MAX_RETRY_WAIT_S);
+        await ctx.sleep(wait * 1000);
+        const stopped = interruption(ctx);
+        if (stopped) throw stopped;
+        continue;
+      }
+      return { file, ok: false, error: err.message };
+    }
+  }
+}
+
+const buildsReport: Command = {
+  name: 'builds report',
+  synopsis: '<file>... --build <name> [--variant <v>]',
+  summary: "Upload test reports (JUnit XML, or the Hub's JSON form) for a build",
+  flags: { build: 'string', variant: 'string' },
+  async run(ctx) {
+    const files = ctx.args.positionals;
+    if (files.length === 0) throw new UsageError('missing a report file');
+    const name = buildName(ctx);
+    const variant = ctx.args.strings.variant;
+    const outcomes: ReportOutcome[] = [];
+    for (const file of files) outcomes.push(await sendReport(ctx, name, variant, file));
+    const failed = outcomes.filter((o) => !o.ok);
+    if (ctx.json) {
+      ctx.io.out(
+        json(
+          outcomes.map((o) =>
+            o.ok ? { file: o.file, ...o.result } : { file: o.file, error: o.error },
+          ),
+        ),
+      );
+    } else {
+      for (const o of outcomes) {
+        if (!o.ok) continue;
+        const r = o.result ?? {};
+        const notes = [
+          r.repeated ? 'repeated: stored before' : null,
+          r.warning ? `warning: ${r.warning}` : null,
+        ];
+        ctx.io.out(
+          `${clean(o.file)}: matched ${clean(r.matched)}, created ${clean(r.created)}` +
+            `${notes
+              .filter(Boolean)
+              .map((n) => `, ${n}`)
+              .join('')}\n`,
+        );
+      }
+    }
+    for (const o of failed) if (!o.ok) ctx.io.err(`xenon: ${clean(o.file)}: ${clean(o.error)}\n`);
+    return failed.length > 0 ? EXIT.failed : EXIT.ok;
+  },
+};
+
+interface TestRow {
+  testCase: string;
+  variant: string;
+  status: string;
+  flaky: boolean;
+  attempts: number;
+  devices: string;
+}
+
+function testRows(tests: any[]): TestRow[] {
+  const rows: TestRow[] = [];
+  for (const t of tests) {
+    for (const v of Array.isArray(t?.variants) ? t.variants : []) {
+      const attempts: any[] = Array.isArray(v?.attempts) ? v.attempts : [];
+      const newest = attempts[attempts.length - 1];
+      const names = new Set<string>();
+      for (const s of Array.isArray(newest?.sessions) ? newest.sessions : []) {
+        if (typeof s?.device?.name === 'string' && s.device.name !== '') names.add(s.device.name);
+      }
+      rows.push({
+        testCase: t.testCase,
+        variant: v.variant,
+        status: v.status,
+        flaky: v.flaky === true,
+        attempts: attempts.length,
+        devices: [...names].join(', '),
+      });
+    }
+  }
+  return rows;
+}
+
+const buildsTests: Command = {
+  name: 'builds tests',
+  synopsis: '--build <name> [--status <verdict>] [--all]',
+  summary: "List a build's tests; exits 1 when any variant's newest attempt failed",
+  flags: { build: 'string', status: 'string', all: 'boolean' },
+  async run(ctx) {
+    noPositionals(ctx);
+    const name = buildName(ctx);
+    const status = ctx.args.strings.status;
+    const tests: any[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_TEST_PAGES; page++) {
+      const { body } = await ctx.client.call('listBuildTestCases', {
+        query: { name, status, limit: 200, cursor },
+      });
+      tests.push(...(Array.isArray(body?.tests) ? body.tests : []));
+      if (typeof body?.next !== 'string' || body.next === '') break;
+      cursor = body.next;
+    }
+    const rows = testRows(tests);
+    // The gate looks at everything fetched, whatever is shown: `--status passed` fetches no
+    // failures, so it cannot gate.
+    const failed = rows.some((r) => r.status === 'failed');
+    const shown = rows.filter((r) =>
+      status !== undefined
+        ? r.status === status
+        : ctx.args.booleans.all || OPEN_VERDICTS.has(r.status),
+    );
+    if (ctx.json) {
+      ctx.io.out(json(tests));
+    } else {
+      ctx.io.out(
+        table(
+          ['TEST', 'VARIANT', 'VERDICT', 'ATTEMPTS', 'DEVICES'],
+          shown.map((r) => [
+            r.testCase,
+            r.variant,
+            r.flaky ? `${clean(r.status)} flaky` : r.status,
+            r.attempts,
+            r.devices,
+          ]),
+          ctx.args.booleans.all || status !== undefined
+            ? 'No tests.'
+            : 'No failed or unfinished tests (--all shows the rest).',
+        ),
+      );
+    }
+    return failed ? EXIT.failed : EXIT.ok;
+  },
+};
+
 export const COMMANDS: Command[] = [
   whoami,
   devicesList,
@@ -904,6 +1147,9 @@ export const COMMANDS: Command[] = [
   appsDelete,
   artifactsList,
   artifactsDownload,
+  buildsInfo,
+  buildsReport,
+  buildsTests,
 ];
 
 /** The exit code for a failure talking to the Hub. */
