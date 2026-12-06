@@ -1276,5 +1276,36 @@
       "source": "ios_crash_report",
       "artifact": "ExampleApp-2026-12-02-101500.ips"
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 52,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-orientation",
+      "command_type": "device.configure",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-12-06T12:00:00.000Z",
+      "params": {
+        "orientation": "landscape"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 53,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-orientation",
+      "status": "ok",
+      "result": {
+        "applied": ["orientation"],
+        "orientation": {
+          "requested": "landscape",
+          "current": "landscape"
+        }
+      }
+    }
   }
 ]
