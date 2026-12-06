@@ -36,6 +36,7 @@ import type {
   Platform,
   Reservation,
   Session,
+  TestPage,
 } from './types';
 import {
   buildOfRun,
@@ -1135,6 +1136,18 @@ export const fetchV1Builds = (filter: { q?: string; since?: string }): Promise<B
 
 export const fetchV1Build = (name: string): Promise<BuildSummary> =>
   apiFetch<BuildSummary>(`/v1/builds/by-name?name=${encodeURIComponent(name)}`);
+
+export const fetchBuildTests = (
+  name: string,
+  opts: { status?: string; q?: string; cursor?: string | null; limit?: number },
+): Promise<TestPage> => {
+  const qs = new URLSearchParams({ name });
+  if (opts.status) qs.set('status', opts.status);
+  if (opts.q) qs.set('q', opts.q);
+  if (opts.cursor) qs.set('cursor', opts.cursor);
+  if (opts.limit) qs.set('limit', String(opts.limit));
+  return apiFetch<TestPage>(`/v1/builds/test-cases?${qs.toString()}`);
+};
 
 /**
  * Download the filtered sessions as a file. Fetched rather than navigated to, so a dashboard

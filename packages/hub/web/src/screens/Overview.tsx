@@ -672,6 +672,8 @@ interface BuildRowProps {
  */
 export const BuildRow = ({ build, last, onOpen }: BuildRowProps) => {
   const rate = build.pass_rate;
+  // A build with only test results has no sessions: no rate to show, an empty bar.
+  const noSessions = build.total === 0;
   return (
     // The row click is a mouse shortcut; the chevron button is the keyboard control.
     <div
@@ -706,11 +708,15 @@ export const BuildRow = ({ build, last, onOpen }: BuildRowProps) => {
           aria-hidden="true"
           className="hidden md:flex flex-1 h-1 rounded-sm bg-inset overflow-hidden"
         >
-          <div style={{ width: `${rate}%`, background: STATE_COLOR.ok }} />
-          <div style={{ width: `${100 - rate}%`, background: STATE_COLOR.error }} />
+          {noSessions ? null : (
+            <>
+              <div style={{ width: `${rate}%`, background: STATE_COLOR.ok }} />
+              <div style={{ width: `${100 - rate}%`, background: STATE_COLOR.error }} />
+            </>
+          )}
         </div>
         <span className="text-xs leading-4 text-text-secondary tabnum w-10 text-right">
-          {rate}%
+          {noSessions ? '—' : `${rate}%`}
         </span>
       </div>
       <span className="hidden md:inline text-xs leading-4 text-text-secondary tabnum">
