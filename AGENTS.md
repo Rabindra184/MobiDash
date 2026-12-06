@@ -509,7 +509,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   and its lease token (`device.logs.open`, `device.clipboard`); the Hub re-checks a live view every
   2 s and the Node ends a lease's views at the next grant, the lease's end or cleanup
   (`crates/xenon-node/src/live_logs.rs`, `clipboard.rs`). Filters run on the Node. Lines and
-  clipboard text are never stored, logged or audited. iOS clipboard: unsupported.
+  clipboard text are never stored, logged or audited. An iPhone's (iOS 17.4+, a Node with a
+  runner configured) is read through CoreDevice (`ios_pasteboard.rs`), only under a lease the Node
+  emptied it for at the grant, so it survives no lease.
   Remote control also pastes (Android, a stream input event): the Node writes the device to
   `<state>.pasted.json` before sending, and cleanup overwrites
   its clipboard and reads that back or fails (`crates/xenon-node/src/pasted.rs`; a keyboard's own

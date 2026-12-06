@@ -132,7 +132,7 @@ engine or WDA screenshots.
 | CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                                                                                              |
 | CTRL-012 | Audit manual interactions        | P1  | ✅     | `control.take` / `control.release` per viewer (ADR-0014), kept after a manual session's purge; individual inputs are not recorded |
 | CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                                                              |
-| CTRL-014 | Remote clipboard                 | P2  | 🟡     | Android read (ADR-0029) and paste from Remote control, cleared at cleanup; iOS: unsupported                                       |
+| CTRL-014 | Remote clipboard                 | P2  | 🟡     | read on Android and iPhone (ADR-0029); paste is Android's, cleared at cleanup; iOS paste ⬜                                       |
 | CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                                                                   |
 | CTRL-016 | Remote lock and unlock           | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                                        |
 | CTRL-017 | Manual session retention         | P1  | ✅     | manual sessions silent and unlisted until the tester keeps them, purged after a grace (ADR-0059)                                  |
@@ -537,7 +537,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           | built: XEN-186 (ADR-0041)                                                  |
 | AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             | built: ADR-0042; recorder in Java only                                     |
 | AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              | built: `xe:smartTap` (ADR-0041), autowait (XEN-186, ADR-0027)              |
-| CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         | built for Android: ADR-0029; iOS refused                                   |
+| CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         | built for Android and iPhone: ADR-0029                                     |
 | STR-014, STR-015          | Single-use, short-lived stream and download tickets                           | `services/token`                                 | built: ADR-0015                                                            |
 | IAM-013                   | Audit records, event and request logs                                         | `app/routers/audit.ts`, `EventLogService`        | built: ADR-0014                                                            |
 | IAM-004                   | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          | built: ADR-0038 (teams on pools); no projects                              |
