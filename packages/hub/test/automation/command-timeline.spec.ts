@@ -183,6 +183,75 @@ describe('Appium command timeline (XEN-123)', () => {
     ]);
   });
 
+  it('queues an action effect with its typed check and time, and nulls without one', async () => {
+    const written: any[] = [];
+    const timeline = new CommandTimeline({
+      sessionCommand: { createMany: async ({ data }: any) => void written.push(...data) },
+    });
+    const cursor = timeline.cursor('org', 'sess');
+    const base = { kind: 'command' as const, name: 'click', startedAt: new Date(), durationMs: 1 };
+    timeline.record(cursor, {
+      ...base,
+      effect: { result: 'unknown', reason: 'blind', typed: 'matched', ms: 412 },
+    });
+    timeline.record(cursor, base);
+    await timeline.flush();
+    expect(written[0]).to.include({
+      effect: 'unknown',
+      effectReason: 'blind',
+      typedCheck: 'matched',
+      effectMs: 412,
+    });
+    expect(written[1]).to.include({
+      effect: null,
+      effectReason: null,
+      typedCheck: null,
+      effectMs: null,
+    });
+  });
+
+  it('rewrites an effect on a queued entry, or on its row once written, and never throws', async () => {
+    const updates: any[] = [];
+    let fail = false;
+    const written: any[] = [];
+    const db = {
+      sessionCommand: {
+        createMany: async ({ data }: any) => void written.push(...data),
+        updateMany: async (arg: any) => {
+          if (fail) throw new Error('database down');
+          updates.push(arg);
+        },
+      },
+    };
+    const timeline = new CommandTimeline(db);
+    const cursor = timeline.cursor('org', 'sess');
+    const id = timeline.record(cursor, {
+      kind: 'command',
+      name: 'click',
+      startedAt: new Date(),
+      durationMs: 1,
+      effect: { result: 'no_effect', reason: null, typed: 'mismatch', ms: 90 },
+    })!;
+    await timeline.attachEffect(cursor, id, { result: 'unknown', reason: 'late' });
+    expect(updates).to.have.length(0);
+    await timeline.flush();
+    expect(written[0]).to.include({
+      effect: 'unknown',
+      effectReason: 'late',
+      typedCheck: 'mismatch',
+      effectMs: 90,
+    });
+    await timeline.attachEffect(cursor, id, { result: 'changed', reason: null });
+    expect(updates).to.deep.equal([
+      {
+        where: { id, organizationId: 'org', sessionId: 'sess' },
+        data: { effect: 'changed', effectReason: null },
+      },
+    ]);
+    fail = true;
+    await timeline.attachEffect(cursor, id, { result: 'changed', reason: null });
+  });
+
   it('stops recording a session at its cap and never blocks on the database', async () => {
     const written: any[] = [];
     const db = {

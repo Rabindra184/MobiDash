@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { createLogger } from '@xenon/core';
+import type { EffectOutcome, EffectReason, EffectResult, TypedCheck } from './actionEffect';
 
 const log = createLogger('CommandTimeline');
 
@@ -39,6 +40,8 @@ export interface TimelineEntry {
   tunnelRequestId?: number | null;
   clientRequestId?: string | null;
   screenshotArtifactId?: string | null;
+  /** `xenon:actionEffect`'s verdict on this command (docs/superpowers/specs, action effect). */
+  effect?: EffectOutcome | null;
 }
 
 /** One session's place in the timeline: owned by whoever records it. */
@@ -63,6 +66,12 @@ export interface TimelineView {
   error: string | null;
   message: string | null;
   screenshotArtifactId: string | null;
+  effect: {
+    result: EffectResult;
+    reason: EffectReason | null;
+    typed: TypedCheck | null;
+    ms: number;
+  } | null;
   correlation: {
     appiumSessionId: string | null;
     tunnelId: string | null;
@@ -272,6 +281,10 @@ export class CommandTimeline {
       tunnelRequestId: entry.tunnelRequestId ?? null,
       clientRequestId: entry.clientRequestId ?? null,
       screenshotArtifactId: entry.screenshotArtifactId ?? null,
+      effect: entry.effect?.result ?? null,
+      effectReason: entry.effect?.reason ?? null,
+      typedCheck: entry.effect?.typed ?? null,
+      effectMs: entry.effect ? Math.max(0, Math.round(entry.effect.ms)) : null,
     });
     if (this.queue.length >= FLUSH_BATCH) void this.flush();
     else if (!this.timer) {
@@ -304,6 +317,32 @@ export class CommandTimeline {
       });
     } catch (err) {
       log.warn(`Could not file a step screenshot: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Rewrites a command's effect verdict after it was recorded (a read that finished late, or a
+   * second look): result and reason only, so `typed` and `ms` stay. Never fails the session.
+   */
+  async attachEffect(
+    cursor: TimelineCursor,
+    entryId: string,
+    effect: Pick<EffectOutcome, 'result' | 'reason'>,
+  ): Promise<void> {
+    const queued = this.queue.find((r) => r.id === entryId);
+    if (queued) {
+      queued.effect = effect.result;
+      queued.effectReason = effect.reason;
+      return;
+    }
+    await this.flushing;
+    try {
+      await this.db.sessionCommand.updateMany({
+        where: { id: entryId, organizationId: cursor.orgId, sessionId: cursor.sessionId },
+        data: { effect: effect.result, effectReason: effect.reason },
+      });
+    } catch (err) {
+      log.warn(`Could not file a command's effect: ${(err as Error).message}`);
     }
   }
 
@@ -448,6 +487,14 @@ export class CommandTimeline {
         (r.tunnelId && r.tunnelRequestId !== null
           ? (byRequest.get(failureScreenshotRequestId(r.tunnelId, r.tunnelRequestId)) ?? null)
           : null),
+      effect: r.effect
+        ? {
+            result: r.effect,
+            reason: r.effectReason ?? null,
+            typed: r.typedCheck ?? null,
+            ms: r.effectMs ?? 0,
+          }
+        : null,
       correlation: {
         appiumSessionId: r.appiumSessionId,
         tunnelId: r.tunnelId,

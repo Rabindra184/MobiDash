@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import {
   Btn,
   FieldError,
+  IconAlert,
   IconDownload,
   Panel,
   Skeleton,
@@ -27,6 +28,7 @@ import {
 } from '../api';
 import { useMe } from '../LoginGate';
 import type { SessionArtifact, SessionCrash, TimelineEntry, V1Session } from '../types';
+import { effectLabel, hasNoEffectFinding, lastNoEffectBeforeFailure } from '../effectModel';
 import { crashKindWord, crashReportLogId, firstLine, sortCrashes } from '../crashes';
 import { formatDur, relTime } from '../format';
 import { failureWords, manualStatus } from '../manualSessionModel';
@@ -116,6 +118,34 @@ function Result({ entry, label }: { entry: TimelineEntry; label?: TestEntryLabel
       <span className="tabnum">{entry.status ?? '—'}</span>
       {!ok && entry.error && <span className="mono">{entry.error}</span>}
     </Status>
+  );
+}
+
+/**
+ * What a checked action did to the screen (ADR-0062), under the row's status. Nothing for a
+ * changed screen. A finding (no effect, mismatch) is a triangle and a word; "unknown" is plain
+ * muted text, information and not an alarm.
+ */
+function Effect({ entry }: { entry: TimelineEntry }) {
+  const text = effectLabel(entry.effect);
+  if (!text) return null;
+  const finding = hasNoEffectFinding(entry);
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 4,
+        marginTop: 2,
+        fontSize: 12,
+        maxWidth: 260,
+        whiteSpace: 'normal',
+        color: finding ? 'var(--state-warn-text)' : 'var(--text-muted)',
+      }}
+    >
+      {finding && <IconAlert size={12} style={{ marginTop: 2, flexShrink: 0 }} />}
+      <span>{text}</span>
+    </div>
   );
 }
 
@@ -585,6 +615,9 @@ export function SessionEvidence({
   const viewerRef = useRef<HTMLDivElement>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [onlyFailures, setOnlyFailures] = useState(false);
+  const [onlyNoEffect, setOnlyNoEffect] = useState(false);
+  // A row the failure panel's link asked for; scrolled to once the timeline tab has drawn it.
+  const [jumpTo, setJumpTo] = useState<string | null>(null);
   const [openShot, setOpenShot] = useState<string | null>(null);
   const [tab, setTab] = useState(at ? 'timeline' : 'summary');
   const running = session.status === 'running';
@@ -632,9 +665,22 @@ export function SessionEvidence({
 
   const start = entries && entries.length > 0 ? Date.parse(entries[0].at) : 0;
   const shown = useMemo(
-    () => (entries ?? []).filter((e) => !onlyFailures || failed(e) || e.kind !== 'command'),
-    [entries, onlyFailures],
+    () =>
+      (entries ?? []).filter(
+        (e) =>
+          e.kind !== 'command' ||
+          (!onlyFailures && !onlyNoEffect) ||
+          (onlyFailures && failed(e)) ||
+          (onlyNoEffect && hasNoEffectFinding(e)),
+      ),
+    [entries, onlyFailures, onlyNoEffect],
   );
+  const anyEffect = (entries ?? []).some((e) => e.effect);
+  useEffect(() => {
+    if (!jumpTo || tab !== 'timeline' || entries === null) return;
+    document.getElementById(`cmd-${jumpTo}`)?.scrollIntoView({ block: 'center' });
+    setJumpTo(null);
+  }, [jumpTo, tab, entries, shown]);
   // Over every entry, not the filtered ones: an end takes its test from the start before it.
   const labels = useMemo(() => testEntryLabels(entries ?? []), [entries]);
   const atIndex = useMemo(() => entryIndexAt(entries ?? [], at ?? null), [entries, at]);
@@ -763,6 +809,13 @@ export function SessionEvidence({
                 // A manual session's lapsed lease is not a test failure (none is filed for it).
                 failed={session.status === 'failed' && session.origin !== 'manual'}
                 firstFailed={firstFailed}
+                lastNoEffect={lastNoEffectBeforeFailure(entries ?? [])}
+                onShowStep={(id) => {
+                  // The failures filter would hide the row (it did not fail); no-effect keeps it.
+                  setOnlyFailures(false);
+                  setTab('timeline');
+                  setJumpTo(id);
+                }}
               />
 
               {!running && <BugReportButtons sessionId={session.id} />}
@@ -785,11 +838,20 @@ export function SessionEvidence({
                       ? `${entries.filter((e) => e.kind === 'command').length} commands · ${failures} failed`
                       : undefined,
                   )}
-                  <Toggle
-                    checked={onlyFailures}
-                    onChange={setOnlyFailures}
-                    label="Failures and steps only"
-                  />
+                  <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+                    <Toggle
+                      checked={onlyFailures}
+                      onChange={setOnlyFailures}
+                      label="Failures and steps only"
+                    />
+                    {anyEffect && (
+                      <Toggle
+                        checked={onlyNoEffect}
+                        onChange={setOnlyNoEffect}
+                        label="No effect or mismatch only"
+                      />
+                    )}
+                  </div>
                 </div>
                 {entries === null && !failure && <Skeleton height={20} />}
                 {entries !== null && entries.length === 0 && (
@@ -825,6 +887,7 @@ export function SessionEvidence({
                           return (
                             <Fragment key={e.id}>
                               <tr
+                                id={`cmd-${e.id}`}
                                 title={`Command id ${e.id}`}
                                 ref={current ? atRow : undefined}
                                 aria-current={current ? 'true' : undefined}
@@ -930,6 +993,7 @@ export function SessionEvidence({
                                 </td>
                                 <td style={{ whiteSpace: 'nowrap' }}>
                                   <Result entry={e} label={label} />
+                                  <Effect entry={e} />
                                 </td>
                                 <td className="num tabnum" style={{ whiteSpace: 'nowrap' }}>
                                   {e.kind === 'command' ? `${e.durationMs} ms` : '—'}

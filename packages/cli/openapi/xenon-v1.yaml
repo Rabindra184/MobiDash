@@ -7787,6 +7787,23 @@ components:
         message: { type: [string, 'null'] }
         screenshotArtifactId:
           { type: [string, 'null'], description: The screenshot taken when it failed }
+        effect:
+          type: [object, 'null']
+          description: >-
+            What `xenon:actionEffect` found after a tap or typing: whether the screen changed.
+            Null for a command that was not checked, and for a session that did not ask.
+          required: [result, reason, typed, ms]
+          properties:
+            result: { type: string, enum: [changed, no_effect, unknown] }
+            reason:
+              type: [string, 'null']
+              enum: [blind, webview, read_failed, timeout, budget, late, unsupported, null]
+              description: Why the result is `unknown`; null otherwise
+            typed:
+              type: [string, 'null']
+              enum: [matched, mismatch, unreadable, null]
+              description: Whether typed text was found in the field; null when not checked
+            ms: { type: integer, description: How long the check took }
         correlation:
           type: object
           properties:

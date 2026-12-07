@@ -370,6 +370,49 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
       return { sid, end };
     }
 
+    it("carries each command's action effect in commands.json, and null where none was checked", async () => {
+      const { sid, end } = await minuteLongSession();
+      const cursor = { ...timeline.cursor('org_default', sid), nextSeq: 900 };
+      // Inside the session's window, which the report cuts the list to.
+      const base = { kind: 'command' as const, startedAt: new Date(end - 5_000), durationMs: 5 };
+      timeline.record(cursor, {
+        ...base,
+        name: 'click',
+        effect: { result: 'no_effect', reason: null, typed: null, ms: 1020 },
+      });
+      timeline.record(cursor, {
+        ...base,
+        name: 'send keys',
+        effect: { result: 'unknown', reason: 'blind', typed: 'mismatch', ms: 40 },
+      });
+      timeline.record(cursor, { ...base, name: 'page source' });
+      await timeline.flush();
+      const reports = new BugReportService({
+        db,
+        artifacts: fakeArtifacts(() => sid) as any,
+        timeline,
+        failures,
+        audit: { record: async () => undefined },
+        hubVersion: 'test',
+      });
+      const { zip } = await reportOf(reports, sid, { mode: 'full' });
+      const commands = JSON.parse(zip.get('commands.json')!.toString());
+      const byName = (n: string) => commands.find((c: any) => c.name === n);
+      expect(byName('click').effect).to.deep.equal({
+        result: 'no_effect',
+        reason: null,
+        typed: null,
+        ms: 1020,
+      });
+      expect(byName('send keys').effect).to.deep.equal({
+        result: 'unknown',
+        reason: 'blind',
+        typed: 'mismatch',
+        ms: 40,
+      });
+      expect(byName('page source').effect).to.equal(null);
+    });
+
     /** Three rotated parts uploaded out of clock order: B first, then C, then A. */
     const threeParts = (end: number, c: Buffer = RECORDING): FakeFile[] => [
       {

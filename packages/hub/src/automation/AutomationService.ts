@@ -16,6 +16,7 @@ import {
   startSessionSpan,
   traceIdOf,
 } from '../telemetry/tracing';
+import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -98,6 +99,13 @@ import {
   type SelfHealing,
 } from '../healing/SelfHealing';
 import { platformOf } from '../healing/locatorMatch';
+import { ActionEffectChecker } from './ActionEffectChecker';
+import {
+  checkedAction,
+  parseActionEffect,
+  type ActionEffectProps,
+  type EffectOutcome,
+} from './actionEffect';
 import {
   AUTOWAIT_DEFAULTS,
   autowaitAnswer,
@@ -498,17 +506,34 @@ function capabilityList(listed: unknown): unknown[] {
 
 /** The Hub's own record, deleted wherever Appium would read a client's copy of it. */
 function withoutLibraryApp(caps: Record<string, unknown>): Record<string, unknown> {
+  return withoutCapability(caps, LIBRARY_APP_CAPABILITY);
+}
+
+/** `caps` without `name`, at the top level and inside `appium:options` or `options`. */
+function withoutCapability(caps: Record<string, unknown>, name: string): Record<string, unknown> {
   const out = { ...caps };
-  delete out[LIBRARY_APP_CAPABILITY];
+  delete out[name];
   for (const key of ['appium:options', 'options']) {
     const options = out[key];
     if (options && typeof options === 'object' && !Array.isArray(options)) {
       const copy = { ...(options as Record<string, unknown>) };
-      delete copy[LIBRARY_APP_CAPABILITY];
+      delete copy[name];
       out[key] = copy;
     }
   }
   return out;
+}
+
+const ACTION_EFFECT_CAPABILITY = 'xenon:actionEffect';
+
+/** What an action effect check answers around one forwarded command. */
+interface EffectRun {
+  result: { reply: WebDriverReply; requestId: number | null };
+  effect: EffectOutcome | null;
+  /** The check's own time, also when the command failed and there is no verdict. */
+  ms: number;
+  /** An earlier `no_effect` row the screen proved late. */
+  correct: string | null;
 }
 
 interface AutomationSession {
@@ -556,6 +581,8 @@ interface AutomationSession {
   autowait: AutowaitProps;
   /** Whether a failed command gets a screenshot (`xenon:failureScreenshots`, ADR-0026). */
   failureScreenshots: boolean;
+  /** Whether a tap or typing changed the screen (`xenon:actionEffect`); null when not asked. */
+  actionEffect: ActionEffectChecker | null;
 }
 
 /**
@@ -748,8 +775,11 @@ export function capabilitiesForDevice(
   device: AllocatedSession['device'],
 ): Record<string, unknown> {
   const platform = (device.platform ?? '').toLowerCase();
-  // The Hub's own record of a library app is never Appium's (ADR-0060).
-  const caps = withoutPinned(withoutLibraryApp(requested));
+  // The Hub's own record of a library app is never Appium's (ADR-0060), nor is its action effect
+  // check, which only the Hub runs.
+  const caps = withoutPinned(
+    withoutCapability(withoutLibraryApp(requested), ACTION_EFFECT_CAPABILITY),
+  );
   // Appium lifts what is inside `appium:options` to the top level, over what is already there.
   const options = caps['appium:options'];
   if (options && typeof options === 'object' && !Array.isArray(options)) {
@@ -771,6 +801,26 @@ export function capabilitiesForDevice(
 export function stepScreenshotsRequested(requested: Record<string, unknown>): boolean {
   const v = requested['xenon:screenshotOnEveryCommand'];
   return v === true || v === 'true';
+}
+
+/**
+ * `xenon:actionEffect`: whether the Hub checks that each tap or typing changed the screen, and
+ * how long it waits for a change. Unlike the switches above, a string is refused, not read as a
+ * switch: it is a diagnostic mode that slows every action, so it is only on when plainly asked.
+ */
+export function actionEffectRequested(
+  requested: Record<string, unknown>,
+): ActionEffectProps | { error: string } {
+  // Only the top level is read: one inside `appium:options` would be dropped before Appium and
+  // leave the check off silently, so it is refused instead.
+  for (const key of ['appium:options', 'options']) {
+    const nested = requested[key];
+    if (nested && typeof nested === 'object' && ACTION_EFFECT_CAPABILITY in nested) {
+      return { error: `${ACTION_EFFECT_CAPABILITY} must be a top-level capability, not in ${key}` };
+    }
+  }
+  const parsed = parseActionEffect(requested[ACTION_EFFECT_CAPABILITY]);
+  return 'error' in parsed ? parsed : parsed.props;
 }
 
 export function evidenceFor(requested: Record<string, unknown>): {
@@ -828,6 +878,11 @@ export class AutomationService {
   private readonly timeline: CommandTimeline | null;
   private readonly history: AutomationOptions['history'] | null;
   private readonly healing: AutomationOptions['healing'] | null;
+  /**
+   * The span context of the command an action effect check runs for: a session's checker is built
+   * once, but each of its reads belongs under the command that caused it (docs/adr/0040).
+   */
+  private readonly effectTrace = new AsyncLocalStorage<NodeTraceContext | null>();
   private readonly vision: VisionCommands | null;
   private readonly audit: AuditSink | null;
   private readonly apps: AutomationOptions['apps'] | null;
@@ -1136,6 +1191,11 @@ export class AutomationService {
     const autowait = parseAutowait(requested['xenon:autowait']);
     if ('error' in autowait) {
       return webdriverError(400, 'invalid argument', `xenon:autowait: ${autowait.error}`);
+    }
+    // Action effect, checked before any device is leased too. Its errors name the capability.
+    const actionEffect = actionEffectRequested(requested);
+    if ('error' in actionEffect) {
+      return webdriverError(400, 'invalid argument', actionEffect.error);
     }
     // Performance limits (docs/adr/0035), checked before any device is leased.
     const thresholds = requestedThresholds(requested);
@@ -1655,6 +1715,17 @@ export class AutomationService {
       appInstalls,
       autowait: mergeAutowait(AUTOWAIT_DEFAULTS, autowait.props),
       failureScreenshots: evidenceFor(requested).failure_screenshots,
+      actionEffect: actionEffect.enabled
+        ? this.actionEffectFor(
+            appiumTunnel,
+            appiumId,
+            outcome,
+            caps,
+            requested,
+            reply.body,
+            actionEffect.settleMs,
+          )
+        : null,
     });
     if (thresholds) {
       // Kept only once Appium has the session, so a start that failed gets no verdict.
@@ -1938,6 +2009,8 @@ export class AutomationService {
     const span = startCommandSpan(parent, method, routeOf(rest));
     span.setAttribute(ATTR.APPIUM_SESSION_ID, appiumId);
     const began = Date.now();
+    // Filled in by `runCommand` when an action effect check ran around the command.
+    const timing = { checkMs: 0 };
     try {
       const reply = await this.runCommand(
         principal,
@@ -1947,9 +2020,15 @@ export class AutomationService {
         body,
         context,
         nodeTraceOf(span),
+        timing,
       );
+      const effect = reply.headers?.['X-Xenon-Effect'];
+      if (effect) span.setAttribute(ATTR.COMMAND_EFFECT, effect);
+      // The span keeps its real end (the check's read spans are its children); the check's time
+      // is an attribute, and the metric leaves it out as the timeline's duration does.
+      if (timing.checkMs > 0) span.setAttribute(ATTR.COMMAND_CHECK_MS, timing.checkMs);
       endWithReply(span, reply.status, errorOf(reply.status, reply.body)?.error);
-      countCommand(reply.status, Date.now() - began);
+      countCommand(reply.status, Math.max(0, Date.now() - began - timing.checkMs));
       return reply;
     } catch (err) {
       endWithReply(span, 500, 'unknown error');
@@ -1965,6 +2044,7 @@ export class AutomationService {
     body?: string,
     context: CommandContext = {},
     trace: NodeTraceContext | null = null,
+    timing: { checkMs: number } = { checkMs: 0 },
   ): Promise<WebDriverReply> {
     const session = this.active.get(appiumId);
     // Another organisation's session answers exactly like an unknown one.
@@ -2041,6 +2121,8 @@ export class AutomationService {
       if (session.network.commandDelayMs > 0) await sleep(session.network.commandDelayMs);
       return this.visionReply(session, method, rest, body, vision, startedAt, correlation, trace);
     }
+    // Whether this command's forward ran inside the action effect check, and what it answered.
+    let effectRun: EffectRun | null = null;
     const path = `/session/${encodeURIComponent(appiumId)}${rest}`;
     // The profile's latency, before the command reaches the device, as in the plugin. Once per
     // client command, however many times autowait asks the device.
@@ -2073,14 +2155,27 @@ export class AutomationService {
         context.signal,
       ));
     } else {
-      ({ reply, requestId } = await this.forward(
-        session.tunnel,
-        method,
-        path,
-        method === 'POST' ? (body ?? '{}') : undefined,
-        true,
-        trace,
-      ));
+      const send = () =>
+        this.forward(
+          session.tunnel,
+          method,
+          path,
+          method === 'POST' ? (body ?? '{}') : undefined,
+          true,
+          trace,
+        );
+      // Action effect (`xenon:actionEffect`): the screen is read around this forward only, after
+      // the profile's delay and autowait's enabled wait, so neither reads as the action's effect.
+      const checked = session.actionEffect ? checkedAction(method, rest) : null;
+      if (checked) {
+        effectRun = await this.effectTrace.run(trace, () =>
+          session.actionEffect!.run(checked, body, send, context.signal),
+        );
+        ({ reply, requestId } = effectRun.result);
+        timing.checkMs = effectRun.ms;
+      } else {
+        ({ reply, requestId } = await send());
+      }
     }
     // Self-healing of a root find (docs/adr/0031): a "no such element" may be answered with the
     // element that best fits what the same locator found before.
@@ -2108,6 +2203,15 @@ export class AutomationService {
         });
     }
     if (healing) this.healing!.engine.noteContext(healing, rest, body, reply.status);
+    const effect = effectRun?.effect ?? null;
+    if (session.actionEffect) {
+      // Its own record of the context: healing's exists only while healing is on.
+      session.actionEffect.noteContext(rest, body, reply.status);
+      // A screen changed by a command it does not check proves nothing about an earlier no_effect.
+      if (!effectRun && changesScreen(method, rest, reply.status)) {
+        session.actionEffect.noteUncheckedAction();
+      }
+    }
     const { name, detail, typing } = describeCommand(method, rest, body);
     const failure = errorOf(reply.status, reply.body);
     const headers = this.record(session.timeline, {
@@ -2123,10 +2227,13 @@ export class AutomationService {
       message: typing && !notEnabled ? null : failure?.message,
       ...(refusalShot?.artifactId ? { screenshotArtifactId: refusalShot.artifactId } : {}),
       startedAt,
-      durationMs: Date.now() - startedAt.getTime(),
+      // The check's own time is not the command's, so durations compare with sessions without it.
+      durationMs: Math.max(0, Date.now() - startedAt.getTime() - (effectRun?.ms ?? 0)),
       tunnelRequestId: requestId,
+      effect,
       ...correlation,
     });
+    if (effectRun) this.noteEffect(session, effectRun, headers);
     this.stepShotAfter(session, method, rest, reply.status, headers['X-Xenon-Command-Id']);
     if (healing && locator && healed) {
       this.recordHeal(session, healing, locator, healed, headers['X-Xenon-Command-Id'] ?? null);
@@ -2647,6 +2754,55 @@ export class AutomationService {
     return answer(saved === true ? undefined : saved);
   }
 
+  /**
+   * A session's action effect checker. Its reads go down the session's tunnel as the Hub's own
+   * (`evidence: false`, never on the timeline), with the checker's timeout and settled callback
+   * passed through untouched, since they are what bound a check and pause it behind a read the
+   * device has not answered yet. The driver is the one Appium answered, else the one asked for.
+   */
+  private actionEffectFor(
+    tunnel: Tunnel,
+    appiumId: string,
+    outcome: AllocatedSession,
+    caps: Record<string, unknown>,
+    requested: Record<string, unknown>,
+    appiumAnswer: string,
+    settleMs: number,
+  ): ActionEffectChecker {
+    let answered: Record<string, unknown> | null = null;
+    try {
+      answered = JSON.parse(appiumAnswer)?.value?.capabilities ?? null;
+    } catch {
+      answered = null;
+    }
+    const driver = answered?.automationName ?? caps['appium:automationName'];
+    const prefix = `/session/${encodeURIComponent(appiumId)}`;
+    const checker = new ActionEffectChecker(
+      {
+        platform: platformOf(outcome.device.platform),
+        automationName: typeof driver === 'string' ? driver : null,
+        settleMs,
+      },
+      (method, path, body, timeoutMs, onSettled) =>
+        this.forward(
+          tunnel,
+          method,
+          `${prefix}${path}`,
+          method === 'POST' ? (body ?? '{}') : undefined,
+          false,
+          this.effectTrace.getStore() ?? null,
+          timeoutMs,
+          onSettled,
+        ),
+    );
+    // A session that starts in a browser or webview is not in the native context (as healing's
+    // own record, SelfHealing.ts): its first actions are not checked.
+    if (startsInWeb(requested)) {
+      checker.noteContext('/context', JSON.stringify({ name: 'WEBVIEW' }), 200);
+    }
+    return checker;
+  }
+
   /** A session's self-healing state, when this Hub heals and the session did not turn it off. */
   private healingFor(
     orgId: string,
@@ -2725,6 +2881,8 @@ export class AutomationService {
             : webdriverError(500, 'unknown error', (err as Error)?.message ?? String(err));
       }
     }
+    // A vision tap acts on the device without the action effect check seeing it.
+    if (reply.status < 400) session.actionEffect?.noteUncheckedAction();
     const described = describeCommand(method, rest, body);
     const failure = errorOf(reply.status, reply.body);
     const headers = this.record(session.timeline, {
@@ -2884,6 +3042,32 @@ export class AutomationService {
       'element not interactable',
       enabledTimeoutMessage(timeoutMs, elementId),
     );
+  }
+
+  /**
+   * An action effect check's outcome, once its command is on the timeline and before the reply
+   * goes out: the result words in the headers, the row armed for a later correction (the very
+   * object the check answered, or nothing is armed), and an earlier row corrected to `late`.
+   * With the timeline full the command has no row, so nothing is armed; the headers still say it.
+   */
+  private noteEffect(
+    session: AutomationSession,
+    run: EffectRun,
+    headers: Record<string, string>,
+  ): void {
+    const { effect, correct } = run;
+    const commandId = headers['X-Xenon-Command-Id'];
+    if (effect) {
+      if (commandId) session.actionEffect!.noteRecorded(commandId, effect);
+      headers['X-Xenon-Effect'] = effect.result;
+      if (effect.typed) headers['X-Xenon-Typed'] = effect.typed;
+    }
+    // An earlier row's correction stands even when this command failed or has no row of its own.
+    if (correct) {
+      void this.timeline
+        ?.attachEffect(session.timeline, correct, { result: 'unknown', reason: 'late' })
+        .catch(() => undefined);
+    }
   }
 
   /**

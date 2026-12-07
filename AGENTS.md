@@ -348,6 +348,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `xenon:screenshotOnEveryCommand` makes the Hub ask for a screenshot after each command that
   changes the screen, filed on its timeline entry (`StepShots`); `xenon:debugLog` makes the Node
   upload Appium's own log, masked, as a second `device_log` named `appium-server.log`.
+  `xenon:actionEffect` (ADR-0062, `automation/actionEffect.ts` pure,
+  `automation/ActionEffectChecker.ts` per session) reads the page source through the tunnel
+  (`evidence: false`) before and after a click, value, clear, actions or back and records
+  `changed`, `no_effect` or `unknown` (with a reason) on the timeline entry and in
+  `X-Xenon-Effect`; the reply is always Appium's, and typed text and source are never kept. A
+  diagnostic mode: slower, native context on UiAutomator2 and XCUITest only; it is removed before
+  the capabilities go to Appium, other `xenon:` keys (such as `xenon:build`) still reach it.
 - **Private-network tunnels** (ADR-0025, `packages/hub/src/network/`,
   `crates/xenon-node/src/net_tunnel.rs`, client `packages/tunnel`): a tester's `xenon-tunnel`
   attaches to `/xenon/api/v1/network-tunnels/:id/connect` with its key and dials only its own
