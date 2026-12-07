@@ -1,0 +1,72 @@
+# Running tests from CI
+
+`packages/cli/ci/xenon-run.sh` runs your test command against a Hub and sends the Hub the results,
+so a CI job needs one step. On GitHub Actions it is wrapped as the `xenon-test` action. Your tests
+still connect to the Hub's `/wd/hub` themselves and put `XENON_BUILD` in `xenon:build`.
+
+The runner must reach the Hub. A Hub on a private network needs a self-hosted runner.
+
+## GitHub Actions
+
+```yaml
+- uses: actions/checkout@v4
+- uses: Rabindra184/MobiDash/.github/actions/xenon-test@main # pin a commit SHA
+  with:
+    hub-url: https://hub.example.com
+    api-key: ${{ secrets.XENON_API_KEY }}
+    command: gradle test
+    app: app/build/outputs/apk/debug/app-debug.apk
+    reports: build/test-results/test/*.xml
+    variant: android
+```
+
+| Input     | What it is                                                                       |
+| --------- | -------------------------------------------------------------------------------- |
+| `hub-url` | The Hub's address, scheme and host only (required)                               |
+| `api-key` | An engineer's API key, from a secret (required). Your test command can read it   |
+| `command` | The test command, run with `bash` in the job's working directory (required)      |
+| `app`     | An app file uploaded to the library first; tests get `XENON_APP=xenon://<id>`    |
+| `reports` | JUnit XML or JSON reports, as patterns separated by spaces or lines              |
+| `variant` | The variant the reports belong to; needed when one build runs on several         |
+| `build`   | The build's name; by default `<repository>-<run id>-<attempt>`, one for a matrix |
+
+The output `build` is the build's name. The job summary shows the result, a link to the build's
+page and its failing tests.
+
+The action builds the `xenon` client from its own checkout (it is not published to a registry), so
+the runner needs Node.js 20 or newer, `npx` and access to the npm registry.
+
+## Any other CI
+
+Check out this repository, build the client once, then run the script:
+
+```bash
+pnpm install --frozen-lockfile --filter @xenon/cli
+```
+
+```bash
+pnpm --filter @xenon/cli build
+```
+
+```bash
+XENON_HUB_URL=https://hub.example.com XENON_REPORTS='build/test-results/test/*.xml' \
+  bash packages/cli/ci/xenon-run.sh 'gradle test'
+```
+
+The key comes from `XENON_API_KEY` or a `XENON_API_KEY_FILE`, as for the client (`docs/cli.md`).
+`XENON_APP_FILE`, `XENON_REPORTS`, `XENON_VARIANT` and `XENON_BUILD` are the inputs above. Without
+`XENON_BUILD` the name comes from the GitLab pipeline or the Jenkins build tag. The script needs
+`bash` and Node.js; it does not run in a Windows shell without bash.
+
+## What it does, and how it ends
+
+1. Uploads the app, if one is given. If that fails, no test runs.
+2. Runs the command with `XENON_BUILD` (and `XENON_APP`) set.
+3. Uploads the reports, also when tests failed, then stores the commit, branch and run link.
+
+The step exits with the test command's status. When the tests passed but the reports could not be
+stored, or `reports` matched no file, it exits 1 (3 for a refused key). A path with a space in it
+cannot be named in `reports`. Storing the build's source never fails the step.
+
+A job that is cancelled sends nothing. Sessions the tests left open end when their lease or idle
+time runs out.

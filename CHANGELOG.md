@@ -5,6 +5,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Added
+
+- **A ready-made CI step** (`docs/ci.md`): `packages/cli/ci/xenon-run.sh` and the GitHub action
+  `.github/actions/xenon-test` upload an app, run the tests and send the Hub their reports.
+
 ### Behaviour changes
 
 - **The Appium log a session uploads (`xenon:debugLog`) hides more** (ADR-0026, ADR-0062): the
