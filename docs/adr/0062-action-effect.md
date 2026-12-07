@@ -192,9 +192,13 @@ before the failure.
   command metrics leave it out too.
 - **The read-budget clamp excludes act time.** The 8 s budget counts the check's own time (reads
   and waits), not the action's, so a slow action never shortens the reads.
-- **`xenon:debugLog` may keep field text.** With it on, Appium's own log can hold the read-back
-  field text and page-source dumps, since the Node masks only some lines. Unverified against a
-  real log; do not combine it with typing secrets.
+- **`xenon:debugLog` kept the read-back field text, and the Node now masks it.** On a real
+  UiAutomator2 log (2026-12-07) the check's read of a field's text was logged as the driver's
+  `Got response with status 200: {"value":"<typed text>"}`, a line the Node's masker did not
+  cover (it handled only Appium's own `Responding to client` lines). The masker now hides the
+  reply to a proxied read of the screen (page source, text, attributes, screenshot, clipboard,
+  script result), and the log keeps every line. Page-source replies were already cut short by
+  Appium itself. Only a Node built after this change masks it; XCUITest's log was not read.
 - **Queue wait stays in `duration_ms`.** A command that waits behind an earlier command's check
   has that wait in its wall time; only the check's own time is subtracted.
 - **The Android status bar clock is not excluded** from the signature (only iOS's is). On one
