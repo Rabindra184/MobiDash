@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import {
+  failedSessionNote,
   TEST_STATUS_FILTERS,
   attemptsWord,
   boundedMessage,
@@ -229,5 +230,14 @@ describe('Test results view model (testResultsModel.ts)', () => {
   it("trims the search and cuts it to the Hub's 100 characters", () => {
     expect(testQuery('  Login ')).to.equal('Login');
     expect(testQuery('a'.repeat(150))).to.have.length(100);
+  });
+});
+
+describe('A failed session under a passed test (failedSessionNote)', () => {
+  it('says the test passed, and says nothing for any other pair', () => {
+    expect(failedSessionNote('passed', 'failed')).to.contain('The test passed');
+    expect(failedSessionNote('failed', 'failed')).to.equal(null);
+    expect(failedSessionNote('passed', 'passed')).to.equal(null);
+    expect(failedSessionNote('passed', null)).to.equal(null);
   });
 });

@@ -28,6 +28,7 @@ import {
   mergeTestPages,
   newestAttempt,
   noSessionWord,
+  failedSessionNote,
   openWord,
   testQuery,
   testWords,
@@ -339,6 +340,7 @@ function AttemptBody({
             <SessionTile
               key={`${link.sessionId}:${link.role ?? ''}`}
               link={link}
+              attemptStatus={attempt.status}
               onOpenSession={onOpenSession}
             />
           ))}
@@ -355,12 +357,15 @@ function AttemptBody({
 
 function SessionTile({
   link,
+  attemptStatus,
   onOpenSession,
 }: {
   link: TestSessionLink;
+  attemptStatus: string;
   onOpenSession: OpenSession;
 }) {
   const platform = linkPlatform(link.device.platform);
+  const note = failedSessionNote(attemptStatus, link.status);
   return (
     <div className="flex min-w-0 flex-col gap-2 rounded-control border border-line p-3">
       <div className="break-words text-[13px] font-medium text-ink">{link.role ?? 'Session'}</div>
@@ -396,6 +401,7 @@ function SessionTile({
           <span>Whole session</span>
         )}
       </div>
+      {note && <div className="text-xs leading-4 text-text-muted">{note}</div>}
       <div>
         <Btn variant="secondary" size="sm" onClick={() => onOpenSession(link.sessionId, link.from)}>
           {openWord(link)}

@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import {
   RunFilterError,
   bucketOf,
+  buildStatus,
   csvCell,
   exportFileName,
   runFilterFromQuery,
@@ -110,5 +111,52 @@ describe('Session history filters and export', () => {
       'build-release-1.2-rc-2026-11-26.json',
     );
     expect(exportFileName('../..', 'csv', at)).to.equal('sessions-2026-11-26.csv');
+  });
+});
+
+describe("A build's verdict", () => {
+  const sessions = (running: number, failed: number, passed: number) => ({
+    running,
+    failed,
+    passed,
+  });
+  const tests = (t: Partial<Record<'total' | 'running' | 'failed' | 'passed', number>>) => ({
+    total: 0,
+    running: 0,
+    failed: 0,
+    passed: 0,
+    ...t,
+  });
+
+  it('comes from its sessions when it has no test cases', () => {
+    expect(buildStatus(sessions(0, 2, 10), null)).to.equal('failed');
+    expect(buildStatus(sessions(0, 0, 3), null)).to.equal('passed');
+    expect(buildStatus(sessions(0, 0, 0), null)).to.equal('other');
+  });
+
+  it('is passed when every test passed, even if the suite failed a session on purpose', () => {
+    expect(buildStatus(sessions(0, 2, 10), tests({ total: 10, passed: 10 }))).to.equal('passed');
+  });
+
+  it('is failed when a test failed, whatever its sessions say', () => {
+    expect(buildStatus(sessions(0, 0, 4), tests({ total: 4, passed: 3, failed: 1 }))).to.equal(
+      'failed',
+    );
+  });
+
+  it('is running while a session runs, before any verdict', () => {
+    expect(buildStatus(sessions(1, 0, 0), tests({ total: 2, failed: 1 }))).to.equal('running');
+  });
+
+  it('is not held running by a test attempt left running after its sessions ended', () => {
+    expect(buildStatus(sessions(0, 0, 3), tests({ total: 2, running: 1, passed: 1 }))).to.equal(
+      'passed',
+    );
+  });
+
+  it('falls back to its sessions when its tests were all skipped, not run or unknown', () => {
+    expect(buildStatus(sessions(0, 1, 0), tests({ total: 2 }))).to.equal('failed');
+    expect(buildStatus(sessions(0, 0, 2), tests({ total: 2 }))).to.equal('passed');
+    expect(buildStatus(sessions(0, 0, 0), tests({ total: 2 }))).to.equal('other');
   });
 });

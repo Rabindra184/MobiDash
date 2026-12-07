@@ -170,3 +170,15 @@ const MESSAGE_MAX = 4000;
 /** A failure message cut at the Hub's bound; callers render it as text, never markup. */
 export const boundedMessage = (m: string | null): string | null =>
   m == null ? null : m.length > MESSAGE_MAX ? `${m.slice(0, MESSAGE_MAX)}…` : m;
+
+/**
+ * A line for a session that ended failed under a test that passed, so that reads as what it is
+ * (the report decides, ADR-0061) and not as a contradiction; null for any other pair.
+ */
+export const failedSessionNote = (
+  attemptStatus: string,
+  sessionStatus: string | null,
+): string | null =>
+  attemptStatus === 'passed' && sessionStatus === 'failed'
+    ? 'The test passed; this session ended failed, which the test did not count against itself.'
+    : null;
