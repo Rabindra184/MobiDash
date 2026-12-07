@@ -105,6 +105,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
   changes no phone setting. Recordings do not.
 
 
+- **Builds pages show less at once** (`packages/hub/web`): a build's page has its own address
+  (`#/builds?name=<name>`), so it can be linked, reloaded and left with Back, and the top bar
+  names it. Its header is three labelled lines (tests, sessions, what the failures were) and a
+  result bar; Tests and Sessions are tabs of one panel, Tests first; the device list and the
+  status tabs are filters in the Sessions toolbar; the performance trend is one line until
+  opened. A test row shows the test's own words (what follows `#`), its whole id when opened, and
+  a variant only when the tests shown did not all run as the same one. The Builds list starts
+  with one line of figures (the day chart opens on demand) and drops "Needs attention", which
+  repeated the list's first rows; on a phone it shows the build, status and results.
+
 ### Fixed
 
 - **An iPhone session could run on another WebDriverAgent** (`crates/xenon-node/src/wda.rs`): the

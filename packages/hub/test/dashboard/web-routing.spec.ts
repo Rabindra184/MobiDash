@@ -206,6 +206,56 @@ describe('dashboard page routes (web/src/routing)', () => {
     });
   });
 
+  describe('a build in the address (#/builds?name=)', () => {
+    const name = 'acceptance 28f6cc7 / android & iOS #12?';
+
+    it('reads a build by its name in the query, whatever text it is', () => {
+      expect(parseAppLocation('#/builds?name=nightly-42')).to.deep.equal({
+        route: 'builds',
+        item: 'nightly-42',
+      });
+      expect(parseAppLocation(`#/builds?name=${encodeURIComponent(name)}`)?.item).to.equal(name);
+      expect(parseAppLocation('#/builds?org=acme&name=nightly-42')?.item).to.equal('nightly-42');
+    });
+
+    it('opens the list for no name, an empty or over-long one, or a name in the path', () => {
+      for (const hash of [
+        '#/builds',
+        '#/builds?name=',
+        '#/builds?org=acme',
+        `#/builds?name=${'a'.repeat(201)}`,
+        '#/builds/nightly-42',
+        '#/builds/nightly-42?name=other',
+      ]) {
+        expect(parseAppLocation(hash), hash).to.deep.equal({ route: 'builds', item: null });
+      }
+    });
+
+    it('never reads a name as an item of another page', () => {
+      expect(parseAppLocation('#/sessions?name=nightly-42')?.item).to.equal(null);
+      expect(pageHash('sessions', '', 'has space')).to.equal('#/sessions');
+    });
+
+    it('round-trips through pageHash, keeping the organisation', () => {
+      const hash = pageHash('builds', '#/devices?org=acme', name);
+      expect(hash).to.equal(`#/builds?name=${encodeURIComponent(name)}&org=acme`);
+      expect(parseAppLocation(hash)).to.deep.equal({ route: 'builds', item: name });
+      expect(pageHash('builds', hash, null)).to.equal('#/builds?org=acme');
+      expect(pageHash('builds', '', 'a'.repeat(201))).to.equal('#/builds');
+    });
+
+    it('is kept through a sign-in that leaves the page', () => {
+      const m = new Map<string, string>();
+      const tab = {
+        setItem: (k: string, v: string) => void m.set(k, v),
+        getItem: (k: string) => m.get(k) ?? null,
+      };
+      rememberLinkedPage(`#/builds?name=${encodeURIComponent(name)}`, tab, tab);
+      expect(keptLinkedItem('builds', tab)).to.equal(name);
+      expect(keptLinkedItem('sessions', tab)).to.equal(null);
+    });
+  });
+
   describe('an item kept through a sign-in that leaves the page', () => {
     const id = '6f1c2b8e-4c1a-4a52-9d0e-3b5f7a2c9e10';
     const memory = () => {
