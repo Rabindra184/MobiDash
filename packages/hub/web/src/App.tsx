@@ -75,7 +75,8 @@ export function App() {
   );
   const routeRef = useRef(route);
   routeRef.current = route;
-  // The one device or session the page has open (`#/devices/<id>`, `#/sessions/<id>`), or null.
+  // The one device, session or build the page has open (`#/devices/<id>`, `#/sessions/<id>`,
+  // `#/builds?name=<name>`), or null.
   const [item, setItem] = useState<string | null>(() => {
     const at = parseAppLocation(window.location.hash);
     if (at?.route === route && at.item) return at.item;
@@ -92,9 +93,6 @@ export function App() {
     if (opts?.replace) replaceNext.current = true;
     setItem(id);
   }, []);
-  // The build the Builds screen opens on, when another screen sends the user there.
-  const [buildOpen, setBuildOpen] = useState<string | null>(null);
-  const [buildsKey, setBuildsKey] = useState(0);
   const [tweaks, setTweaks] = useState<Tweaks>(() => {
     try {
       const saved = localStorage.getItem('xenon.tweaks');
@@ -169,9 +167,11 @@ export function App() {
     localStorage.setItem('xenon.route', route);
   }, [route]);
   // The tab's title names the page, so history entries and bookmarks tell pages apart.
+  const buildName = route === 'builds' ? item : null;
   useEffect(() => {
-    document.title = `${wall ? 'Wall view' : BREADCRUMBS[route][1]} · Xenon Orchestrator`;
-  }, [route, wall]);
+    const page = wall ? 'Wall view' : (buildName ?? BREADCRUMBS[route][1]);
+    document.title = `${page} · Xenon Orchestrator`;
+  }, [route, wall, buildName]);
   // The page goes into the address bar: each move is a history entry, and opening the dashboard
   // replaces the entry it opened on. A hash route that is not a page (the wall view) is left alone.
   const opened = useRef(false);
@@ -204,10 +204,11 @@ export function App() {
         }
         return;
       }
-      if (next.route !== routeRef.current) {
-        setBuildOpen(null);
-        setRoute(next.route);
-      }
+      // A link written another way (a build's name unencoded, `org` before `name`) is put right
+      // in the entry it made, not in a second one that Back would land on.
+      const moves = next.route !== routeRef.current || next.item !== itemRef.current;
+      if (moves && pageHash(next.route, hash, next.item) !== hash) replaceNext.current = true;
+      if (next.route !== routeRef.current) setRoute(next.route);
       setItem(next.item);
     };
     window.addEventListener('popstate', onUrl);
@@ -221,18 +222,18 @@ export function App() {
     localStorage.setItem('xenon.tweaks', JSON.stringify({ ...tweaks, v: 2 }));
   }, [tweaks]);
 
-  const breadcrumbs: readonly string[] = BREADCRUMBS[route];
+  // An open build is the last crumb, and "Builds" before it leads back to the list.
+  const breadcrumbs: readonly string[] = buildName
+    ? [...BREADCRUMBS.builds, buildName]
+    : BREADCRUMBS[route];
 
   const goTo = (r: RouteKey) => {
-    setBuildOpen(null);
     setItem(null);
     setRoute(r);
   };
 
   const openBuildByName = (name: string) => {
-    setBuildOpen(name);
-    setBuildsKey((k) => k + 1);
-    setItem(null);
+    setItem(name);
     setRoute('builds');
   };
   // A device picked in the palette opens on Remote control; the key remounts the screen so it
@@ -275,7 +276,7 @@ export function App() {
           onOpenSession={openItem}
         />
       ),
-      builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
+      builds: <BuildsPage open={item} onOpenChange={openItem} />,
       healing: <SelectorHealthScreen />,
       devices: <DevicesScreen onOpenDevice={openDevice} openId={item} onOpenChange={openItem} />,
       remote: (
@@ -315,6 +316,7 @@ export function App() {
       <main style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
         <Topbar
           breadcrumbs={breadcrumbs}
+          onBreadcrumb={buildName ? () => openItem(null) : undefined}
           onOpenTweaks={() => setTweaksOpen((o) => !o)}
           tweaksAvailable
           onOpenPalette={() => setPaletteOpen(true)}

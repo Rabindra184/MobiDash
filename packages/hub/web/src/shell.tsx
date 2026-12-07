@@ -428,9 +428,11 @@ export const Topbar = ({
         icon={<Menu size={16} />}
         className="lg:hidden flex-none !px-2"
       />
+      {/* From 768px the trail takes its own width but may shrink: a long last crumb (a build's
+          name) is cut, never pushing the bar's controls off the page. */}
       <nav
         aria-label="Breadcrumb"
-        className="flex items-center gap-2 text-sm min-w-0 flex-1 md:flex-none"
+        className="flex items-center gap-2 text-sm min-w-0 flex-1 md:flex-initial"
       >
         {breadcrumbs ? (
           breadcrumbs.map((c, i) => {

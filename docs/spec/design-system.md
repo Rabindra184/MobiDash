@@ -115,6 +115,11 @@ Nothing is set below the caption's 12px, and sizes stay on the scale (no 11px or
 - Table rows: 32px by default ("Med" in Tweaks); 28px ("Dense") and 40px ("Roomy") on request.
 - Sidebar 216px (56px as icons). Content up to 1280px wide.
 - Empty lists that are good news ("Nothing needs attention") take one line, not a block.
+- A page's list leads. Figures about the list are one line above it without a panel (`heading`
+  size, a caption over each), and a chart of them opens on demand, remembered in the browser
+  (Builds, and the performance trend on Sessions and on a build's page). A page about one thing
+  (a build) starts with a few labelled lines, not a row of boxes; where two lists describe it
+  (tests, sessions) they are tabs of one panel, and its filters sit in that panel's toolbar.
 - Radius: 6px controls and inputs, 12px cards and panels, full circle for avatars and status dots.
 - Depth: a 1px `--line` border first. Menus, popovers and dialogs add one soft layered shadow
   (`0 2px 2px rgb(0 0 0 / 4%), 0 8px 16px -4px rgb(0 0 0 / 8%)`; in dark mode, a lighter border
@@ -158,7 +163,9 @@ Nothing is set below the caption's 12px, and sizes stay on the scale (no 11px or
   is a history entry, and the tab's title names the page. A device's drawer and a session's
   evidence panel have addresses too (`#/devices/<Device.id>`, `#/sessions/<id>`): opening or
   closing one is a history entry, and an id the viewer cannot see, or that does not exist, opens
-  the page alone and drops the id. Opening a bare `/xenon/` shows the
+  the page alone and drops the id. A build's page is addressed by its name in the query
+  (`#/builds?name=<name>`, never in the path: a name is any text), with the same rules; the top
+  bar's trail names the build, and its "Builds" crumb leads back to the list. Opening a bare `/xenon/` shows the
   last page this browser showed, and a sign-in through Microsoft or another provider (which comes
   back to a bare `/xenon/`) opens on the page its link named; an `org=` a sign-in link carried in the
   hash stays in it. Hash routes that are not pages (`#/wall`, share, consent,

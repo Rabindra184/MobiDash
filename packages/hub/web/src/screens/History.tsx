@@ -1,7 +1,6 @@
 // The organisation's session history on the v1 API (EXE-012, EXE-019): the Sessions page with its
 // totals, filters and export, and the Builds page, which groups sessions by `xenon:build`.
 
-import { resultCard } from '../testResultsModel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import {
@@ -11,7 +10,8 @@ import {
   EmptyState,
   FieldError,
   IconBuilds,
-  IconChevRight,
+  IconChevDown,
+  IconChevUp,
   IconCopy,
   IconDownload,
   IconSearch,
@@ -32,7 +32,7 @@ import { SessionEvidence } from './SessionEvidence';
 import { Player } from './RecordingPlayer';
 import { PerformanceTrend } from './PerformanceTrend';
 import { BuildSource } from './BuildSource';
-import { TestsPanel } from './BuildTests';
+import { TestsList } from './BuildTests';
 import {
   downloadRuns,
   fetchFailedRuns,
@@ -43,16 +43,10 @@ import {
   fetchV1Builds,
   keepSession,
 } from '../api';
-import type {
-  BuildDevice,
-  BuildSummary,
-  RecentManualSession,
-  RunFilter,
-  RunSession,
-  RunSummary,
-} from '../api';
+import type { BuildSummary, RecentManualSession, RunFilter, RunSession, RunSummary } from '../api';
 import type { V1Session } from '../types';
 import { buildKey, padDays } from '../runModel';
+import { testCountParts } from '../testResultsModel';
 import { deletedIn, failureWords, manualStatus } from '../manualSessionModel';
 import { formatDur, relTime } from '../format';
 
@@ -121,13 +115,6 @@ const statusWord = (status: string): string =>
   ] ?? status;
 
 const titleOf = (s: RunSession) => s.name ?? s.id.slice(0, 8);
-const RESULT_COLOR = {
-  Passed: 'var(--state-ok)',
-  Failed: 'var(--state-error)',
-  Running: 'var(--state-busy)',
-  'No verdict': 'var(--state-off)',
-} as const;
-
 const rate = (passed: number, failed: number) =>
   passed + failed > 0 ? Math.round((passed / (passed + failed)) * 100) : null;
 
@@ -477,8 +464,14 @@ function SessionTable({
   openAt,
   onOpenChange,
   refresh,
+  listHidden,
 }: {
   filter: RunFilter;
+  /**
+   * Keeps the list loaded but out of sight (another tab of the panel is showing); an open
+   * session's evidence still shows.
+   */
+  listHidden?: boolean;
   /**
    * A moment to open the session's evidence at (a test's start): its timeline marks the entry
    * there and its recording starts there.
@@ -541,225 +534,227 @@ function SessionTable({
           onInspect={onInspect}
         />
       )}
-      {error && <LoadError error={error} />}
-      {loading && sessions.length === 0 && (
-        <div
-          aria-busy="true"
-          style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
-        >
-          {[0, 1, 2].map((i) => (
-            <Skeleton key={i} height={20} />
-          ))}
-        </div>
-      )}
-      {!loading && !error && sessions.length === 0 && empty}
-      {sessions.length > 0 && (
-        // With a sticky header, no scroll container of its own: the header sticks to the page's
-        // scroll at desktop width, and below 1280px tokens.css lets the table scroll sideways.
-        <div style={stickyHeader ? undefined : { overflowX: 'auto' }}>
-          <table className="ds-table">
-            <thead>
-              <tr>
-                <th scope="col" style={th}>
-                  Session
-                </th>
-                <th scope="col" style={th}>
-                  Status
-                </th>
-                {!hideBuild && (
+      <div hidden={listHidden}>
+        {error && <LoadError error={error} />}
+        {loading && sessions.length === 0 && (
+          <div
+            aria-busy="true"
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
+          >
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} height={20} />
+            ))}
+          </div>
+        )}
+        {!loading && !error && sessions.length === 0 && empty}
+        {sessions.length > 0 && (
+          // With a sticky header, no scroll container of its own: the header sticks to the page's
+          // scroll at desktop width, and below 1280px tokens.css lets the table scroll sideways.
+          <div style={stickyHeader ? undefined : { overflowX: 'auto' }}>
+            <table className="ds-table">
+              <thead>
+                <tr>
                   <th scope="col" style={th}>
-                    Build
+                    Session
                   </th>
-                )}
-                <th scope="col" style={th}>
-                  Device
-                </th>
-                <th scope="col" style={th}>
-                  Started
-                </th>
-                <th scope="col" className="num" style={th}>
-                  Length
-                </th>
-                <th scope="col" style={th}>
-                  Tags
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {sessions.map((s) => (
-                <tr
-                  key={s.id}
-                  style={openId === s.id ? { background: 'var(--surface-inset)' } : undefined}
-                >
-                  <td style={{ maxWidth: 320 }}>
-                    {/* One line: a long name is cut, never the recording mark pushed under it. */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                      <button
-                        type="button"
-                        onClick={() => setOpenId(s.id)}
-                        className={s.name ? 'primary' : 'primary mono'}
-                        title={s.name ? `Open ${s.name}` : s.id}
-                        style={{ ...linkStyle, minWidth: 0, ...truncate }}
-                      >
-                        {titleOf(s)}
-                      </button>
-                      {s.origin === 'manual' && (
-                        <span
-                          title="Take control on the dashboard, kept by its tester"
-                          style={{ flex: 'none', fontSize: 12, color: 'var(--text-muted)' }}
-                        >
-                          Manual
-                        </span>
-                      )}
-                      {s.recording && (
-                        <span
-                          title="Recorded"
-                          aria-label="Recorded"
-                          role="img"
-                          style={{
-                            flex: 'none',
-                            display: 'inline-flex',
-                            color: 'var(--text-muted)',
-                          }}
-                        >
-                          <IconVideo size={14} />
-                        </span>
-                      )}
-                    </div>
-                    {s.failureReason && (
-                      <div
-                        title={s.failureReason}
-                        style={{
-                          fontSize: 12,
-                          color: 'var(--text-muted)',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {s.failureReason}
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    {manualStatus(s) === 'Running' ? (
-                      <StatusBadge status="running" size="sm" />
-                    ) : manualStatus(s) === 'Ended' ? (
-                      // A manual session has no result: never passed or failed.
-                      <Status tone="off" size="sm">
-                        Ended
-                      </Status>
-                    ) : ['passed', 'failed', 'running'].includes(statusWord(s.status)) ? (
-                      <StatusBadge status={statusWord(s.status)} size="sm" />
-                    ) : (
-                      <Status tone="off" size="sm">
-                        <span title={s.status}>No verdict</span>
-                      </Status>
-                    )}
-                    {s.performance === 'breached' && (
-                      <div style={{ marginTop: 2 }}>
-                        <Status tone="warn" size="sm">
-                          <span title="Over its xenon:performanceThresholds">Over limit</span>
-                        </Status>
-                      </div>
-                    )}
-                  </td>
+                  <th scope="col" style={th}>
+                    Status
+                  </th>
                   {!hideBuild && (
-                    <td>
-                      {s.build ? (
-                        onBuild ? (
-                          <button
-                            type="button"
-                            onClick={() => onBuild(s.build!)}
-                            title={`Show build ${s.build}`}
-                            style={{
-                              ...linkStyle,
-                              ...truncate,
-                              display: 'block',
-                              maxWidth: BUILD_NAME_MAX,
-                              color: 'var(--text-secondary)',
-                            }}
-                          >
-                            {s.build}
-                          </button>
-                        ) : (
-                          <span
-                            title={s.build}
-                            style={{
-                              ...truncate,
-                              display: 'block',
-                              maxWidth: BUILD_NAME_MAX,
-                              color: 'var(--text-secondary)',
-                            }}
-                          >
-                            {s.build}
-                          </span>
-                        )
-                      ) : (
-                        <span style={{ color: 'var(--text-muted)' }}>—</span>
-                      )}
-                    </td>
+                    <th scope="col" style={th}>
+                      Build
+                    </th>
                   )}
-                  <td>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <PlatformBadge os={s.platform} size={14} />
-                      <span style={{ whiteSpace: 'nowrap' }}>{s.deviceName ?? s.udid}</span>
-                      {s.version && (
-                        <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                          {s.version}
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td
-                    className="tabnum"
-                    style={{ whiteSpace: 'nowrap' }}
-                    title={new Date(s.startedAt).toLocaleString()}
+                  <th scope="col" style={th}>
+                    Device
+                  </th>
+                  <th scope="col" style={th}>
+                    Started
+                  </th>
+                  <th scope="col" className="num" style={th}>
+                    Length
+                  </th>
+                  <th scope="col" style={th}>
+                    Tags
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {sessions.map((s) => (
+                  <tr
+                    key={s.id}
+                    style={openId === s.id ? { background: 'var(--surface-inset)' } : undefined}
                   >
-                    {relTime(s.startedAt)}
-                  </td>
-                  <td className="num" style={{ whiteSpace: 'nowrap' }}>
-                    {s.endedAt ? formatDur(s.endedAt - s.startedAt) : '—'}
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                      {s.tags.map((t) => (
+                    <td style={{ maxWidth: 320 }}>
+                      {/* One line: a long name is cut, never the recording mark pushed under it. */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                         <button
-                          key={t}
                           type="button"
-                          onClick={onTag ? () => onTag(t) : undefined}
-                          disabled={!onTag}
-                          title={onTag ? `Show sessions tagged ${t}` : undefined}
-                          className="mono"
+                          onClick={() => setOpenId(s.id)}
+                          className={s.name ? 'primary' : 'primary mono'}
+                          title={s.name ? `Open ${s.name}` : s.id}
+                          style={{ ...linkStyle, minWidth: 0, ...truncate }}
+                        >
+                          {titleOf(s)}
+                        </button>
+                        {s.origin === 'manual' && (
+                          <span
+                            title="Take control on the dashboard, kept by its tester"
+                            style={{ flex: 'none', fontSize: 12, color: 'var(--text-muted)' }}
+                          >
+                            Manual
+                          </span>
+                        )}
+                        {s.recording && (
+                          <span
+                            title="Recorded"
+                            aria-label="Recorded"
+                            role="img"
+                            style={{
+                              flex: 'none',
+                              display: 'inline-flex',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            <IconVideo size={14} />
+                          </span>
+                        )}
+                      </div>
+                      {s.failureReason && (
+                        <div
+                          title={s.failureReason}
                           style={{
                             fontSize: 12,
-                            lineHeight: '18px',
-                            padding: '0 6px',
-                            border: '1px solid var(--line)',
-                            borderRadius: 4,
-                            background: 'var(--surface-raised)',
-                            color: 'var(--text-secondary)',
-                            cursor: onTag ? 'pointer' : 'default',
+                            color: 'var(--text-muted)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
                           }}
                         >
-                          {t}
-                        </button>
-                      ))}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {more && (
-        <div style={{ padding: 12, display: 'flex', justifyContent: 'center' }}>
-          <Btn variant="secondary" size="md" onClick={more} disabled={loading}>
-            {loading ? 'Loading…' : 'Show older sessions'}
-          </Btn>
-        </div>
-      )}
+                          {s.failureReason}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {manualStatus(s) === 'Running' ? (
+                        <StatusBadge status="running" size="sm" />
+                      ) : manualStatus(s) === 'Ended' ? (
+                        // A manual session has no result: never passed or failed.
+                        <Status tone="off" size="sm">
+                          Ended
+                        </Status>
+                      ) : ['passed', 'failed', 'running'].includes(statusWord(s.status)) ? (
+                        <StatusBadge status={statusWord(s.status)} size="sm" />
+                      ) : (
+                        <Status tone="off" size="sm">
+                          <span title={s.status}>No verdict</span>
+                        </Status>
+                      )}
+                      {s.performance === 'breached' && (
+                        <div style={{ marginTop: 2 }}>
+                          <Status tone="warn" size="sm">
+                            <span title="Over its xenon:performanceThresholds">Over limit</span>
+                          </Status>
+                        </div>
+                      )}
+                    </td>
+                    {!hideBuild && (
+                      <td>
+                        {s.build ? (
+                          onBuild ? (
+                            <button
+                              type="button"
+                              onClick={() => onBuild(s.build!)}
+                              title={`Show build ${s.build}`}
+                              style={{
+                                ...linkStyle,
+                                ...truncate,
+                                display: 'block',
+                                maxWidth: BUILD_NAME_MAX,
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {s.build}
+                            </button>
+                          ) : (
+                            <span
+                              title={s.build}
+                              style={{
+                                ...truncate,
+                                display: 'block',
+                                maxWidth: BUILD_NAME_MAX,
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {s.build}
+                            </span>
+                          )
+                        ) : (
+                          <span style={{ color: 'var(--text-muted)' }}>—</span>
+                        )}
+                      </td>
+                    )}
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <PlatformBadge os={s.platform} size={14} />
+                        <span style={{ whiteSpace: 'nowrap' }}>{s.deviceName ?? s.udid}</span>
+                        {s.version && (
+                          <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                            {s.version}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td
+                      className="tabnum"
+                      style={{ whiteSpace: 'nowrap' }}
+                      title={new Date(s.startedAt).toLocaleString()}
+                    >
+                      {relTime(s.startedAt)}
+                    </td>
+                    <td className="num" style={{ whiteSpace: 'nowrap' }}>
+                      {s.endedAt ? formatDur(s.endedAt - s.startedAt) : '—'}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        {s.tags.map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={onTag ? () => onTag(t) : undefined}
+                            disabled={!onTag}
+                            title={onTag ? `Show sessions tagged ${t}` : undefined}
+                            className="mono"
+                            style={{
+                              fontSize: 12,
+                              lineHeight: '18px',
+                              padding: '0 6px',
+                              border: '1px solid var(--line)',
+                              borderRadius: 4,
+                              background: 'var(--surface-raised)',
+                              color: 'var(--text-secondary)',
+                              cursor: onTag ? 'pointer' : 'default',
+                            }}
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {more && (
+          <div style={{ padding: 12, display: 'flex', justifyContent: 'center' }}>
+            <Btn variant="secondary" size="md" onClick={more} disabled={loading}>
+              {loading ? 'Loading…' : 'Show older sessions'}
+            </Btn>
+          </div>
+        )}
+      </div>
     </>
   );
 }
@@ -1202,12 +1197,26 @@ export function SessionsPage({
 
 // ───────── Builds page ─────────
 
-export function BuildsPage({ initialBuild }: { initialBuild?: string | null }) {
-  const [open, setOpen] = useState<string | null>(initialBuild ?? null);
+/**
+ * The list of builds, or the one the address names (`#/builds?name=`): opening and closing a
+ * build is a history entry, so a build can be linked, reloaded and left with Back.
+ */
+export function BuildsPage({
+  open,
+  onOpenChange,
+}: {
+  open: string | null;
+  onOpenChange: (name: string | null, opts?: { replace?: boolean }) => void;
+}) {
   return open ? (
-    <BuildView name={open} onBack={() => setOpen(null)} />
+    <BuildView
+      key={open}
+      name={open}
+      onBack={() => onOpenChange(null)}
+      onMissing={() => onOpenChange(null, { replace: true })}
+    />
   ) : (
-    <BuildList onOpen={setOpen} />
+    <BuildList onOpen={onOpenChange} />
   );
 }
 
@@ -1300,6 +1309,31 @@ function StatusTabs({
   );
 }
 
+// Whether the Builds list shows its day chart, per browser: the list comes first.
+const BUILDS_CHART_KEY = 'xenon.builds.chartOpen';
+const readChartOpen = () => {
+  try {
+    return localStorage.getItem(BUILDS_CHART_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
+/** One figure of a summary line: a caption, its value, and a note beside the value. */
+function Figure({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs leading-4 text-text-muted">{label}</dt>
+      <dd className="m-0 mt-0.5 flex flex-wrap items-baseline gap-x-2">
+        <span className="tabnum text-[20px] font-semibold leading-7 tracking-[-0.4px] text-ink">
+          {value}
+        </span>
+        {note}
+      </dd>
+    </div>
+  );
+}
+
 function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
   const [period, setPeriod] = useState<Period>('30d');
   const [search, setSearch] = useState('');
@@ -1308,6 +1342,15 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
   const [builds, setBuilds] = useState<BuildSummary[] | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [chartOpen, setChartOpenState] = useState(readChartOpen);
+  const setChartOpen = (v: boolean) => {
+    setChartOpenState(v);
+    try {
+      localStorage.setItem(BUILDS_CHART_KEY, v ? '1' : '0');
+    } catch {
+      // Private mode: the choice lasts for this page only.
+    }
+  };
   // `since` is taken when the period changes, not on every render: it keys the requests.
   const [since, setSince] = useState(() => sinceOf(period));
   useEffect(() => setSince(sinceOf(period)), [period]);
@@ -1325,7 +1368,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
       live = false;
     };
   }, [q, since]);
-  // The overview covers the period, not the search: it is the state of the lab, not of a query.
+  // The summary covers the period, not the search: it is the state of the lab, not of a query.
   const overview = useSummary(since ? { since } : {});
 
   const counts: Record<string, number | undefined> = builds
@@ -1337,14 +1380,6 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
       }
     : {};
   const rows = (builds ?? []).filter((b) => !chip || b.status === chip);
-  const attention = (builds ?? [])
-    .filter((b) => b.status === 'failed' || b.status === 'running')
-    .sort(
-      (a, b) =>
-        Number(b.status === 'failed') - Number(a.status === 'failed') ||
-        Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt),
-    )
-    .slice(0, 5);
   const cur = overview?.current;
   const now = cur ? rate(cur.passed, cur.failed) : null;
   const before = overview?.previous
@@ -1353,6 +1388,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
   const delta = now !== null && before !== null ? now - before : null;
   const daily = overview?.daily ?? null;
   const periodWords = period === 'all' ? null : PERIOD_WORDS[period];
+  const finished = cur ? cur.passed + cur.failed : 0;
 
   return (
     <Page
@@ -1380,129 +1416,69 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
         </div>
       )}
 
-      <section
-        aria-label="Overview"
-        className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] overflow-hidden rounded-card border border-line bg-raised"
-        style={sectionStyle}
-      >
-        <div className="flex min-w-0 flex-col p-5">
-          {!overview ? (
-            <Skeleton height={180} />
-          ) : (
-            <>
-              <div className="text-sm leading-5 font-medium text-text-secondary">
-                Session pass rate
-              </div>
-              <div className="mt-2 flex flex-wrap items-baseline gap-3">
-                <span className="tabnum text-[40px] leading-none font-semibold tracking-[-1.2px]">
-                  {now === null ? '—' : `${now}%`}
-                </span>
-                {delta !== null && periodWords && (
-                  <span
-                    className="tabnum text-xs font-medium"
-                    style={{
-                      color:
-                        delta === 0
-                          ? 'var(--text-muted)'
-                          : delta > 0
-                            ? 'var(--state-ok-text)'
-                            : 'var(--state-error-text)',
-                    }}
-                  >
-                    {delta === 0
-                      ? `No change on the ${periodWords} before`
-                      : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} points on the ${periodWords} before`}
+      {/* One line of figures, not a panel: the list below is what the page is for. */}
+      <section aria-label="Summary" className="flex flex-col gap-3" style={sectionStyle}>
+        {!overview ? (
+          <Skeleton height={48} />
+        ) : (
+          <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-3">
+            <dl className="m-0 flex min-w-0 flex-wrap gap-x-10 gap-y-3">
+              <Figure
+                label="Session pass rate"
+                value={now === null ? '—' : `${now}%`}
+                note={
+                  <span className="tabnum text-xs leading-4 text-text-muted">
+                    {finished > 0
+                      ? `${cur!.passed.toLocaleString()} of ${finished.toLocaleString()} finished`
+                      : 'No finished sessions'}
+                    {delta !== null && periodWords && (
+                      <>
+                        {' · '}
+                        <span
+                          style={{
+                            color:
+                              delta === 0
+                                ? undefined
+                                : delta > 0
+                                  ? 'var(--state-ok-text)'
+                                  : 'var(--state-error-text)',
+                          }}
+                        >
+                          {delta === 0
+                            ? `no change on the ${periodWords} before`
+                            : `${delta > 0 ? 'up' : 'down'} ${Math.abs(delta)} points on the ${periodWords} before`}
+                        </span>
+                      </>
+                    )}
                   </span>
-                )}
-              </div>
-              <div className="mt-1 text-xs leading-4 text-text-muted">
-                {cur && cur.passed + cur.failed > 0
-                  ? `${cur.passed.toLocaleString()} of ${(cur.passed + cur.failed).toLocaleString()} finished sessions passed`
-                  : 'No finished sessions'}
-              </div>
-
-              {daily && daily.length > 0 ? (
-                <div className="mt-5">
-                  <DayChart daily={padDays(daily, since, Date.now())} />
-                </div>
-              ) : (
-                <p className="m-0 mt-5 text-sm text-text-muted">
-                  Pick a period to see sessions day by day.
-                </p>
-              )}
-
-              <dl className="m-0 mt-5 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-line pt-4 sm:grid-cols-4">
-                {(
-                  [
-                    ['Builds', builds ? builds.length.toLocaleString() : '—'],
-                    ['Sessions', cur ? cur.total.toLocaleString() : '—'],
-                    [
-                      'Median session',
-                      cur?.medianDurationMs != null ? formatDur(cur.medianDurationMs) : '—',
-                    ],
-                    ['Running now', overview ? overview.runningNow.toLocaleString() : '—'],
-                  ] as const
-                ).map(([label, value]) => (
-                  <div key={label} className="min-w-0">
-                    <dt className="truncate text-xs text-text-muted">{label}</dt>
-                    <dd className="tabnum m-0 mt-0.5 text-[17px] font-semibold">{value}</dd>
-                  </div>
-                ))}
-              </dl>
-            </>
-          )}
-        </div>
-
-        <div className="flex min-w-0 flex-col border-t border-line bg-canvas lg:border-l lg:border-t-0">
-          <div className="flex items-center justify-between px-5 pb-2 pt-5">
-            <h2 className="m-0 text-sm font-semibold text-ink">Needs attention</h2>
-            <span className="tabnum text-xs text-text-muted">
-              {attention.length} {attention.length === 1 ? 'build' : 'builds'}
-            </span>
+                }
+              />
+              <Figure label="Sessions" value={cur ? cur.total.toLocaleString() : '—'} />
+              <Figure
+                label="Median session"
+                value={cur?.medianDurationMs != null ? formatDur(cur.medianDurationMs) : '—'}
+              />
+            </dl>
+            {daily && daily.length > 0 && (
+              <Btn
+                size="sm"
+                icon={chartOpen ? <IconChevUp size={14} /> : <IconChevDown size={14} />}
+                aria-expanded={chartOpen}
+                onClick={() => setChartOpen(!chartOpen)}
+              >
+                {chartOpen ? 'Hide days' : 'Sessions by day'}
+              </Btn>
+            )}
           </div>
-          {attention.length === 0 ? (
-            <p className="m-0 px-5 pb-5 text-sm text-text-muted">
-              {builds ? 'No build is failing or running.' : 'Reading builds…'}
-            </p>
-          ) : (
-            <ul className="m-0 list-none p-0 px-2 pb-3">
-              {attention.map((b) => (
-                <li key={buildKey(b)}>
-                  <button
-                    type="button"
-                    onClick={() => onOpen(b.name)}
-                    className="group flex w-full items-start gap-3 rounded-control px-3 py-2.5 text-left transition-colors duration-150 ease-out hover:bg-raised"
-                  >
-                    <span className="mt-1.5 flex-none">
-                      <StatusDot color={STATE_COLOR[BUILD_TONE[b.status].tone]} size={8} />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-ink" title={b.name}>
-                        {b.name}
-                      </span>
-                      <span
-                        className="block truncate text-xs leading-4"
-                        style={{
-                          color:
-                            b.status === 'failed' ? 'var(--state-error-text)' : 'var(--text-muted)',
-                        }}
-                      >
-                        {b.status === 'failed'
-                          ? b.tests && b.tests.total > 0
-                            ? `${b.tests.failed} failed of ${b.tests.total} tests`
-                            : `${b.failed} failed of ${b.total} sessions`
-                          : `${b.running} of ${b.total} sessions running · started ${relTime(Date.parse(b.startedAt))}`}
-                      </span>
-                    </span>
-                    <span className="mt-0.5 flex-none text-text-faint transition-colors duration-150 ease-out group-hover:text-text-secondary">
-                      <IconChevRight size={16} />
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        )}
+        {overview && chartOpen && daily && daily.length > 0 && (
+          <figure className="m-0 rounded-card border border-line bg-raised p-4">
+            <figcaption className="mb-3 text-[14px] font-semibold leading-5 tracking-[-0.14px] text-ink">
+              Finished sessions by day
+            </figcaption>
+            <DayChart daily={padDays(daily, since, Date.now())} />
+          </figure>
+        )}
       </section>
 
       <Panel noPad style={sectionStyle}>
@@ -1549,21 +1525,21 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
         )}
         {rows.length > 0 && (
           <div style={{ overflowX: 'auto' }}>
+            {/* A phone shows the build, its status and its results; the rest joins as the panel widens. */}
             <table className="ds-table">
               <thead>
                 <tr>
                   <th scope="col">Build</th>
                   <th scope="col">Status</th>
-                  <th scope="col">Results</th>
-                  <th scope="col" className="num">
+                  <th scope="col">Sessions</th>
+                  <th scope="col" className="num hidden md:table-cell">
                     Pass rate
                   </th>
-                  <th scope="col" className="num">
+                  <th scope="col" className="num hidden md:table-cell">
                     Duration
                   </th>
-                  <th scope="col">Last activity</th>
-                  <th scope="col">
-                    <span className="sr-only">Open</span>
+                  <th scope="col" className="hidden lg:table-cell">
+                    Last activity
                   </th>
                 </tr>
               </thead>
@@ -1579,7 +1555,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                       <td>
                         <button
                           type="button"
-                          className="primary"
+                          className="primary max-w-[180px] sm:max-w-[280px]"
                           title={b.name}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1588,7 +1564,6 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                           style={{
                             ...truncate,
                             display: 'block',
-                            maxWidth: 280,
                             background: 'none',
                             border: 0,
                             padding: 0,
@@ -1600,7 +1575,10 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                         >
                           {b.name}
                         </button>
-                        <div className="text-xs leading-4 text-text-muted">
+                        <div
+                          className="text-xs leading-4 text-text-muted"
+                          title={new Date(b.startedAt).toLocaleString()}
+                        >
                           Started {relTime(Date.parse(b.startedAt))}
                         </div>
                       </td>
@@ -1611,7 +1589,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                       </td>
                       <td>
                         <div className="flex items-center gap-3">
-                          <ResultBar {...b} />
+                          <ResultBar {...b} className="hidden h-1.5 w-28 sm:flex" />
                           <span className="tabnum whitespace-nowrap text-xs text-text-muted">
                             <span className="text-text-secondary">{b.passed}</span>/{b.total}
                             {b.failed > 0 && (
@@ -1623,7 +1601,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                         </div>
                       </td>
                       <td
-                        className="num tabnum"
+                        className="num tabnum hidden md:table-cell"
                         style={
                           r !== null && r < 90 ? { color: 'var(--state-error-text)' } : undefined
                         }
@@ -1631,16 +1609,16 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                         {r === null ? '—' : `${r}%`}
                       </td>
                       <td
-                        className="num tabnum"
+                        className="num tabnum hidden md:table-cell"
                         title="From the first session's start to the latest activity"
                       >
                         {formatDur(Math.max(0, spanOf(b)))}
                       </td>
-                      <td className="tabnum" title={new Date(b.lastActivityAt).toLocaleString()}>
+                      <td
+                        className="tabnum hidden lg:table-cell"
+                        title={new Date(b.lastActivityAt).toLocaleString()}
+                      >
                         {relTime(Date.parse(b.lastActivityAt))}
-                      </td>
-                      <td>
-                        <IconChevRight size={16} style={{ color: 'var(--text-faint)' }} />
                       </td>
                     </tr>
                   );
@@ -1660,9 +1638,34 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
   );
 }
 
-function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
+/** A count and its state: a dot and words, the count in the state's text colour when it failed. */
+function CountWord({ tone, children }: { tone: StateTone; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      <StatusDot color={STATE_COLOR[tone]} size={8} />
+      <span style={tone === 'error' ? { color: 'var(--state-error-text)' } : undefined}>
+        {children}
+      </span>
+    </span>
+  );
+}
+
+type BuildTab = 'tests' | 'sessions';
+
+function BuildView({
+  name,
+  onBack,
+  onMissing,
+}: {
+  name: string;
+  onBack: () => void;
+  /** The address named a build that does not exist, or that this viewer cannot see. */
+  onMissing: () => void;
+}) {
   const [build, setBuild] = useState<BuildSummary | null>(null);
   const [error, setError] = useState<Error | null>(null);
+  // Tests lead when the build has any; until it is read, neither is chosen.
+  const [chosenTab, setTab] = useState<BuildTab | null>(null);
   const [status, setStatus] = useState('');
   const [device, setDevice] = useState('');
   const [tag, setTag] = useState<string | null>(null);
@@ -1678,11 +1681,18 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
     (id: string | null) => setOpen(id ? { id, at: null } : null),
     [],
   );
+  const missing = useRef(onMissing);
+  missing.current = onMissing;
   useEffect(() => {
     let live = true;
     fetchV1Build(name)
       .then((b) => live && setBuild(b))
-      .catch((err) => live && setError(err));
+      .catch((err) => {
+        if (!live) return;
+        // Like a device or a session the address names: the list alone, and the name dropped.
+        if ((err as { status?: number })?.status === 404) missing.current();
+        else setError(err);
+      });
     return () => {
       live = false;
     };
@@ -1704,21 +1714,21 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
     ...(status ? { status: status as RunFilter['status'] } : {}),
     ...unfiltered,
   };
-  // The status tabs count every status of what the device and search leave in.
+  // The status filter counts every status of what the device and search leave in.
   const all = useSummary(unfiltered);
   // The reasons are of the whole build, whichever device or reason is chosen.
   const whole = useSummary({ build: name });
-  const statusCounts: Record<string, number | undefined> = all
-    ? {
-        '': all.current.total,
-        passed: all.current.passed,
-        failed: all.current.failed,
-        running: all.current.running,
-        other: all.current.other,
-      }
-    : {};
-  const deviceTone = (d: BuildDevice): StateTone =>
-    d.failed > 0 ? 'error' : d.running > 0 ? 'warn' : d.passed > 0 ? 'ok' : 'off';
+  const statusOptions: [string, string][] = STATUS_OPTIONS.map(([key, label]) => {
+    const n = all ? (key === '' ? all.current.total : all.current[key as 'passed']) : undefined;
+    return [key, n === undefined ? label : `${label} (${n.toLocaleString()})`];
+  });
+  const deviceOptions: [string, string][] = [
+    ['', 'All'],
+    ...devices.map((d): [string, string] => [
+      d.udid,
+      `${d.name}${d.failed > 0 ? ` (${d.failed} failed)` : d.running > 0 ? ` (${d.running} running)` : ''}`,
+    ]),
+  ];
 
   /** Every failed session of the build, not just the loaded page: one per line, with its reason. */
   const copyFailed = async () => {
@@ -1747,32 +1757,49 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
     }
   };
 
-  const card = build ? resultCard(build) : null;
+  /** Drops the failure reason and the Failed status it set, but not a status chosen since. */
+  const clearReason = () => {
+    setCategory(null);
+    if (status === 'failed') setStatus('');
+  };
+
+  const r = build ? rate(build.passed, build.failed) : null;
   const reasons = whole?.failureCategories ?? [];
+  const tests = build?.tests ?? null;
+  const tab: BuildTab = tests ? (chosenTab ?? 'tests') : 'sessions';
+  const dt = 'text-text-muted';
+  const dd = 'm-0 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1';
 
   return (
     <Page
       title={
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          {name}
+        <span className="inline-flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="min-w-0 break-words">{name}</span>
           {build && (
             <Status tone={BUILD_TONE[build.status].tone}>{BUILD_TONE[build.status].label}</Status>
           )}
         </span>
       }
       subtitle={
-        build
-          ? `Started ${new Date(build.startedAt).toLocaleString()}${
-              devices.length > 1 ? ` · ${devices.length} devices` : ''
-            } · ${
-              build.status === 'running'
-                ? `${formatDur(Math.max(0, spanOf(build)))} so far`
-                : `took ${formatDur(Math.max(0, spanOf(build)))}`
-            }`
-          : undefined
+        build ? (
+          <>
+            <span title={new Date(build.startedAt).toLocaleString()}>
+              Started {relTime(Date.parse(build.startedAt))}
+            </span>
+            {' · '}
+            {build.status === 'running'
+              ? `${formatDur(Math.max(0, spanOf(build)))} so far`
+              : `took ${formatDur(Math.max(0, spanOf(build)))}`}
+            {devices.length > 1 ? ` · ${devices.length} devices` : ''}
+          </>
+        ) : undefined
       }
       right={
         <div className="flex flex-wrap items-center gap-2">
+          {/* From 768px the top bar's "Builds" crumb leads back; below it only names this build. */}
+          <Btn variant="secondary" size="md" onClick={onBack} className="md:hidden">
+            ← All builds
+          </Btn>
           <Btn
             variant="secondary"
             size="md"
@@ -1786,244 +1813,181 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
         </div>
       }
     >
-      <div>
-        <Btn variant="secondary" size="sm" onClick={onBack}>
-          ← All builds
-        </Btn>
-      </div>
       {error && <FieldError>{error.message}</FieldError>}
       {message && (
         <div role="status" className="text-sm text-text-secondary">
           {message}
         </div>
       )}
-
-      {build && <BuildSource info={build.info} tests={build.tests} />}
+      {!build && !error && <Skeleton height={72} />}
 
       {build && (
-        <section
-          aria-label="Progress"
-          className="rounded-card border border-line bg-raised p-5"
-          style={sectionStyle}
-        >
-          <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
-            <div>
-              <div className="text-sm leading-5 font-medium text-text-secondary">
-                {build.running > 0 ? 'Progress' : 'Result'}
-              </div>
-              <div className="mt-1.5 flex items-baseline gap-2">
-                <span className="tabnum text-[34px] leading-none font-semibold tracking-[-1px]">
-                  {card!.done}
-                </span>
-                <span className="tabnum text-[15px] text-text-muted">{card!.of}</span>
-              </div>
-              {card!.sessions && (
-                <div className="tabnum mt-2 text-xs text-text-muted">{card!.sessions}</div>
-              )}
-            </div>
-            <dl className="m-0 flex flex-wrap gap-x-8 gap-y-3">
-              {card!.counts.map(({ label, value }) => (
-                <div key={label}>
-                  <dt className="flex items-center gap-1.5 text-xs text-text-muted">
-                    <StatusDot color={RESULT_COLOR[label]} size={8} />
-                    {label}
-                  </dt>
-                  <dd
-                    className="tabnum m-0 mt-0.5 text-xl font-semibold"
-                    style={
-                      label === 'Failed' && value > 0
-                        ? { color: 'var(--state-error-text)' }
-                        : undefined
-                    }
-                  >
-                    {value}
-                  </dd>
-                </div>
-              ))}
-              {(build.overLimit ?? 0) > 0 && (
-                <div>
-                  <dt className="flex items-center gap-1.5 text-xs text-text-muted">
-                    <StatusDot color="var(--state-warn)" size={8} />
-                    Over limit
-                  </dt>
-                  <dd className="tabnum m-0 mt-0.5 text-xl font-semibold">{build.overLimit}</dd>
-                </div>
-              )}
-              <div className="border-l border-line pl-8">
-                <dt className="text-xs text-text-muted">Pass rate</dt>
-                <dd className="tabnum m-0 mt-0.5 text-xl font-semibold">
-                  {card!.rate === null ? '—' : `${card!.rate}%`}
+        // The build in three lines, tests before the sessions that ran them, then why it failed.
+        <section aria-label="Result" className="flex flex-col gap-3" style={sectionStyle}>
+          <BuildSource info={build.info} />
+          <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-6 gap-y-2 text-sm leading-5">
+            {tests && (
+              <>
+                <dt className={dt}>Tests</dt>
+                <dd className={dd}>
+                  <span className="tabnum font-semibold text-ink">
+                    {tests.total.toLocaleString()}
+                  </span>
+                  {testCountParts(tests).map((p) => (
+                    <CountWord key={p.key} tone={p.tone}>
+                      {p.count.toLocaleString()} {p.word}
+                    </CountWord>
+                  ))}
                 </dd>
-              </div>
-            </dl>
-          </div>
-          <ResultBar {...card!.bar} className="mt-5 h-2.5 w-full" />
+              </>
+            )}
+            <dt className={dt}>Sessions</dt>
+            <dd className={dd}>
+              <span className="tabnum font-semibold text-ink">{build.total.toLocaleString()}</span>
+              {build.failed > 0 && (
+                <CountWord tone="error">{build.failed.toLocaleString()} failed</CountWord>
+              )}
+              {build.running > 0 && (
+                <CountWord tone="busy">{build.running.toLocaleString()} running</CountWord>
+              )}
+              {build.passed > 0 && (
+                <CountWord tone="ok">{build.passed.toLocaleString()} passed</CountWord>
+              )}
+              {(build.overLimit ?? 0) > 0 && (
+                <CountWord tone="warn">
+                  <span title="Over their xenon:performanceThresholds">
+                    {build.overLimit!.toLocaleString()} over limit
+                  </span>
+                </CountWord>
+              )}
+              {r !== null && <span className="tabnum text-text-muted">{r}% pass rate</span>}
+            </dd>
+            {reasons.length > 0 && (
+              <>
+                <dt className={dt}>Failed with</dt>
+                <dd className={`${dd} gap-x-2`}>
+                  {reasons.map((c) => {
+                    const on = category === c.category;
+                    return (
+                      <Btn
+                        key={c.category}
+                        size="sm"
+                        aria-pressed={on}
+                        active={on}
+                        title={
+                          on
+                            ? 'Show every session again'
+                            : `Show the sessions that failed with ${sentence(c.category).toLowerCase()}`
+                        }
+                        onClick={() => {
+                          if (on) clearReason();
+                          else {
+                            setCategory(c.category);
+                            setStatus('failed');
+                          }
+                          setTab('sessions');
+                        }}
+                      >
+                        {sentence(c.category)}
+                        <span className="tabnum font-normal text-text-muted">{c.count}</span>
+                      </Btn>
+                    );
+                  })}
+                </dd>
+              </>
+            )}
+          </dl>
+          <ResultBar {...build} className="h-1.5 w-full" />
         </section>
       )}
 
-      {/* Only a build with test results (an older Hub sends no `tests`) asks for its tests. */}
-      {build?.tests ? (
-        <TestsPanel build={name} onOpenSession={(id, at) => setOpen({ id, at })} />
-      ) : null}
-
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
-        <Panel noPad style={{ ...sectionStyle, minWidth: 0 }}>
-          <StatusTabs
-            label="Status"
-            value={status}
-            onChange={setStatus}
-            options={STATUS_OPTIONS.map(([key, label]) => [
-              key,
-              key === '' ? 'All sessions' : label,
-            ])}
-            counts={statusCounts}
-          />
-          <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
-            <Input
-              icon={<IconSearch size={14} />}
-              placeholder="Search name, device, failure"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
+      {build && (
+        <Panel
+          noPad
+          title={tests ? undefined : 'Sessions'}
+          style={{ ...sectionStyle, minWidth: 0 }}
+        >
+          {tests && (
+            <StatusTabs
+              label="Tests or sessions"
+              value={tab}
+              onChange={(v) => setTab(v as BuildTab)}
+              options={[
+                ['tests', 'Tests'],
+                ['sessions', 'Sessions'],
+              ]}
+              counts={{ tests: tests.total, sessions: build.total }}
             />
-            {device && (
-              <ActiveFilter
-                label="Device"
-                value={devices.find((d) => d.udid === device)?.name ?? device}
-                onClear={() => setDevice('')}
+          )}
+          {/* Both stay mounted: an opened test, a filter and a scrolled list survive a look at the other. */}
+          {tests && (
+            <div role="tabpanel" aria-label="Tests" hidden={tab !== 'tests'}>
+              <TestsList build={name} onOpenSession={(id, at) => setOpen({ id, at })} />
+            </div>
+          )}
+          <div
+            role={tests ? 'tabpanel' : undefined}
+            aria-label={tests ? 'Sessions' : undefined}
+            hidden={tab !== 'sessions'}
+          >
+            {/* No overflow clipping here: the filter menus hang below the toolbar. */}
+            <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
+              <FilterPill
+                label="status"
+                value={status}
+                setValue={setStatus}
+                options={statusOptions}
               />
-            )}
-            {category && (
-              <ActiveFilter
-                label="Failure"
-                value={sentence(category)}
-                onClear={() => setCategory(null)}
+              {devices.length > 1 && (
+                <FilterPill
+                  label="device"
+                  value={device}
+                  setValue={setDevice}
+                  options={deviceOptions}
+                />
+              )}
+              <Input
+                icon={<IconSearch size={14} />}
+                placeholder="Search name, device, failure"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
               />
-            )}
-            {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
+              {category && (
+                <ActiveFilter
+                  label="Failure"
+                  value={sentence(category)}
+                  onClear={clearReason}
+                  plain
+                />
+              )}
+              {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
+            </div>
           </div>
+          {/* Outside the hidden panel: a session opened from a test shows its evidence over Tests. */}
           <SessionTable
             filter={filter}
             onTag={setTag}
             hideBuild
+            listHidden={tab !== 'sessions'}
             openId={open?.id ?? null}
             openAt={open?.at ?? null}
             onOpenChange={onOpenChange}
             empty={<EmptyState icon={IconSessions} title="No sessions match" compact />}
           />
         </Panel>
+      )}
 
-        <aside className="flex min-w-0 flex-col gap-6">
-          {devices.length > 0 && (
-            <section
-              aria-label="Devices"
-              className="rounded-card border border-line bg-raised"
-              style={sectionStyle}
-            >
-              <div className="flex items-baseline justify-between px-4 pb-1 pt-4">
-                <h2 className="m-0 text-sm font-semibold text-ink">Devices</h2>
-                <span className="text-xs text-text-muted">Select to filter</span>
-              </div>
-              <ul className="m-0 list-none p-2">
-                {devices.map((d) => {
-                  const on = device === d.udid;
-                  return (
-                    <li key={d.udid}>
-                      <button
-                        type="button"
-                        aria-pressed={on}
-                        onClick={() => setDevice(on ? '' : d.udid)}
-                        className={`flex w-full items-center gap-3 rounded-control px-2.5 py-2.5 text-left transition-colors duration-150 ease-out ${
-                          on ? 'bg-brand-soft' : 'hover:bg-inset'
-                        }`}
-                      >
-                        <span
-                          className={`relative grid h-8 w-8 flex-none place-items-center rounded-control border ${
-                            on
-                              ? 'border-brand/30 bg-raised text-brand-ink'
-                              : 'border-line bg-inset text-text-secondary'
-                          }`}
-                        >
-                          <PlatformBadge os={d.platform === 'ios' ? 'ios' : 'android'} size={14} />
-                          <span
-                            aria-hidden="true"
-                            className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-raised"
-                            style={{ background: STATE_COLOR[deviceTone(d)] }}
-                          />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center justify-between gap-2">
-                            <span className="truncate text-[13px] font-medium text-ink">
-                              {d.name}
-                            </span>
-                            <span
-                              className="tabnum flex-none text-xs text-text-muted"
-                              style={
-                                d.failed > 0 ? { color: 'var(--state-error-text)' } : undefined
-                              }
-                            >
-                              {d.failed > 0
-                                ? `${d.failed} failed`
-                                : d.running > 0
-                                  ? `${d.running} running`
-                                  : 'All passed'}
-                            </span>
-                          </span>
-                          <ResultBar {...d} className="mt-1.5 h-1 w-full" />
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
-
-          {reasons.length > 0 && (
-            <section
-              aria-label="Failure reasons"
-              className="rounded-card border border-line bg-raised p-4"
-              style={sectionStyle}
-            >
-              <h2 className="m-0 text-sm font-semibold text-ink">Why sessions failed</h2>
-              <ul className="m-0 mt-3 flex list-none flex-col gap-2 p-0">
-                {reasons.map((c) => {
-                  const on = category === c.category;
-                  return (
-                    <li key={c.category}>
-                      <button
-                        type="button"
-                        aria-pressed={on}
-                        onClick={() => {
-                          setCategory(on ? null : c.category);
-                          setStatus('failed');
-                        }}
-                        className="w-full rounded-control border px-3 py-2.5 text-left transition-colors duration-150 ease-out hover:bg-inset"
-                        style={{
-                          borderColor: on
-                            ? 'var(--state-error)'
-                            : 'color-mix(in srgb, var(--state-error) 20%, var(--line))',
-                        }}
-                      >
-                        <span className="flex items-center justify-between gap-2">
-                          <span className="truncate text-[13px] font-medium text-ink">
-                            {sentence(c.category)}
-                          </span>
-                          <span className="tabnum text-xs text-text-muted">
-                            {c.count} {c.count === 1 ? 'session' : 'sessions'}
-                          </span>
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
-        </aside>
-      </div>
-      {/* This build beside the builds before it (PERF-012). */}
-      <PerformanceTrend filter={{}} by="build" highlight={name} />
+      {/* This build beside the builds before it (PERF-012), one line until it is opened. */}
+      {build && (
+        <PerformanceTrend
+          filter={{}}
+          by="build"
+          highlight={name}
+          collapsible
+          openKey="xenon.builds.trendOpen"
+        />
+      )}
     </Page>
   );
 }

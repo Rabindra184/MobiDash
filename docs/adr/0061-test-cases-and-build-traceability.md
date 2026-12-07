@@ -272,7 +272,7 @@ their creation).
 ## Amendment: a build's verdict comes from its tests
 
 A build whose test cases have a verdict takes it (`BuildSummary.status`, the Builds list, its
-filter tabs and Needs attention) from their newest attempts, not from its sessions (`buildStatus`,
+filter tabs) from their newest attempts, not from its sessions (`buildStatus`,
 `RunHistory.ts`). The first real acceptance run showed why: its app-crash and failure-evidence
 specs end a session as failed on purpose, so every build of passing tests was listed as failed.
 The report is authoritative here as it is for a test's own verdict. Session counts (`total`,

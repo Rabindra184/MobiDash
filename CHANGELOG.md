@@ -10,7 +10,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - **A build's verdict comes from its tests** (ADR-0061 amended): a build with test cases is
   `failed` if a test's newest attempt failed, `passed` if one passed and none failed (skipped
   and not-run tests say nothing: the sessions decide), `running` while a session runs, instead of from its sessions, so a suite that fails
-  a session on purpose is no longer listed under Needs attention. Builds without test cases, and
+  a session on purpose is no longer a failed build in the list and its Failed filter. Builds without test cases, and
   every session count, are unchanged; a report-only build now carries its tests' verdict.
 
 - **Manual sessions send no session webhooks** (ADR-0059, amends ADR-0028): a person's take
@@ -109,6 +109,16 @@ xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the call
   `clear_pasted_clipboard`.
 - **A watched Android screen stays awake**: live views start scrcpy with `keep_active`, which
   changes no phone setting. Recordings do not.
+
+- **Builds pages show less at once** (`packages/hub/web`): a build's page has its own address
+  (`#/builds?name=<name>`), so it can be linked, reloaded and left with Back, and the top bar
+  names it. Its header is three labelled lines (tests, sessions, what the failures were) and a
+  result bar; Tests and Sessions are tabs of one panel, Tests first; the device list and the
+  status tabs are filters in the Sessions toolbar; the performance trend is one line until
+  opened. A test row shows the test's own words (what follows `#`), its whole id when opened, and
+  a variant only when the tests shown did not all run as the same one. The Builds list starts
+  with one line of figures (the day chart opens on demand) and drops "Needs attention", which
+  repeated the list's first rows; on a phone it shows the build, status and results.
 
 ### Fixed
 

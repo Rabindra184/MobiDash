@@ -55,9 +55,6 @@ export const testCountParts = (
 ): { key: keyof TestCounts; count: number; word: string; tone: Tone }[] =>
   COUNT_ORDER.filter((p) => t[p.key] > 0).map((p) => ({ ...p, count: t[p.key] }));
 
-export const testTotalWord = (total: number): string =>
-  `${total} test result${total === 1 ? '' : 's'}`;
-
 /**
  * A run URL is a link only when it is the shape the Hub stores (`buildInfoOf`,
  * src/testcases/identity.ts): at most 2000 characters, parseable, https, no user or password.
@@ -107,6 +104,38 @@ export function mergeTestPages(shown: TestRow[], page: TestRow[]): TestRow[] {
   return [...shown, ...page.filter((r) => !seen.has(r.testCase))];
 }
 
+/**
+ * A test id as the list words it. Runners write `suite#test`, so the row's line is the test's
+ * own words (what follows the first `#`) and the caption under it the suite the Hub stored, or
+ * else the id's own prefix. Only a `#` that joins the two is a cut: one after a space or an
+ * opening bracket (`item #2`, `pays[#3]`), or with no words after it, is part of the name, and
+ * the id is shown whole. The full id stays in the row's title and in the opened row.
+ */
+export function testWords(row: Pick<TestRow, 'testCase' | 'suite'>): {
+  title: string;
+  caption: string | null;
+} {
+  const at = row.testCase.indexOf('#');
+  const prefix = at > 0 ? row.testCase.slice(0, at) : '';
+  const own = at > 0 ? row.testCase.slice(at + 1).trim() : '';
+  const joins = /[^\s[({]$/.test(prefix) && own.length >= 3 && /\p{L}/u.test(own);
+  if (!joins) return { title: row.testCase, caption: row.suite || null };
+  return { title: own, caption: row.suite || prefix.trim() || null };
+}
+
+/**
+ * Whether the list names each verdict's variant. When every test shown ran as the one same
+ * variant (a build on Android only), the word on every row says nothing.
+ */
+export function variantsDiffer(rows: Pick<TestRow, 'variants'>[]): boolean {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (row.variants.length > 1) return true;
+    for (const v of row.variants) seen.add(v.variant);
+  }
+  return seen.size > 1;
+}
+
 export const newestAttempt = (v: TestVariant): TestAttempt | null =>
   v.attempts.length > 0 ? v.attempts[v.attempts.length - 1] : null;
 
@@ -141,71 +170,6 @@ const MESSAGE_MAX = 4000;
 /** A failure message cut at the Hub's bound; callers render it as text, never markup. */
 export const boundedMessage = (m: string | null): string | null =>
   m == null ? null : m.length > MESSAGE_MAX ? `${m.slice(0, MESSAGE_MAX)}…` : m;
-
-/**
- * The build page's Result card. A build with tests that have a verdict (`passed` or `failed`)
- * reports them, the same ones its header verdict comes from; its sessions go to one quiet line,
- * since a suite may end a session as failed on purpose. Any other build reports its sessions.
- */
-export interface ResultCard {
-  byTests: boolean;
-  /** Finished: tests with a verdict, or sessions that passed or failed. */
-  done: number;
-  /** "of 10 tests finished" / "of 12 sessions finished". */
-  of: string;
-  /** Passed, Failed, Running, and No verdict when there are any, in this order. */
-  counts: { label: 'Passed' | 'Failed' | 'Running' | 'No verdict'; value: number }[];
-  /** Whole percent of finished ones that passed; null when none finished. */
-  rate: number | null;
-  bar: { passed: number; failed: number; running: number; total: number };
-  /** The sessions beside a test card; null when the card is the sessions. */
-  sessions: string | null;
-}
-
-interface CardBuild {
-  total: number;
-  passed: number;
-  failed: number;
-  running: number;
-  tests?: TestCounts | null;
-}
-
-const pct = (passed: number, failed: number): number | null =>
-  passed + failed > 0 ? Math.round((passed / (passed + failed)) * 100) : null;
-
-export function resultCard(b: CardBuild): ResultCard {
-  const t = b.tests;
-  if (t && t.passed + t.failed > 0) {
-    const noVerdict = t.skipped + t.notRun + t.unknown;
-    return {
-      byTests: true,
-      done: t.passed + t.failed,
-      of: `of ${t.total} ${t.total === 1 ? 'test' : 'tests'} finished`,
-      counts: [
-        { label: 'Passed', value: t.passed },
-        { label: 'Failed', value: t.failed },
-        { label: 'Running', value: t.running },
-        ...(noVerdict > 0 ? [{ label: 'No verdict' as const, value: noVerdict }] : []),
-      ],
-      rate: pct(t.passed, t.failed),
-      bar: { passed: t.passed, failed: t.failed, running: t.running, total: t.total },
-      sessions: `Sessions: ${b.passed} passed, ${b.failed} failed, ${b.running} running`,
-    };
-  }
-  return {
-    byTests: false,
-    done: b.passed + b.failed,
-    of: `of ${b.total} sessions finished`,
-    counts: [
-      { label: 'Passed', value: b.passed },
-      { label: 'Failed', value: b.failed },
-      { label: 'Running', value: b.running },
-    ],
-    rate: pct(b.passed, b.failed),
-    bar: { passed: b.passed, failed: b.failed, running: b.running, total: b.total },
-    sessions: null,
-  };
-}
 
 /**
  * A line for a session that ended failed under a test that passed, so that reads as what it is
