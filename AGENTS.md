@@ -27,6 +27,7 @@ change.
 | `native/ios-agent`        | Xenon iOS automation agent (Swift XCTest, XcodeGen); `build.sh` prints its xctestrun                     |
 | `native/android-agent`    | Xenon Android automation agent (Kotlin instrumentation); `gradle assembleDebug assembleDebugAndroidTest` |
 | `examples/xenon-tests`    | Xenon tests for the native runtime: `xenon-node run-test <file> --udid <udid>`                           |
+| `examples/kotest-appium`  | Kotest example that reports test cases to the Hub: `gradle -p examples/kotest-appium test`               |
 | `scripts/`                | Node installer (`install-node.sh`), release packaging, Hub backup/restore (`scripts/backup/`, ADR-0050)  |
 | `spikes/`                 | Throwaway experiments; never imported by product code                                                    |
 
