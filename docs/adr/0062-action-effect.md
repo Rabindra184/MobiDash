@@ -236,11 +236,25 @@ actions per phone).
 - The Android page source holds the app window only, so the status bar clock was not in it, and
   `no_effect` read correctly three times with the clock visible.
 
-Not measured: a map or video screen (`unknown`/`blind`), a password field (`unreadable`), a second
-iPhone, an emulator, and an older Android. The blind threshold (a quarter of the screen) is
-therefore untuned, and a page-heavy iPhone screen may cost more than the Settings app did. The
-check is a diagnostic mode; plan for roughly a second and a half on Android and four to five
-seconds on an iPhone per checked action.
+A second run the same day (Samsung SM-G965F, Android 10) covered a password field and two blind
+candidates:
+
+- **Password field** (Sauce Labs My Demo App login): typing into the username field read
+  `changed` with `matched`, and typing into the password field read `changed` with `unreadable`,
+  as designed.
+- **Camera app** (a full-screen GL preview): the tree changed by itself while idle (two reads 1.5 s
+  apart differed), so both taps read `changed` and a dead tap could not be told from a live one
+  there. A live preview or any screen that redraws its own nodes defeats the check.
+- **Google Maps**: the map is a childless full-screen view, but the topmost node at a tap is a
+  transparent full-screen Compose container that has children elsewhere, so `isBlindAt` is false
+  (checked by running the real parser on a dump) and a tap on empty map read `no_effect`, never
+  `unknown`/`blind`. A pan read `changed`. So the blind rule did not fire on a real map, and a
+  full-screen container over the blind area hides it; the rule is untuned and was not changed.
+
+Not measured: a blind screen that reads `unknown`/`blind` on a device, an iPhone password field,
+a second iPhone, an emulator and an older Android. A page-heavy iPhone screen may cost more than
+the Settings app did. The check is a diagnostic mode; plan for roughly a second and a half on
+Android and four to five seconds on an iPhone per checked action.
 
 ## Not in this change
 
