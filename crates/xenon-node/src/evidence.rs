@@ -1058,6 +1058,8 @@ const RESULT_HIDDEN: [&str; 7] = [
 pub fn redact_appium_log(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut hiding_body = false;
+    // Set by a proxied read of the screen, until its reply line has been masked.
+    let mut hiding_reply = false;
     for raw in text.lines() {
         // Appium colours its lines; the colour codes would split every pattern below.
         let plain = strip_ansi(raw);
@@ -1073,17 +1075,63 @@ pub fn redact_appium_log(text: &str) -> String {
         let request = line.contains("[HTTP] -->");
         let response = line.contains("[HTTP] <--");
         if request || response {
+            // A command's HTTP response follows its reply, so a reply that was never logged must
+            // not leave the flag set for the next command.
+            hiding_reply = false;
             hiding_body = request && BODY_HIDDEN_PATHS.iter().any(|p| line.contains(p));
             out.push_str(&mask_secrets(line));
         } else if hiding_body && line.trim_start().starts_with("[HTTP] ") {
             out.push_str("[HTTP] [request body hidden: it may hold typed text]");
         } else {
             hiding_body = false;
-            out.push_str(&mask_secrets(&mask_command(line)));
+            if let Some(hide) = proxied_read_hides_reply(line) {
+                hiding_reply = hide;
+                out.push_str(&mask_secrets(&mask_command(line)));
+            } else if let Some(masked) = hiding_reply.then(|| mask_proxied_reply(line)).flatten() {
+                hiding_reply = false;
+                out.push_str(&masked);
+            } else {
+                out.push_str(&mask_secrets(&mask_command(line)));
+            }
         }
         out.push('\n');
     }
     out
+}
+
+/// Paths of a driver's own on-device server whose reply is what is on the screen: its page, a
+/// field's text or attribute, a screenshot, the clipboard, an alert's text, a script's result.
+const REPLY_HIDDEN_ENDS: [&str; 6] = [
+    "/source",
+    "/text",
+    "/screenshot",
+    "/clipboard",
+    "/alert/text",
+    "/execute/sync",
+];
+
+/// For a `Proxying [GET /path] to ...` line: whether the reply that follows must be masked. `None`
+/// for any other line. UiAutomator2 logs the on-device server's reply itself, apart from the
+/// `Responding to client` line `mask_command` already handles, and it can hold a typed value.
+fn proxied_read_hides_reply(line: &str) -> Option<bool> {
+    let at = line.find("Proxying [")? + "Proxying [".len();
+    let call = line[at..].split(']').next()?;
+    let path = call.split_once(' ')?.1;
+    Some(
+        REPLY_HIDDEN_ENDS.iter().any(|end| path.ends_with(end))
+            || path.contains("/attribute/")
+            || path.contains("/property/"),
+    )
+}
+
+/// A `Got response with status N: {...}` line with the reply cut off; `None` for any other line.
+fn mask_proxied_reply(line: &str) -> Option<String> {
+    let at = line.find("Got response with status")?;
+    let colon = line[at..].find(": ").map(|i| at + i + 2)?;
+    Some(format!(
+        "{}[reply hidden: it may hold what is on the screen]",
+        &line[..colon]
+    ))
 }
 
 /// `text` without terminal colour codes (`ESC [ ... m`).
@@ -1806,6 +1854,50 @@ mod tests {
         // A find is not typing: its locator stays.
         assert!(out.contains("\"value\":\"pay\""));
         assert_eq!(out.lines().count(), 3);
+    }
+
+    #[test]
+    fn masks_the_driver_reply_to_a_proxied_read_of_the_screen() {
+        // Real UiAutomator2 lines: the driver logs the on-device server's reply itself, apart from
+        // the `Responding to client` line that is already masked. The action effect check reads a
+        // field's text back this way, so a typed value would otherwise sit here in the clear.
+        let log = "\
+[x][AndroidUiautomator2Driver@1] Proxying [GET /element/e1/attribute/text] to [GET http://127.0.0.1:8200/session/s/element/e1/attribute/text] with no body
+[x][AndroidUiautomator2Driver@1] Got response with status 200: {\"sessionId\":\"s\",\"value\":\"hunter2-sentinel\"}
+[x][AndroidUiautomator2Driver@1] Proxying [GET /session/a/source] to [GET http://127.0.0.1:8200/session/s/source] with no body
+[x][AndroidUiautomator2Driver@1] Got response with status 200: {\"sessionId\":\"s\",\"value\":\"<node text='Card 4111'/>\"}
+[x][AndroidUiautomator2Driver@1] Proxying [POST /element] to [POST http://127.0.0.1:8200/session/s/element] with body: {\"using\":\"id\",\"value\":\"pay\"}
+[x][AndroidUiautomator2Driver@1] Got response with status 200: {\"sessionId\":\"s\",\"value\":{\"ELEMENT\":\"e2\"}}
+";
+        let out = redact_appium_log(log);
+        for leaked in ["hunter2", "Card 4111"] {
+            assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
+        }
+        // A find's reply is an element id, not the screen: it stays, and so does every line.
+        assert!(out.contains("\"ELEMENT\":\"e2\""));
+        assert!(out.contains("Got response with status 200: [reply hidden"));
+        assert_eq!(out.lines().count(), log.lines().count());
+    }
+
+    #[test]
+    fn masks_every_screen_read_and_a_missing_reply_hides_nothing_later() {
+        let log = "\
+[x][D@1] Proxying [GET /element/e1/property/value] to [GET http://h/session/s/element/e1/property/value] with no body
+[x][D@1] Got response with status 200: {\"value\":\"prop-sentinel\"}
+[x][D@1] Proxying [GET /screenshot] to [GET http://h/session/s/screenshot] with no body
+[x][D@1] Got response with status 200: {\"value\":\"shot-sentinel\"}
+[x][D@1] Proxying [GET /session/a/source] to [GET http://h/session/s/source] with no body
+[x][HTTP] <-- GET /session/a/source 500 4 ms - 10
+[x][D@1] Proxying [POST /element] to [POST http://h/session/s/element] with body: {\"using\":\"id\"}
+[x][D@1] Got response with status 200: {\"value\":{\"ELEMENT\":\"e3\"}}
+";
+        let out = redact_appium_log(log);
+        for leaked in ["prop-sentinel", "shot-sentinel"] {
+            assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
+        }
+        // The read that failed logged no reply, so the next command's reply stays readable.
+        assert!(out.contains("\"ELEMENT\":\"e3\""));
+        assert_eq!(out.lines().count(), log.lines().count());
     }
 
     #[test]

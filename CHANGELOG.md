@@ -7,6 +7,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Behaviour changes
 
+- **The Appium log a session uploads (`xenon:debugLog`) hides more** (ADR-0026, ADR-0062): the
+  UiAutomator2 driver's own `Got response with status ...` line after a proxied read of the
+  screen (page source, text, attributes, properties, screenshot, clipboard, a script's result) is
+  now `[reply hidden: ...]`. It held a field's read-back text, which the action effect check reads
+  after typing. Every line is kept. Only a Node built after this change masks it.
 - **Every real-iPhone cleanup presses Home and turns the phone back to portrait** (ADR-0013,
   CFG-004) through the input runner, starting one if none is running. A runner that cannot start
   is skipped with a warning (the cleanup still succeeds); a phone that stays landscape fails the

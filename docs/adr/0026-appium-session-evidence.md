@@ -306,8 +306,10 @@ Locators and element ids stay, since they are what a tester debugs with. This is
 best-effort mask: a test that prints a secret in a plain log line the patterns do not know is not
 covered, which is why the log is off unless the test asks.
 
-Not verified: a session on a real phone with `xenon:debugLog` (the redaction is tested on
-Appium-style lines, not on a real Appium 2 log).
+Checked on a real Android phone (2026-12-07, UiAutomator2): the UiAutomator2 driver also logs the
+on-device server's reply itself (`Got response with status 200: {...}`), which held a field's
+read-back text. The mask now hides that reply after a proxied read of the screen (ADR-0062).
+Not verified: an iPhone's log, and any Appium version other than the one on that Node.
 
 ## Not in this change
 
