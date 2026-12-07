@@ -67,6 +67,9 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Load and soak test tool** (`pnpm --filter @xenon/hub load`, `docs/load-testing.md`): starts
+  its own Hub on a throwaway schema with fake Nodes, runs sessions against it and fails on an
+  error, a device two clients were told they hold, or anything still held afterwards.
 - **`orientation` device setting** (`portrait` or `landscape`, CFG-004, CTRL-007): in
   `POST /xenon/api/v1/sessions/:id/device-config` and `device.configure`, with the Node capability
   `device.orientation` (Android through adb, a real iPhone through the stream's input runner) and
