@@ -1,5 +1,6 @@
 package dev.xenon.example.kotest
 
+import io.kotest.core.descriptors.Descriptor
 import io.kotest.core.extensions.TestCaseExtension
 import io.kotest.core.listeners.IgnoredTestListener
 import io.kotest.core.test.TestCase
@@ -8,6 +9,13 @@ import io.kotest.engine.test.TestResult
 
 private const val MESSAGE_MAX = 4000
 private const val WARNING_MAX = 200
+
+private val DECLARED_REASONS = setOf(
+    "Disabled by bang",
+    "Disabled by xmethod",
+    "Disabled by enabled flag in config",
+    "Disabled by enabledIf flag in config",
+)
 
 /** Runs one of the Hub's own scripts on a session. */
 fun interface ScriptSender {
@@ -43,44 +51,64 @@ class XenonReporter(
     /** The test the Hub has open. A verdict is only ever sent for this one. */
     private var open: Any? = null
 
+    /** Running blocks that have been seen to hold something. */
+    private val blocksWithChildren = mutableSetOf<Descriptor>()
+
     /**
      * Wraps a test, because only here is the result final: a hook of the suite that throws after
      * the test still turns it into a failure, which `afterEach` would not see.
      *
-     * A `Given` or `When` that threw ran none of its tests. It is reported as a failed test of its
-     * own, or the Hub would show nothing wrong.
+     * A block is reported only when it is a test itself: when it threw, so that none of its tests
+     * ran and the Hub would otherwise show nothing wrong; or when it held no test, which is how
+     * Kotest runs a row of `withData`. Which of the two a block is shows only after it ran, so its
+     * time on the Hub is not the time it ran.
      */
     override suspend fun intercept(
         testCase: TestCase,
         execute: suspend (TestCase) -> TestResult,
     ): TestResult {
+        noteChild(testCase)
         val leaf = testCase.type == TestType.Test
         if (leaf) start(testCase)
         val result = execute(testCase)
         if (leaf) {
             end(testCase, result)
-        } else if (result is TestResult.Failure || result is TestResult.Error) {
-            start(testCase)
-            end(testCase, result)
+        } else {
+            val empty = !blocksWithChildren.remove(testCase.descriptor)
+            if (empty || result is TestResult.Failure || result is TestResult.Error) {
+                start(testCase)
+                end(testCase, result)
+            }
         }
         return result
     }
 
     /** A skipped test is never run, so it is opened and closed here. */
     override suspend fun ignoredTest(testCase: TestCase, reason: String?) {
-        if (testCase.type != TestType.Test || !skippedBySpec(reason)) return
+        noteChild(testCase)
+        if (testCase.type != TestType.Test || !skippedBySpec(testCase, reason)) return
         start(testCase)
         end(testCase, "skipped", reason)
     }
 
+    private fun noteChild(testCase: TestCase) {
+        testCase.parent?.let { blocksWithChildren += it.descriptor }
+    }
+
     /**
-     * True for a test the spec itself turns off (`!`, `xThen`, `enabled`). One left out of this run
-     * by a tag, focus or name filter is not reported: in a rerun of the same build, "skipped" would
-     * replace the verdict it already has.
+     * True for a test the spec itself turns off (`!`, `xThen`, `enabled`, `enabledIf`,
+     * `enabledOrReasonIf`). One left out of this run by a tag, focus or name filter is not
+     * reported: in a rerun of the same build, "skipped" would replace the verdict it already has.
+     *
+     * Kotest's own reasons are matched whole, because other reasons quote the test's name. A reason
+     * the spec wrote can say anything, so the test's own condition is asked whether it gave it.
      */
-    private fun skippedBySpec(reason: String?): Boolean =
-        reason == "Disabled by bang" || reason == "Disabled by xmethod" ||
-            reason?.contains("in config") == true
+    private fun skippedBySpec(testCase: TestCase, reason: String?): Boolean {
+        if (reason in DECLARED_REASONS) return true
+        val condition = testCase.config?.enabledOrReasonIf ?: return false
+        val own = runCatching { condition(testCase) }.getOrNull() ?: return false
+        return own.isDisabled && own.reason == reason
+    }
 
     private fun start(testCase: TestCase) {
         val path = generateSequence(testCase) { it.parent }

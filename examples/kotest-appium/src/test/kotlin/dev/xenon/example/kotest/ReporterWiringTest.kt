@@ -8,6 +8,8 @@ import io.kotest.core.spec.Spec
 import io.kotest.core.spec.SpecRef
 import io.kotest.core.spec.style.BehaviorSpec
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.core.test.Enabled
+import io.kotest.datatest.withData
 import io.kotest.engine.TestEngineLauncher
 import io.kotest.engine.tags.TagExpression
 import io.kotest.matchers.shouldBe
@@ -80,6 +82,46 @@ class ReporterWiringTest : FunSpec({
         }) {})
 
         hub.verdicts shouldBe listOf("Given: g When: setup breaks" to "failed")
+    }
+
+    test("each row of a data test is a test of its own, passed or failed") {
+        val hub = Hub()
+        run(object : FunSpec({
+            extension(hub.reporter)
+            context("sums") {
+                withData("one", "two") { if (it == "two") throw AssertionError("wrong") }
+            }
+        }) {})
+
+        hub.verdicts.map { (id, status) -> id.substringAfter("sums ") to status } shouldBe
+            listOf("one" to "passed", "two" to "failed")
+    }
+
+    test("a skip decided by the spec's config is reported") {
+        val hub = Hub()
+        run(object : BehaviorSpec({
+            extension(hub.reporter)
+            Given("g") {
+                Then("if").config(enabledIf = { false }) {}
+                Then("why").config(enabledOrReasonIf = { Enabled.disabled("not today") }) {}
+            }
+        }) {})
+
+        hub.verdicts shouldBe listOf(
+            "Given: g Then: if" to "skipped",
+            "Given: g Then: why" to "skipped",
+        )
+    }
+
+    test("a test left out by focus is not reported, whatever words its name holds") {
+        val hub = Hub()
+        run(object : FunSpec({
+            extension(hub.reporter)
+            test("f:focused") {}
+            test("value saved in config") {}
+        }) {})
+
+        hub.verdicts.map { it.second } shouldBe listOf("passed")
     }
 
     test("a test left out by a tag filter is not reported, so it cannot hide an earlier verdict") {

@@ -45,9 +45,17 @@ Tests themselves need no change. A failed test also ends its session as failed o
 - Results are sent while tests run; no XML report is uploaded. A test that never ran on a session
   (no phone granted, or the session failed to start) does not appear on the Hub, so trust the test
   runner's own result.
-- A test the spec turns off (`!`, `xThen`, `enabled = false`) appears as skipped. One left out of a
-  run by a tag, focus or name filter is not reported, so it keeps the verdict it had.
+- A test the spec turns off (`!`, `xThen`, `enabled`, `enabledIf`, `enabledOrReasonIf`) appears as
+  skipped. One left out of a run by a tag, focus or name filter is not reported, so it keeps the
+  verdict it had.
 - Tests under a skipped `Given` or `When` do not appear. A `Given` or `When` that throws appears as
-  one failed test under its own name.
+  one failed test under its own name. A later run where it passes reports the tests inside it, not
+  the block, so rerun under a new `XENON_BUILD` to get a clean build.
+- A row of `withData` appears as a test of its own, but only once it has finished: its time on the
+  Hub is not the time it ran, so the link to that part of the session is not exact.
+- The Hub takes 200 tests per session, so per spec here. Later ones are not recorded and print a
+  warning; split a spec that is larger.
+- Set `XENON_HUB_URL` to the Hub's final address. The Appium client keeps the key header when it
+  follows a redirect, even to another host.
 - Use one session per spec, and do not run the tests of one spec at the same time.
 - Renaming a spec class or a block renames the test on the Hub, which starts a new history for it.

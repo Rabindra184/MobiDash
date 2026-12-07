@@ -70,6 +70,9 @@ A was chosen because with no users the right API is not known yet.
 - Only skips the spec itself declares are reported. A test left out by a tag, focus or name filter
   keeps the verdict it had in the build.
 - A key holding anything but visible ASCII is refused before it is sent.
+- A block that held no test is reported as a test: Kotest 6 runs each `withData` row that way.
+- Known and documented, not fixed: the Hub's 200 tests per session, and the client keeping the key
+  header across a redirect.
 
 ## My calls (change any)
 
