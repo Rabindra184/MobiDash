@@ -31,7 +31,7 @@ The runner must reach the Hub. A Hub on a private network needs a self-hosted ru
 | `build`   | The build's name; by default `<repository>-<run id>-<attempt>`, one for a matrix |
 
 The output `build` is the build's name. The job summary shows the result, a link to the build's
-page and its failing tests.
+page and its failing tests (the first 100).
 
 The action builds the `xenon` client from its own checkout (it is not published to a registry), so
 the runner needs Node.js 20 or newer, `npx` and access to the npm registry.
@@ -61,12 +61,18 @@ The key comes from `XENON_API_KEY` or a `XENON_API_KEY_FILE`, as for the client 
 ## What it does, and how it ends
 
 1. Uploads the app, if one is given. If that fails, no test runs.
-2. Runs the command with `XENON_BUILD` (and `XENON_APP`) set.
+2. Runs the command with `XENON_BUILD` (and `XENON_APP`) set, with `bash -eo pipefail`: any line
+   of it that fails ends it as failed.
 3. Uploads the reports, also when tests failed, then stores the commit, branch and run link.
 
 The step exits with the test command's status. When the tests passed but the reports could not be
 stored, or `reports` matched no file, it exits 1 (3 for a refused key). A path with a space in it
-cannot be named in `reports`. Storing the build's source never fails the step.
+cannot be named in `reports`, and `**` needs bash 4 or newer (macOS ships 3.2): the step refuses it
+there before running anything. Storing the build's source never fails the step. Without a Hub
+address or a key nothing runs (exit 2).
+
+Each report file is its own upload and the Hub takes 30 a minute per organisation, so a suite that
+writes hundreds of files spends minutes uploading them.
 
 A job that is cancelled sends nothing. Sessions the tests left open end when their lease or idle
 time runs out.

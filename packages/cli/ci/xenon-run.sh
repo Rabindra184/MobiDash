@@ -20,10 +20,26 @@ if [ ! -f "$CLI" ]; then
 fi
 xenon() { node "$CLI" "$@"; }
 
+# Said now, not after the suite has run and its results have nowhere to go.
+if [ -z "${XENON_HUB_URL:-}" ] || [ -z "${XENON_API_KEY:-}${XENON_API_KEY_FILE:-}" ]; then
+  echo 'xenon-run: set XENON_HUB_URL and XENON_API_KEY (or XENON_API_KEY_FILE)' >&2
+  exit 2
+fi
+
+# Patterns separated by spaces or new lines; a path with a space in it is not supported.
+set -f
+patterns=(${XENON_REPORTS:-})
+set +f
+if ! shopt -s globstar 2>/dev/null && [[ "${XENON_REPORTS:-}" == *'**'* ]]; then
+  echo "xenon-run: this bash cannot expand ** in XENON_REPORTS; name each directory" >&2
+  exit 2
+fi
+
 # One name for the whole CI run, so the jobs of a matrix report into one build.
 if [ -z "${XENON_BUILD:-}" ]; then
   if [ -n "${GITHUB_RUN_ID:-}" ]; then
-    XENON_BUILD="${GITHUB_REPOSITORY##*/}-$GITHUB_RUN_ID-${GITHUB_RUN_ATTEMPT:-1}"
+    repository=${GITHUB_REPOSITORY:-run}
+    XENON_BUILD="${repository##*/}-$GITHUB_RUN_ID-${GITHUB_RUN_ATTEMPT:-1}"
   elif [ -n "${CI_PIPELINE_ID:-}" ]; then
     XENON_BUILD="${CI_PROJECT_NAME:-gitlab}-$CI_PIPELINE_ID"
   elif [ -n "${BUILD_TAG:-}" ]; then
@@ -47,15 +63,12 @@ if [ -n "${XENON_APP_FILE:-}" ]; then
 fi
 
 test_status=0
-bash -c "$TEST_COMMAND" || test_status=$?
+# As a CI shell runs a step: any failing line fails it.
+bash -eo pipefail -c "$TEST_COMMAND" || test_status=$?
 
 report_status=0
-if [ -n "${XENON_REPORTS:-}" ]; then
+if [ "${#patterns[@]}" -gt 0 ]; then
   files=()
-  # Patterns separated by spaces or new lines; a path with a space in it is not supported.
-  set -f
-  patterns=($XENON_REPORTS)
-  set +f
   shopt -s nullglob
   for pattern in "${patterns[@]}"; do
     for file in $pattern; do
@@ -93,8 +106,11 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     if [ -n "$tests" ]; then
       echo
       echo '```'
-      printf '%s\n' "$tests"
+      # A heading row and 100 tests: GitHub refuses a summary over 1 MiB.
+      printf '%s\n' "$tests" | head -n 101
       echo '```'
+      rows=$(printf '%s\n' "$tests" | wc -l)
+      [ "$rows" -gt 101 ] && echo "$((rows - 101)) more on the build's page."
     fi
   } >>"$GITHUB_STEP_SUMMARY"
 fi
