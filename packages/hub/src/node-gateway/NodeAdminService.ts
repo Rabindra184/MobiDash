@@ -1,6 +1,7 @@
 import { audited, type AuditSink } from '../audit/AuditService';
 import type { AuditAction } from '../audit/AuditService';
 import type { LeaseService } from '../lease/LeaseService';
+import { messageText } from '../testcases/text';
 
 export const DRAIN_REASON_MAX = 200;
 
@@ -39,7 +40,7 @@ export class NodeAdminService {
         data: {
           // A second drain keeps when the first began.
           drainedAt: node.drainedAt ?? new Date(),
-          drainReason: reason?.slice(0, DRAIN_REASON_MAX) || null,
+          drainReason: reason ? messageText(reason, DRAIN_REASON_MAX) : null,
         },
         select: STATE,
       }),
@@ -58,24 +59,31 @@ export class NodeAdminService {
 
   revoke(orgId: string, nodeId: string): Promise<NodeState | null> {
     return this.change(orgId, nodeId, 'node.revoke', async (node) => {
-      const state = await this.db.$transaction(async (tx: any) => {
-        // The row first: enrollment locks it too, and every grant after this sees it revoked.
-        const row = await tx.node.update({
-          where: { id: node.id },
-          data: {
-            revokedAt: node.revokedAt ?? new Date(),
-            credentialHash: null,
-            certificateSha256: null,
-            certificatePinnedAt: null,
-            // Another Hub holding the connection drops it at the next heartbeat.
-            status: 'OFFLINE',
-          },
-          select: STATE,
-        });
-        await this.leases.endForRevokedNodeTx(tx, node.id);
-        return row;
+      // Committed first: from here no grant starts on its devices and the name cannot enroll.
+      // If ending the leases then fails, revoking again finishes the job.
+      const state = await this.db.node.update({
+        where: { id: node.id },
+        data: {
+          revokedAt: node.revokedAt ?? new Date(),
+          credentialHash: null,
+          certificateSha256: null,
+          certificatePinnedAt: null,
+          // Its capture CA's key is on the host that is no longer trusted (ADR-0034).
+          captureCaPem: null,
+          // Revoked replaces draining: a restored Node starts clean.
+          drainedAt: null,
+          drainReason: null,
+          // Another Hub holding the connection drops it at the next heartbeat.
+          status: 'OFFLINE',
+        },
+        select: STATE,
       });
-      this.gateway.disconnect(node.id);
+      try {
+        await this.leases.endForRevokedNode(node.id);
+      } finally {
+        // After the leases: closing the connection writes the same device rows.
+        this.gateway.disconnect(node.id);
+      }
       return state;
     });
   }

@@ -20,7 +20,6 @@ import {
   TeamQuotaError,
   type LeaseService,
 } from '../lease/LeaseService';
-import { nodeTakesWork } from '../node-gateway/nodeAvailability';
 import { poolAllows } from '../teams/access';
 import { enqueueWebhook } from '../webhooks/v1/enqueue';
 import type { WebhookEvent } from '../webhooks/v1/events';
@@ -372,7 +371,8 @@ export class BookingSweeper {
               EXISTS (SELECT 1 FROM device_pool_devices pd
                        WHERE pd.organization_id = d.organization_id AND pd.udid = d.udid
                          AND NOT ${poolAllows('pd.pool_id', '$2', '$3', '$4')}) AS refused,
-              NOT ${nodeTakesWork('d')} AS draining
+              EXISTS (SELECT 1 FROM nodes n WHERE n.id = d.node_id
+                       AND n.drained_at IS NOT NULL AND n.revoked_at IS NULL) AS draining
          FROM "Device" d WHERE d.id = $1`,
       b.deviceId,
       b.ownerType,

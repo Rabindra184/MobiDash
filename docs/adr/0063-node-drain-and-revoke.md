@@ -18,13 +18,16 @@ cleanup. Undrain gives its devices back.
 
 - A request that only a draining Node could serve waits in the queue; it is not refused.
 - A reservation's owner cannot start a new session on their reserved device while it drains.
-- A booking that falls due is `delayed` with the reason `draining`, then `missed` at its end.
+- A booking that falls due is `delayed` with the reason `draining`, then `missed` at its end. On a
+  revoked Node's device the reason is `offline`.
 
-**Revoke** (`revoked_at`). In one transaction the credential and certificate pin are removed and
-every active lease on the Node's devices is ended by `LeaseService` (`node_revoked`; a multi-device
-grant ends whole, ADR-0022). The Hub then drops the connection. Revoked Nodes' devices are never
-granted. A revoked name cannot enroll again, with any token, until it is **restored**; a restored
-Node needs a new enrollment.
+**Revoke** (`revoked_at`). First, in one write that commits at once, the credential, certificate
+pin, capture CA certificate and any drain are removed. Then `LeaseService` waits for any grant
+already under way on the Node's devices to commit and ends every active lease on them
+(`node_revoked`; a multi-device grant ends whole, ADR-0022), and the Hub drops the connection. A
+grant that began before the revocation and still lands after that is ended by the lease sweep, which
+also finishes a revocation whose second step failed. A revoked name cannot enroll again, with any
+token, until it is **restored**; a restored Node needs a new enrollment.
 
 - Their sessions are closed as failed (`lease expired`) by the next sweep, and their tunnels within
   15 seconds.
@@ -35,8 +38,8 @@ Node needs a new enrollment.
 They need `nodes:enroll`: whoever may add a Node to the organisation may take it out. Each is
 audited. Another organisation's Node is 404.
 
-**Alerts.** A draining or revoked Node being offline raises no lab alert: it is expected. A
-revoked Node is also left out of lab health.
+**Alerts.** A draining or revoked Node being offline raises no lab alert, and the Nodes page does
+not list it under "Needs attention": it is expected. A revoked Node is also left out of lab health.
 
 ## Consequences
 
@@ -46,6 +49,8 @@ revoked Node is also left out of lab health.
   default).
 - A grant that is committing at the same instant as a drain may still land; the Node then shows one
   device busy and is not yet drained.
+- Device lists still show a draining Node's free devices as available; the Nodes page says which
+  Node is draining.
 
 ## Not done
 

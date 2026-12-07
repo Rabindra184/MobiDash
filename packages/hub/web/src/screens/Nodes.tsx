@@ -26,6 +26,7 @@ import { fetchDevices, fetchNodes, useResource } from '../api';
 import { useMe } from '../LoginGate';
 import type { DashboardDevice, DashboardNode } from '../types';
 import { degradedLabel } from '../health';
+import { needsAttention } from '../nodeModel';
 import { formatBytes } from '../format';
 import { Page, sectionStyle } from './Account';
 import { EnrollmentTokens } from './NodeEnrollment';
@@ -142,7 +143,7 @@ export const NodesScreen = () => {
   );
   const onNewest = newest ? versions.filter((v) => v === newest).length : 0;
   const attention = nodes
-    .filter((n) => n.status !== 'healthy')
+    .filter(needsAttention)
     .sort((a, b) => Number(a.status === 'offline') - Number(b.status === 'offline'));
 
   const platformOptions = useMemo(() => {
@@ -283,9 +284,7 @@ export const NodesScreen = () => {
           </div>
           {attention.length === 0 ? (
             <p className="m-0 px-5 pb-5 text-sm text-text-muted">
-              {loading && nodes.length === 0
-                ? 'Reading Nodes…'
-                : 'Every Node is reachable and healthy.'}
+              {loading && nodes.length === 0 ? 'Reading Nodes…' : 'No Node needs attention.'}
             </p>
           ) : (
             <ul className="m-0 max-h-[220px] list-none overflow-y-auto p-0 px-2 pb-3">
@@ -795,7 +794,7 @@ function NodeDrawer({
             ))}
           </dl>
         </section>
-        {onChanged && <NodeMaintenance node={node} onChanged={onChanged} />}
+        {onChanged && <NodeMaintenance key={node.id} node={node} onChanged={onChanged} />}
       </div>
     </aside>
   );

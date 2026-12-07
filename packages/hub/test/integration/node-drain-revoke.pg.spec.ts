@@ -11,6 +11,7 @@ import { LeaseService } from '../../src/lease/LeaseService';
 import { DeviceRegistry } from '../../src/node-gateway/DeviceRegistry';
 import { NodeAdminService } from '../../src/node-gateway/NodeAdminService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
+import { ReservationManager } from '../../src/reservation/ReservationManager';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -90,7 +91,14 @@ const reported = (udid: string) => ({
       });
       nodeId = 'node-drain';
       await db.node.create({
-        data: { id: nodeId, name: NAME, organizationId: ORG, status: 'ONLINE' },
+        data: {
+          id: nodeId,
+          name: NAME,
+          organizationId: ORG,
+          status: 'ONLINE',
+          // Without one, the gateway's start-up sweep may take it for silent and disconnect it.
+          lastHeartbeatAt: new Date(),
+        },
       });
       await registry.reconcile({ id: nodeId, name: NAME }, [
         reported(PHONE),
@@ -143,6 +151,28 @@ const reported = (udid: string) => ({
 
         expect(result.granted).to.equal(null);
         expect((result as { feasible: boolean }).feasible).to.equal(true);
+      });
+
+      it('stores a reason the database can take, whatever it was sent', async () => {
+        // A NUL, and a surrogate pair that a plain cut at 200 would split.
+        await admin.drain(ORG, nodeId, `os\u0000 update`);
+        expect((await node()).drainReason).to.equal('os update');
+
+        await admin.drain(ORG, nodeId, `${'a'.repeat(199)}\u{1F4F1}`);
+        expect((await node()).drainReason).to.equal('a'.repeat(199));
+      });
+
+      it('says why a reservation is refused', async () => {
+        await admin.drain(ORG, nodeId);
+
+        const refused = await new ReservationManager(leases, db)
+          .reserve(ORG, PHONE, 'alice', '1h')
+          .then(
+            () => '',
+            (err: Error) => err.message,
+          );
+
+        expect(refused).to.equal(`Device ${PHONE}'s Node is draining. Cannot reserve.`);
       });
 
       it('is audited, and is unknown to another organisation', async () => {
@@ -208,6 +238,85 @@ const reported = (udid: string) => ({
 
         expect(await acquire()).to.equal(null);
         expect(await reserve()).to.equal(null);
+      });
+
+      it('ends a grant that was still committing when the Node was revoked', async () => {
+        let granting!: () => void;
+        let finish!: () => void;
+        const started = new Promise<void>((resolve) => (granting = resolve));
+        const gate = new Promise<void>((resolve) => (finish = resolve));
+        // A real reservation, held open inside its transaction, its device row locked.
+        const grant = leases.reserve({
+          udid: PHONE,
+          reservedBy: 'alice',
+          organizationId: ORG,
+          ttlMs: 60_000,
+          onReserved: async () => {
+            granting();
+            await gate;
+          },
+        });
+        await started;
+
+        const revoke = admin.revoke(ORG, nodeId);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        finish();
+        const [reserved] = await Promise.all([grant, revoke]);
+
+        const lease = await db.deviceLease.findUnique({ where: { id: reserved!.lease.id } });
+        expect(lease.state).to.equal('RELEASED');
+        expect(lease.releaseReason).to.equal('node_revoked');
+      });
+
+      it('has the lease sweep end a lease that slipped onto a revoked Node', async () => {
+        const held = await acquire(PHONE);
+        // As a grant that began before the revocation and landed after its leases were ended.
+        await db.node.update({ where: { id: nodeId }, data: { revokedAt: new Date() } });
+
+        await leases.expireDue();
+
+        const lease = await db.deviceLease.findUnique({ where: { id: held!.lease.id } });
+        expect(lease.state).to.equal('RELEASED');
+        expect(lease.releaseReason).to.equal('node_revoked');
+      });
+
+      it('ends every lease of a connected Node with several devices', async () => {
+        for (let round = 0; round < 5; round++) {
+          const fake = await enrolled();
+          await registry.reconcile({ id: nodeId, name: NAME }, [
+            reported(PHONE),
+            reported(OTHER_PHONE),
+          ]);
+          const held = [await acquire(PHONE), await reserve(OTHER_PHONE)];
+          const closed = once(gateway, 'node:down');
+
+          await admin.revoke(ORG, nodeId);
+          await closed;
+
+          for (const lease of held) {
+            const row = await db.deviceLease.findUnique({ where: { id: lease!.lease.id } });
+            expect(row.releaseReason).to.equal('node_revoked');
+          }
+          const devices = await db.device.findMany({ where: { nodeId } });
+          expect(devices.map((d: any) => d.connectionState)).to.deep.equal([
+            'DISCONNECTED',
+            'DISCONNECTED',
+          ]);
+          await fake.disconnect().catch(() => undefined);
+        }
+      });
+
+      it('forgets the capture certificate and the drain, so a restored Node starts clean', async () => {
+        await db.node.update({ where: { id: nodeId }, data: { captureCaPem: 'a certificate' } });
+        await admin.drain(ORG, nodeId, 'suspect host');
+
+        await admin.revoke(ORG, nodeId);
+
+        expect(await node()).to.include({
+          captureCaPem: null,
+          drainedAt: null,
+          drainReason: null,
+        });
       });
 
       it('is unknown to another organisation', async () => {

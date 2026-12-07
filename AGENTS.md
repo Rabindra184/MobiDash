@@ -59,8 +59,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Drain and revoke** (ADR-0063, `node-gateway/NodeAdminService.ts`): a draining or revoked
   Node's devices are granted to no one, by the one condition `nodeTakesWork`
   (`node-gateway/nodeAvailability.ts`): a new path that grants a device, or asks whether it could,
-  uses it. Revoke removes the credential and pin, ends the leases through `LeaseService`, drops the
-  connection, and refuses the name's enrollment until restored. Routes need `nodes:enroll`.
+  uses it. Revoke removes the credential, pin, capture CA and any drain, ends the leases through
+  `LeaseService` (its sweep ends any that land later), drops the connection, and refuses the name's
+  enrollment until restored. Routes need `nodes:enroll`.
 - **Devices** are persisted by `DeviceRegistry` and change state only through `DeviceStateMachine`
   (`packages/core/src/device/`).
   A device has a lifecycle state and, separately, a `connection_state` (`CONNECTED`, `NOT_READY`,

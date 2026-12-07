@@ -263,6 +263,22 @@ const QUIET = 15 * MIN;
       await db.node.delete({ where: { id: 'node-1' } });
     });
 
+    it('a device on a revoked Node is offline, not draining', async () => {
+      const id = await device('revoked');
+      await db.node.upsert({
+        where: { id: 'node-1' },
+        create: { id: 'node-1', name: 'mac-1', organizationId: ORG, revokedAt: new Date() },
+        update: { revokedAt: new Date() },
+      });
+      await db.device.update({ where: { id }, data: { connectionState: 'DISCONNECTED' } });
+      const b = await due(id, alice);
+
+      await sweeper.sweepOnce();
+
+      expect(await booking(b)).to.include({ state: 'delayed', delayReason: 'offline' });
+      await db.node.delete({ where: { id: 'node-1' } });
+    });
+
     it('a disconnected device is offline', async () => {
       const id = await device('a');
       await db.device.update({ where: { id }, data: { connectionState: 'DISCONNECTED' } });

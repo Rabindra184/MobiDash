@@ -1387,7 +1387,30 @@ export class LeaseService {
 
   /** End every overdue lease and free its device. Returns how many were expired. */
   async expireDue(): Promise<number> {
-    return this.db.$transaction((tx) => this.expireDueTx(tx), TX_OPTIONS);
+    const expired = await this.db.$transaction((tx) => this.expireDueTx(tx), TX_OPTIONS);
+    return expired + (await this.endLeasesOnRevokedNodes());
+  }
+
+  /**
+   * A grant that began before its Node was revoked can land after the revocation ended the Node's
+   * leases (ADR-0063): the sweep ends what is left.
+   */
+  private async endLeasesOnRevokedNodes(): Promise<number> {
+    return this.db.$transaction(async (tx) => {
+      const nodes = await tx.$queryRawUnsafe<{ id: string }[]>(
+        `SELECT DISTINCT d.node_id AS id
+           FROM device_leases l
+           JOIN "Device" d ON d.id = l.device_id
+           JOIN nodes n ON n.id = d.node_id
+          WHERE l.state = 'ACTIVE' AND n.revoked_at IS NOT NULL
+          ORDER BY id`,
+      );
+      let ended = 0;
+      for (const { id } of nodes) {
+        ended += await this.endNodeLeasesTx(tx, id, 'node_revoked', null);
+      }
+      return ended;
+    }, TX_OPTIONS);
   }
 
   /**
@@ -1405,9 +1428,27 @@ export class LeaseService {
     return this.endNodeLeasesTx(tx, nodeId, reason, orgId);
   }
 
-  /** End every lease on a Node's devices: the Node has been revoked (ADR-0063). */
-  async endForRevokedNodeTx(tx: LeaseTx, nodeId: string): Promise<number> {
-    return this.endNodeLeasesTx(tx, nodeId, 'node_revoked', null);
+  /**
+   * End every lease on a Node's devices: the Node has been revoked (ADR-0063). Call it only once
+   * the revocation is committed, so that no grant starting from now on takes one of its devices.
+   * What began before and lands later is ended by `expireDue`.
+   */
+  async endForRevokedNode(nodeId: string): Promise<number> {
+    // A grant already under way holds its device's row lock until it commits, and its lease is
+    // invisible until then: wait for every one of them first. On its own, so the locks are given
+    // straight back and the order of the transaction below stays lease before device.
+    await this.db.$transaction(
+      (tx) =>
+        tx.$queryRawUnsafe(
+          `SELECT id FROM "Device" WHERE node_id = $1 ORDER BY id FOR UPDATE`,
+          nodeId,
+        ),
+      TX_OPTIONS,
+    );
+    return this.db.$transaction(
+      (tx) => this.endNodeLeasesTx(tx, nodeId, 'node_revoked', null),
+      TX_OPTIONS,
+    );
   }
 
   /** The Node's active leases, or only those of organisations other than `keepOrgId`. */
