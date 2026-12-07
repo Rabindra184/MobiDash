@@ -242,14 +242,16 @@ candidates:
 - **Password field** (Sauce Labs My Demo App login): typing into the username field read
   `changed` with `matched`, and typing into the password field read `changed` with `unreadable`,
   as designed.
-- **Camera app** (a full-screen GL preview): the tree changed by itself while idle (two reads 1.5 s
-  apart differed), so both taps read `changed` and a dead tap could not be told from a live one
-  there. A live preview or any screen that redraws its own nodes defeats the check.
+- **Camera app** (a full-screen GL preview): the raw page source differed between two idle reads
+  1.5 s apart, and both taps read `changed`. The check's own signature was not compared when
+  idle and no dead tap was run there, so whether a live preview defeats the check is unproven: a
+  real tap also moves the focus reticle, so those `changed` verdicts may be right.
 - **Google Maps**: the map is a childless full-screen view, but the topmost node at a tap is a
-  transparent full-screen Compose container that has children elsewhere, so `isBlindAt` is false
-  (checked by running the real parser on a dump) and a tap on empty map read `no_effect`, never
-  `unknown`/`blind`. A pan read `changed`. So the blind rule did not fire on a real map, and a
-  full-screen container over the blind area hides it; the rule is untuned and was not changed.
+  full-screen `android.view.View` with children and no text, so `isBlindAt` is false (checked by
+  running the real parser on a dump from a separate session) and a tap on empty map read
+  `no_effect`, never `unknown`/`blind`. A pan read `changed`. So the blind rule did not fire on a
+  real map, and a full-screen container over the blind area hides it; the rule is untuned and was
+  not changed.
 
 Not measured: a blind screen that reads `unknown`/`blind` on a device, an iPhone password field,
 a second iPhone, an emulator and an older Android. A page-heavy iPhone screen may cost more than
