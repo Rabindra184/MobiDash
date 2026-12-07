@@ -688,7 +688,7 @@ async fn spool<T: LogTee>(
     let joined = path.with_extension("joined");
     let mut out = tokio::fs::File::create(&joined).await?;
     let note = format!(
-        "[xenon: the first {dropped} bytes of this log were dropped to stay within {max_bytes} bytes; it starts mid-line]\n"
+        "{TRUNCATION_NOTE} {dropped} bytes of this log were dropped to stay within {max_bytes} bytes; it starts mid-line]\n"
     );
     out.write_all(note.as_bytes()).await?;
     for part in [&previous, &path] {
@@ -801,10 +801,14 @@ async fn upload_masked(uploads: Arc<Uploads>, spec: UploadSpec) {
     if let Err(e) = mask_device_log_file(&spec.path, ios).await {
         warn!(device = spec.device_udid, error = %e, "device log not masked; not uploaded");
         let _ = tokio::fs::remove_file(&spec.path).await;
+        let _ = tokio::fs::remove_file(spec.path.with_extension("masked")).await;
         return;
     }
     upload_patiently(uploads, spec).await;
 }
+
+/// How the note a cut log starts with begins (`spool`); the line after it is a fragment.
+const TRUNCATION_NOTE: &str = "[xenon: the first";
 
 /// How many following lines a typed string that did not close on its own line may span.
 const TYPED_CONTINUATION_LINES: usize = 50;
@@ -817,11 +821,21 @@ struct DeviceLogMask {
     ios: bool,
     /// Lines left of a typed string that has not closed yet.
     open: usize,
+    /// The next line is what is left of one the size limit cut in two.
+    fragment: bool,
 }
 
 impl DeviceLogMask {
     /// The line to write instead, or `None` to keep it as it is.
     fn line(&mut self, line: &str) -> Option<String> {
+        // A cut line has lost the words that say what it holds, so none of it is kept.
+        if std::mem::take(&mut self.fragment) {
+            return Some("[hidden: a line the size limit cut]".into());
+        }
+        if line.starts_with(TRUNCATION_NOTE) {
+            self.fragment = true;
+            return None;
+        }
         if !self.ios {
             if !(line.contains("appium") && line.contains("AppiumResponse: {")) {
                 return None;
@@ -831,11 +845,9 @@ impl DeviceLogMask {
             return Some(format!("{}[hidden]\"}}", &line[..at]));
         }
         if self.open > 0 {
-            self.open = if line.contains('\'') {
-                0
-            } else {
-                self.open - 1
-            };
+            // Only the quote that ends the string: typed text may hold apostrophes of its own.
+            let closes = ["'", "'.", "'>"].iter().any(|end| line.ends_with(end));
+            self.open = if closes { 0 } else { self.open - 1 };
             return Some("[hidden]".into());
         }
         let end_of = |marker: &str| line.find(marker).map(|i| i + marker.len());
@@ -858,7 +870,11 @@ async fn mask_device_log_file(path: &Path, ios: bool) -> Result<()> {
     let masked = path.with_extension("masked");
     let mut from = tokio::io::BufReader::new(tokio::fs::File::open(path).await?);
     let mut to = tokio::io::BufWriter::new(tokio::fs::File::create(&masked).await?);
-    let mut mask = DeviceLogMask { ios, open: 0 };
+    let mut mask = DeviceLogMask {
+        ios,
+        open: 0,
+        fragment: false,
+    };
     let mut raw = Vec::new();
     loop {
         raw.clear();
@@ -881,7 +897,11 @@ async fn mask_device_log_file(path: &Path, ios: bool) -> Result<()> {
 
 #[cfg(test)]
 fn redact_device_log(text: &str, ios: bool) -> String {
-    let mut mask = DeviceLogMask { ios, open: 0 };
+    let mut mask = DeviceLogMask {
+        ios,
+        open: 0,
+        fragment: false,
+    };
     text.lines()
         .map(|l| mask.line(l).unwrap_or_else(|| l.to_string()) + "\n")
         .collect()
@@ -2014,6 +2034,25 @@ Dec 8 00:03:39 app[2] <Notice>: it's a normal line
         assert!(out.contains("indicator shown"));
         assert!(out.contains("it's a normal line"));
         assert_eq!(out.lines().count(), log.lines().count());
+    }
+
+    #[test]
+    fn masks_the_cut_first_line_and_text_with_apostrophes_over_lines() {
+        let cut = format!(
+            "{TRUNCATION_NOTE} 9 bytes of this log were dropped; it starts mid-line]\n\
+             ing 'hunter2-cut'\nDec 8 app[2] <Notice>: kept\n"
+        );
+        for ios in [true, false] {
+            let out = redact_device_log(&cut, ios);
+            assert!(!out.contains("hunter2"), "leaked:\n{out}");
+            assert!(out.contains("kept"));
+            assert_eq!(out.lines().count(), 3);
+        }
+        let typed = "Dec 8 testmanagerd[1] <Notice>: Typing 'hunter2-a\n\
+                     O'Brien hunter2-b\nhunter2-c'\nafter\n";
+        let out = redact_device_log(typed, true);
+        assert!(!out.contains("hunter2"), "leaked:\n{out}");
+        assert!(out.ends_with("after\n"));
     }
 
     #[test]
