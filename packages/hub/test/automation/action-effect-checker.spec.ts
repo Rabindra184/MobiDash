@@ -813,8 +813,8 @@ describe('ActionEffectChecker', () => {
       'utf8',
     );
     // Only the answer's type is shared with healing; nothing of its runtime.
-    for (const line of src.split('\n').filter((l) => /from '\.\.\/healing\/SelfHealing'/.test(l))) {
-      assert.match(line, /^import type /);
-    }
+    const lines = src.split('\n').filter((l) => /from '\.\.\/healing\/SelfHealing'/.test(l));
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^import type /);
   });
 });
