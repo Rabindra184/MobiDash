@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import {
+  failedSessionNote,
   TEST_STATUS_FILTERS,
   attemptsWord,
   boundedMessage,
@@ -15,7 +16,8 @@ import {
   sourceParts,
   testCountParts,
   testQuery,
-  testTotalWord,
+  testWords,
+  variantsDiffer,
   verdictOf,
 } from '../../web/src/testResultsModel';
 import type { TestAttempt, TestRow, TestSessionLink, TestVariant } from '../../web/src/types';
@@ -96,8 +98,47 @@ describe('Test results view model (testResultsModel.ts)', () => {
       '2 no verdict',
     ]);
     expect(parts.find((p) => p.key === 'flaky')!.tone).to.equal('warn');
-    expect(testTotalWord(1)).to.equal('1 test result');
-    expect(testTotalWord(12)).to.equal('12 test results');
+  });
+  it("words a test by what follows its id's first #, under its suite", () => {
+    expect(
+      testWords({ testCase: 'login and checkout#pays the order', suite: 'login-checkout' }),
+    ).to.deep.equal({ title: 'pays the order', caption: 'login-checkout' });
+    // No suite stored: the id's own prefix says where the test belongs.
+    expect(testWords({ testCase: 'login#pays # twice', suite: null })).to.deep.equal({
+      title: 'pays # twice',
+      caption: 'login',
+    });
+  });
+  it('shows an id whole when its # does not join a suite to a test', () => {
+    for (const id of ['LoginTest.pays[#3]', 'checkout item #2 works', 'pays (#12 again)', 'a#1']) {
+      expect(testWords({ testCase: id, suite: 'LoginTest' }), id).to.deep.equal({
+        title: id,
+        caption: 'LoginTest',
+      });
+    }
+  });
+  it('shows an id whole when it has no #, or nothing after or before it', () => {
+    expect(testWords({ testCase: 'com.acme.LoginTest.pays', suite: 'LoginTest' })).to.deep.equal({
+      title: 'com.acme.LoginTest.pays',
+      caption: 'LoginTest',
+    });
+    expect(testWords({ testCase: 'login#', suite: null })).to.deep.equal({
+      title: 'login#',
+      caption: null,
+    });
+    expect(testWords({ testCase: '#pays', suite: null })).to.deep.equal({
+      title: '#pays',
+      caption: null,
+    });
+  });
+  it('names variants only when the tests shown did not all run as the same one', () => {
+    const on = (...names: string[]): Pick<TestRow, 'variants'> => ({
+      variants: names.map((n) => variant([attempt()], { variant: n })),
+    });
+    expect(variantsDiffer([])).to.equal(false);
+    expect(variantsDiffer([on('android'), on('android')])).to.equal(false);
+    expect(variantsDiffer([on('android'), on('ios')])).to.equal(true);
+    expect(variantsDiffer([on('android', 'ios')])).to.equal(true);
   });
   it('links only a well-formed https run URL without credentials', () => {
     expect(safeRunUrl('https://ci.example.com/runs/1')).to.equal('https://ci.example.com/runs/1');
@@ -189,5 +230,14 @@ describe('Test results view model (testResultsModel.ts)', () => {
   it("trims the search and cuts it to the Hub's 100 characters", () => {
     expect(testQuery('  Login ')).to.equal('Login');
     expect(testQuery('a'.repeat(150))).to.have.length(100);
+  });
+});
+
+describe('A failed session under a passed test (failedSessionNote)', () => {
+  it('says the test passed, and says nothing for any other pair', () => {
+    expect(failedSessionNote('passed', 'failed')).to.contain('The test passed');
+    expect(failedSessionNote('failed', 'failed')).to.equal(null);
+    expect(failedSessionNote('passed', 'passed')).to.equal(null);
+    expect(failedSessionNote('passed', null)).to.equal(null);
   });
 });

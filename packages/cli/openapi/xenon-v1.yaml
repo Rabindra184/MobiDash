@@ -2366,9 +2366,13 @@ paths:
         cleanup puts every setting back when the lease ends. Each setting is a device capability
         of its own (`device.locale`, `device.time_zone`, `device.appearance`,
         `device.font_scale`, `device.display_density`, `device.time`, `device.location`,
-        `device.screen_lock`); a request naming one the device lacks is refused whole. Audited
-        (setting names only). A screen-lock PIN (Android, ADR-0055) is set only on a device with
+        `device.screen_lock`, `device.orientation`); a request naming one the device lacks is refused
+        whole. Audited (setting names only). A screen-lock PIN (Android, ADR-0055) is set only on a device with
         no lock, one at a time, and removed by cleanup; it is never logged, audited or answered.
+        `orientation` turns the screen to portrait or landscape and cleanup turns it back; the
+        answer's `orientation` says what the device then shows (`current`, `unknown` when it could
+        not be read back). An Appium session is refused (`409 appium_session`) and rotates with
+        its own orientation command; an iPhone needs its input runner (`409 no_runner`).
 
         Bound to the session's creator: someone else's session of the organisation answers
         `403 forbidden` ("session belongs to another user") unless the caller acts on others'
@@ -2377,8 +2381,8 @@ paths:
 
         Codes: `400 invalid_request` (not an object, an unknown setting, a bad value, no
         setting), `invalid_params` (from the Node); `404 unknown_session`; `409 lease_not_held`
-        (the session holds no device), `lease_not_current`, `device_unreachable`, `device_busy`,
-        `rejected_by_node`; `501 not_supported_by_node`, `unsupported` (with `unsupported`, the
+        (the session holds no device), `appium_session`, `no_runner`, `lease_not_current`,
+        `device_unreachable`, `device_busy`, `rejected_by_node`; `501 not_supported_by_node`, `unsupported` (with `unsupported`, the
         settings the device lacks); `502 configure_failed` or another Node error code; `503
         device_config_unavailable` (not configured), `node_offline`; `504 not_acknowledged`,
         `timeout`, `node_disconnected`, with `outcomeUnknown`.
@@ -7783,6 +7787,23 @@ components:
         message: { type: [string, 'null'] }
         screenshotArtifactId:
           { type: [string, 'null'], description: The screenshot taken when it failed }
+        effect:
+          type: [object, 'null']
+          description: >-
+            What `xenon:actionEffect` found after a tap or typing: whether the screen changed.
+            Null for a command that was not checked, and for a session that did not ask.
+          required: [result, reason, typed, ms]
+          properties:
+            result: { type: string, enum: [changed, no_effect, unknown] }
+            reason:
+              type: [string, 'null']
+              enum: [blind, webview, read_failed, timeout, budget, late, unsupported, null]
+              description: Why the result is `unknown`; null otherwise
+            typed:
+              type: [string, 'null']
+              enum: [matched, mismatch, unreadable, null]
+              description: Whether typed text was found in the field; null when not checked
+            ms: { type: integer, description: How long the check took }
         correlation:
           type: object
           properties:
@@ -8143,9 +8164,10 @@ components:
           type: string
           enum: [running, failed, passed, other]
           description: >-
-            From its sessions: `running` while a session runs, else `failed` if any failed, else
-            `passed`, else `other` (also for a build with no session, only test cases or
-            information)
+            `running` while a session runs. Else a test with a verdict decides: `failed` if a
+            test's newest attempt failed, else `passed` if one passed (a suite may end a session
+            as failed on purpose). With none, from its sessions: `failed` if any failed, else
+            `passed`. `other` otherwise (also for a build with no session and no test verdict)
         total: { type: integer }
         passed: { type: integer }
         failed: { type: integer }
@@ -8701,6 +8723,10 @@ components:
                 longitude: { type: number, minimum: -180, maximum: 180 }
                 altitude: { type: [number, 'null'] }
             - type: 'null'
+        orientation:
+          type: string
+          enum: [portrait, landscape]
+          description: Turns the device screen; cleanup turns it back
         screenLock:
           description: |
             A screen-lock PIN to set on an Android device with no lock (ADR-0055), or null to
@@ -8721,7 +8747,27 @@ components:
           items:
             type: string
             enum:
-              [locale, timeZone, appearance, fontScale, displayDensity, time, location, screenLock]
+              [
+                locale,
+                timeZone,
+                appearance,
+                fontScale,
+                displayDensity,
+                time,
+                location,
+                screenLock,
+                orientation,
+              ]
+        orientation:
+          type: object
+          description: Present when orientation was asked for
+          required: [requested, current]
+          properties:
+            requested: { type: string, enum: [portrait, landscape] }
+            current:
+              type: string
+              enum: [portrait, landscape, unknown]
+              description: What the device shows after the rotation, read back
 
     SessionNetworkChange:
       oneOf:

@@ -272,8 +272,11 @@ export interface TestCounts {
 export interface BuildSummary extends RunCounts {
   name: string;
   /**
-   * From its sessions: `running` while one runs, else `failed` if any failed, else `passed` (or
-   * `other`, also for a build that has no session, only test cases or information).
+   * `running` while a session runs. Else a test with a verdict decides (`failed` if a test's
+   * newest attempt failed, else `passed` if one passed): a suite may end a session as failed on
+   * purpose, and its report is authoritative (ADR-0061). With none, the sessions: `failed` if any
+   * failed, else `passed`. `other` otherwise, also for a build that has no session and no test
+   * verdict.
    */
   status: 'running' | 'failed' | 'passed' | 'other';
   /** Its first session's start; with no session, its first test case's (or the row's creation). */
@@ -611,8 +614,8 @@ export class RunHistory {
    * with sessions is keyed by its newest session's start and seen when one of its sessions is
    * (so one whose sessions are all hidden is in no page, whatever its reports say). A build with
    * no test session at all, under any row of its name, is keyed by its newest test case's start
-   * (else its creation), seen by any member, and answered as `build()` answers it: zero counts,
-   * status `other`.
+   * (else its creation), seen by any member, and answered as `build()` answers it: zero session
+   * counts, its status from its tests (`other` with none).
    */
   async builds(
     orgId: string,
@@ -699,7 +702,7 @@ export class RunHistory {
     ]);
     return {
       builds: page.map((r) => ({
-        ...buildOf(r),
+        ...buildOf(r, tests.get(r.build_id) ?? null),
         info: info.get(r.build_id) ?? null,
         tests: tests.get(r.build_id) ?? null,
       })),
@@ -742,7 +745,7 @@ export class RunHistory {
       this.testsOf(orgId, ids, scope),
     ]);
     return {
-      ...buildOf(row),
+      ...buildOf(row, tests),
       devices: perDevice.map((d) => {
         const c = counts(d);
         return {
@@ -824,16 +827,19 @@ export class RunHistory {
       ...ms(rows.map((r) => r.updated)),
     );
     return {
-      ...buildOf({
-        name,
-        total: 0,
-        passed: 0,
-        failed: 0,
-        running: 0,
-        over_limit: 0,
-        started: new Date(started),
-        last_activity: new Date(last),
-      }),
+      ...buildOf(
+        {
+          name,
+          total: 0,
+          passed: 0,
+          failed: 0,
+          running: 0,
+          over_limit: 0,
+          started: new Date(started),
+          last_activity: new Date(last),
+        },
+        tests,
+      ),
       devices: [],
       info,
       tests,
@@ -909,12 +915,26 @@ const testCountsOf = (r: any): TestCounts => ({
   flaky: r.flaky,
 });
 
-function buildOf(row: any): Omit<BuildSummary, 'info' | 'tests'> {
+/** A build's verdict word; the one rule for the list, one build and the dashboard's counts. */
+export function buildStatus(
+  c: { running: number; failed: number; passed: number },
+  tests: Pick<TestCounts, 'failed' | 'passed'> | null,
+): BuildSummary['status'] {
+  // Running is the sessions' alone: a test attempt left running after its sessions ended must not
+  // pin the build there (ADR-0061 known gaps).
+  if (c.running > 0) return 'running';
+  // Tests with a verdict decide; skipped, not run and unknown ones say nothing, so the sessions do.
+  if (tests && tests.failed > 0) return 'failed';
+  if (tests && tests.passed > 0) return 'passed';
+  return c.failed > 0 ? 'failed' : c.passed > 0 ? 'passed' : 'other';
+}
+
+function buildOf(row: any, tests: TestCounts | null = null): Omit<BuildSummary, 'info' | 'tests'> {
   const c = counts(row);
   return {
     name: row.name,
     ...c,
-    status: c.running > 0 ? 'running' : c.failed > 0 ? 'failed' : c.passed > 0 ? 'passed' : 'other',
+    status: buildStatus(c, tests),
     startedAt: row.started.toISOString(),
     lastActivityAt: row.last_activity.toISOString(),
   };

@@ -348,6 +348,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `xenon:screenshotOnEveryCommand` makes the Hub ask for a screenshot after each command that
   changes the screen, filed on its timeline entry (`StepShots`); `xenon:debugLog` makes the Node
   upload Appium's own log, masked, as a second `device_log` named `appium-server.log`.
+  `xenon:actionEffect` (ADR-0062, `automation/actionEffect.ts` pure,
+  `automation/ActionEffectChecker.ts` per session) reads the page source through the tunnel
+  (`evidence: false`) before and after a click, value, clear, actions or back and records
+  `changed`, `no_effect` or `unknown` (with a reason) on the timeline entry and in
+  `X-Xenon-Effect`; the reply is always Appium's, and typed text and source are never kept. A
+  diagnostic mode: slower, native context on UiAutomator2 and XCUITest only; it is removed before
+  the capabilities go to Appium, other `xenon:` keys (such as `xenon:build`) still reach it.
 - **Private-network tunnels** (ADR-0025, `packages/hub/src/network/`,
   `crates/xenon-node/src/net_tunnel.rs`, client `packages/tunnel`): a tester's `xenon-tunnel`
   attaches to `/xenon/api/v1/network-tunnels/:id/connect` with its key and dials only its own
@@ -504,13 +511,21 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   before it is set and removed by cleanup's first step, and `cmd lock_settings` output (which
   echoes it) is never read. The Hub refuses emulator-only `mobile:` scripts on a real Android
   phone (`emulatorOnlyScript`); biometrics, camera injection and permissions are Appium's.
+  `orientation` (`device.orientation`, CFG-004): on Android adb turns auto-rotate off, sets
+  `user_rotation` from the natural display shape and reads the shape back; on a real iPhone it goes
+  through the stream's input runner (`no_runner` when none is up; WebDriverAgent's
+  `Unable To Rotate Device` is read back, not failed). The answer's `orientation {requested, current}` says
+  what the device shows. An Appium session is refused `appium_session`, and every real-iPhone
+  cleanup puts the phone back to portrait (ADR-0013).
 - **Session history** (XEN-184, `session/RunHistory.ts`): the Sessions and Builds pages read
   `GET /xenon/api/v1/sessions` (filters, `(startTime, id)` cursor), `/sessions/summary`,
   `/sessions/export` and `/xenon/api/v1/builds` (a build by `?name=`, never in the path). Counts
   are SQL over the whole range; statuses go through `STATUS_BUCKETS`, since older rows written by the
   retired legacy path carry other statuses. Exports never carry capabilities; CSV cells are formula-neutralised.
   `origin` (`test` default, `manual`, `all`) brings in kept manual sessions; builds are test runs only.
-  A build's page shows its source (`info`) and, when `tests` is not null, a Tests list read from
+  A build's page has its own address (`#/builds?name=<name>`, `web/src/routing.ts`; a missing
+  build drops the name), shows its source (`info`) and, when `tests` is not null, a Tests tab
+  (first, before Sessions) read from
   `GET /xenon/api/v1/builds/test-cases`, each test opening its sessions at its window
   (`SessionEvidence` `at`); `GET /builds` also lists builds with only test cases or information.
 - **Test cases and build traceability** (ADR-0061, `packages/hub/src/testcases/`,

@@ -28,6 +28,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Power,
+  RotateCw,
   ScanSearch,
   Square,
   Tv,
@@ -68,6 +69,8 @@ import { DeviceAppsDialog } from './DeviceAppsDialog';
 import { DeviceSettingsPanel } from './DeviceSettingsPanel';
 import { NetworkControlPanel } from './NetworkControlPanel';
 import { toast } from '../toast';
+import { canRotate, configErrorText, rotateTarget, rotationNote } from '../deviceConfigModel';
+import { configureSessionDevice } from '../api';
 import type { FarmDevice } from '../api';
 import { useMe } from '../LoginGate';
 import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
@@ -978,6 +981,7 @@ function DeviceViewer({
   }, [focus, onFocus]);
   const [tab, setTab] = useState<'tools' | 'logs'>('tools');
   const [text, setText] = useState('');
+  const [rotating, setRotating] = useState(false);
   const [confirmRelease, setConfirmRelease] = useState(false);
   const pendingMode = useRef<'view' | 'control' | 'inspect'>('view');
   // The mode buttons: Control and Inspect are separate sessions, so changing between them lets
@@ -1039,6 +1043,27 @@ function DeviceViewer({
     'Volume down': Volume1,
     'Volume up': Volume2,
     Power,
+  };
+  const rotatable = canRotate(device.capabilities ?? null, !!control);
+  const rotate = async () => {
+    if (!control || rotating) return;
+    setRotating(true);
+    try {
+      const answer = await configureSessionDevice(control, {
+        orientation: rotateTarget(picture.width, picture.height),
+      });
+      const note = rotationNote(answer);
+      if (note) toast(note);
+      inspector.screenChanged();
+    } catch (err) {
+      const e = err as { code?: string; message?: string };
+      toast(
+        e.code ? configErrorText(e.code) : (e.message ?? 'Could not rotate the device'),
+        'error',
+      );
+    } finally {
+      setRotating(false);
+    }
   };
   const osLabel = device.platform === 'ios' ? 'iOS' : 'Android';
   const toolBtn =
@@ -1319,7 +1344,7 @@ function DeviceViewer({
               </div>
             </div>
             {/* Hardware keys sit beside the phone, where they are on a real one. */}
-            {keys.length > 0 && (
+            {(keys.length > 0 || rotatable) && (
               <div
                 role="group"
                 aria-label="Hardware keys"
@@ -1344,6 +1369,18 @@ function DeviceViewer({
                     </button>
                   );
                 })}
+                {rotatable && (
+                  <button
+                    type="button"
+                    disabled={rotating}
+                    aria-label="Rotate"
+                    title="Rotate"
+                    onClick={() => void rotate()}
+                    className="grid h-9 w-9 place-items-center rounded-control text-rail-ink transition-colors duration-150 ease-out hover:bg-white/10 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
+                  >
+                    <RotateCw size={16} aria-hidden="true" />
+                  </button>
+                )}
               </div>
             )}
             {mode === 'view' && mayControl && !ended && (

@@ -5,6 +5,11 @@ Status: accepted, 2026-11-25
 Superseded in part by XEN-070 (2026-11-29): the legacy session view and the routes it read are
 removed; the dashboard's session page reads v1 only.
 
+Amended by ADR-0062 (2026-12-06): with `xenon:actionEffect` a command's timeline entry also carries
+`effect`, whether a tap or typing changed the screen (`changed`, `no_effect`, `unknown`, a reason
+and, after typing, whether the field held the text), and the reply carries `X-Xenon-Effect`. Only
+result words are stored, never a body or typed text.
+
 ## Context
 
 When a test run through `/wd/hub` (ADR-0008) fails, the tester gets the WebDriver error and
