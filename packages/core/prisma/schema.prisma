@@ -994,6 +994,16 @@ model SessionCommand {
   clientRequestId      String?  @map("client_request_id")
   /// A step's screenshot, when the step asked for one.
   screenshotArtifactId String?  @map("screenshot_artifact_id")
+  /// `xenon:actionEffect`: whether the screen changed after the action (`changed`, `no_effect`,
+  /// `unknown`); null when the session did not ask or the command is not checked.
+  effect               String?
+  /// Why the answer is `unknown` (`blind`, `webview`, `read_failed`, `timeout`, `budget`, `late`,
+  /// `unsupported`).
+  effectReason         String?  @map("effect_reason")
+  /// Whether typed text arrived: `matched`, `mismatch` or `unreadable`. The text itself is never kept.
+  typedCheck           String?  @map("typed_check")
+  /// Milliseconds the check added to the command; `duration_ms` excludes them.
+  effectMs             Int?     @map("effect_ms")
 
   @@unique([sessionId, seq])
   @@index([organizationId, sessionId, seq])

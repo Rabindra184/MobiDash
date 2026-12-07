@@ -2,7 +2,15 @@
 // the likely cause when the Hub has a provider, and the bug report.
 
 import { useEffect, useState } from 'react';
-import { Btn, FieldError, IconCopy, IconDownload, Skeleton, Status } from '../primitives';
+import {
+  Btn,
+  FieldError,
+  IconAlert,
+  IconCopy,
+  IconDownload,
+  Skeleton,
+  Status,
+} from '../primitives';
 import { downloadBugReport, fetchSessionFailure } from '../api';
 import type { SessionFailure as Failure, TimelineEntry } from '../types';
 import { sectionHead } from './SessionEvidence';
@@ -142,11 +150,17 @@ export function SessionFailure({
   sessionId,
   failed,
   firstFailed,
+  lastNoEffect,
+  onShowStep,
 }: {
   sessionId: string;
   failed: boolean;
   /** From the command timeline, when it has loaded. */
   firstFailed?: TimelineEntry;
+  /** The last action before the failure whose check saw no change (`xenon:actionEffect`). */
+  lastNoEffect?: { entry: TimelineEntry; stepsBefore: number } | null;
+  /** Opens the timeline at a command's row. */
+  onShowStep?: (entryId: string) => void;
 }) {
   const [data, setData] = useState<Failure | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -239,6 +253,22 @@ export function SessionFailure({
                 {commandLine(firstFailed)}
               </p>
             </div>
+          )}
+          {lastNoEffect && (
+            <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
+              <IconAlert size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+              Last action with no effect:{' '}
+              <button
+                type="button"
+                className="mono"
+                onClick={() => onShowStep?.(lastNoEffect.entry.id)}
+                style={{ textDecoration: 'underline', cursor: 'pointer', color: 'inherit' }}
+              >
+                step {lastNoEffect.entry.seq}, {lastNoEffect.entry.name}
+              </button>
+              , {lastNoEffect.stepsBefore} {lastNoEffect.stepsBefore === 1 ? 'step' : 'steps'}{' '}
+              before the failure
+            </p>
           )}
           {runbook && (
             <div>

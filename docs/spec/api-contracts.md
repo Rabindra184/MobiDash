@@ -327,6 +327,12 @@ carries `status` and `error` only when it failed the test's command: a breached
 (`network capture: <name>`, never with a `message`). No body, typed text, script, URL or stacktrace is
 ever stored. A failed command's
 `screenshotArtifactId` is the screenshot the Node took before answering, once it has been stored.
+Each item also carries `effect: { result, reason, typed, ms } | null` (ADR-0062): for a click,
+type, clear, actions or back command of a session that asked for `xenon:actionEffect`, `result` is
+`changed`, `no_effect` or `unknown`; `reason` (set with `unknown`) is `blind`, `webview`,
+`read_failed`, `timeout`, `budget`, `late` or `unsupported`; `typed` (after typing) is `matched`,
+`mismatch` or `unreadable`; `ms` is the time the check added, which `durationMs` leaves out (a failed checked command has `effect: null`, yet its `durationMs` still leaves out the check's reads).
+`null` for any other command and for a session without the capability.
 
 ### `GET /:sessionId/crashes` (DBG-007, DBG-008, ADR-0058)
 
@@ -1166,6 +1172,15 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   `intervalBetweenAttemptsMs` are read) changes the fields it names, and
   `xenon: getAutowaitProperties` (or `plugin: getWaitPluginProperties`) reads them; both answer
   `{ enabled, timeoutMs, intervalMs, intervalBetweenAttemptsMs, excludeEnabledCheck }`.
+- Action effect (DBG-027, ADR-0062): the capability `xenon:actionEffect` is `true`, `false` or
+  `{ enabled, settleMs }` (`settleMs` a whole number 0 to 3000, default 1000; any other value is
+  `400 invalid argument` and leases nothing). When on, a successful click, value, clear, actions
+  or back in the native context is checked: the page source is read before and after (every
+  200 ms until `settleMs` has passed) and the reply carries `X-Xenon-Effect` (`changed`,
+  `no_effect` or `unknown`) and, after typing, `X-Xenon-Typed` (`matched`, `mismatch` or
+  `unreadable`). The reply's status and body are always Appium's. The header is not corrected
+  later; the `effect` field of the timeline (above) is the record. Only UiAutomator2 and XCUITest
+  are checked; each checked command takes longer, so use it to diagnose, not on every run.
 - Network profiles (ADR-0032): `xenon:networkProfile`, or the plugin's `xe:networkProfile` in any
   of its spellings, is `Normal`, `4G`, `3G`, `Edge` or `Offline`; anything else is
   `400 invalid argument`. Every forwarded command waits the profile's latency (0, 20, 100, 400,
