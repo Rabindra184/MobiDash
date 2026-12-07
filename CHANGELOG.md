@@ -5,6 +5,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Added
+
+- **Drain and revoke a Node** (ADR-0063) from the Nodes page or
+  `/xenon/api/v1/nodes/:nodeId/drain|revoke|restore`, with `nodes:enroll`. Needs the migration
+  `20261208100000_node_drain_revoke`. A revoked Node's name cannot enroll until it is restored.
+
 ### Behaviour changes
 
 - **The Appium log a session uploads (`xenon:debugLog`) hides more** (ADR-0026, ADR-0062): the

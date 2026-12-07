@@ -29,6 +29,7 @@ import { degradedLabel } from '../health';
 import { formatBytes } from '../format';
 import { Page, sectionStyle } from './Account';
 import { EnrollmentTokens } from './NodeEnrollment';
+import { NodeMaintenance, maintenanceLabel } from './NodeMaintenance';
 import { primaryStatus } from './Devices';
 
 type NodeStatus = DashboardNode['status'];
@@ -485,6 +486,11 @@ export const NodesScreen = () => {
                         <Status tone={TONE[n.status].tone} size="sm">
                           {TONE[n.status].label}
                         </Status>
+                        {maintenanceLabel(n) && (
+                          <div className="text-xs font-medium leading-4 text-text-secondary">
+                            {maintenanceLabel(n)}
+                          </div>
+                        )}
                         <div
                           className="text-xs leading-4"
                           style={{
@@ -588,6 +594,7 @@ export const NodesScreen = () => {
           node={open}
           devices={devices.filter((d) => d.node_id === open.id)}
           onClose={() => setOpenId(null)}
+          onChanged={can('nodes:enroll') ? refetch : null}
         />
       )}
     </Page>
@@ -634,10 +641,13 @@ function NodeDrawer({
   node,
   devices,
   onClose,
+  onChanged,
 }: {
   node: DashboardNode;
   devices: DashboardDevice[];
   onClose: () => void;
+  /** Null for a viewer who may not drain or revoke. */
+  onChanged: (() => void) | null;
 }) {
   useEscapeToClose(onClose);
   const h = node.host_health;
@@ -785,6 +795,7 @@ function NodeDrawer({
             ))}
           </dl>
         </section>
+        {onChanged && <NodeMaintenance node={node} onChanged={onChanged} />}
       </div>
     </aside>
   );

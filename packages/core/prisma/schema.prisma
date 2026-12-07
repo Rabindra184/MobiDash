@@ -305,6 +305,11 @@ model Node {
   healthReportedAt    DateTime?    @map("health_reported_at")
   /// The PEM certificate of the Node's network capture CA, from its hello (docs/adr/0034).
   captureCaPem        String?      @map("capture_ca_pem")
+  /// Set while the Node is draining: nothing new is granted on its devices (ADR-0063).
+  drainedAt           DateTime?    @map("drained_at")
+  drainReason         String?      @map("drain_reason")
+  /// Set once the Node is revoked: no credential, no grants, no enrollment of its name.
+  revokedAt           DateTime?    @map("revoked_at")
   organizationId      String       @default("org_default") @map("organization_id")
   createdAt           DateTime     @default(now()) @map("created_at")
   updatedAt           DateTime     @updatedAt @map("updated_at")

@@ -56,6 +56,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `XENON_NODE_TLS_PORT/_CERT/_KEY` all five are served only
   on a mutual-TLS listener and each Node's self-signed certificate is pinned (`NodeTls.ts`,
   ADR-0016); every Node-channel upgrade goes through `admitNodeChannel`.
+- **Drain and revoke** (ADR-0063, `node-gateway/NodeAdminService.ts`): a draining or revoked
+  Node's devices are granted to no one, by the one condition `nodeTakesWork`
+  (`node-gateway/nodeAvailability.ts`): a new path that grants a device, or asks whether it could,
+  uses it. Revoke removes the credential and pin, ends the leases through `LeaseService`, drops the
+  connection, and refuses the name's enrollment until restored. Routes need `nodes:enroll`.
 - **Devices** are persisted by `DeviceRegistry` and change state only through `DeviceStateMachine`
   (`packages/core/src/device/`).
   A device has a lifecycle state and, separately, a `connection_state` (`CONNECTED`, `NOT_READY`,

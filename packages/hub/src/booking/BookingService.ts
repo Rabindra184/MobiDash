@@ -4,6 +4,7 @@ import { can, type Principal } from '../auth/principal';
 import { DeviceSetService } from '../device/DeviceSetService';
 import { PoolAccessError, SelectorError } from '../device/selection';
 import { SDK_LEASE_OWNER } from '../lease/LeaseService';
+import { nodeTakesWork } from '../node-gateway/nodeAvailability';
 import { chargedTeam, poolAllows, teamAmbiguous, teamDevicesInUse } from '../teams/access';
 import type { TeamVisibility } from '../teams/TeamVisibility';
 
@@ -431,7 +432,8 @@ export class BookingService {
       // The window is already open: the device must be grantable to the booker right now.
       if (startsAt - this.quietMs <= now) {
         const [free] = await tx.$queryRawUnsafe(
-          `SELECT (d.connection_state = 'CONNECTED' AND d.cleanup_id IS NULL AND (
+          `SELECT (d.connection_state = 'CONNECTED' AND d.cleanup_id IS NULL
+                    AND ${nodeTakesWork('d')} AND (
                     (d.lifecycle_state = $2
                       AND NOT EXISTS (SELECT 1 FROM device_leases l
                                        WHERE l.device_id = d.id AND l.state = 'ACTIVE'))

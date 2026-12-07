@@ -329,6 +329,16 @@ const ago = (ms: number) => new Date(Date.now() - ms);
     ]);
   });
 
+  it('raises no offline alert for a draining or revoked Node (ADR-0063)', async () => {
+    await node('mac-drain', 'OFFLINE', ago(10 * 60_000));
+    await node('mac-revoked', 'OFFLINE', ago(10 * 60_000));
+    await db.node.update({ where: { id: 'mac-drain' }, data: { drainedAt: new Date() } });
+    await db.node.update({ where: { id: 'mac-revoked' }, data: { revokedAt: new Date() } });
+    const alerts = new AlertService(db, undefined, { graceMs: 0 });
+
+    expect(await alerts.sweep()).to.deep.equal({ opened: 0, resolved: 0 });
+  });
+
   it('raises nothing during the grace after a Hub starts', async () => {
     await node('mac-down', 'OFFLINE', ago(10 * 60_000));
     const fresh = new AlertService(db);

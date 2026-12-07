@@ -15,6 +15,7 @@ export type BookingState = (typeof BOOKING_STATES)[number];
 export const DELAY_REASONS = [
   'in_use',
   'offline',
+  'draining',
   'maintenance',
   'quarantined',
   'team_limit',
@@ -185,6 +186,7 @@ export function slotFromSelection(
 const REASON_WORDS: Record<string, string> = {
   in_use: 'device in use',
   offline: 'device offline',
+  draining: 'Node draining',
   maintenance: 'device in maintenance',
   quarantined: 'device quarantined',
   team_limit: 'team at its device limit',

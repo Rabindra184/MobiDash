@@ -92,6 +92,10 @@ export type AuditAction =
   | 'node.enroll'
   | 'node.certificate_pin'
   | 'node.certificate_mismatch'
+  | 'node.drain'
+  | 'node.undrain'
+  | 'node.revoke'
+  | 'node.restore'
   | 'network_tunnel.create'
   | 'network_tunnel.close'
   | 'network_tunnel.connect'
@@ -210,6 +214,10 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'node.enroll',
   'node.certificate_pin',
   'node.certificate_mismatch',
+  'node.drain',
+  'node.undrain',
+  'node.revoke',
+  'node.restore',
   'network_tunnel.create',
   'network_tunnel.close',
   'network_tunnel.connect',

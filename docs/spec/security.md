@@ -99,8 +99,9 @@ This document states what protects that today, what does not yet, and the target
    configured, Node channels run without TLS client certificates and the Hub warns at start. Nodes
    enrolled before it pin their certificate on first mutual-TLS connect (trust on first use: an
    attacker already holding such a Node's credential could pin first; the real Node is then refused
-   and `node.certificate_mismatch` is audited). No route revokes a Node or its pin yet (re-enroll the
-   name); the Node key is a file, not in the OS keychain.
+   and `node.certificate_mismatch` is audited). An admin revokes a Node (ADR-0063), which removes
+   its credential and pin; the shared `XENON_NODE_TOKEN` still enrolls a new name, so change it too
+   if the revoked host held it. The Node key is a file, not in the OS keychain.
 8. **Free-team iOS signing** (XEN-046, ADR-0022). The capture helper is signed with the Mac's own
    Apple Development certificate (ad hoc when there is none, and in the release archive until the
    installer re-signs it); the runners use a personal team whose 7-day profiles the Node renews.
@@ -340,7 +341,7 @@ expired objects and rows, audited as one `artifact.retention_purge` count per or
 | Threat                                             | Mitigation                                                                                                                     | Status                       |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
 | Unauthorized device control                        | roles; lease-gated input; Node re-checks token                                                                                 | Built                        |
-| Stolen Node credential                             | pinned client certificate (mTLS); re-enroll to revoke                                                                          | Built when mTLS is on        |
+| Stolen Node credential                             | pinned client certificate (mTLS); revoke the Node (ADR-0063)                                                                   | Built when mTLS is on        |
 | Rogue process on the Node host feeding fake frames | per-launch token on the capture socket                                                                                         | Built                        |
 | Replay of old commands                             | `seq`, `command_id` dedupe, fencing tokens, deadlines                                                                          | Built                        |
 | Stale Hub process driving a device                 | fencing tokens checked on the Node                                                                                             | Built                        |

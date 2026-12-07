@@ -607,6 +607,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       const { StreamRelay } = await import('./stream/StreamRelay');
       const { makeV1DeviceRouter } = await import('./routers/v1-device.router');
       const { makeV1NodeRouter } = await import('./routers/v1-node.router');
+      const { NodeAdminService } = await import('./node-gateway/NodeAdminService');
       const { AutomationService } = await import('./automation/AutomationService');
       const { makeWebDriverRouter } = await import('./routers/webdriver.router');
       const { makeV1SessionRouter } = await import('./routers/v1-session.router');
@@ -1006,7 +1007,10 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       );
       app.use('/xenon/api/v1/pools', makeV1DeviceSetRouter(deviceSets, 'pool'));
       app.use('/xenon/api/v1/groups', makeV1DeviceSetRouter(deviceSets, 'group'));
-      app.use('/xenon/api/v1/nodes', makeV1NodeRouter(db, gateway));
+      app.use(
+        '/xenon/api/v1/nodes',
+        makeV1NodeRouter(db, gateway, new NodeAdminService(db as any, leases, gateway, audit)),
+      );
       {
         const { makeNetworkCaptureRouter } = await import('./routers/v1-network-capture.router');
         app.use('/xenon/api/v1/network-capture', makeNetworkCaptureRouter(db));

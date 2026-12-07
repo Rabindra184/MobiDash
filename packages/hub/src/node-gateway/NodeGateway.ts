@@ -337,6 +337,11 @@ export class NodeGateway extends EventEmitter {
     await new Promise<void>((resolve) => this.wss.close(() => resolve()));
   }
 
+  /** Drop a Node's control connection at once: its close handling runs as for any other. */
+  disconnect(nodeId: string): void {
+    this.connections.get(nodeId)?.ws.terminate();
+  }
+
   isConnected(nodeId: string): boolean {
     return this.connections.has(nodeId);
   }
@@ -797,13 +802,19 @@ export class NodeGateway extends EventEmitter {
       // A Node enrolled before mutual TLS pins the certificate it first connects with, on the
       // strength of its credential (trust on first use, ADR-0016).
       const pin = !found.certificateSha256 && presented !== null;
-      node = await this.db.node.update({
-        where: { id: found.id },
+      // Only while the credential is still the one checked: a revocation may have just removed it.
+      const kept = await this.db.node.updateMany({
+        where: { id: found.id, credentialHash: found.credentialHash },
         data: {
           ...facts,
           ...(pin ? { certificateSha256: presented, certificatePinnedAt: new Date() } : {}),
         },
       });
+      if (kept.count === 0) {
+        this.refuse(connection, 'unauthorized', 'unknown node or bad credential');
+        return;
+      }
+      node = found;
       if (pin) {
         await this.audit?.record({
           orgId: found.organizationId,

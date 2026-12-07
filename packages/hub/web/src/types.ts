@@ -31,6 +31,12 @@ export interface DashboardNode {
   degraded_reasons?: string[];
   /** The host's newest resources sample; null until the Node sends one. */
   host_health?: HostHealth | null;
+  /** Maintenance state (docs/adr/0063); times are ISO strings. */
+  drained_at?: string | null;
+  drain_reason?: string | null;
+  /** Draining and holding nothing. */
+  drained?: boolean;
+  revoked_at?: string | null;
 }
 
 /** A Node host's resources, as GET /v1/nodes serves them (docs/adr/0023). */

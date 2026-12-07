@@ -25,6 +25,7 @@ import {
   QUIET_MS_DEFAULT,
 } from '../booking/window';
 import { noDuplicateClaim } from '../device/identity';
+import { nodeTakesWork } from '../node-gateway/nodeAvailability';
 
 const log = createLogger('LeaseService');
 
@@ -736,6 +737,8 @@ export class LeaseService {
           AND d.connection_state = '${ConnectionState.CONNECTED}'
           -- Still holds an earlier session's data (ADR-0013): never handed out.
           AND d.cleanup_id IS NULL
+          -- Its Node is draining or revoked (ADR-0063): nothing new is granted on it.
+          AND ${nodeTakesWork('d')}
           -- Another row of the same phone has a claim on it (XEN-104): never handed out.
           AND ${noDuplicateClaim('d')}
           AND NOT EXISTS (SELECT 1 FROM device_leases l
@@ -966,6 +969,7 @@ export class LeaseService {
               AND d.lifecycle_state = $2 AND d.organization_id = $3
               AND d.connection_state = '${ConnectionState.CONNECTED}'
               AND d.cleanup_id IS NULL
+              AND ${nodeTakesWork('d')}
               -- The duplicate-identity rule of acquire (XEN-104).
               AND ${noDuplicateClaim('d')}
               -- The pool rule of acquire: a pooled device is reserved only for a member.
@@ -1398,18 +1402,34 @@ export class LeaseService {
     orgId: string,
     reason = 'organization_changed',
   ): Promise<number> {
+    return this.endNodeLeasesTx(tx, nodeId, reason, orgId);
+  }
+
+  /** End every lease on a Node's devices: the Node has been revoked (ADR-0063). */
+  async endForRevokedNodeTx(tx: LeaseTx, nodeId: string): Promise<number> {
+    return this.endNodeLeasesTx(tx, nodeId, 'node_revoked', null);
+  }
+
+  /** The Node's active leases, or only those of organisations other than `keepOrgId`. */
+  private async endNodeLeasesTx(
+    tx: LeaseTx,
+    nodeId: string,
+    reason: string,
+    keepOrgId: string | null,
+  ): Promise<number> {
     const ended = await tx.$queryRawUnsafe<{ id: string; deviceId: string; kind: LeaseKind }[]>(
-      `WITH foreign_leases AS (
+      `WITH node_leases AS (
          SELECT l.id FROM device_leases l JOIN "Device" d ON d.id = l.device_id
-          WHERE d.node_id = $1 AND l.state = 'ACTIVE' AND l.organization_id <> $2
+          WHERE d.node_id = $1 AND l.state = 'ACTIVE'
+            AND ($2::text IS NULL OR l.organization_id <> $2)
             FOR UPDATE OF l)
        UPDATE device_leases l
           SET state = 'RELEASED', released_at = ${NOW}, release_reason = $3
-         FROM foreign_leases f
+         FROM node_leases f
         WHERE l.id = f.id
         RETURNING l.id, l.device_id AS "deviceId", l.kind`,
       nodeId,
-      orgId,
+      keepOrgId,
       reason,
     );
     // A multi-device grant ends whole (ADR-0022): its members on other Nodes end too.

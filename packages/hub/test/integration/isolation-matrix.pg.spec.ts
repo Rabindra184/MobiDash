@@ -2919,6 +2919,46 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await call('delete', `${V1}/node-enrollment-tokens/${ofA.id}`, asA).expect(204);
         },
       },
+      {
+        method: 'post',
+        path: `${V1}/nodes/:nodeId/drain`,
+        kind: 'by-id',
+        check: async () => {
+          await expectHiddenFromB('post', (x) => `${V1}/nodes/${x}/drain`, nodeA.nodeId!);
+          const row = await db.node.findUnique({ where: { id: nodeA.nodeId } });
+          expect([row.drainedAt, row.revokedAt]).to.deep.equal([null, null]);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/nodes/:nodeId/drain`,
+        kind: 'by-id',
+        check: async () => {
+          await expectHiddenFromB('delete', (x) => `${V1}/nodes/${x}/drain`, nodeA.nodeId!);
+          const row = await db.node.findUnique({ where: { id: nodeA.nodeId } });
+          expect([row.drainedAt, row.revokedAt]).to.deep.equal([null, null]);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/nodes/:nodeId/revoke`,
+        kind: 'by-id',
+        check: async () => {
+          await expectHiddenFromB('post', (x) => `${V1}/nodes/${x}/revoke`, nodeA.nodeId!);
+          const row = await db.node.findUnique({ where: { id: nodeA.nodeId } });
+          expect([row.drainedAt, row.revokedAt]).to.deep.equal([null, null]);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/nodes/:nodeId/restore`,
+        kind: 'by-id',
+        check: async () => {
+          await expectHiddenFromB('post', (x) => `${V1}/nodes/${x}/restore`, nodeA.nodeId!);
+          const row = await db.node.findUnique({ where: { id: nodeA.nodeId } });
+          expect([row.drainedAt, row.revokedAt]).to.deep.equal([null, null]);
+        },
+      },
       // ── members ───
       {
         method: 'get',

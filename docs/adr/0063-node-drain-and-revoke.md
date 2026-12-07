@@ -1,6 +1,6 @@
 # ADR-0063: Draining and revoking a Node
 
-Status: proposed (2026-12-08). NOD-010 and security gap 7.
+Status: accepted (2026-12-08). NOD-010 and security gap 7.
 
 ## Context
 
@@ -26,7 +26,8 @@ grant ends whole, ADR-0022). The Hub then drops the connection. Revoked Nodes' d
 granted. A revoked name cannot enroll again, with any token, until it is **restored**; a restored
 Node needs a new enrollment.
 
-- Sessions on the Node end as failed at once; their tunnels close at the next sweep (15 s at most).
+- Their sessions are closed as failed (`lease expired`) by the next sweep, and their tunnels within
+  15 seconds.
 - A Hub holding the connection other than the one asked drops it at the next heartbeat.
 - Revoking does not delete the Node or its history.
 
@@ -34,7 +35,8 @@ Node needs a new enrollment.
 They need `nodes:enroll`: whoever may add a Node to the organisation may take it out. Each is
 audited. Another organisation's Node is 404.
 
-**Alerts.** A draining or revoked Node being offline raises no lab alert: it is expected.
+**Alerts.** A draining or revoked Node being offline raises no lab alert: it is expected. A
+revoked Node is also left out of lab health.
 
 ## Consequences
 

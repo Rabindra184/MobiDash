@@ -248,6 +248,21 @@ const QUIET = 15 * MIN;
   });
 
   describe('delay reasons', () => {
+    it('a device on a draining Node is draining (ADR-0063)', async () => {
+      const id = await device('drain');
+      await db.node.upsert({
+        where: { id: 'node-1' },
+        create: { id: 'node-1', name: 'mac-1', organizationId: ORG, drainedAt: new Date() },
+        update: { drainedAt: new Date() },
+      });
+      const b = await due(id, alice);
+
+      await sweeper.sweepOnce();
+
+      expect(await booking(b)).to.include({ state: 'delayed', delayReason: 'draining' });
+      await db.node.delete({ where: { id: 'node-1' } });
+    });
+
     it('a disconnected device is offline', async () => {
       const id = await device('a');
       await db.device.update({ where: { id }, data: { connectionState: 'DISCONNECTED' } });
