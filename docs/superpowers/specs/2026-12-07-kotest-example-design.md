@@ -38,8 +38,8 @@ A was chosen because with no users the right API is not known yet.
 
 ## Behaviour
 
-- **Connection:** `XENON_HUB_URL` and `XENON_API_KEY` from the environment. The key is sent as the
-  Basic password, never in the URL. A missing value stops the run, naming the variable.
+- **Connection:** `XENON_HUB_URL` and `XENON_API_KEY` from the environment. The key is sent in the
+  `X-Xenon-API-Key` header, never in the URL (the client sends no Basic credentials unchallenged). A missing value stops the run, naming the variable.
 - **Build:** `XENON_BUILD` becomes `xenon:build` on every session.
 - **Reporting:** before each leaf test `xenon: startTest {testCase, suite}`; after it
   `xenon: endTest {status, message?}`.
