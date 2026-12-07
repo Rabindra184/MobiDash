@@ -1,6 +1,6 @@
 # Kotest example for Xenon (short design)
 
-2026-12-07. Status: waiting for approval.
+2026-12-07. Status: approved and built.
 
 ## Intent
 

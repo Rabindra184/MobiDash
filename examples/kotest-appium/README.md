@@ -52,7 +52,8 @@ Tests themselves need no change. A failed test also ends its session as failed o
   one failed test under its own name. A later run where it passes reports the tests inside it, not
   the block, so rerun under a new `XENON_BUILD` to get a clean build.
 - A row of `withData` appears as a test of its own, but only once it has finished: its time on the
-  Hub is not the time it ran, so the link to that part of the session is not exact.
+  Hub is not the time it ran, so the link to that part of the session is not exact. Any block with
+  no test inside appears the same way, such as an empty placeholder.
 - The Hub takes 200 tests per session, so per spec here. Later ones are not recorded and print a
   warning; split a spec that is larger.
 - Set `XENON_HUB_URL` to the Hub's final address. The Appium client keeps the key header when it
