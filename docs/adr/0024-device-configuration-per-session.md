@@ -245,7 +245,10 @@ CTRL-007): `portrait` or `landscape`, nothing else. Measurements and the design 
   natural-landscape tablet gets the right index. It then reads back the shape the display shows
   (`dumpsys window displays`, the first `cur=WxH`: wider than tall is landscape), polling every
   200 ms for up to 2 s until it is the one asked for. No `cur=` found, or the read fails:
-  `unknown`. Both settings were already recorded at the grant and put back by cleanup.
+  `unknown`. Both settings were already recorded at the grant and put back by cleanup. When the
+  grant could not record the settings (a read that timed out, as on a cold-booted emulator), the
+  Node refuses `orientation` with `configure_failed` before changing anything, since cleanup would
+  have nothing to restore.
 - **iPhone**: through the stream's input runner (`/session/<id>/orientation`), so the phone must be
   open in Remote control. With no runner the Node answers `no_runner` (409), before applying
   anything else in the request. WebDriverAgent answers `Unable To Rotate Device` when the app in

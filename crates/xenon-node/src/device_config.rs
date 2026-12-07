@@ -1097,6 +1097,16 @@ impl DeviceConfig {
         shown: &mut Option<Shown>,
     ) -> Result<(), Failure> {
         let adb = self.adb.as_str();
+        // Rotation changes auto-rotate and the held rotation, and cleanup can only put them back
+        // from the settings recorded at the grant. A slow device (a cold-booted emulator) may have
+        // timed that read out; refuse before changing anything rather than leave it turned.
+        if request.orientation.is_some() && self.simulator_records.get(udid).is_none() {
+            return Err(fail(
+                "configure_failed",
+                "the device's settings were not recorded when it was granted, so a rotation could \
+                 not be undone; try again once the device has settled",
+            ));
+        }
         let wants_locale = request.locale.is_some();
         let wants_location = matches!(request.location, Some(Some(_)));
         if wants_locale || wants_location {
@@ -1701,6 +1711,41 @@ pub(crate) mod tests {
             Box::new(crate::ios_device::Usb),
             Arc::new(crate::ios_location::IosLocations::default()),
         )
+        .with_settings_store(recorded_store())
+    }
+
+    /// A store holding SER's grant record, as `remember_settings` leaves it.
+    #[cfg(unix)]
+    fn recorded_store() -> Arc<SettingsStore> {
+        let store = Arc::new(SettingsStore::in_memory());
+        store.replace(
+            "SER",
+            Some([("font_scale".to_string(), Some("1.0".to_string()))].into()),
+        );
+        store
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_a_rotation_when_the_grant_recorded_no_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        let config = android_config(&device.adb, granted())
+            .with_settings_store(Arc::new(SettingsStore::in_memory()));
+        let result = config
+            .run(
+                &configure(json!({ "orientation": "landscape" }), 7),
+                Some(Platform::Android),
+                &|| false,
+                &|| None,
+            )
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "configure_failed");
+        assert!(error.message.contains("not recorded"), "{}", error.message);
+        // Nothing was changed on the device.
+        assert_eq!(device.get("settings/system.accelerometer_rotation"), None);
+        assert_eq!(device.get("settings/system.user_rotation"), None);
     }
 
     #[cfg(unix)]
