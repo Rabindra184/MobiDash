@@ -2,6 +2,7 @@
 // the likely cause when the Hub has a provider, and the bug report.
 
 import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   Btn,
   FieldError,
@@ -150,6 +151,7 @@ export function SessionFailure({
   sessionId,
   failed,
   firstFailed,
+  commandEvidence,
   lastNoEffect,
   onShowStep,
 }: {
@@ -157,6 +159,8 @@ export function SessionFailure({
   failed: boolean;
   /** From the command timeline, when it has loaded. */
   firstFailed?: TimelineEntry;
+  /** Shown under the first failed command: the way to its timeline row, and its screenshot. */
+  commandEvidence?: ReactNode;
   /** The last action before the failure whose check saw no change (`xenon:actionEffect`). */
   lastNoEffect?: { entry: TimelineEntry; stepsBefore: number } | null;
   /** Opens the timeline at a command's row. */
@@ -252,6 +256,7 @@ export function SessionFailure({
               >
                 {commandLine(firstFailed)}
               </p>
+              {commandEvidence}
             </div>
           )}
           {lastNoEffect && (

@@ -317,3 +317,19 @@ Appium-style lines, not on a real Appium 2 log).
 - iOS crash reports and sysdiagnose (DBG-006 beyond the syslog).
 - Screenshots before every command (DBG-003 "every step"). Steps get one only when they ask for it.
 - The legacy session view (`SessionDetail.tsx`), which reads legacy routes.
+
+## Later: the Summary leads with the evidence (2026-12-06)
+
+A design critique of the session panel found the Summary and the timeline in the way of the
+evidence. What changed:
+
+- **Summary line, not tiles.** The four tiles are one line: the result, how long the session took,
+  its commands and how many failed, and its self-heals when there were any. The slowest command
+  is gone (it was `new session` in every session looked at). A count of failed commands or
+  self-heals opens the timeline at the first of them, marked and focused.
+- **The first failed command carries its evidence.** Under it on the Summary: "Show in timeline",
+  and its failure screenshot, open until hidden.
+- **The timeline fits its panel.** Result sits beside Time; the command column wraps, so a long
+  locator no longer pushes Result and Took off the side; the screenshot control is under its
+  command (the Evidence column is gone), and a failed command's error name is there too. Below
+  640 px the # and Took columns fold away and each command says how long it took.
