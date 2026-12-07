@@ -511,6 +511,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   before it is set and removed by cleanup's first step, and `cmd lock_settings` output (which
   echoes it) is never read. The Hub refuses emulator-only `mobile:` scripts on a real Android
   phone (`emulatorOnlyScript`); biometrics, camera injection and permissions are Appium's.
+  `orientation` (`device.orientation`, CFG-004): on Android adb turns auto-rotate off, sets
+  `user_rotation` from the natural display shape and reads the shape back; on a real iPhone it goes
+  through the stream's input runner (`no_runner` when none is up; WebDriverAgent's
+  `Unable To Rotate Device` is read back, not failed). The answer's `orientation {requested, current}` says
+  what the device shows. An Appium session is refused `appium_session`, and every real-iPhone
+  cleanup puts the phone back to portrait (ADR-0013).
 - **Session history** (XEN-184, `session/RunHistory.ts`): the Sessions and Builds pages read
   `GET /xenon/api/v1/sessions` (filters, `(startTime, id)` cursor), `/sessions/summary`,
   `/sessions/export` and `/xenon/api/v1/builds` (a build by `?name=`, never in the path). Counts

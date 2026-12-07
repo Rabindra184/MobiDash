@@ -46,3 +46,23 @@ describe('device settings: screen lock', () => {
     expect(params).to.deep.equal({ screen_lock: { pin: '2580' } });
   });
 });
+
+describe('device settings: orientation', () => {
+  it('sends portrait or landscape as orientation', () => {
+    expect(parseDeviceSettings({ orientation: 'landscape' })).to.deep.equal({
+      settings: ['orientation'],
+      params: { orientation: 'landscape' },
+    });
+    expect(parseDeviceSettings({ orientation: 'portrait' }).params).to.deep.equal({
+      orientation: 'portrait',
+    });
+  });
+
+  it('refuses any other orientation', () => {
+    for (const orientation of ['sideways', 90, null]) {
+      const error = refusal({ orientation });
+      expect([error.status, error.code]).to.deep.equal([400, 'invalid_request']);
+      expect(error.message).to.equal('orientation must be portrait or landscape');
+    }
+  });
+});

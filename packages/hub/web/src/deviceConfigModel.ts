@@ -143,6 +143,28 @@ const CAPABILITY_LABEL: Record<string, string> = Object.fromEntries(
   ]),
 );
 
+/** Not a form setting: Remote control's Rotate button sends it alone, so the panel never lists it. */
+export const ORIENTATION_CAPABILITY = 'device.orientation';
+
+/** Rotate needs a device that can turn and a session of yours holding it. */
+export function canRotate(capabilities: string[] | null, holdsControl: boolean): boolean {
+  return holdsControl && !!capabilities && capabilities.includes(ORIENTATION_CAPABILITY);
+}
+
+/** The other orientation of the picture now on screen. */
+export function rotateTarget(width: number, height: number): 'portrait' | 'landscape' {
+  return width > height ? 'portrait' : 'landscape';
+}
+
+/** A sentence when the device turned but the app on screen did not follow; null otherwise. */
+export function rotationNote(answer: {
+  orientation?: { requested: string; current: string };
+}): string | null {
+  const o = answer.orientation;
+  if (!o || o.current === o.requested || o.current === 'unknown') return null;
+  return `The app on screen stays in ${o.current}`;
+}
+
 /** A refusal from `POST /sessions/:id/device-config` in words a person can act on. */
 export function configErrorText(code: string, unsupported?: string[]): string {
   switch (code) {
@@ -163,6 +185,10 @@ export function configErrorText(code: string, unsupported?: string[]): string {
     case 'node_offline':
     case 'node_disconnected':
       return "The device's Node cannot be reached right now.";
+    case 'no_runner':
+      return "The iPhone's input isn't running. Open its screen again, or try in a moment.";
+    case 'appium_session':
+      return 'A test is driving this device; rotate it from the test.';
     case 'device_config_unavailable':
       return 'Changing device settings is not set up on this Hub.';
     case 'timeout':

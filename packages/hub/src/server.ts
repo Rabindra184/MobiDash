@@ -1059,6 +1059,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         leases,
         gateway,
         capabilitiesOf: capabilitiesReader(db),
+        automation,
         audit,
       });
       // The Sessions and Builds pages: history, totals and export (EXE-012, EXE-019).

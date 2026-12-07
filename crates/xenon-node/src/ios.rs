@@ -1,6 +1,7 @@
 //! iOS devices on a macOS Node: discovery through `xcrun devicectl`, screen capture through the
 //! XenonCapture helper app, and input through the Xenon input runner (docs/adr/0006, 0007).
 
+use crate::device_config::{Orientation, Shown};
 use crate::process_tree::ProcessTree;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -27,6 +28,33 @@ struct Facts {
     name: Option<String>,
     os_version: String,
     product_type: Option<String>,
+}
+
+static IPADS: std::sync::LazyLock<std::sync::RwLock<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Whether `udid` was described as an iPad (its product type starts `iPad`).
+pub fn is_ipad(udid: &str) -> bool {
+    IPADS.read().unwrap().contains(udid)
+}
+
+fn note_device_class(udid: &str, facts: &Facts) {
+    let ipad = facts
+        .product_type
+        .as_deref()
+        .is_some_and(|t| t.starts_with("iPad"));
+    let mut set = IPADS.write().unwrap();
+    if ipad {
+        set.insert(udid.to_string());
+    } else {
+        set.remove(udid);
+    }
+}
+
+/// For tests elsewhere in the crate: treat `udid` as an iPad.
+#[cfg(test)]
+pub fn mark_ipad_for_test(udid: &str) {
+    IPADS.write().unwrap().insert(udid.to_string());
 }
 
 const IOS_TOOL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -125,6 +153,7 @@ pub async fn discover(inventory: watch::Sender<Vec<ReportedDevice>>) {
                     if !known.contains_key(udid) {
                         if let Some(facts) = describe(udid).await {
                             info!(udid, model = ?facts.product_type, os = facts.os_version, "iOS device attached");
+                            note_device_class(udid, &facts);
                             known.insert(udid.clone(), facts);
                         }
                     }
@@ -380,6 +409,19 @@ const READY_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a stopped app may take to be reported as not running.
 const TERMINATE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// WebDriverAgent's answer when the app in front keeps its own orientation.
+const ROTATION_REFUSED: &str = "Unable To Rotate Device";
+
+/// What a `GET /orientation` reply says. Upside-down and the left/right variants are not one of
+/// the two the Hub asks about.
+fn shown_orientation(reply: &Value) -> Shown {
+    match reply["value"].as_str() {
+        Some("PORTRAIT") => Shown::Portrait,
+        Some("LANDSCAPE") => Shown::Landscape,
+        _ => Shown::Unknown,
+    }
+}
+
 /// The PNG in a WebDriver screenshot reply: base64 in `value`.
 fn png_from_reply(status: u16, body: &str) -> Result<Vec<u8>> {
     use base64::Engine;
@@ -580,6 +622,12 @@ impl InputRunner {
         }
     }
 
+    #[cfg(test)]
+    fn on_port(mut self, port: u16) -> InputRunner {
+        self.port = port;
+        self
+    }
+
     /// Stop xcodebuild and the forward, and wait until both trees have gone.
     pub async fn stop(self) {
         tokio::join!(self.xcodebuild.stop(), self.iproxy.stop());
@@ -624,26 +672,75 @@ impl InputRunner {
         }
     }
 
+    /// Rotate the screen through WebDriverAgent's session route and say what it then shows.
+    /// An app in front that does not follow (Settings, portrait only) makes WebDriverAgent
+    /// answer `Unable To Rotate Device` in `value.message`: the request was made, so that is
+    /// read back, not an error. Any other refusal is one; a read-back that fails is `Unknown`,
+    /// never a guess.
+    pub async fn set_orientation(&self, to: Orientation) -> Result<Shown> {
+        let (status, reply) = self
+            .session_raw(
+                "POST",
+                "/orientation",
+                Some(json!({ "orientation": to.webdriver() })),
+            )
+            .await?;
+        if status != 200 && reply["value"]["message"] != ROTATION_REFUSED {
+            bail!("input runner /orientation answered {status}: {reply}");
+        }
+        Ok(self
+            .session_get("/orientation")
+            .await
+            .map(|reply| shown_orientation(&reply))
+            .unwrap_or(Shown::Unknown))
+    }
+
     async fn session_post(&self, path: &str, body: Value) -> Result<()> {
         self.session_call(path, body).await.map(|_| ())
     }
 
     /// POST to one of the session's routes; if the session is gone, open a new one and retry.
     async fn session_call(&self, path: &str, body: Value) -> Result<Value> {
+        self.session_request("POST", path, Some(body)).await
+    }
+
+    /// GET one of the session's routes, reopening the session as `session_call` does.
+    async fn session_get(&self, path: &str) -> Result<Value> {
+        self.session_request("GET", path, None).await
+    }
+
+    async fn session_request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let (status, reply) = self.session_raw(method, path, body).await?;
+        if status != 200 {
+            bail!("input runner {path} answered {status}: {reply}");
+        }
+        Ok(reply)
+    }
+
+    /// One call to a session route: its status and parsed reply. A 404 means the session is
+    /// gone, so a new one is opened and the call made once more.
+    async fn session_raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value)> {
         for attempt in 0..2 {
             let id = self.session.lock().unwrap().clone();
             let (status, reply) = http(
                 self.port,
-                "POST",
+                method,
                 &format!("/session/{id}{path}"),
-                Some(body.clone()),
+                body.clone(),
             )
             .await?;
-            if status == 200 {
-                return Ok(reply);
-            }
             if status != 404 || attempt > 0 {
-                bail!("input runner {path} answered {status}: {reply}");
+                return Ok((status, reply));
             }
             let (_, opened) = http(
                 self.port,
@@ -1058,6 +1155,155 @@ async fn wda_session(port: u16) -> Result<(String, (f64, f64))> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_the_orientation_the_runner_reports_and_guesses_no_other() {
+        let read = |v: Value| shown_orientation(&json!({ "value": v }));
+        assert_eq!(read(json!("PORTRAIT")), Shown::Portrait);
+        assert_eq!(read(json!("LANDSCAPE")), Shown::Landscape);
+        for other in [
+            "UIA_DEVICE_ORIENTATION_PORTRAIT_UPSIDEDOWN",
+            "LANDSCAPERIGHT",
+        ] {
+            assert_eq!(read(json!(other)), Shown::Unknown, "{other}");
+        }
+        assert_eq!(shown_orientation(&Value::Null), Shown::Unknown);
+    }
+
+    /// A runner whose HTTP side is `replies` (status, body) served in turn on a local port;
+    /// the paths it was asked are returned with it.
+    async fn rotating_runner(
+        replies: Vec<(u16, &'static str)>,
+    ) -> (
+        InputRunner,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let server = tokio::spawn(async move {
+            for (status, body) in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                // The whole request is read first: closing on unread bytes resets the peer.
+                let mut buf = Vec::new();
+                loop {
+                    let mut chunk = [0u8; 4096];
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text
+                            .lines()
+                            .find_map(|l| l.strip_prefix("Content-Length: "))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                    assert!(n > 0, "the request ended early");
+                }
+                let head = String::from_utf8_lossy(&buf);
+                let line = head.lines().next().unwrap_or("").to_string();
+                log.lock().unwrap().push(line);
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let mut xcodebuild = Command::new("/bin/sh");
+        xcodebuild.args(["-c", "sleep 300"]).stdin(Stdio::null());
+        let mut iproxy = Command::new("/bin/sh");
+        iproxy.args(["-c", "sleep 300"]).stdin(Stdio::null());
+        let runner = InputRunner::from_trees(
+            ProcessTree::spawn(xcodebuild, Duration::from_secs(1)).unwrap(),
+            ProcessTree::spawn(iproxy, Duration::from_secs(1)).unwrap(),
+        )
+        .on_port(port);
+        *runner.session.lock().unwrap() = "S1".into();
+        (runner, seen, server)
+    }
+
+    const LANDSCAPE_OK: (u16, &str) = (200, r#"{"value":null}"#);
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rotation_the_runner_accepts_reports_what_it_reads_back() {
+        let (runner, seen, server) =
+            rotating_runner(vec![LANDSCAPE_OK, (200, r#"{"value":"LANDSCAPE"}"#)]).await;
+        let shown = runner
+            .set_orientation(Orientation::Landscape)
+            .await
+            .unwrap();
+        assert_eq!(shown, Shown::Landscape);
+        server.await.unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "POST /session/S1/orientation HTTP/1.1",
+                "GET /session/S1/orientation HTTP/1.1"
+            ]
+        );
+        runner.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_app_that_does_not_follow_is_applied_and_read_back() {
+        let (runner, _, server) = rotating_runner(vec![
+            (
+                500,
+                r#"{"value":{"error":"unknown error","message":"Unable To Rotate Device"}}"#,
+            ),
+            (200, r#"{"value":"PORTRAIT"}"#),
+        ])
+        .await;
+        let shown = runner
+            .set_orientation(Orientation::Landscape)
+            .await
+            .unwrap();
+        assert_eq!(shown, Shown::Portrait);
+        server.await.unwrap();
+        runner.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn any_other_refusal_of_a_rotation_is_an_error() {
+        // The phrase only in another field is not the refusal.
+        let (runner, _, server) = rotating_runner(vec![(
+            500,
+            r#"{"value":{"message":"boom","stacktrace":"Unable To Rotate Device"}}"#,
+        )])
+        .await;
+        let error = runner
+            .set_orientation(Orientation::Landscape)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("answered 500"), "{error:#}");
+        server.await.unwrap();
+        runner.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_read_back_after_a_rotation_is_unknown() {
+        let (runner, _, server) =
+            rotating_runner(vec![LANDSCAPE_OK, (500, r#"{"value":{"message":"no"}}"#)]).await;
+        let shown = runner
+            .set_orientation(Orientation::Landscape)
+            .await
+            .unwrap();
+        assert_eq!(shown, Shown::Unknown);
+        server.await.unwrap();
+        runner.stop().await;
+    }
     // The helper runs only on a Mac, and so does the `pkill` these lean on.
     /// A stand-in with the helper's command line: the shell's argv0, which `pkill -f` reads. A
     /// loop, since a shell given one command becomes it and loses that command line.

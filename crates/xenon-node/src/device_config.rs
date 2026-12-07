@@ -13,7 +13,7 @@
 
 use crate::apps::DeviceLocks;
 use crate::capabilities::{self, Features};
-use crate::cleanup::SettingsStore;
+use crate::cleanup::{Runner, SettingsStore};
 use crate::ios_device::{IosDevice, LANGUAGE, LANGUAGE_SETTLE, REGION};
 use crate::ios_location::LocationSim;
 use crate::leases::LeaseBook;
@@ -36,6 +36,15 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 pub const CLOCK_TOLERANCE_S: i64 = 5;
 /// A mock location reached the location service in under 4 s on the Galaxy S9+.
 const LOCATION_WAIT: Duration = Duration::from_secs(8);
+
+/// A rotation shows in `dumpsys window displays` within a second or so; read every 200 ms for
+/// up to 2 s (measured on the Galaxy S9+).
+const ROTATION_POLL: Duration = Duration::from_millis(200);
+const ROTATION_LIMIT: Duration = Duration::from_secs(2);
+/// How long an iPhone's input runner has to turn the phone (the POST and the read-back).
+const ROTATION_TIMEOUT: Duration = Duration::from_secs(30);
+/// The least a final read is given once the limit has run out, so a zero limit still reads once.
+const MIN_READ: Duration = Duration::from_millis(500);
 
 /// Appium Settings: sets the locale (it holds `CHANGE_CONFIGURATION`) and mock locations.
 pub const SETTINGS_APP: &str = "io.appium.settings";
@@ -129,6 +138,99 @@ pub struct Location {
     pub altitude: Option<f64>,
 }
 
+/// The way up a screen is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Orientation {
+    Portrait,
+    Landscape,
+}
+
+impl Orientation {
+    pub fn parse(name: &str) -> Option<Orientation> {
+        match name {
+            "portrait" => Some(Orientation::Portrait),
+            "landscape" => Some(Orientation::Landscape),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Orientation::Portrait => "portrait",
+            Orientation::Landscape => "landscape",
+        }
+    }
+
+    /// The name WebDriver's orientation command uses.
+    pub fn webdriver(&self) -> &'static str {
+        match self {
+            Orientation::Portrait => "PORTRAIT",
+            Orientation::Landscape => "LANDSCAPE",
+        }
+    }
+}
+
+/// The shape a device reports it shows after a rotation; `Unknown` when it could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    Portrait,
+    Landscape,
+    Unknown,
+}
+
+impl Shown {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Shown::Portrait => "portrait",
+            Shown::Landscape => "landscape",
+            Shown::Unknown => "unknown",
+        }
+    }
+
+    fn of(orientation: Orientation) -> Shown {
+        match orientation {
+            Orientation::Portrait => Shown::Portrait,
+            Orientation::Landscape => Shown::Landscape,
+        }
+    }
+}
+
+/// Android's `user_rotation` for `target`: 0 is the natural way up, which is landscape on a
+/// tablet and portrait on a phone, so the display's natural size decides what 1 means.
+pub fn user_rotation(target: Orientation, natural: (u32, u32)) -> u8 {
+    let natural_landscape = natural.0 > natural.1;
+    match (target, natural_landscape) {
+        (Orientation::Landscape, true) | (Orientation::Portrait, false) => 0,
+        _ => 1,
+    }
+}
+
+/// The `Physical size: WxH` line of `wm size`, never the `Override size:` one.
+pub fn parse_physical_size(wm_size: &str) -> Option<(u32, u32)> {
+    let size = wm_size
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Physical size:"))?;
+    let (w, h) = size.trim().split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// The shape of the first `cur=<w>x<h>` in `dumpsys window displays`: what the display shows now,
+/// which an app that stays portrait does not change.
+pub fn parse_shown(output: &str) -> Shown {
+    let Some(at) = output.find("cur=") else {
+        return Shown::Unknown;
+    };
+    let size = output[at + 4..].split_whitespace().next().unwrap_or("");
+    let Some((w, h)) = size.split_once('x') else {
+        return Shown::Unknown;
+    };
+    match (w.parse::<u32>(), h.parse::<u32>()) {
+        (Ok(w), Ok(h)) if w > h => Shown::Landscape,
+        (Ok(_), Ok(_)) => Shown::Portrait,
+        _ => Shown::Unknown,
+    }
+}
+
 /// A validated `device.configure` request; `None` leaves a setting alone.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Request {
@@ -143,10 +245,11 @@ pub struct Request {
     pub location: Option<Option<Location>>,
     /// `Some(None)`: remove the PIN this Node set (docs/adr/0055).
     pub screen_lock: Option<Option<Pin>>,
+    pub orientation: Option<Orientation>,
 }
 
 /// The settings in the order they are applied: the clock's zone before the clock.
-pub const ORDER: [&str; 8] = [
+pub const ORDER: [&str; 9] = [
     "time_zone",
     "time",
     "locale",
@@ -155,6 +258,7 @@ pub const ORDER: [&str; 8] = [
     "display_density",
     "location",
     "screen_lock",
+    "orientation",
 ];
 
 /// An IANA zone id (`Europe/Berlin`, `Etc/GMT+5`); it reaches `adb shell`, so nothing else passes.
@@ -254,6 +358,14 @@ impl Request {
                         Some(pin)
                     });
                 }
+                "orientation" => {
+                    request.orientation = Some(
+                        value
+                            .as_str()
+                            .and_then(Orientation::parse)
+                            .ok_or("orientation must be portrait or landscape")?,
+                    );
+                }
                 // A newer Hub asking for a setting this Node does not know: refused whole.
                 other => return Err(format!("unknown setting: {other}")),
             }
@@ -277,6 +389,7 @@ impl Request {
                 "display_density" => self.display_density.is_some(),
                 "location" => self.location.is_some(),
                 "screen_lock" => self.screen_lock.is_some(),
+                "orientation" => self.orientation.is_some(),
                 _ => false,
             })
             .collect()
@@ -730,6 +843,10 @@ cmd() {{
   esac
 }}
 wm() {{
+  if [ "$1" = size ]; then
+    if [ -f "$S/size" ]; then echo "Physical size: $(cat "$S/size")"; fi
+    return 0
+  fi
   if [ -n "$2" ]; then printf '%s' "$2" > "$S/density"; fi
   echo "Physical density: 420"
   if [ "$(cat "$S/density")" != 420 ]; then echo "Override density: $(cat "$S/density")"; fi
@@ -764,6 +881,12 @@ dumpsys() {{
     location) if [ -f "$S/mock" ]; then
         echo "    gps: Location[gps $(cat "$S/mock" | awk -F, '{{printf "%.6f,%.6f", $1, $2}}') hAcc=1 mock]"; fi ;;
     activity) if [ -f "$S/mock" ]; then echo "  * ServiceRecord{{1 u0 io.appium.settings/.LocationService}}"; fi ;;
+    window) if [ -f "$S/display_seq" ]; then
+        cur=$(cut -d' ' -f1 "$S/display_seq"); rest=$(cut -s -d' ' -f2- "$S/display_seq")
+        if [ -n "$rest" ]; then printf '%s' "$rest" > "$S/display_cur_next"; mv "$S/display_cur_next" "$S/display_seq"; fi
+        echo "    cur=$cur app=1"
+      elif [ -f "$S/display_cur" ]; then
+        echo "    init=1440x2960 560dpi base=1080x2220 420dpi cur=$(cat "$S/display_cur") app=1080x2094"; fi ;;
     uimode) if [ -f "$S/night_locked" ]; then echo "mNightModeLocked=true"; fi ;;
   esac
 }}
@@ -779,6 +902,7 @@ eval "$*"
                 ("density", "420"),
                 ("night", "no"),
                 ("offset", "0"),
+                ("size", "1440x2960"),
             ] {
                 std::fs::write(store.join(file), value).unwrap();
             }
@@ -809,6 +933,9 @@ pub struct DeviceConfig {
     ios: Box<dyn IosDevice>,
     locations: Arc<dyn LocationSim>,
     language_settle: Duration,
+    /// How often, and for how long, to read the display after a rotation.
+    rotation_poll: Duration,
+    rotation_limit: Duration,
     /// Simulators' settings records, the Cleaner's (docs/adr/0039).
     simulator_records: Arc<SettingsStore>,
     /// The PINs this Node set, the Cleaner's (docs/adr/0055).
@@ -838,6 +965,8 @@ impl DeviceConfig {
             ios,
             locations,
             language_settle: LANGUAGE_SETTLE,
+            rotation_poll: ROTATION_POLL,
+            rotation_limit: ROTATION_LIMIT,
             simulator_records: Arc::new(SettingsStore::in_memory()),
             screen_locks: Arc::new(ScreenLocks::in_memory()),
         }
@@ -862,6 +991,13 @@ impl DeviceConfig {
         self
     }
 
+    /// Read the display once after a rotation instead of waiting for it to settle (tests).
+    pub fn with_rotation_settle(mut self, poll: Duration, limit: Duration) -> Self {
+        self.rotation_poll = poll;
+        self.rotation_limit = limit;
+        self
+    }
+
     /// Carry out `device.configure`. `busy` says whether a WebDriver session (running or
     /// starting) or a stream's input runner is on the device, which an iOS language change
     /// would kill; it is asked once the device's lock is held, so a session that started while
@@ -871,6 +1007,7 @@ impl DeviceConfig {
         command: &Command,
         platform: Option<Platform>,
         busy: &(dyn Fn() -> bool + Send + Sync),
+        runner: &(dyn Fn() -> Option<Arc<dyn Runner>> + Send + Sync),
     ) -> CommandResult {
         let id = &command.command_id;
         let udid = &command.device_udid;
@@ -900,7 +1037,10 @@ impl DeviceConfig {
             return CommandResult::error(id, "lease_not_current", "the lease has ended");
         }
         let busy = busy();
+        // Looked up under the lock, so a runner is never held while this waited for it.
+        let runner = runner();
         let mut applied = Vec::new();
+        let mut shown = None;
         let outcome = match platform {
             Platform::Ios if crate::simulator::is_simulator(udid) => tokio::time::timeout(
                 SIMULATOR_CONFIGURE_TIMEOUT,
@@ -916,14 +1056,24 @@ impl DeviceConfig {
                     ),
                 ))
             }),
-            Platform::Android => self.android(udid, &request, &mut applied).await,
-            Platform::Ios => self.ios(udid, &request, busy, &mut applied).await,
+            Platform::Android => self.android(udid, &request, &mut applied, &mut shown).await,
+            Platform::Ios => {
+                self.ios(udid, &request, busy, runner, &mut applied, &mut shown)
+                    .await
+            }
         };
         match outcome {
             Ok(()) => {
                 info!(device = udid, settings = ?applied, "device configured");
                 let mut body = Map::new();
                 body.insert("applied".into(), json!(applied));
+                if let Some(requested) = request.orientation {
+                    let current = shown.unwrap_or(Shown::Unknown);
+                    body.insert(
+                        "orientation".into(),
+                        json!({"requested": requested.as_str(), "current": current.as_str()}),
+                    );
+                }
                 CommandResult::ok(id, body)
             }
             Err(e) => {
@@ -944,8 +1094,19 @@ impl DeviceConfig {
         udid: &str,
         request: &Request,
         applied: &mut Vec<&'static str>,
+        shown: &mut Option<Shown>,
     ) -> Result<(), Failure> {
         let adb = self.adb.as_str();
+        // Rotation changes auto-rotate and the held rotation, and cleanup can only put them back
+        // from the settings recorded at the grant. A slow device (a cold-booted emulator) may have
+        // timed that read out; refuse before changing anything rather than leave it turned.
+        if request.orientation.is_some() && self.simulator_records.get(udid).is_none() {
+            return Err(fail(
+                "configure_failed",
+                "the device's settings were not recorded when it was granted, so a rotation could \
+                 not be undone; try again once the device has settled",
+            ));
+        }
         let wants_locale = request.locale.is_some();
         let wants_location = matches!(request.location, Some(Some(_)));
         if wants_locale || wants_location {
@@ -991,11 +1152,66 @@ impl DeviceConfig {
                     self.android_screen_lock(udid, request.screen_lock.clone().unwrap())
                         .await?
                 }
+                "orientation" => {
+                    *shown = Some(
+                        self.android_rotate(udid, request.orientation.unwrap())
+                            .await?,
+                    )
+                }
                 _ => {}
             }
             applied.push(name);
         }
         Ok(())
+    }
+
+    /// Turn auto-rotate off and hold the display the way asked, then read what it shows. The
+    /// natural size is needed to know which `user_rotation` is landscape; without it the setting
+    /// fails rather than guess. A read-back that fails is `Unknown`, never an error: the app may
+    /// keep its own orientation, which is the answer's point.
+    async fn android_rotate(&self, udid: &str, target: Orientation) -> Result<Shown, Failure> {
+        let adb = self.adb.as_str();
+        let natural = shell(adb, udid, "wm size")
+            .await
+            .ok()
+            .and_then(|o| parse_physical_size(&o))
+            .ok_or_else(|| {
+                fail(
+                    "configure_failed",
+                    "cannot read the device's natural size, so cannot tell which way to turn it",
+                )
+            })?;
+        let rotation = user_rotation(target, natural);
+        shell(
+            adb,
+            udid,
+            &format!(
+                "settings put system accelerometer_rotation 0 && \
+                 settings put system user_rotation {rotation}"
+            ),
+        )
+        .await
+        .map_err(|e| fail("configure_failed", format!("{e:#}")))?;
+        let wanted = Shown::of(target);
+        let started = std::time::Instant::now();
+        let mut last = Shown::Unknown;
+        loop {
+            // Bounded by what is left of the limit: a hung read must not hold the command for
+            // `shell`'s whole step timeout. A read that fails or times out changes nothing.
+            let left = self.rotation_limit.saturating_sub(started.elapsed());
+            if let Ok(Ok(output)) = timeout(
+                left.max(MIN_READ),
+                shell(adb, udid, "dumpsys window displays"),
+            )
+            .await
+            {
+                last = parse_shown(&output);
+            }
+            if last == wanted || started.elapsed() >= self.rotation_limit {
+                return Ok(last);
+            }
+            tokio::time::sleep(self.rotation_poll).await;
+        }
     }
 
     /// Set a PIN on a device with no lock, recorded before it is set; or remove the one this
@@ -1055,10 +1271,39 @@ impl DeviceConfig {
         udid: &str,
         request: &Request,
         busy: bool,
+        runner: Option<Arc<dyn Runner>>,
         applied: &mut Vec<&'static str>,
+        shown: &mut Option<Shown>,
     ) -> Result<(), Failure> {
+        // Checked before anything is applied, so `{locale, orientation}` never changes the
+        // locale and then fails.
+        if request.orientation.is_some() && runner.is_none() {
+            return Err(fail(
+                "no_runner",
+                "the iPhone's input runner is not running; open its screen in Remote control",
+            ));
+        }
         for name in request.names() {
             match name {
+                "orientation" => {
+                    if let (Some(to), Some(runner)) = (request.orientation, runner.as_ref()) {
+                        // A runner that stopped answering must not hold the command (and the
+                        // device lock) until the Hub's own deadline.
+                        let seen = timeout(ROTATION_TIMEOUT, runner.set_orientation(to))
+                            .await
+                            .map_err(|_| {
+                                fail(
+                                    "configure_failed",
+                                    format!(
+                                        "turning the iPhone did not finish within {} s",
+                                        ROTATION_TIMEOUT.as_secs()
+                                    ),
+                                )
+                            })?
+                            .map_err(|e| fail("configure_failed", format!("{e:#}")))?;
+                        *shown = Some(seen);
+                    }
+                }
                 "locale" => {
                     self.ios_locale(udid, request.locale.as_ref().unwrap(), busy)
                         .await?
@@ -1199,6 +1444,172 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn parses_an_orientation_and_refuses_anything_else() {
+        let request = Request::parse(&params(json!({"orientation": "landscape"}))).unwrap();
+        assert_eq!(request.orientation, Some(Orientation::Landscape));
+        assert_eq!(request.names(), ["orientation"]);
+        for bad in [
+            json!({"orientation": "sideways"}),
+            json!({"orientation": 1}),
+            json!({"orientation": null}),
+        ] {
+            assert!(Request::parse(&params(bad.clone())).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn maps_orientation_to_user_rotation_by_the_natural_shape() {
+        assert_eq!(user_rotation(Orientation::Portrait, (1440, 2960)), 0);
+        assert_eq!(user_rotation(Orientation::Landscape, (1440, 2960)), 1);
+        assert_eq!(user_rotation(Orientation::Landscape, (2560, 1600)), 0);
+        assert_eq!(user_rotation(Orientation::Portrait, (2560, 1600)), 1);
+    }
+
+    #[test]
+    fn reads_the_physical_size_not_the_override() {
+        assert_eq!(
+            parse_physical_size("Physical size: 1440x2960\nOverride size: 1080x2220"),
+            Some((1440, 2960))
+        );
+        assert_eq!(parse_physical_size("garbage"), None);
+    }
+
+    #[test]
+    fn reads_the_shape_shown() {
+        let line = |cur: &str| {
+            format!("    init=1440x2960 560dpi base=1080x2220 420dpi cur={cur} app=1080x2094 rng=1080x1017-2094x2031")
+        };
+        assert_eq!(parse_shown(&line("1080x2220")), Shown::Portrait);
+        assert_eq!(parse_shown(&line("2220x1080")), Shown::Landscape);
+        assert_eq!(parse_shown("nothing to see"), Shown::Unknown);
+        assert_eq!(parse_shown(&line("garbage")), Shown::Unknown);
+    }
+
+    #[cfg(unix)]
+    async fn rotate(device: &fake::FakeAndroid, orientation: &str) -> CommandResult {
+        rotate_within(device, orientation, Duration::ZERO, Duration::ZERO).await
+    }
+
+    #[cfg(unix)]
+    async fn rotate_within(
+        device: &fake::FakeAndroid,
+        orientation: &str,
+        poll: Duration,
+        limit: Duration,
+    ) -> CommandResult {
+        let config = android_config(&device.adb, granted()).with_rotation_settle(poll, limit);
+        config
+            .run(
+                &configure(json!({ "orientation": orientation }), 7),
+                Some(Platform::Android),
+                &|| false,
+                &|| None,
+            )
+            .await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rotates_an_android_device_and_answers_what_it_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        device.set("display_cur", "2220x1080");
+        let result = rotate(&device, "landscape").await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        assert_eq!(
+            device
+                .get("settings/system.accelerometer_rotation")
+                .unwrap(),
+            "0"
+        );
+        assert_eq!(device.get("settings/system.user_rotation").unwrap(), "1");
+        let body = result.result.unwrap();
+        assert_eq!(
+            body["orientation"],
+            json!({"requested": "landscape", "current": "landscape"})
+        );
+        assert_eq!(body["applied"], json!(["orientation"]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn answers_portrait_when_the_app_stays_portrait() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        device.set("display_cur", "1080x2220");
+        let result = rotate(&device, "landscape").await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        assert_eq!(
+            body["orientation"],
+            json!({"requested": "landscape", "current": "portrait"})
+        );
+        assert_eq!(body["applied"], json!(["orientation"]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn answers_unknown_when_the_read_back_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        let result = rotate(&device, "landscape").await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        assert_eq!(
+            body["orientation"],
+            json!({"requested": "landscape", "current": "unknown"})
+        );
+        assert_eq!(body["applied"], json!(["orientation"]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_to_rotate_when_the_natural_size_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        std::fs::remove_file(device.store.join("size")).unwrap();
+        let result = rotate(&device, "landscape").await;
+        assert_eq!(result.error.unwrap().code, "configure_failed");
+        assert_eq!(device.get("settings/system.accelerometer_rotation"), None);
+        assert_eq!(device.get("settings/system.user_rotation"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn keeps_reading_until_the_device_shows_the_shape_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        device.set("display_seq", "1080x2220 2220x1080");
+        let result = rotate_within(
+            &device,
+            "landscape",
+            Duration::from_millis(5),
+            Duration::from_secs(5),
+        )
+        .await;
+        let body = result.result.unwrap();
+        assert_eq!(body["orientation"]["current"], "landscape");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn answers_the_last_shape_when_the_device_never_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        device.set("display_cur", "1080x2220");
+        let result = rotate_within(
+            &device,
+            "landscape",
+            Duration::from_millis(5),
+            Duration::from_millis(100),
+        )
+        .await;
+        let body = result.result.unwrap();
+        assert_eq!(body["orientation"]["current"], "portrait");
+        assert_eq!(body["applied"], json!(["orientation"]));
+    }
+
+    #[test]
     fn names_the_settings_a_device_lacks() {
         let request = Request::parse(&params(json!({
             "locale": "de-DE", "time_zone": "UTC", "font_scale": 1.2
@@ -1300,6 +1711,41 @@ pub(crate) mod tests {
             Box::new(crate::ios_device::Usb),
             Arc::new(crate::ios_location::IosLocations::default()),
         )
+        .with_settings_store(recorded_store())
+    }
+
+    /// A store holding SER's grant record, as `remember_settings` leaves it.
+    #[cfg(unix)]
+    fn recorded_store() -> Arc<SettingsStore> {
+        let store = Arc::new(SettingsStore::in_memory());
+        store.replace(
+            "SER",
+            Some([("font_scale".to_string(), Some("1.0".to_string()))].into()),
+        );
+        store
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_a_rotation_when_the_grant_recorded_no_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        let config = android_config(&device.adb, granted())
+            .with_settings_store(Arc::new(SettingsStore::in_memory()));
+        let result = config
+            .run(
+                &configure(json!({ "orientation": "landscape" }), 7),
+                Some(Platform::Android),
+                &|| false,
+                &|| None,
+            )
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "configure_failed");
+        assert!(error.message.contains("not recorded"), "{}", error.message);
+        // Nothing was changed on the device.
+        assert_eq!(device.get("settings/system.accelerometer_rotation"), None);
+        assert_eq!(device.get("settings/system.user_rotation"), None);
     }
 
     #[cfg(unix)]
@@ -1324,12 +1770,13 @@ pub(crate) mod tests {
                 ),
                 Some(Platform::Android),
                 &|| false,
+                &|| None,
             )
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         let applied: Vec<&str> = ORDER
             .into_iter()
-            .filter(|n| !["appearance", "screen_lock"].contains(n))
+            .filter(|n| !["appearance", "screen_lock", "orientation"].contains(n))
             .collect();
         assert_eq!(result.result.as_ref().unwrap()["applied"], json!(applied));
         assert_eq!(device.get("tz").unwrap(), "Europe/Berlin");
@@ -1348,6 +1795,7 @@ pub(crate) mod tests {
                 &configure(json!({"location": null}), 7),
                 Some(Platform::Android),
                 &|| false,
+                &|| None,
             )
             .await;
         assert_eq!(stop.status, xenon_proto::CommandStatus::Ok, "{stop:?}");
@@ -1365,6 +1813,7 @@ pub(crate) mod tests {
                 &configure(json!({"time_zone": "UTC"}), 6),
                 Some(Platform::Android),
                 &|| false,
+                &|| None,
             )
             .await;
         assert_eq!(stale.error.as_ref().unwrap().code, "lease_not_current");
@@ -1374,6 +1823,7 @@ pub(crate) mod tests {
                 &configure(json!({"time_zone": "UTC", "locale": "de-DE"}), 7),
                 Some(Platform::Ios),
                 &|| false,
+                &|| None,
             )
             .await;
         let error = ios.error.unwrap();
@@ -1401,9 +1851,185 @@ pub(crate) mod tests {
                 &configure(json!({"appearance": "dark"}), 7),
                 Some(Platform::Android),
                 &|| false,
+                &|| None,
             )
             .await;
         assert_eq!(result.error.unwrap().code, "unsupported");
+    }
+
+    /// An input runner that answers a rotation with `shown` and notes what it was asked.
+    struct FakeInputRunner {
+        shown: Shown,
+        asked: Arc<Mutex<Vec<Orientation>>>,
+    }
+
+    impl Runner for FakeInputRunner {
+        fn home(&self) -> futures_util::future::BoxFuture<'_, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn terminate<'a>(
+            &'a self,
+            _bundle_id: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_orientation(
+            &self,
+            to: Orientation,
+        ) -> futures_util::future::BoxFuture<'_, Result<Shown>> {
+            Box::pin(async move {
+                self.asked.lock().unwrap().push(to);
+                Ok(self.shown)
+            })
+        }
+    }
+
+    /// An input runner that never answers a rotation.
+    struct HungRunner;
+
+    impl Runner for HungRunner {
+        fn home(&self) -> futures_util::future::BoxFuture<'_, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn terminate<'a>(
+            &'a self,
+            _bundle_id: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_orientation(
+            &self,
+            _to: Orientation,
+        ) -> futures_util::future::BoxFuture<'_, Result<Shown>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    fn iphone_config(writes: Arc<Mutex<Vec<(String, String)>>>) -> DeviceConfig {
+        DeviceConfig::new(
+            "adb".into(),
+            None,
+            Features {
+                ios_input: true,
+                ..Features::default()
+            },
+            granted(),
+            Arc::default(),
+            Box::new(FakePhone {
+                settings: Arc::default(),
+                writes,
+            }),
+            Arc::new(crate::ios_location::IosLocations::default()),
+        )
+        .with_language_settle(Duration::ZERO)
+    }
+
+    async fn rotate_iphone(
+        shown: Shown,
+        params: Value,
+        with_runner: bool,
+    ) -> (CommandResult, Vec<Orientation>, usize) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let runner: Option<Arc<dyn Runner>> = with_runner.then(|| {
+            Arc::new(FakeInputRunner {
+                shown,
+                asked: asked.clone(),
+            }) as Arc<dyn Runner>
+        });
+        let result = iphone_config(writes.clone())
+            .run(
+                &configure(params, 7),
+                Some(Platform::Ios),
+                &|| false,
+                &move || runner.clone(),
+            )
+            .await;
+        let asked = asked.lock().unwrap().clone();
+        let written = writes.lock().unwrap().len();
+        (result, asked, written)
+    }
+
+    #[tokio::test]
+    async fn rotates_an_iphone_through_its_running_input_runner() {
+        let (result, asked, _) =
+            rotate_iphone(Shown::Landscape, json!({"orientation": "landscape"}), true).await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        assert_eq!(
+            body["orientation"],
+            json!({"requested": "landscape", "current": "landscape"})
+        );
+        assert_eq!(body["applied"], json!(["orientation"]));
+        assert_eq!(asked, [Orientation::Landscape]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fails_the_rotation_of_an_iphone_whose_input_runner_hangs() {
+        let runner: Arc<dyn Runner> = Arc::new(HungRunner);
+        let result = iphone_config(Arc::default())
+            .run(
+                &configure(json!({"orientation": "landscape"}), 7),
+                Some(Platform::Ios),
+                &|| false,
+                &move || Some(runner.clone()),
+            )
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "configure_failed");
+        assert!(
+            error.message.contains("did not finish"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_an_iphone_with_no_input_runner() {
+        let (result, asked, _) =
+            rotate_iphone(Shown::Landscape, json!({"orientation": "landscape"}), false).await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "no_runner");
+        assert!(
+            error.message.contains("open its screen"),
+            "{}",
+            error.message
+        );
+        assert!(asked.is_empty());
+    }
+
+    #[tokio::test]
+    async fn changes_nothing_else_when_an_iphone_has_no_input_runner() {
+        let (result, _, written) = rotate_iphone(
+            Shown::Landscape,
+            json!({"locale": "de-DE", "orientation": "landscape"}),
+            false,
+        )
+        .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "no_runner");
+        assert!(
+            !error.message.contains("already applied"),
+            "{}",
+            error.message
+        );
+        assert_eq!(written, 0);
+    }
+
+    #[tokio::test]
+    async fn answers_portrait_when_the_iphone_app_stays_portrait() {
+        let (result, asked, _) =
+            rotate_iphone(Shown::Portrait, json!({"orientation": "landscape"}), true).await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        assert_eq!(
+            result.result.unwrap()["orientation"],
+            json!({"requested": "landscape", "current": "portrait"})
+        );
+        assert_eq!(asked, [Orientation::Landscape]);
     }
 
     /// An iPhone in memory: lockdown settings and the lists it offers.
@@ -1479,11 +2105,15 @@ pub(crate) mod tests {
         .with_language_settle(Duration::ZERO);
         let de = configure(json!({"locale": "de-DE"}), 7);
         // A runner or WebDriver session is up: the language would kill it.
-        let busy = config.run(&de, Some(Platform::Ios), &|| true).await;
+        let busy = config
+            .run(&de, Some(Platform::Ios), &|| true, &|| None)
+            .await;
         assert_eq!(busy.error.unwrap().code, "device_busy");
         assert!(writes.lock().unwrap().is_empty());
         // Free: region first, then the language the phone lists (de, not de-DE).
-        let ok = config.run(&de, Some(Platform::Ios), &|| false).await;
+        let ok = config
+            .run(&de, Some(Platform::Ios), &|| false, &|| None)
+            .await;
         assert_eq!(ok.status, xenon_proto::CommandStatus::Ok, "{ok:?}");
         assert_eq!(
             *writes.lock().unwrap(),
@@ -1498,6 +2128,7 @@ pub(crate) mod tests {
                 &configure(json!({"locale": "xx-QQ"}), 7),
                 Some(Platform::Ios),
                 &|| false,
+                &|| None,
             )
             .await;
         assert_eq!(bad.error.unwrap().code, "invalid_params");
@@ -1508,6 +2139,7 @@ pub(crate) mod tests {
                 &configure(json!({"locale": "de-DE"}), 7),
                 Some(Platform::Ios),
                 &|| true,
+                &|| None,
             )
             .await;
         assert_eq!(unchanged.status, xenon_proto::CommandStatus::Ok);
@@ -1560,7 +2192,9 @@ pub(crate) mod tests {
             let session = session.clone();
             async move {
                 let busy = move || session.load(std::sync::atomic::Ordering::SeqCst);
-                config.run(&command, Some(Platform::Ios), &busy).await
+                config
+                    .run(&command, Some(Platform::Ios), &busy, &|| None)
+                    .await
             }
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1584,7 +2218,9 @@ pub(crate) mod tests {
             .as_object()
             .unwrap()
             .clone();
-        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        let result = config
+            .run(&command, Some(Platform::Ios), &|| false, &|| None)
+            .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(sim.get("AppleLocale").as_deref(), Some("de_DE\n"));
         assert_eq!(sim.get("appearance").as_deref(), Some("dark\n"));
@@ -1600,7 +2236,9 @@ pub(crate) mod tests {
         assert!(!record.contains_key(crate::simulator::RESPRING_PENDING));
         // A second change keeps the first value as the one to put back.
         command.params = json!({"locale": "fr-FR"}).as_object().unwrap().clone();
-        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        let result = config
+            .run(&command, Some(Platform::Ios), &|| false, &|| None)
+            .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(
             store.get(udid).unwrap()[crate::simulator::LANGUAGES_SETTING].as_deref(),
@@ -1616,14 +2254,18 @@ pub(crate) mod tests {
         sim.set("AppleLanguages", "garbage");
         let store = Arc::new(SettingsStore::in_memory());
         let (config, command) = simulator_config(udid, Arc::default(), store.clone());
-        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        let result = config
+            .run(&command, Some(Platform::Ios), &|| false, &|| None)
+            .await;
         assert_eq!(result.error.unwrap().code, "configure_failed");
         assert_eq!(sim.get("AppleLocale").as_deref(), Some("en_US"));
         // With a value recorded at the grant, the same change goes ahead.
         store.update(udid, |r| {
             crate::simulator::insert_locale(r, crate::simulator::SimLocale::default())
         });
-        let result = config.run(&command, Some(Platform::Ios), &|| false).await;
+        let result = config
+            .run(&command, Some(Platform::Ios), &|| false, &|| None)
+            .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         assert_eq!(sim.get("AppleLocale").as_deref(), Some("de_DE\n"));
     }
@@ -1641,7 +2283,12 @@ pub(crate) mod tests {
             let config = &config;
             async move {
                 config
-                    .run(&configure(params, 7), Some(Platform::Android), &|| false)
+                    .run(
+                        &configure(params, 7),
+                        Some(Platform::Android),
+                        &|| false,
+                        &|| None,
+                    )
                     .await
             }
         };
@@ -1705,6 +2352,7 @@ pub(crate) mod tests {
                 &configure(json!({"screen_lock": {"pin": "8642"}}), 7),
                 Some(Platform::Ios),
                 &|| false,
+                &|| None,
             )
             .await;
         assert_eq!(ios.error.unwrap().code, "unsupported");

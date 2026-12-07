@@ -117,25 +117,25 @@ engine or WDA screenshots.
 
 ## 5. Remote interaction and control
 
-| Id       | Feature                          | Pri | Status | Notes                                                                                                                             |
-| -------- | -------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                                                                                                   |
-| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release; mouse wheel and trackpad on Android                                                                          |
-| CTRL-003 | Long press                       | P1  | ✅     |                                                                                                                                   |
-| CTRL-004 | Text input                       | P1  | ✅     |                                                                                                                                   |
-| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace; Android also arrows, Tab, Escape, Delete, paging, volume and power                                  |
-| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                                                                                                   |
-| CTRL-007 | Rotation                         | P1  | ⬜     |                                                                                                                                   |
-| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                                                                                                   |
-| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease; a person's is a manual session, history only if kept (ADR-0059)                                     |
-| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device                                                                           |
-| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                                                                                              |
-| CTRL-012 | Audit manual interactions        | P1  | ✅     | `control.take` / `control.release` per viewer (ADR-0014), kept after a manual session's purge; individual inputs are not recorded |
-| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                                                              |
-| CTRL-014 | Remote clipboard                 | P2  | 🟡     | read on Android and iPhone (ADR-0029); paste is Android's, cleared at cleanup; iOS paste ⬜                                       |
-| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                                                                   |
-| CTRL-016 | Remote lock and unlock           | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                                        |
-| CTRL-017 | Manual session retention         | P1  | ✅     | manual sessions silent and unlisted until the tester keeps them, purged after a grace (ADR-0059)                                  |
+| Id       | Feature                          | Pri | Status | Notes                                                                                                                                          |
+| -------- | -------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                                                                                                                |
+| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release; mouse wheel and trackpad on Android                                                                                       |
+| CTRL-003 | Long press                       | P1  | ✅     |                                                                                                                                                |
+| CTRL-004 | Text input                       | P1  | ✅     |                                                                                                                                                |
+| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace; Android also arrows, Tab, Escape, Delete, paging, volume and power                                               |
+| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                                                                                                                |
+| CTRL-007 | Rotation                         | P1  | ✅     | Rotate button in Remote control (ADR-0024); run on a Galaxy S9+, an API 33 emulator and an iPhone 14 Plus; cleanup puts phones back (ADR-0013) |
+| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                                                                                                                |
+| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease; a person's is a manual session, history only if kept (ADR-0059)                                                  |
+| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device                                                                                        |
+| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                                                                                                           |
+| CTRL-012 | Audit manual interactions        | P1  | ✅     | `control.take` / `control.release` per viewer (ADR-0014), kept after a manual session's purge; individual inputs are not recorded              |
+| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                                                                           |
+| CTRL-014 | Remote clipboard                 | P2  | 🟡     | read on Android and iPhone (ADR-0029); paste is Android's, cleared at cleanup; iOS paste ⬜                                                    |
+| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                                                                                |
+| CTRL-016 | Remote lock and unlock           | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                                                     |
+| CTRL-017 | Manual session retention         | P1  | ✅     | manual sessions silent and unlisted until the tester keeps them, purged after a grace (ADR-0059)                                               |
 
 ## 6. Native automation engine (core differentiator — ADR-0009)
 
@@ -207,7 +207,7 @@ engine or WDA screenshots.
 | CFG-001 | GPS location simulation               | P1  | ✅     |
 | CFG-002 | Language and locale                   | P1  | ✅     |
 | CFG-003 | Time zone                             | P1  | 🟡     |
-| CFG-004 | Orientation                           | P0  | ⬜     |
+| CFG-004 | Orientation                           | P0  | ✅     | `orientation` in device configuration, Android and real iPhones; the answer says what the device shows (ADR-0024); run on a Galaxy S9+, an API 33 emulator and an iPhone 14 Plus                                    |
 | CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start (applied before Appium on a real phone, ADR-0049) and mid-session (`xenon: setNetworkProfile`, ADR-0032)                                                                     |
 | CFG-006 | Network throttling                    | P1  | ✅     | emulators (console, ADR-0032); Android 10+ phones over USB (the agent's VPN, ADR-0049); emulators also from Remote control; iOS ⬜                                                                                  |
 | CFG-007 | Latency and packet loss               | P1  | 🟡     | latency everywhere (ADR-0032, ADR-0049); UDP loss on real Android phones, `xenon:packetLoss`, run on a Galaxy S9 (2026-12-01); TCP loss ⬜ (not offered, ADR-0049)                                                  |
@@ -251,7 +251,9 @@ CFG-020 so far: after every lease the Node removes session-installed apps, clear
 back the settings it read at the grant: animation scales, stay-awake, don't-keep-activities, screen
 timeout, rotation, font scale, show touches, pointer location and keyboards, and everything
 `device.configure` can change (locale, time zone, clock and its automatic switches, density, dark
-mode, a mock location; ADR-0024); on iOS it clears the data of development-signed apps, puts back
+mode, a mock location; ADR-0024); on iOS it presses Home and turns an iPhone back to portrait
+through the input runner (skipped with a warning if the runner cannot start; a phone that stays
+landscape fails the cleanup), clears the data of development-signed apps, puts back
 five accessibility switches (AssistiveTouch, Invert Colours, Mono Audio, VoiceOver, Zoom), the
 language and region, and ends a simulated location. Not reset: Wi-Fi, airplane mode and accounts
 on either platform, an Android language list beyond its first entry, and on iOS every other

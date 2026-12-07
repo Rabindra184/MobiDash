@@ -7,12 +7,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Behaviour changes
 
+- **Every real-iPhone cleanup presses Home and turns the phone back to portrait** (ADR-0013,
+  CFG-004) through the input runner, starting one if none is running. A runner that cannot start
+  is skipped with a warning (the cleanup still succeeds); a phone that stays landscape fails the
+  cleanup. iPads are left as they are.
 - **A build's verdict comes from its tests** (ADR-0061 amended): a build with test cases is
   `failed` if a test's newest attempt failed, `passed` if one passed and none failed (skipped
   and not-run tests say nothing: the sessions decide), `running` while a session runs, instead of from its sessions, so a suite that fails
   a session on purpose is no longer a failed build in the list and its Failed filter. Builds without test cases, and
   every session count, are unchanged; a report-only build now carries its tests' verdict.
-
 - **Manual sessions send no session webhooks** (ADR-0059, amends ADR-0028): a person's take
   control on the dashboard (cookie sign-in or their own key) is now a manual session and queues
   no `session_started`, `session_failed` or `session_stopped`, kept or not. No event or field is
@@ -59,6 +62,12 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **`orientation` device setting** (`portrait` or `landscape`, CFG-004, CTRL-007): in
+  `POST /xenon/api/v1/sessions/:id/device-config` and `device.configure`, with the Node capability
+  `device.orientation` (Android through adb, a real iPhone through the stream's input runner) and
+  a Rotate button on the dashboard's device screen. The answer carries
+  `orientation {requested, current}`; an iPhone with no running input runner is refused
+  `no_runner`.
 - **Action effect** (ADR-0062, DBG-027): with the capability `xenon:actionEffect`, the Hub reads
   the page source before and after each click, typing, clear, actions or back command on `/wd/hub`
   and records on the command's timeline entry whether the screen changed (`changed`, `no_effect`,

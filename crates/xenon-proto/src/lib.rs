@@ -428,8 +428,8 @@ pub enum CommandType {
     /// Capture the screen and store it as a screenshot artifact of the session.
     #[serde(rename = "device.screenshot")]
     DeviceScreenshot,
-    /// Set locale, time zone, appearance, font scale, density, clock or location for the
-    /// session (docs/adr/0024); cleanup puts them back.
+    /// Set locale, time zone, appearance, font scale, density, clock, location or
+    /// orientation for the session (docs/adr/0024); cleanup puts them back.
     #[serde(rename = "device.configure")]
     DeviceConfigure,
     /// Stream the device's log live to the Hub over a log channel (docs/adr/0029).
