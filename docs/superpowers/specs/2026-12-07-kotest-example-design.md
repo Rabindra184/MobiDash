@@ -63,6 +63,14 @@ A was chosen because with no users the right API is not known yet.
 - A `Given` or `When` body that throws reaches no test. It is reported as a failed test case under
   that block's path, so the Hub does not look clean when setup failed.
 
+## Amended after review (2026-12-08)
+
+- Results are reported from a test interceptor, not from before and after hooks: only it sees the
+  final result when a hook of the suite throws after the test.
+- Only skips the spec itself declares are reported. A test left out by a tag, focus or name filter
+  keeps the verdict it had in the build.
+- A key holding anything but visible ASCII is refused before it is sent.
+
 ## My calls (change any)
 
 - Kotest 6 and JDK 17.
@@ -72,11 +80,6 @@ A was chosen because with no users the right API is not known yet.
   no Hub or phone. Not added to CI, so the example can fall behind.
 - Done means the unit tests pass and the sample has run once on a real Android phone through a
   Hub, with its tests visible on the build's page.
-
-## To confirm while building
-
-- Kotest 6's listener hooks, and how it names nested tests (not checked yet).
-- Which skipped tests reach the listener.
 
 ## Left to the builder
 
