@@ -119,6 +119,9 @@ export async function runLoad(options: LoadOptions): Promise<LoadReport> {
   });
   let hubExited: number | null = null;
   hub.once('exit', (code) => (hubExited = code ?? -1));
+  // The teardown below kills it; this is for a process that exits without getting there.
+  const orphanGuard = () => hub.kill('SIGKILL');
+  process.once('exit', orphanGuard);
 
   const labNodes: LabNode[] = [];
   const errors: Record<string, number> = {};
@@ -213,9 +216,10 @@ export async function runLoad(options: LoadOptions): Promise<LoadReport> {
 
     const deadline = Date.now() + options.seconds * 1000;
     let running = true;
+    const asking = () => running && Date.now() < deadline;
 
     const client = async () => {
-      while (Date.now() < deadline) {
+      while (asking()) {
         const created = await call('POST', '/sessions', {
           capabilities: { platformName: 'Android' },
           waitMs: WAIT_MS,
@@ -290,27 +294,37 @@ export async function runLoad(options: LoadOptions): Promise<LoadReport> {
       if (!options.churnSeconds) return;
       for (let i = 0; ; i++) {
         const next = Date.now() + options.churnSeconds * 1000;
-        while (Date.now() < next && Date.now() < deadline) await sleep(100);
-        if (Date.now() >= deadline) return;
+        while (Date.now() < next && asking()) await sleep(100);
+        if (!asking()) return;
         await labNodes[i % labNodes.length].bounce(between(500, 1500));
       }
     };
 
-    const background = [reader(), reader(), watcher()];
-    await Promise.all([churn(), ...Array.from({ length: options.clients }, client)]);
-    const finished = Date.now();
-    let left = await leftover();
-    while (
-      Date.now() - finished < SETTLE_LIMIT_MS &&
-      (left.activeLeases || left.waitingRequests || left.devicesNotAvailable)
-    ) {
-      await sleep(250);
+    // Handled from the start: one of these failing must not take the process down mid-run.
+    const background = [reader(), reader(), watcher()].map((loop) =>
+      loop.catch((err) => fail(`load tool: ${err.message}`)),
+    );
+    const work = [churn(), ...Array.from({ length: options.clients }, client)];
+    let left: LoadReport['left'];
+    let settledMs: number;
+    try {
+      await Promise.all(work);
+      const finished = Date.now();
       left = await leftover();
+      while (
+        Date.now() - finished < SETTLE_LIMIT_MS &&
+        (left.activeLeases || left.waitingRequests || left.devicesNotAvailable)
+      ) {
+        await sleep(250);
+        left = await leftover();
+      }
+      settledMs = Date.now() - finished;
+      sample();
+    } finally {
+      // Also when something above threw: nothing may still be asking once the Hub is torn down.
+      running = false;
+      await Promise.allSettled([...work, ...background]);
     }
-    const settledMs = Date.now() - finished;
-    sample();
-    running = false;
-    await Promise.all(background);
     if (hubExited !== null) fail(`the Hub exited with ${hubExited}`);
 
     report = {
@@ -337,6 +351,7 @@ export async function runLoad(options: LoadOptions): Promise<LoadReport> {
       await gone;
       clearTimeout(forced);
     }
+    process.removeListener('exit', orphanGuard);
     fs.closeSync(logFd);
     await testDb.drop();
     // Kept only when there is something to look into.

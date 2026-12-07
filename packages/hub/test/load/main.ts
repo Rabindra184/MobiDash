@@ -34,6 +34,12 @@ async function main(): Promise<void> {
     return value;
   };
   if (!TEST_DATABASE_URL) usage('set XENON_TEST_DATABASE_URL to a throwaway Postgres');
+  if (values.seconds !== undefined && values.minutes !== undefined) {
+    usage('give --seconds or --minutes, not both');
+  }
+  // A signal would end this process without running anything, leaving the Hub behind.
+  process.once('SIGINT', () => process.exit(130));
+  process.once('SIGTERM', () => process.exit(143));
 
   const options = {
     seconds: values.minutes === undefined ? number('seconds', 60) : number('minutes', 1) * 60,

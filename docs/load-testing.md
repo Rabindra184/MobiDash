@@ -6,6 +6,8 @@ be pointed at a lab in use.
 
 ## Run it
 
+After `pnpm install` and `pnpm build`, with a throwaway Postgres:
+
 ```bash
 docker run -d --rm --name xenon-test-pg -e POSTGRES_PASSWORD=test -p 54329:5432 postgres:16-alpine
 ```
@@ -66,8 +68,11 @@ Times in milliseconds, p50 / p95. Treat them as a baseline for this machine, not
 **Soak:** 15 minutes, 20 devices on 5 Nodes, 40 clients, one Node cut every 30 s: 29,438 sessions
 (33 a second), grant 582 / 827, end 333 / 557, no errors, nothing left held. The Hub's memory
 peaked at 350 MB and stayed between 161 and 171 MB from the second minute on. Each minute granted
-1,277 to 2,374 sessions, with no downward trend. The two runs on 200 and 8 devices and the
-no-queue run lasted 60 to 90 s.
+1,277 to 2,374 sessions, with no downward trend.
+
+The table's runs lasted 40 to 90 s. The rows with 1 client, 300 devices and 8 devices ran with
+temporary timing logs added to the built Hub. The pass times below come from such a repeat of the
+200-device run.
 
 ## What limits it
 
