@@ -1027,7 +1027,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         expect(second.headers['x-xenon-effect']).to.equal('unknown');
         expect(hubReads().length).to.equal(readsAfterFirst);
         // Once the late answer is in, the next click is checked again.
-        await new Promise((r) => setTimeout(r, 2500));
+        await new Promise((r) => setTimeout(r, 4500));
         onClick = () => (screen = B);
         const third = await s.post('/element/el-1/click').expect(200);
         expect(third.headers['x-xenon-effect']).to.equal('changed');

@@ -276,6 +276,13 @@ describe('actionEffect', () => {
       assert.equal(typedCheck('abc', 'xabcx', plain, 'android'), 'matched');
     });
 
+    it('matches a field that only reformats case, spaces or punctuation', () => {
+      assert.equal(typedCheck('5551234567', '(555) 123-4567', plain, 'android'), 'matched');
+      assert.equal(typedCheck('Hello', 'HELLO', plain, 'android'), 'matched');
+      assert.equal(typedCheck('5551234567', '(555) 123-4568', plain, 'android'), 'mismatch');
+      assert.equal(typedCheck('--', 'abc', plain, 'android'), 'mismatch');
+    });
+
     it('reports a mismatch when the field is readable and lacks it', () => {
       assert.equal(typedCheck('abc', 'abd', plain, 'android'), 'mismatch');
     });

@@ -265,7 +265,10 @@ export interface TimelineEntry {
     tunnelRequestId: number | null;
     clientRequestId: string | null;
   };
-  /** From `xenon:actionEffect` (ADR-0062); null when the session did not ask or the command was not checked. */
+  /**
+   * From `xenon:actionEffect` (ADR-0062); null when the session did not ask or the command was
+   * not checked.
+   */
   effect?: {
     result: 'changed' | 'no_effect' | 'unknown';
     reason:

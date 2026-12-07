@@ -113,7 +113,7 @@ element at the point acted on; otherwise it becomes `unknown`/`blind`.
 After a successful `POST /element/:id/value` the Hub reads the field (`attribute/text` on Android,
 `attribute/value` on iOS) and compares it with the sent text in memory:
 
-- `matched`: the field's text contains the sent text. `mismatch`: it is readable and does not.
+- `matched`: the field's text contains the sent text, or, ignoring case and anything that is not a letter or digit (a phone number's brackets and spaces), contains its letters and digits. `mismatch`: it is readable and does not.
 - `unreadable`: a secure field (Android `password="true"`, iOS `XCUIElementTypeSecureTextField`),
   text with WebDriver special keys (U+E000 to U+F8FF, such as Enter), sent text that cannot be
   parsed out of the request, no node in the before-tree at the field's exact rect, or a failed
@@ -122,8 +122,8 @@ After a successful `POST /element/:id/value` the Hub reads the field (`attribute
   text. Text equal to the hint counts as empty, so a hint never gives a false `matched`; when the
   hint itself contains the typed text, the check says `unreadable`.
 
-Both strings are compared and dropped. `mismatch` is the useful one: a formatter, an autocorrecting
-keyboard, or typing that went into another field.
+Both strings are compared and dropped. `mismatch` is the useful one: an autocorrecting
+keyboard, a formatter that changes letters or digits, or typing that went into another field.
 
 ### Late correction
 
@@ -136,7 +136,10 @@ corrected. Under load a correction can be lost; it fails safe. Screen changes ma
 a path that only marks the timeline (an app-library launch, device configuration, network control,
 remote-control input, `setAirplaneMode` and `setNetworkProfile`) do not call
 `noteUncheckedAction`, so a `no_effect` may later be corrected to `unknown`/`late` by a change
-that was not late at all; this too fails safe, toward `unknown`.
+that was not late at all; this too fails safe, toward `unknown`. A screen that changes by itself
+(a clock, a carousel, a progress bar) does the same: the next before-read differs from the kept
+signature, so a genuine `no_effect` may be rewritten to `unknown`/`late`. That is a limit of the
+mode, not corrected.
 
 ### The signature
 
@@ -153,14 +156,14 @@ like "same". It is built on `parseSource` (`healing/locatorMatch.ts`).
 `typed_check` and `effect_ms`. `GET /xenon/api/v1/sessions/:id/commands` answers
 `effect: { result, reason, typed, ms } | null` on each item (the OpenAPI document gains the
 field; no route is added). The reply carries `X-Xenon-Effect` (the result word only) and, after
-typing, `X-Xenon-Typed`. The command span carries one attribute, `xenon.command.effect`. The
+typing, `X-Xenon-Typed`. The command span carries two attributes, `xenon.command.effect` and `xenon.command.check_ms` (the span keeps its real end; the duration metric leaves the check out). The
 bug report's command list is built from the same view and carries the fields.
 
 For a checked command that succeeded, `duration_ms` is its wall time minus the check's time
 (`effect_ms`), so durations still compare between sessions with and without the check. The dashboard's session timeline shows
 "No change within the settle time" (with a shape, not colour alone) on a `no_effect` row, the reason in plain
 words on an `unknown` row, "Typed text did not match" on a `mismatch`, nothing on `changed`, a
-"No effect only" filter, and a line in the failure panel naming the last action with no effect
+"No effect or mismatch only" filter, and a line in the failure panel naming the last action with no effect
 before the failure.
 
 ## Limits

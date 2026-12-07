@@ -279,5 +279,10 @@ export function typedCheck(
       ? node.tag === 'XCUIElementTypeSecureTextField'
       : node.attrs.password === 'true');
   if (secret || SPECIAL_KEYS.test(sent) || field === null) return 'unreadable';
-  return field.includes(sent) ? 'matched' : 'mismatch';
+  if (field.includes(sent)) return 'matched';
+  // A field may case-fold, autocorrect-free format or mask what was typed ('(555) 123-4567'):
+  // letters and digits alone, ignoring case, are compared before calling it a mismatch.
+  const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const want = plain(sent);
+  return want && plain(field).includes(want) ? 'matched' : 'mismatch';
 }

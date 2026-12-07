@@ -31,7 +31,7 @@ export function effectLabel(effect: TimelineEntry['effect']): string | null {
   return null;
 }
 
-/** Whether the row is one the "No effect only" filter keeps: a no-effect or mismatch finding. */
+/** Whether the row is one the "No effect or mismatch only" filter keeps: a no-effect or mismatch finding. */
 export const hasNoEffectFinding = (e: TimelineEntry): boolean =>
   e.kind === 'command' && (e.effect?.result === 'no_effect' || e.effect?.typed === 'mismatch');
 

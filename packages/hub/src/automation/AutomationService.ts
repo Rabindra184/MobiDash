@@ -2024,11 +2024,11 @@ export class AutomationService {
       );
       const effect = reply.headers?.['X-Xenon-Effect'];
       if (effect) span.setAttribute(ATTR.COMMAND_EFFECT, effect);
-      // The check's time is not the command's (as the timeline's duration), never below its start.
-      const now = Date.now();
-      const ended = Math.max(began, now - timing.checkMs);
-      endWithReply(span, reply.status, errorOf(reply.status, reply.body)?.error, ended);
-      countCommand(reply.status, ended - began);
+      // The span keeps its real end (the check's read spans are its children); the check's time
+      // is an attribute, and the metric leaves it out as the timeline's duration does.
+      if (timing.checkMs > 0) span.setAttribute(ATTR.COMMAND_CHECK_MS, timing.checkMs);
+      endWithReply(span, reply.status, errorOf(reply.status, reply.body)?.error);
+      countCommand(reply.status, Math.max(0, Date.now() - began - timing.checkMs));
       return reply;
     } catch (err) {
       endWithReply(span, 500, 'unknown error');

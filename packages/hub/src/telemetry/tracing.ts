@@ -44,6 +44,8 @@ export const ATTR = {
   HEALING_TIER: 'xenon.healing.tier',
   /** `xenon:actionEffect`'s result word on the command span: `changed`, `no_effect`, `unknown`. */
   COMMAND_EFFECT: 'xenon.command.effect',
+  /** Milliseconds an action effect check added to the command (not part of its duration metric). */
+  COMMAND_CHECK_MS: 'xenon.command.check_ms',
 } as const;
 
 /** The way a session came in: a metric attribute, never an id. */
@@ -324,18 +326,13 @@ export function startCommandSpan(parent: Context, method: string, command: strin
 }
 
 /** End a span with the WebDriver reply's status: 4xx and 5xx are errors with W3C's error code. */
-export function endWithReply(
-  span: Span,
-  status: number,
-  error?: string | null,
-  endTime?: number,
-): void {
+export function endWithReply(span: Span, status: number, error?: string | null): void {
   span.setAttribute(ATTR.HTTP_STATUS, status);
   if (status >= 400) {
     if (error) span.setAttribute(ATTR.WEBDRIVER_ERROR, error);
     span.setStatus({ code: SpanStatusCode.ERROR, message: error ?? `status ${status}` });
   }
-  span.end(endTime);
+  span.end();
 }
 
 /**

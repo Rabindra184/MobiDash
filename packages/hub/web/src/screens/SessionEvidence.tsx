@@ -848,7 +848,7 @@ export function SessionEvidence({
                       <Toggle
                         checked={onlyNoEffect}
                         onChange={setOnlyNoEffect}
-                        label="No effect only"
+                        label="No effect or mismatch only"
                       />
                     )}
                   </div>
