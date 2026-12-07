@@ -35,6 +35,16 @@ class XenonSessionTest : FunSpec({
         XenonConfig.fromEnv(env).toString() shouldNotContain "key-123"
     }
 
+    test("a key that cannot go in a header is refused without being echoed") {
+        for (key in listOf("xk_first\nxk_second", "xk_first xk_second", "xk_firsté")) {
+            val refused = shouldThrow<IllegalStateException> {
+                XenonConfig.fromEnv(env + ("XENON_API_KEY" to key))
+            }
+            refused.message!! shouldContain "XENON_API_KEY"
+            refused.stackTraceToString() shouldNotContain "xk_first"
+        }
+    }
+
     test("a missing setting is named") {
         shouldThrow<IllegalStateException> { XenonConfig.fromEnv(emptyMap()) }
             .message!! shouldContain "XENON_HUB_URL"

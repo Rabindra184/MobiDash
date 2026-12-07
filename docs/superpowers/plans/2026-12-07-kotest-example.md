@@ -37,10 +37,12 @@
 ### Task 1: Project skeleton and facts to settle
 
 **Files:**
+
 - Create: `examples/kotest-appium/{settings.gradle.kts,build.gradle.kts,.gitignore}`
 - Create (throwaway, not committed): `examples/kotest-appium/src/test/kotlin/ProbeSpec.kt`
 
 **Interfaces:**
+
 - Produces: tasks `test` and `deviceTest`; `deviceTest` is not part of `check`.
 
 - [ ] **Step 1: Branch in a worktree**
@@ -57,9 +59,10 @@ Use superpowers:using-git-worktrees to make branch `rb/kotest-example` from `ori
 
 Run: `gradle -p examples/kotest-appium test -i`
 Expected: FAIL (two cases fail on purpose). Record in the commit message:
-  - the `Then` prefix (Tasks 2 assumes `"Then: "`);
-  - whether a container whose only failure is a leaf reports `Success` (Task 2 assumes yes);
-  - whether `afterContainer` fires for the throwing `Given`, and `ignoredTest` fires.
+
+- the `Then` prefix (Tasks 2 assumes `"Then: "`);
+- whether a container whose only failure is a leaf reports `Success` (Task 2 assumes yes);
+- whether `afterContainer` fires for the throwing `Given`, and `ignoredTest` fires.
 
 If any assumption is wrong, correct Task 2's expectations before going on; if a hook does not fire at all, stop and report it.
 
@@ -73,10 +76,12 @@ Commit: `chore(examples): kotest example skeleton`
 ### Task 2: Names and reporting
 
 **Files:**
+
 - Create: `examples/kotest-appium/src/main/kotlin/dev/xenon/example/kotest/{TestNames.kt,XenonReporter.kt}`
 - Test: `examples/kotest-appium/src/test/kotlin/dev/xenon/example/kotest/{TestNamesTest.kt,XenonReporterTest.kt,ReporterWiringTest.kt}`
 
 **Interfaces:**
+
 - Produces:
   - `fun testId(specClass: String, path: List<String>): String`
   - `fun suiteName(simpleName: String): String`
@@ -87,6 +92,7 @@ Commit: `chore(examples): kotest example skeleton`
   - `internal fun verdictOf(result: TestResult): Pair<String, String?>` (`TestResult` is `io.kotest.engine.test.TestResult`)
 
 Behaviour:
+
 - `path` is each ancestor from the root to the test as `(name.prefix ?: "") + name.name`, found by walking `testCase.parent` (do not use `descriptor`).
 - Id is `<specClass>#<path joined by one space>`; whitespace runs become one space, control characters go, then trim and cut to 512.
 - Message is the error's `message`, else its `toString()`, cut to 4000; for a skipped test, the reason.
@@ -147,10 +153,12 @@ Change one expected id, run, expect BUILD FAILED; put it back, run, expect BUILD
 ### Task 3: Settings and session
 
 **Files:**
+
 - Create: `examples/kotest-appium/src/main/kotlin/dev/xenon/example/kotest/XenonSession.kt`
 - Test: `examples/kotest-appium/src/test/kotlin/dev/xenon/example/kotest/XenonSessionTest.kt`
 
 **Interfaces:**
+
 - Consumes: `ScriptSender`.
 - Produces:
   - `class XenonConfig(val webDriverUrl: URI, val apiKey: String, val build: String)`, with `toString()` that omits the key
@@ -190,11 +198,13 @@ If the first request carries no `Authorization` header, send `X-Xenon-API-Key` t
 ### Task 4: Sample, docs, real run
 
 **Files:**
+
 - Create: `examples/kotest-appium/src/deviceTest/kotlin/dev/xenon/example/kotest/SettingsSpec.kt`
 - Create: `examples/kotest-appium/README.md`
 - Modify: `AGENTS.md` (path table, after `examples/xenon-tests`)
 
 **Interfaces:**
+
 - Consumes: `XenonConfig.fromEnv()`, `androidSession`, `scriptSender`, `XenonReporter`.
 
 - [ ] **Step 1: Write the sample**

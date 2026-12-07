@@ -28,11 +28,11 @@ has to edit each test to be reported.
 
 ## Approaches
 
-| Approach | Trade-off |
-| --- | --- |
-| **A. Tested example in this repository** (chosen) | Cheapest; fixes do not reach copies |
-| B. Published library, live reporting | Needs publishing and a stable API before any user |
-| C. B plus an XML report | Most work; report and live test ids must match for nested specs |
+| Approach                                          | Trade-off                                                       |
+| ------------------------------------------------- | --------------------------------------------------------------- |
+| **A. Tested example in this repository** (chosen) | Cheapest; fixes do not reach copies                             |
+| B. Published library, live reporting              | Needs publishing and a stable API before any user               |
+| C. B plus an XML report                           | Most work; report and live test ids must match for nested specs |
 
 A was chosen because with no users the right API is not known yet.
 

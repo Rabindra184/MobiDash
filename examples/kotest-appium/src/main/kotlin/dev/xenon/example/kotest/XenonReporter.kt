@@ -1,8 +1,6 @@
 package dev.xenon.example.kotest
 
-import io.kotest.core.listeners.AfterContainerListener
-import io.kotest.core.listeners.AfterEachListener
-import io.kotest.core.listeners.BeforeEachListener
+import io.kotest.core.extensions.TestCaseExtension
 import io.kotest.core.listeners.IgnoredTestListener
 import io.kotest.core.test.TestCase
 import io.kotest.core.test.TestType
@@ -40,31 +38,49 @@ class XenonReporter(
     private val sender: () -> ScriptSender?,
     private val secret: String? = null,
     private val warn: (String) -> Unit = System.err::println,
-) : BeforeEachListener, AfterEachListener, AfterContainerListener, IgnoredTestListener {
+) : TestCaseExtension, IgnoredTestListener {
 
     /** The test the Hub has open. A verdict is only ever sent for this one. */
     private var open: Any? = null
 
-    override suspend fun beforeEach(testCase: TestCase) = start(testCase)
+    /**
+     * Wraps a test, because only here is the result final: a hook of the suite that throws after
+     * the test still turns it into a failure, which `afterEach` would not see.
+     *
+     * A `Given` or `When` that threw ran none of its tests. It is reported as a failed test of its
+     * own, or the Hub would show nothing wrong.
+     */
+    override suspend fun intercept(
+        testCase: TestCase,
+        execute: suspend (TestCase) -> TestResult,
+    ): TestResult {
+        val leaf = testCase.type == TestType.Test
+        if (leaf) start(testCase)
+        val result = execute(testCase)
+        if (leaf) {
+            end(testCase, result)
+        } else if (result is TestResult.Failure || result is TestResult.Error) {
+            start(testCase)
+            end(testCase, result)
+        }
+        return result
+    }
 
-    override suspend fun afterEach(testCase: TestCase, result: TestResult) = end(testCase, result)
-
-    /** A skipped test gets no `beforeEach`, so it is opened and closed here. */
+    /** A skipped test is never run, so it is opened and closed here. */
     override suspend fun ignoredTest(testCase: TestCase, reason: String?) {
-        if (testCase.type != TestType.Test) return
+        if (testCase.type != TestType.Test || !skippedBySpec(reason)) return
         start(testCase)
         end(testCase, "skipped", reason)
     }
 
     /**
-     * A `Given` or `When` that threw ran none of its tests. It is reported as a failed test of its
-     * own, or the Hub would show nothing wrong.
+     * True for a test the spec itself turns off (`!`, `xThen`, `enabled`). One left out of this run
+     * by a tag, focus or name filter is not reported: in a rerun of the same build, "skipped" would
+     * replace the verdict it already has.
      */
-    override suspend fun afterContainer(testCase: TestCase, result: TestResult) {
-        if (result !is TestResult.Failure && result !is TestResult.Error) return
-        start(testCase)
-        end(testCase, result)
-    }
+    private fun skippedBySpec(reason: String?): Boolean =
+        reason == "Disabled by bang" || reason == "Disabled by xmethod" ||
+            reason?.contains("in config") == true
 
     private fun start(testCase: TestCase) {
         val path = generateSequence(testCase) { it.parent }

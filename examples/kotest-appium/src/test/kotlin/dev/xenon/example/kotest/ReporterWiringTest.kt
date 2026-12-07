@@ -1,52 +1,100 @@
+// The launcher is Kotest's own, not a public API: an upgrade of Kotest may need a change here.
+@file:OptIn(io.kotest.common.KotestInternal::class)
+
 package dev.xenon.example.kotest
 
+import io.kotest.core.Tag
+import io.kotest.core.spec.Spec
+import io.kotest.core.spec.SpecRef
 import io.kotest.core.spec.style.BehaviorSpec
-import io.kotest.core.test.TestCase
-import io.kotest.engine.test.TestResult
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.engine.TestEngineLauncher
+import io.kotest.engine.tags.TagExpression
 import io.kotest.matchers.shouldBe
-import kotlin.time.Duration
 
-private const val SPEC = "dev.xenon.example.kotest.ReporterWiringTest"
+private object Slow : Tag()
 
-/** Runs under the real engine, so it fails if Kotest stops calling a hook the reporter needs. */
-class ReporterWiringTest : BehaviorSpec({
-    val started = mutableListOf<String>()
-    val statuses = mutableListOf<String>()
+/** What the Hub was told, as `path of the test` to `verdict`. */
+private class Hub {
+    val verdicts = mutableListOf<Pair<String, String>>()
+    private var open = ""
     val reporter = XenonReporter({
         ScriptSender { script, args ->
-            if (script == "xenon: startTest") started += args.getValue("testCase")
-            else statuses += args.getValue("status")
+            if (script == "xenon: startTest") open = args.getValue("testCase").substringAfter('#')
+            else verdicts += open to args.getValue("status")
         }
     })
-    extension(reporter)
-    var block: TestCase? = null
+}
 
-    Given("first search") {
-        When("run") {
-            block = testCase
-            Then("lists results") {}
-            Then("!not yet") {}
-        }
-    }
+/** Runs a spec of its own through the real engine, so that its failures do not fail this build. */
+private suspend fun run(spec: Spec, tags: String? = null) {
+    var launcher = TestEngineLauncher().withSpecRefs(SpecRef.Function({ spec }, spec::class))
+    if (tags != null) launcher = launcher.withTagExpression(TagExpression(tags))
+    launcher.execute()
+}
 
-    Given("second search") {
-        When("run") {
-            Then("lists results") {}
-        }
-    }
+/** Fails if Kotest stops calling what the reporter relies on. */
+class ReporterWiringTest : FunSpec({
+    test("each test is reported under its full path, skipped ones too") {
+        val hub = Hub()
+        run(object : BehaviorSpec({
+            extension(hub.reporter)
+            Given("first search") {
+                When("run") {
+                    Then("lists results") {}
+                    Then("!not yet") {}
+                    xThen("later") {}
+                    Then("off").config(enabled = false) {}
+                }
+            }
+            Given("second search") {
+                When("run") { Then("lists results") { throw AssertionError("none") } }
+            }
+        }) {})
 
-    afterSpec {
-        started shouldBe listOf(
-            "$SPEC#Given: first search When: run Then: lists results",
-            "$SPEC#Given: first search When: run Then: not yet",
-            "$SPEC#Given: second search When: run Then: lists results",
+        hub.verdicts shouldBe listOf(
+            "Given: first search When: run Then: lists results" to "passed",
+            "Given: first search When: run Then: not yet" to "skipped",
+            "Given: first search When: run Then: later" to "skipped",
+            "Given: first search When: run Then: off" to "skipped",
+            "Given: second search When: run Then: lists results" to "failed",
         )
-        statuses shouldBe listOf("passed", "skipped", "passed")
+    }
 
-        // A block that threw cannot be run here without failing the build, so the hook is called
-        // with the result Kotest gives it.
-        reporter.afterContainer(block!!, TestResult.Error(Duration.ZERO, IllegalStateException("boom")))
-        started.last() shouldBe "$SPEC#Given: first search When: run"
-        statuses.last() shouldBe "failed"
+    test("a hook of the suite that throws after the test makes the verdict failed") {
+        val hub = Hub()
+        run(object : BehaviorSpec({
+            extension(hub.reporter)
+            afterEach { error("crash dialog") }
+            Given("g") { Then("t") {} }
+        }) {})
+
+        hub.verdicts shouldBe listOf("Given: g Then: t" to "failed")
+    }
+
+    test("a block that throws is a failed test under its own path, and only that block") {
+        val hub = Hub()
+        run(object : BehaviorSpec({
+            extension(hub.reporter)
+            Given("g") { When("setup breaks") { error("boom") } }
+        }) {})
+
+        hub.verdicts shouldBe listOf("Given: g When: setup breaks" to "failed")
+    }
+
+    test("a test left out by a tag filter is not reported, so it cannot hide an earlier verdict") {
+        val hub = Hub()
+        run(
+            object : BehaviorSpec({
+                extension(hub.reporter)
+                Given("g") {
+                    Then("slow").config(tags = setOf(Slow)) {}
+                    Then("quick") {}
+                }
+            }) {},
+            tags = "!Slow",
+        )
+
+        hub.verdicts shouldBe listOf("Given: g Then: quick" to "passed")
     }
 })

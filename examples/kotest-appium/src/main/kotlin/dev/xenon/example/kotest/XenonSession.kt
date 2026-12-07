@@ -28,9 +28,15 @@ class XenonConfig(val webDriverUrl: URI, val apiKey: String, val build: String) 
         fun fromEnv(env: Map<String, String> = System.getenv()): XenonConfig {
             fun required(name: String): String =
                 env[name]?.trim()?.takeIf { it.isNotEmpty() } ?: error("Set $name")
+            val url = webDriverUrl(required("XENON_HUB_URL"))
+            val key = required("XENON_API_KEY")
+            // The key goes into a header, and the JDK quotes a value it cannot send in its error.
+            check(key.all { it in '!'..'~' }) {
+                "XENON_API_KEY holds a space, a line break or another character a key never has"
+            }
             return XenonConfig(
-                webDriverUrl(required("XENON_HUB_URL")),
-                required("XENON_API_KEY"),
+                url,
+                key,
                 env["XENON_BUILD"]?.trim()?.takeIf { it.isNotEmpty() } ?: localBuild,
             )
         }
