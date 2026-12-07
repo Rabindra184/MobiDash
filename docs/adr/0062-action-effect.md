@@ -206,12 +206,36 @@ before the failure.
 
 ## Measured
 
-No real-device measurement has been made yet; a real-device run is still to be done. The expected cost is
-a few hundred milliseconds per checked action on Android and possibly seconds on a heavy iPhone
-screen. Both are estimates. This section is to be replaced with numbers, and with a statement of
-what the one Android phone and one iPhone showed (a dead tap reads `no_effect`, a normal tap
-`changed`, a map or video `unknown`/`blind`). Until then the feature is verified in tests only
-(unit tests, `FakeNode` and Postgres), not on a device.
+Run on 2026-12-07 against a Hub built from `main` (`e8b58766`) and a local Node, one session per
+phone with the check on and one with it off, each running the system Settings app: three rounds of
+open a list entry, back, tap a static title, then open search, type `wifi` and clear it (12 checked
+actions per phone).
+
+| Phone                                 | OS         | Median check time | Largest | Verdicts        |
+| ------------------------------------- | ---------- | ----------------- | ------- | --------------- |
+| Samsung SM-G965F (UiAutomator2)       | Android 10 | 1448 ms           | 1767 ms | all as expected |
+| iPhone 14 Plus, iPhone14,8 (XCUITest) | iOS 27.2.1 | 4406 ms           | 6295 ms | all as expected |
+
+- A tap on a list entry and a typing action read `changed`, a tap on a static title read
+  `no_effect`, and typing `wifi` read back `matched` on both phones. A back on the Settings root
+  of the iPhone read `no_effect`, which is true: nothing changed.
+- The cost is higher than the earlier estimate of a few hundred milliseconds on Android. Most of
+  it is the settle loop, which waits up to `settleMs` (1000 ms) when the screen does not change,
+  so a `no_effect` is the slowest verdict (about 1.6 to 1.8 s on Android, about 4.4 to 4.5 s on
+  the iPhone) and a `changed` that settles at once is the fastest (598 ms on Android). On the
+  iPhone each page source read takes about 1.5 s on this screen. Three checked actions in a row cost
+  about 13 s of check time on the iPhone.
+- A checked command's recorded `duration_ms` stayed at its unchecked value (about 110 to 140 ms
+  for a tap on the Android phone, against 160 to 230 ms as the client saw it with the check off), and the check time was
+  in `effect.ms`, as designed.
+- The Android page source holds the app window only, so the status bar clock was not in it, and
+  `no_effect` read correctly three times with the clock visible.
+
+Not measured: a map or video screen (`unknown`/`blind`), a password field (`unreadable`), a second
+iPhone, an emulator, and an older Android. The blind threshold (a quarter of the screen) is
+therefore untuned, and a page-heavy iPhone screen may cost more than the Settings app did. The
+check is a diagnostic mode; plan for roughly a second and a half on Android and four to five
+seconds on an iPhone per checked action.
 
 ## Not in this change
 
