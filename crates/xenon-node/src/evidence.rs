@@ -1075,6 +1075,9 @@ pub fn redact_appium_log(text: &str) -> String {
         let request = line.contains("[HTTP] -->");
         let response = line.contains("[HTTP] <--");
         if request || response {
+            // A command's HTTP response follows its reply, so a reply that was never logged must
+            // not leave the flag set for the next command.
+            hiding_reply = false;
             hiding_body = request && BODY_HIDDEN_PATHS.iter().any(|p| line.contains(p));
             out.push_str(&mask_secrets(line));
         } else if hiding_body && line.trim_start().starts_with("[HTTP] ") {
@@ -1873,6 +1876,27 @@ mod tests {
         // A find's reply is an element id, not the screen: it stays, and so does every line.
         assert!(out.contains("\"ELEMENT\":\"e2\""));
         assert!(out.contains("Got response with status 200: [reply hidden"));
+        assert_eq!(out.lines().count(), log.lines().count());
+    }
+
+    #[test]
+    fn masks_every_screen_read_and_a_missing_reply_hides_nothing_later() {
+        let log = "\
+[x][D@1] Proxying [GET /element/e1/property/value] to [GET http://h/session/s/element/e1/property/value] with no body
+[x][D@1] Got response with status 200: {\"value\":\"prop-sentinel\"}
+[x][D@1] Proxying [GET /screenshot] to [GET http://h/session/s/screenshot] with no body
+[x][D@1] Got response with status 200: {\"value\":\"shot-sentinel\"}
+[x][D@1] Proxying [GET /session/a/source] to [GET http://h/session/s/source] with no body
+[x][HTTP] <-- GET /session/a/source 500 4 ms - 10
+[x][D@1] Proxying [POST /element] to [POST http://h/session/s/element] with body: {\"using\":\"id\"}
+[x][D@1] Got response with status 200: {\"value\":{\"ELEMENT\":\"e3\"}}
+";
+        let out = redact_appium_log(log);
+        for leaked in ["prop-sentinel", "shot-sentinel"] {
+            assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
+        }
+        // The read that failed logged no reply, so the next command's reply stays readable.
+        assert!(out.contains("\"ELEMENT\":\"e3\""));
         assert_eq!(out.lines().count(), log.lines().count());
     }
 
