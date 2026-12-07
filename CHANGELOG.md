@@ -11,6 +11,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
   CFG-004) through the input runner, starting one if none is running. A runner that cannot start
   is skipped with a warning (the cleanup still succeeds); a phone that stays landscape fails the
   cleanup. iPads are left as they are.
+- **A build's verdict comes from its tests** (ADR-0061 amended): a build with test cases is
+  `failed` if a test's newest attempt failed, `passed` if one passed and none failed (skipped
+  and not-run tests say nothing: the sessions decide), `running` while a session runs, instead of from its sessions, so a suite that fails
+  a session on purpose is no longer a failed build in the list and its Failed filter. Builds without test cases, and
+  every session count, are unchanged; a report-only build now carries its tests' verdict.
 - **Manual sessions send no session webhooks** (ADR-0059, amends ADR-0028): a person's take
   control on the dashboard (cookie sign-in or their own key) is now a manual session and queues
   no `session_started`, `session_failed` or `session_stopped`, kept or not. No event or field is
@@ -91,7 +96,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   changed).
 
 - **Name a library app in an Appium session's capabilities** (ADR-0060): `appium:app:
-  xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the caller cannot see or
+xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the caller cannot see or
   use (`artifacts:read`, not `devices:control`), or one that cannot run where the test asks, before
   a phone is leased; narrows the choice of device to what the build runs on; and sends the phone's
   Node a signed URL, which never reaches Appium, the test, a log or the database. The Node fetches
@@ -115,6 +120,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - **A watched Android screen stays awake**: live views start scrcpy with `keep_active`, which
   changes no phone setting. Recordings do not.
 
+- **Builds pages show less at once** (`packages/hub/web`): a build's page has its own address
+  (`#/builds?name=<name>`), so it can be linked, reloaded and left with Back, and the top bar
+  names it. Its header is three labelled lines (tests, sessions, what the failures were) and a
+  result bar; Tests and Sessions are tabs of one panel, Tests first; the device list and the
+  status tabs are filters in the Sessions toolbar; the performance trend is one line until
+  opened. A test row shows the test's own words (what follows `#`), its whole id when opened, and
+  a variant only when the tests shown did not all run as the same one. The Builds list starts
+  with one line of figures (the day chart opens on demand) and drops "Needs attention", which
+  repeated the list's first rows; on a phone it shows the build, status and results.
 
 ### Fixed
 
@@ -305,10 +319,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
   stream opened or closed under a session can still cut its open connections.
 - **Android sessions on a macOS Node service** (`scripts/install-node.sh`): the launchd service had
   neither `ANDROID_HOME` nor `JAVA_HOME`, so every Android `/wd/hub` session failed with "Neither
-  ANDROID_HOME nor ANDROID_SDK_ROOT environment variable was exported". The installer now captures
+  ANDROID*HOME nor ANDROID_SDK_ROOT environment variable was exported". The installer now captures
   `ANDROID_HOME`, `ANDROID_SDK_ROOT` and `JAVA_HOME` from the installing shell into the service
   wrapper, like `PATH`, and `--env` accepts those three keys (winning over the capture); every
-  other non-`XENON_*` key is still refused. `--dry-run` shows the values. Re-run the installer
+  other non-`XENON*\*`key is still refused.`--dry-run` shows the values. Re-run the installer
   from a shell that has them to fix an existing install.
 
 ### Added
@@ -644,8 +658,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   at most, its own device requests included. `X-Xenon-Healed` and the heal's `tier` name the tier;
   `aiHeals` counts Visual AI and LLM heals.
 
-- **`xenon:healingTiers`**: the plugin's `xe:options.healingTiers` is no longer ignored past tier
-  2. A list of tier numbers runs exactly those; an unreadable value runs only `[1, 2, 3]`; none
+- **`xenon:healingTiers`**: the plugin's `xe:options.healingTiers` is no longer ignored past tier 2. A list of tier numbers runs exactly those; an unreadable value runs only `[1, 2, 3]`; none
   runs 1 to 4.
 
 - **Self-healing per organisation** (ADR-0031): org admins turn self-healing on or off for their
@@ -682,7 +695,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   recording.
 
 - **Marks burned into a copy** (STR-019, ADR-0048): `GET
-  /xenon/api/v1/sessions/:id/recording/burned?part=N` and the player's "Download with marks" give a
+/xenon/api/v1/sessions/:id/recording/burned?part=N` and the player's "Download with marks" give a
   part as MP4 with its marks and bookmark labels drawn on. Needs ffmpeg on the Hub (`XENON_FFMPEG`,
   else on PATH; otherwise `501 burn_in_unavailable`). The Hub image now installs `ffmpeg` and
   `fonts-dejavu-core`.

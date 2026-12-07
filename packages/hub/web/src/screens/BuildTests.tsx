@@ -1,4 +1,4 @@
-// A build's test results (the build page's Tests list): one row per test id, a verdict per
+// A build's test results (the Tests tab of the build page): one row per test id, a verdict per
 // variant, and, opened, the sessions each attempt ran on, each opening at the test's window.
 // Test ids, suites and failure messages come from tests and reports: rendered as text only.
 
@@ -11,14 +11,12 @@ import {
   IconSearch,
   Input,
   LoadError,
-  Panel,
   Platform as PlatformBadge,
   STATE_COLOR,
   Skeleton,
   StatusDot,
 } from '../primitives';
 import { FilterPill } from './Sessions';
-import { sectionStyle } from './Account';
 import { fetchBuildTests } from '../api';
 import type { TestAttempt, TestRow, TestSessionLink, TestVariant } from '../types';
 import {
@@ -30,8 +28,11 @@ import {
   mergeTestPages,
   newestAttempt,
   noSessionWord,
+  failedSessionNote,
   openWord,
   testQuery,
+  testWords,
+  variantsDiffer,
   verdictOf,
 } from '../testResultsModel';
 import { formatDur, relTime } from '../format';
@@ -91,13 +92,7 @@ function useTestPages(build: string, status: string, q: string) {
   return { rows, loading, error, more: next ? () => load(next) : null };
 }
 
-export function TestsPanel({
-  build,
-  onOpenSession,
-}: {
-  build: string;
-  onOpenSession: OpenSession;
-}) {
+export function TestsList({ build, onOpenSession }: { build: string; onOpenSession: OpenSession }) {
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
   const { rows, loading, error, more } = useTestPages(build, status, search);
@@ -110,8 +105,12 @@ export function TestsPanel({
       return nextSet;
     });
 
+  // The whole list running as one same variant is the only time the word says nothing: under a
+  // verdict or a search the rows left may share one while the build ran several.
+  const showVariant = status !== '' || search.trim() !== '' || variantsDiffer(rows);
+
   return (
-    <Panel title="Tests" noPad style={{ ...sectionStyle, minWidth: 0 }}>
+    <>
       {/* No overflow clipping here: the verdict menu hangs below the toolbar. */}
       <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
         <FilterPill
@@ -149,6 +148,7 @@ export function TestsPanel({
             <TestItem
               key={row.testCase}
               row={row}
+              showVariant={showVariant}
               open={opened.has(row.testCase)}
               onToggle={() => toggle(row.testCase)}
               onOpenSession={onOpenSession}
@@ -164,7 +164,7 @@ export function TestsPanel({
           </Btn>
         </div>
       )}
-    </Panel>
+    </>
   );
 }
 
@@ -180,16 +180,13 @@ function Verdict({ status }: { status: string }) {
   );
 }
 
-function VariantLine({ v }: { v: TestVariant }) {
+function VariantLine({ v, showVariant }: { v: TestVariant; showVariant: boolean }) {
   const newest = newestAttempt(v);
   const attempts = attemptsWord(v.attempts.length);
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary md:justify-end">
       <Verdict status={v.status} />
-      {v.variant && <span className="min-w-0 break-all font-mono">{v.variant}</span>}
-      <span className="tabnum">
-        {newest?.durationMs != null ? formatDur(newest.durationMs) : '—'}
-      </span>
+      {showVariant && v.variant && <span className="min-w-0 break-all font-mono">{v.variant}</span>}
       {attempts && <span>{attempts}</span>}
       {v.flaky && (
         <span className="inline-flex items-center gap-1.5">
@@ -197,23 +194,30 @@ function VariantLine({ v }: { v: TestVariant }) {
           Flaky
         </span>
       )}
+      {/* Last and of one width, so the verdicts of plain rows line up down the list. */}
+      <span className="tabnum md:w-14 md:text-right">
+        {newest?.durationMs != null ? formatDur(newest.durationMs) : '—'}
+      </span>
     </span>
   );
 }
 
 function TestItem({
   row,
+  showVariant,
   open,
   onToggle,
   onOpenSession,
 }: {
   row: TestRow;
+  showVariant: boolean;
   open: boolean;
   onToggle: () => void;
   onOpenSession: OpenSession;
 }) {
   // A test id is any text up to 512 characters, so it is never the element's id.
   const regionId = useId();
+  const words = testWords(row);
   return (
     <li className="min-w-0 border-b border-line last:border-b-0">
       <button
@@ -228,19 +232,20 @@ function TestItem({
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-1.5 md:flex-row md:items-start md:gap-4">
           <span className="flex min-w-0 flex-col md:flex-1">
+            {/* The test's own words, in two lines at most; its whole id is in the opened row. */}
             <span
-              className={`font-mono text-[13px] leading-5 text-ink ${open ? 'break-all' : 'truncate'}`}
+              className={`break-words text-[13px] font-medium leading-5 text-ink ${open ? '' : 'line-clamp-2'}`}
               title={open ? undefined : row.testCase}
             >
-              {row.testCase}
+              {words.title}
             </span>
-            {row.suite && (
-              <span className="break-words text-xs leading-4 text-text-muted">{row.suite}</span>
+            {words.caption && (
+              <span className="break-words text-xs leading-4 text-text-muted">{words.caption}</span>
             )}
           </span>
           <span className="flex min-w-0 flex-col gap-1 md:max-w-[50%] md:flex-none md:items-end">
             {row.variants.map((v) => (
-              <VariantLine key={v.variant} v={v} />
+              <VariantLine key={v.variant} v={v} showVariant={showVariant} />
             ))}
           </span>
         </span>
@@ -248,6 +253,11 @@ function TestItem({
       <div id={regionId} hidden={!open} className="min-w-0">
         {open && (
           <div className="flex min-w-0 flex-col gap-4 px-4 pb-4 pl-10">
+            {words.title !== row.testCase && (
+              <div className="break-all font-mono text-xs leading-4 text-text-muted">
+                {row.testCase}
+              </div>
+            )}
             {row.variants.map((v) => (
               <VariantDetail
                 key={v.variant}
@@ -330,6 +340,7 @@ function AttemptBody({
             <SessionTile
               key={`${link.sessionId}:${link.role ?? ''}`}
               link={link}
+              attemptStatus={attempt.status}
               onOpenSession={onOpenSession}
             />
           ))}
@@ -346,12 +357,15 @@ function AttemptBody({
 
 function SessionTile({
   link,
+  attemptStatus,
   onOpenSession,
 }: {
   link: TestSessionLink;
+  attemptStatus: string;
   onOpenSession: OpenSession;
 }) {
   const platform = linkPlatform(link.device.platform);
+  const note = failedSessionNote(attemptStatus, link.status);
   return (
     <div className="flex min-w-0 flex-col gap-2 rounded-control border border-line p-3">
       <div className="break-words text-[13px] font-medium text-ink">{link.role ?? 'Session'}</div>
@@ -387,6 +401,7 @@ function SessionTile({
           <span>Whole session</span>
         )}
       </div>
+      {note && <div className="text-xs leading-4 text-text-muted">{note}</div>}
       <div>
         <Btn variant="secondary" size="sm" onClick={() => onOpenSession(link.sessionId, link.from)}>
           {openWord(link)}
