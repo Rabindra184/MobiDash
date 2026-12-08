@@ -102,6 +102,7 @@ lease's `owner_id`.
 | `priority`                              | higher served first; ties by `queued_at`, then `id`                                          |
 | `lease_ttl_ms`, `deadline_at`           | lease length once granted; give-up time while queued                                         |
 | `attempts`, `failure_reason`            | failed grants (3 → `FAILED`)                                                                 |
+| `end_result`                            | `success` or `failed` as the end of an `ENDED` request said                                  |
 | `lease_id`, `claimed_at`, `settled_at`  | `claimed_at` older than 60 s with `DISPATCHING` = abandoned by a dead Hub                    |
 | `organization_id`                       | FK → `organizations`, required, no default                                                   |
 | `created_by_type`, `created_by_id`      | the principal that made the request (nullable)                                               |

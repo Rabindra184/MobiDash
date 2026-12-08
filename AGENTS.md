@@ -81,7 +81,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `session_requests` first (`SessionQueue`) and served by priority, then its place in the fair
   line (`fair_at`, ADR-0056: one second behind its team's last waiting request, so teams
   interleave), then arrival; every "ahead of me" query uses that one order, so waiting
-  requests survive a Hub restart. Clients poll `GET /xenon/api/v1/sessions/:id` or pass `waitMs`.
+  requests survive a Hub restart. A pass over the queue takes only what was queued when it began,
+  so it always ends (a later arrival, of any priority, is the next pass's); nobody waits for the
+  queue to go quiet. Clients poll `GET /xenon/api/v1/sessions/:id` or pass `waitMs`.
   `SessionHistory` records runs in the dashboard's `Session` table; end one as failed with
   `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`. A person's take control is a
   manual session (`manual: true`, ADR-0059, `session/manualSessions.ts`): no session webhooks or
