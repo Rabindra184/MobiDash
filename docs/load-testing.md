@@ -54,46 +54,60 @@ bootstrap key, no pools, teams, groups or bookings. A soak of minutes does not s
 
 ## Measured on 2026-12-08
 
-Apple M1 Pro (10 cores, 16 GB), Node 22, Hub, load and Postgres 16 (Docker) on the same machine.
-Times in milliseconds, p50 / p95. Treat them as a baseline for this machine, not a capacity figure.
+Apple M1 Pro (10 cores, 16 GB), Node 22, Hub, load and Postgres 16 (Docker) on the same machine,
+with the queue fixes of pull requests 206 and 208. Times in milliseconds. The Mac was doing other
+work too (an Android emulator ran; load average 5 to 24), and repeats of one row differ widely, so
+a row run more than once shows its lowest and highest. Treat them as a rough baseline for this
+machine, not a capacity figure.
 
-| Devices | Clients | Granted per second | Grant        | End         | Result                                                |
-| ------- | ------- | ------------------ | ------------ | ----------- | ----------------------------------------------------- |
-| 20      | 1       | 3.1                | 33 / 51      | 52 / 93     | clean                                                 |
-| 20      | 40      | 38                 | 532 / 633    | 282 / 443   | clean                                                 |
-| 300     | 100     | 36                 | 1976 / 2548  | 455 / 1660  | clean                                                 |
-| 200     | 300     | 26                 | 7520 / 13784 | 3760 / 5616 | clean                                                 |
-| 8       | 200     | 11                 | 8769 / 15066 | 3552 / 8446 | two cancels answered 404; 357 requests outwaited 10 s |
+| Devices | Clients | Runs | Granted per second | Grant p50     | End p50     | Outwaited 10 s |
+| ------- | ------- | ---- | ------------------ | ------------- | ----------- | -------------- |
+| 20      | 1       | 1    | 2.8                | 49            | 60          | none           |
+| 20      | 40      | 3    | 18 to 33           | 562 to 1033   | 396 to 558  | none           |
+| 300     | 100     | 3    | 12 to 27           | 1833 to 7801  | 563 to 723  | none           |
+| 200     | 300     | 3    | 23 to 30           | 8715 to 11141 | 907 to 1044 | 0 to 51        |
+| 8       | 200     | 1    | 19                 | 7675          | 539         | 260 requests   |
+| 8       | 400     | 1    | 18                 | 14042         | 537         | 937 requests   |
 
-**Soak:** 15 minutes, 20 devices on 5 Nodes, 40 clients, one Node cut every 30 s: 29,438 sessions
-(33 a second), grant 582 / 827, end 333 / 557, no errors, nothing left held. The Hub's memory
-peaked at 350 MB and stayed between 161 and 171 MB from the second minute on. Each minute granted
-1,277 to 2,374 sessions, with no downward trend.
+Every run was clean. The runs lasted 30 to 120 s.
 
-The table's runs lasted 40 to 90 s. The rows with 1 client, 300 devices and 8 devices ran with
-temporary timing logs added to the built Hub. The pass times below come from such a repeat of the
-200-device run.
+**Soak:** 15 minutes, 20 devices on 5 Nodes, 40 clients, one Node cut every 30 s: 29,737 sessions
+(33 a second), grant p50 544 and p95 895, end p50 384 and p95 551, no errors, nothing left held.
+The Hub's memory peaked at 220 MB, and its reading each minute was 133 to 164 MB. Each minute
+granted 977 to 2,329 sessions, with no downward trend.
+
+**Before and after the two fixes**, on the same machine: the queue code from before them and the
+code with them, two runs of each, alternated. Granted per second:
+
+| Devices | Clients | Before   | After    |
+| ------- | ------- | -------- | -------- |
+| 20      | 40      | 29 to 36 | 18 to 33 |
+| 300     | 100     | 17 to 32 | 24 to 27 |
+| 200     | 300     | 20 to 23 | 30       |
+
+The first two rows show no difference beyond the spread between repeats. At 200 devices the fixed
+code granted more, and ending took 0.9 s at the median instead of 3.4 to 3.6 s.
+
+Measured before the fixes, a long queue broke the old code: with 8 devices and 400 clients no
+client was told it had a device for a whole 120 s run, and with 200 clients some cancels of waiting
+requests answered 404.
 
 ## What limits it
 
-**The queue is served one request at a time.** One pass takes each waiting request in turn: claim
-it, lease a device, tell the Node, record it. Here that was 25 to 40 ms a grant, so a Hub granted
-between 26 and 38 sessions a second however many devices were free. Neither the Hub (about half a
-core) nor Postgres (about half a core) was busy; Postgres waited on its write-ahead log.
+**The queue is served one request at a time.** One pass takes each request that was waiting when
+it began: claim it, lease a device, tell the Node, record it. No run here granted more than 33
+sessions a second, however many devices were free. In runs made before the two fixes, with timing
+logs added, neither the Hub nor Postgres used more than about half a core, and Postgres waited on
+its write-ahead log; this was not measured again.
 
-**Starting and ending a session wait for that pass.** `LeasedSessionService.create` and `end` both
-await `dispatch()`, which returns only when the running pass, and any asked for meanwhile, is done.
-With 300 clients a pass took up to 7 s: ending took seconds with nothing to wait for, and a create
-asking to wait 10 s was answered after up to 19 s.
+**Starting a session waits for that pass.** `LeasedSessionService.create` answers only once a pass
+that began after the call has finished, and its `waitMs` starts after that, so a create can take
+longer than it asked to wait. Ending a session waits at most half a second for the pass that offers
+its device on, and so can answer before the next request has it.
+
+**A request arriving during a pass waits for the next one**, whatever its priority.
 
 **A long queue costs throughput**, since each pass also tries every request no device is free for.
 
 For scale, 300 phones running one-minute tests ask for 5 sessions a second. These limits matter for
 bursts and for long queues, not for steady use of a lab that size.
-
-## Found, not yet fixed
-
-**Cancelling a waiting request can fail.** If `DELETE /xenon/api/v1/sessions/:id` arrives while the
-queue is trying that request, `end` finds it neither waiting nor holding a device, answers 404, and
-the request stays queued. It can then be granted a device nobody will use, held until its lease runs
-out. `/wd/hub` gives up on a request through the same call. The longer the queue, the likelier it is.
