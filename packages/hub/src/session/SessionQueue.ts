@@ -37,6 +37,8 @@ export interface SessionRequest {
   leaseTtlMs: number;
   attempts: number;
   failureReason: string | null;
+  /** What the end of an ENDED request said of it. */
+  endResult: 'success' | 'failed' | null;
   leaseId: string | null;
   /** `on` or `unavailable:<reason>` once allocated, when the request asked to be recorded. */
   recording: string | null;
@@ -109,6 +111,7 @@ interface QueueDb {
 
 const COLUMNS = `id, organization_id AS "organizationId", state, capabilities, priority,
   lease_ttl_ms AS "leaseTtlMs", attempts, failure_reason AS "failureReason", lease_id AS "leaseId",
+  end_result AS "endResult",
   recording, queued_at AS "queuedAt", deadline_at AS "deadlineAt",
   created_by_type AS "createdByType", created_by_id AS "createdById", group_id AS "groupId",
   group_index AS "groupIndex", group_role AS "groupRole", kind, traced,
@@ -496,16 +499,19 @@ export class SessionQueue {
     from: SessionRequestState[],
     to: Extract<SessionRequestState, 'CANCELLED' | 'ENDED' | 'EXPIRED' | 'FAILED'>,
     reason: string | null = null,
+    endResult: SessionRequest['endResult'] = null,
   ): Promise<boolean> {
     const rows = await this.db.$queryRawUnsafe<{ id: string }[]>(
       `UPDATE session_requests
-          SET state = $3, settled_at = ${NOW}, failure_reason = COALESCE($4, failure_reason)
+          SET state = $3, settled_at = ${NOW}, failure_reason = COALESCE($4, failure_reason),
+              end_result = $5
         WHERE ${SAME_REQUEST} AND state = ANY($2::text[])
         RETURNING id`,
       id,
       from,
       to,
       reason,
+      endResult,
     );
     return rows.length > 0;
   }

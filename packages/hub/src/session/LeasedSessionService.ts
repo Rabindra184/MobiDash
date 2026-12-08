@@ -912,7 +912,7 @@ export class LeasedSessionService {
     // history row is closed here too: once the request is ENDED nothing else would close it
     // (the lapsed pass takes ALLOCATED requests only), so a release that throws must not skip
     // it. A crash or a failed release after this leaves the lease to run out on its own.
-    const finished = await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
+    const finished = await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason, result);
     for (const id of await this.sessionsOf(request)) {
       await this.history?.ended(id, result, reason);
     }
@@ -1083,6 +1083,13 @@ export class LeasedSessionService {
     }
 
     const { lease, device } = acquired;
+    // Cancelled since it was claimed: the Node is never told, so nothing starts on the device.
+    if (!(await this.stillClaimed(request))) {
+      await this.leases.release(lease.id, lease.fencingToken, 'request_withdrawn', {
+        cleanup: false,
+      });
+      return;
+    }
     const { recording, limits } = await this.recordingFor(capabilities, device);
     try {
       await this.grant(acquired, capabilities, limits);
@@ -1126,6 +1133,7 @@ export class LeasedSessionService {
       // Asking for a recording is asking to keep evidence, whether or not one can be made.
       keptReason: request.manual && capabilities['xenon:record'] === true ? 'recording' : null,
     });
+    await this.closeIfAlreadyOver(request.id, request.organizationId);
     log.info(`Session ${request.id} allocated device ${device.udid} (token ${lease.fencingToken})`);
     this.settled.emit(request.id);
   }
@@ -1185,6 +1193,13 @@ export class LeasedSessionService {
     }
 
     const granted = result.granted;
+    if (!(await this.stillClaimed(request))) {
+      const [{ lease }] = granted;
+      await this.leases.release(lease.id, lease.fencingToken, 'request_withdrawn', {
+        cleanup: false,
+      });
+      return;
+    }
     const recordings: (string | null)[] = [];
     const accepted: AcquireResult[] = [];
     let failure: { err: unknown; device: LeasedDevice } | null = null;
@@ -1252,9 +1267,26 @@ export class LeasedSessionService {
         traceParent,
         groupRole: m.groupRole,
       });
+      await this.closeIfAlreadyOver(m.id, request.organizationId);
     }
     log.info(`Group ${request.groupId} allocated ${granted.map((g) => g.device.udid).join(', ')}`);
     settle();
+  }
+
+  /** Whether the request being served is still this pass's to grant. */
+  private async stillClaimed(request: ClaimedRequest): Promise<boolean> {
+    const now = await this.queue.get(request.id, request.organizationId);
+    return now?.state === 'DISPATCHING';
+  }
+
+  /**
+   * A session can be ended, or expire, between its grant being recorded and its history being
+   * written. That end found no row to close, so close the row now with what it said.
+   */
+  private async closeIfAlreadyOver(sessionId: string, orgId: string): Promise<void> {
+    const now = await this.queue.get(sessionId, orgId);
+    if (!now || now.state === 'ALLOCATED') return;
+    await this.history?.ended(sessionId, now.endResult ?? 'failed', now.failureReason);
   }
 
   /**

@@ -368,6 +368,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(answered).to.equal(true);
       expect(outcome.status).to.equal('CANCELLED');
       await expectNothingLeft([id]);
+      // Cancelled before its Node was told, so the Node is never told at all.
+      expect(commands()).to.deep.equal([]);
       expect((await sessions.create(ME, ANDROID)).status).to.equal('ALLOCATED');
     });
 
@@ -400,6 +402,50 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(group.status).to.equal('CANCELLED');
       await expectNothingLeft(group.members.map((m) => m.sessionId));
       expect(commands()).to.deep.equal(['lease.grant', 'lease.grant', 'lease.end', 'lease.end']);
+    });
+
+    /** A Hub that ends the request just after recording its grant, before its history. */
+    function endingOnceAllocated(end: (sessionId: string) => Promise<unknown>) {
+      const queue = new SessionQueue(db);
+      const markAll = queue.markAllAllocated.bind(queue);
+      queue.markAllAllocated = async (members) => {
+        const moved = await markAll(members);
+        await end(members[0].id);
+        return moved;
+      };
+      return newService({ queue, history: new SessionHistory(db) });
+    }
+
+    const historyOf = async (ids: string[]) =>
+      (await db.session.findMany({ where: { id: { in: ids } } })).map((r: any) => [
+        r.status,
+        r.failureReason,
+      ]);
+
+    it('records the result of an end that arrives before the history is written', async () => {
+      await report(['a']);
+      const ending = newService({ history: new SessionHistory(db) });
+      const hub = endingOnceAllocated((id) => ending.end(id, ORG, 'gave up', 'failed'));
+      const outcome = await hub.create(ME, ANDROID);
+
+      expect(outcome.status).to.equal('ENDED');
+      expect(await historyOf([outcome.sessionId])).to.deep.equal([['failed', 'gave up']]);
+    });
+
+    it('does the same for every member of a group', async () => {
+      await report(['a', 'b']);
+      const ending = newService({ history: new SessionHistory(db) });
+      const hub = endingOnceAllocated((id) => ending.end(id, ORG));
+      const group = await hub.createGroup(ME, [
+        { role: 'caller', capabilities: ANDROID },
+        { role: 'callee', capabilities: ANDROID },
+      ]);
+
+      expect(group.status).to.equal('ENDED');
+      expect(await historyOf(group.members.map((m) => m.sessionId))).to.deep.equal([
+        ['success', null],
+        ['success', null],
+      ]);
     });
 
     it('frees at once the device a Hub leased for it and then died holding', async () => {
