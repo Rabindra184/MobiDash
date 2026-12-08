@@ -456,8 +456,9 @@ stored, logged or audited; opening a view is audited with its level and process.
 
 ### `DELETE /:sessionId[?result=failed&reason=...]`
 
-Cancels a queued request or ends an allocated session, recording `result` in history. `204`, or
-`404` when there was nothing to end. Bound to the creator like renew (`403` for someone else's
+Cancels a queued request, also one the queue is serving at that moment, or ends an allocated
+session, recording `result` in history. `204`, or `404` when there was nothing to end. Bound to
+the creator like renew (`403` for someone else's
 session unless org admin or platform admin with `devices:maintain` in scope). `GET` stays open to the whole organisation.
 
 ## v1 builds — `/xenon/api/v1/builds` (Built, XEN-184)

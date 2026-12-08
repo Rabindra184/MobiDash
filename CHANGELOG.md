@@ -157,6 +157,16 @@ xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the call
 
 ### Fixed
 
+- **Cancelling a waiting session while the queue was serving it**: `DELETE
+  /xenon/api/v1/sessions/:id` (or `/session-groups/:id`) answered `404` and left the request
+  queued, or, once its device was leased, answered `204` and then recorded the session as
+  allocated and later `lease expired`. The request is now cancelled either way, and a lease
+  taken for it is given back with no cleanup, as no client ever held it. `/wd/hub` giving up on a
+  request (`no_device`) goes the same way. A request cancelled before its Node was told is now
+  never sent to it.
+- **A session ended just as it was granted stayed `running` in history** until the Hub restarted.
+  It is now closed with the result the end gave (migration
+  `20261208110000_session_request_end_result`).
 - **An iPhone session could run on another WebDriverAgent** (`crates/xenon-node/src/wda.rs`): the
   Node took the first ready `/status` on the phone's port as its own runner, so one left running
   there carried the session even while the phone refused the Node's. A WebDriverAgent or input
