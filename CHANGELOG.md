@@ -152,6 +152,10 @@ xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the call
 
 ### Fixed
 
+- **Starting and ending sessions could stop answering under a long queue**: `POST` and `DELETE`
+  on `/xenon/api/v1/sessions` (and session groups) waited for the queue to go quiet, which it
+  never did once serving it once took longer than the 2 s timer that serves it again. A call now
+  waits only for the next pass over the queue.
 - **An iPhone session could run on another WebDriverAgent** (`crates/xenon-node/src/wda.rs`): the
   Node took the first ready `/status` on the phone's port as its own runner, so one left running
   there carried the session even while the phone refused the Node's. A WebDriverAgent or input

@@ -271,8 +271,9 @@ export class LeasedSessionService {
   private readonly maxGrantAttempts: number;
   private readonly abandonedClaimMs: number;
   private readonly settled = new EventEmitter();
-  private dispatching: Promise<void> | null = null;
-  private dispatchAgain = false;
+  private dispatching = false;
+  /** The pass not yet begun, shared by everyone who has asked since the last one began. */
+  private nextPass: Pass | null = null;
   private timer: NodeJS.Timeout | null = null;
 
   constructor(options: LeasedSessionOptions) {
@@ -934,25 +935,26 @@ export class LeasedSessionService {
 
   /**
    * Serve the queue once: time out overdue requests, then offer each waiting request a device
-   * in order. Safe to call from anywhere and from several Hub processes; calls made while a
-   * pass is running are folded into one follow-up pass.
+   * in order. Safe to call from anywhere and from several Hub processes. Resolves when a pass
+   * that began after this call has finished; calls made while a pass runs share the next one.
+   * No caller waits for the queue to go quiet: under load it may never do so.
    */
   dispatch(): Promise<void> {
-    if (this.dispatching) {
-      this.dispatchAgain = true;
-      return this.dispatching;
+    const pass = (this.nextPass ??= newPass());
+    if (!this.dispatching) void this.runPasses();
+    return pass.done;
+  }
+
+  /** One pass at a time, for as long as someone has asked for another. */
+  private async runPasses(): Promise<void> {
+    this.dispatching = true;
+    while (this.nextPass) {
+      const pass = this.nextPass;
+      this.nextPass = null;
+      // A failed pass fails its own callers; the next one still runs for theirs.
+      await this.dispatchPass().then(pass.resolve, pass.reject);
     }
-    this.dispatching = (async () => {
-      try {
-        do {
-          this.dispatchAgain = false;
-          await this.dispatchPass();
-        } while (this.dispatchAgain);
-      } finally {
-        this.dispatching = null;
-      }
-    })();
-    return this.dispatching;
+    this.dispatching = false;
   }
 
   /** Re-run dispatch on a timer and whenever the gateway reports new capacity. */
@@ -1318,6 +1320,23 @@ export class LeasedSessionService {
       });
     }
   }
+}
+
+/** One dispatch pass, as the callers waiting for it see it. */
+interface Pass {
+  done: Promise<void>;
+  resolve: () => void;
+  reject: (err: unknown) => void;
+}
+
+function newPass(): Pass {
+  let resolve!: Pass['resolve'];
+  let reject!: Pass['reject'];
+  const done = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { done, resolve, reject };
 }
 
 /**
