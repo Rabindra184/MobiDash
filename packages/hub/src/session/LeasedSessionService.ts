@@ -201,6 +201,9 @@ export interface CreateSessionOptions {
   manual?: boolean;
 }
 
+/** How long `end` waits for the pass that offers the freed device before answering anyway. */
+const END_DISPATCH_WAIT_MS = 500;
+
 /** The stored form of a request's trace context, or undefined when the queue does not trace it. */
 function traceOf(options: CreateSessionOptions): { traceParent: string | null } | undefined {
   if (!options.trace) return undefined;
@@ -271,8 +274,9 @@ export class LeasedSessionService {
   private readonly maxGrantAttempts: number;
   private readonly abandonedClaimMs: number;
   private readonly settled = new EventEmitter();
-  private dispatching: Promise<void> | null = null;
-  private dispatchAgain = false;
+  private dispatching = false;
+  /** The pass not yet begun, shared by everyone who has asked since the last one began. */
+  private nextPass: Pass | null = null;
   private timer: NodeJS.Timeout | null = null;
 
   constructor(options: LeasedSessionOptions) {
@@ -869,8 +873,13 @@ export class LeasedSessionService {
       await audit('failure', {});
       return false;
     }
-    // For a group member, everything below applies to the whole group (ADR-0022).
-    if (await this.queue.finish(sessionId, ['QUEUED'], 'CANCELLED', reason)) {
+    // For a group member, everything below applies to the whole group (ADR-0022). A request the
+    // queue is serving right now (DISPATCHING) is still waiting: its client has no lease of it.
+    // Whoever is serving it finds it can no longer record the grant, and gives the lease back.
+    if (await this.queue.finish(sessionId, ['QUEUED', 'DISPATCHING'], 'CANCELLED', reason)) {
+      await this.releaseCancelled(request).catch((err) =>
+        log.warn(`Session ${sessionId}: its lease is left to run out (${err.message})`),
+      );
       if (request.traced)
         await this.traceSettledAll({ ...request, failureReason: reason }, 'CANCELLED');
       // Also how /wd/hub gives up on a request no device served in time (`no_device`).
@@ -907,7 +916,7 @@ export class LeasedSessionService {
     // history row is closed here too: once the request is ENDED nothing else would close it
     // (the lapsed pass takes ALLOCATED requests only), so a release that throws must not skip
     // it. A crash or a failed release after this leaves the lease to run out on its own.
-    const finished = await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
+    const finished = await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason, result);
     for (const id of await this.sessionsOf(request)) {
       await this.history?.ended(id, result, reason);
     }
@@ -927,32 +936,54 @@ export class LeasedSessionService {
       await audit('failure', { reason: 'already ended' });
     }
     this.cleanup?.kick();
-    // A device just came free (or will once cleaned): someone may be waiting for it.
-    await this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`));
+    // A device just came free (or will once cleaned): someone may be waiting for it. The caller
+    // needs nothing from that, so it waits only briefly, never for a long queue to be served.
+    await atMost(
+      END_DISPATCH_WAIT_MS,
+      this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`)),
+    );
     return finished || released;
   }
 
   /**
+   * Free what a request just cancelled may already hold. It was being served, and the Hub serving
+   * it may never come back to give that up. Its client never got a lease, so no cleanup.
+   */
+  private async releaseCancelled(request: SessionRequest): Promise<void> {
+    for (const id of await this.sessionsOf(request)) {
+      const held = await this.leases.findActiveByOwner(request.organizationId, {
+        type: 'session',
+        id,
+      });
+      if (!held) continue;
+      const { lease } = held;
+      await this.leases.release(lease.id, lease.fencingToken, 'cancelled', { cleanup: false });
+      return; // one release ends every lease of a group
+    }
+  }
+
+  /**
    * Serve the queue once: time out overdue requests, then offer each waiting request a device
-   * in order. Safe to call from anywhere and from several Hub processes; calls made while a
-   * pass is running are folded into one follow-up pass.
+   * in order. Safe to call from anywhere and from several Hub processes. Resolves when a pass
+   * that began after this call has finished; calls made while a pass runs share the next one.
+   * A caller never waits for later passes: under load there may always be another.
    */
   dispatch(): Promise<void> {
-    if (this.dispatching) {
-      this.dispatchAgain = true;
-      return this.dispatching;
+    const pass = (this.nextPass ??= newPass());
+    if (!this.dispatching) void this.runPasses();
+    return pass.done;
+  }
+
+  /** One pass at a time, for as long as someone has asked for another. */
+  private async runPasses(): Promise<void> {
+    this.dispatching = true;
+    while (this.nextPass) {
+      const pass = this.nextPass;
+      this.nextPass = null;
+      // A failed pass fails its own callers; the next one still runs for theirs.
+      await this.dispatchPass().then(pass.resolve, pass.reject);
     }
-    this.dispatching = (async () => {
-      try {
-        do {
-          this.dispatchAgain = false;
-          await this.dispatchPass();
-        } while (this.dispatchAgain);
-      } finally {
-        this.dispatching = null;
-      }
-    })();
-    return this.dispatching;
+    this.dispatching = false;
   }
 
   /** Re-run dispatch on a timer and whenever the gateway reports new capacity. */
@@ -993,8 +1024,11 @@ export class LeasedSessionService {
     }
 
     const tried: string[] = [];
+    // Only what is queued by now: a pass that also took later arrivals might never end. They are
+    // the next pass's, whatever their priority.
+    const until = await this.queue.passStart();
     for (;;) {
-      const request = await this.queue.claimNext(tried);
+      const request = await this.queue.claimNext(tried, until);
       if (!request) return;
       tried.push(request.id);
       await this.serve(request);
@@ -1061,6 +1095,13 @@ export class LeasedSessionService {
     }
 
     const { lease, device } = acquired;
+    // Cancelled since it was claimed: the Node is never told, so nothing starts on the device.
+    if (!(await this.stillClaimed(request))) {
+      await this.leases.release(lease.id, lease.fencingToken, 'request_withdrawn', {
+        cleanup: false,
+      });
+      return;
+    }
     const { recording, limits } = await this.recordingFor(capabilities, device);
     try {
       await this.grant(acquired, capabilities, limits);
@@ -1079,7 +1120,7 @@ export class LeasedSessionService {
       }
       const state = await this.queue.recordFailedGrant(request.id, reason, this.maxGrantAttempts);
       log.warn(
-        `Session ${request.id}: Node did not accept the lease (${(err as Error).message}); ${state ?? 'claimed elsewhere'}`,
+        `Session ${request.id}: Node did not accept the lease (${(err as Error).message}); ${state ?? 'no longer waiting'}`,
       );
       if (state === 'FAILED') {
         this.traceSettled(request, 'FAILED', `grant_failed:${reason}`);
@@ -1090,9 +1131,13 @@ export class LeasedSessionService {
     }
 
     const moved = await this.queue.markAllocated(request.id, lease.id, recording);
-    // Only the call that moved the request traces it: a requeued claim is someone else's now.
-    const traceParent = moved ? this.traceSettled(request, 'ALLOCATED', null, device) : null;
     await this.deviceAdmin?.recordGrantSuccess(device.id);
+    // Cancelled while it was served, or its claim was returned to the queue: not ours any more.
+    if (!moved) {
+      await this.withdraw([acquired], 'request_withdrawn');
+      return;
+    }
+    const traceParent = this.traceSettled(request, 'ALLOCATED', null, device);
     await this.history?.started(request.id, capabilities, acquired, request.organizationId, {
       recording: recording === 'on',
       traceParent,
@@ -1100,6 +1145,7 @@ export class LeasedSessionService {
       // Asking for a recording is asking to keep evidence, whether or not one can be made.
       keptReason: request.manual && capabilities['xenon:record'] === true ? 'recording' : null,
     });
+    await this.closeIfAlreadyOver(request.id, request.organizationId);
     log.info(`Session ${request.id} allocated device ${device.udid} (token ${lease.fencingToken})`);
     this.settled.emit(request.id);
   }
@@ -1159,6 +1205,13 @@ export class LeasedSessionService {
     }
 
     const granted = result.granted;
+    if (!(await this.stillClaimed(request))) {
+      const [{ lease }] = granted;
+      await this.leases.release(lease.id, lease.fencingToken, 'request_withdrawn', {
+        cleanup: false,
+      });
+      return;
+    }
     const recordings: (string | null)[] = [];
     const accepted: AcquireResult[] = [];
     let failure: { err: unknown; device: LeasedDevice } | null = null;
@@ -1175,18 +1228,7 @@ export class LeasedSessionService {
     }
     if (failure) {
       const reason = failure.err instanceof CommandError ? failure.err.code : 'internal_error';
-      // The Nodes that took their grant drop it now rather than at the next lease's token.
-      for (const { lease, device } of accepted) {
-        await this.gateway
-          .sendCommand(device.nodeId!, {
-            commandType: 'lease.end',
-            deviceUdid: device.udid,
-            fencingToken: lease.fencingToken,
-            timeoutMs: this.commandTimeoutMs,
-            params: { lease_id: lease.id, reason: `group_grant_failed:${reason}` },
-          })
-          .catch(() => undefined);
-      }
+      await this.endAtNodes(accepted, `group_grant_failed:${reason}`);
       // One release ends every lease of the group; the client never received any of them.
       await this.leases.release(
         granted[0].lease.id,
@@ -1208,7 +1250,7 @@ export class LeasedSessionService {
       );
       const state = await this.queue.recordFailedGrant(request.id, reason, this.maxGrantAttempts);
       log.warn(
-        `Group ${request.groupId}: a Node did not accept its lease (${(failure.err as Error).message}); ${state ?? 'claimed elsewhere'}`,
+        `Group ${request.groupId}: a Node did not accept its lease (${(failure.err as Error).message}); ${state ?? 'no longer waiting'}`,
       );
       if (state === 'FAILED') {
         for (const m of members) this.traceSettled(m, 'FAILED', `grant_failed:${reason}`);
@@ -1217,28 +1259,72 @@ export class LeasedSessionService {
       return;
     }
 
-    const moved = new Set(
-      await this.queue.markAllAllocated(
-        members.map((m, i) => ({
-          id: m.id,
-          leaseId: granted[i].lease.id,
-          recording: recordings[i],
-        })),
-      ),
+    const moved = await this.queue.markAllAllocated(
+      members.map((m, i) => ({
+        id: m.id,
+        leaseId: granted[i].lease.id,
+        recording: recordings[i],
+      })),
     );
+    for (const { device } of granted) await this.deviceAdmin?.recordGrantSuccess(device.id);
+    // Members move together, so none moved: cancelled or returned to the queue while served.
+    if (!moved.length) {
+      await this.withdraw(granted, 'request_withdrawn');
+      return;
+    }
     for (const [i, m] of members.entries()) {
-      const traceParent = moved.has(m.id)
-        ? this.traceSettled(m, 'ALLOCATED', null, granted[i].device)
-        : null;
-      await this.deviceAdmin?.recordGrantSuccess(granted[i].device.id);
+      const traceParent = this.traceSettled(m, 'ALLOCATED', null, granted[i].device);
       await this.history?.started(m.id, m.capabilities, granted[i], request.organizationId, {
         recording: recordings[i] === 'on',
         traceParent,
         groupRole: m.groupRole,
       });
+      await this.closeIfAlreadyOver(m.id, request.organizationId);
     }
     log.info(`Group ${request.groupId} allocated ${granted.map((g) => g.device.udid).join(', ')}`);
     settle();
+  }
+
+  /** Whether the request being served is still this pass's to grant. */
+  private async stillClaimed(request: ClaimedRequest): Promise<boolean> {
+    const now = await this.queue.get(request.id, request.organizationId);
+    return now?.state === 'DISPATCHING';
+  }
+
+  /**
+   * A session can be ended, or expire, between its grant being recorded and its history being
+   * written. That end found no row to close, so close the row now with what it said.
+   */
+  private async closeIfAlreadyOver(sessionId: string, orgId: string): Promise<void> {
+    const now = await this.queue.get(sessionId, orgId);
+    if (!now || now.state === 'ALLOCATED') return;
+    await this.history?.ended(sessionId, now.endResult ?? 'failed', now.failureReason);
+  }
+
+  /**
+   * Give back leases the Nodes accepted for a request that can no longer record them. Its client
+   * never received them, so no session touched the devices: no cleanup (ADR-0013). `granted` is
+   * one lease, or a group's, which one release ends together (ADR-0022).
+   */
+  private async withdraw(granted: AcquireResult[], reason: string): Promise<void> {
+    await this.endAtNodes(granted, reason);
+    const [{ lease }] = granted;
+    await this.leases.release(lease.id, lease.fencingToken, reason, { cleanup: false });
+  }
+
+  /** The Nodes that took a grant drop it now rather than at the next lease's token. */
+  private async endAtNodes(accepted: AcquireResult[], reason: string): Promise<void> {
+    for (const { lease, device } of accepted) {
+      await this.gateway
+        .sendCommand(device.nodeId!, {
+          commandType: 'lease.end',
+          deviceUdid: device.udid,
+          fencingToken: lease.fencingToken,
+          timeoutMs: this.commandTimeoutMs,
+          params: { lease_id: lease.id, reason },
+        })
+        .catch((err) => log.warn(`Lease ${lease.id}: lease.end not delivered (${err.message})`));
+    }
   }
 
   /** Whether a lease is recorded: asked for, never assumed, never a reason to fail it. */
@@ -1318,6 +1404,30 @@ export class LeasedSessionService {
       });
     }
   }
+}
+
+/** Resolves when `work` does, or after `ms`, with `work` carrying on. */
+async function atMost(ms: number, work: Promise<unknown>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([work, new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
+}
+
+/** One dispatch pass, as the callers waiting for it see it. */
+interface Pass {
+  done: Promise<void>;
+  resolve: () => void;
+  reject: (err: unknown) => void;
+}
+
+function newPass(): Pass {
+  let resolve!: Pass['resolve'];
+  let reject!: Pass['reject'];
+  const done = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { done, resolve, reject };
 }
 
 /**
