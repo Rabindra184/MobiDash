@@ -436,7 +436,6 @@ const ms = (t: ReadableSpan['startTime']) => hrTimeToMilliseconds(t);
           throw new Error('refused');
         },
       });
-      // The first device is still held by the lost grant's lease.
       await addDevice('pixel-8', 'android');
       await refused.dispatch();
       expect(refusedGrants).to.equal(1);
