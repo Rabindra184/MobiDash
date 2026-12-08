@@ -1170,12 +1170,17 @@ const RESULT_HIDDEN: [&str; 7] = [
 
 /// Appium's server log with what a test typed, what is on the screen and any credential masked.
 /// It keeps every line, so the order of what happened stays; only the sensitive part of a line is
-/// replaced. Works line by line, with one bit of memory: the body that follows a typing request.
+/// replaced. Works line by line, remembering only what the lines that follow need: a typing
+/// request's body, a proxied read's reply, and that a script is running.
 pub fn redact_appium_log(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut hiding_body = false;
     // Set by a proxied read of the screen, until its reply line has been masked.
     let mut hiding_reply = false;
+    // A driver logs the replies its on-device server gives a `mobile:` script on paths of its
+    // own, so every reply is masked while a script runs. They are counted: a client may send a
+    // second before the first has answered.
+    let mut scripts = 0u32;
     for raw in text.lines() {
         // Appium colours its lines; the colour codes would split every pattern below.
         let plain = strip_ansi(raw);
@@ -1183,6 +1188,13 @@ pub fn redact_appium_log(text: &str) -> String {
         // Noted before the body mask below: a proxied script or clipboard read has a body too.
         if let Some(hide) = proxied_read_hides_reply(line) {
             hiding_reply = hide;
+        }
+        if line.contains("Calling AppiumDriver.execute") {
+            scripts += 1;
+        } else if line.contains("Responding to client with driver.execute")
+            || is_failed_script_response(line)
+        {
+            scripts = scripts.saturating_sub(1);
         }
         // Appium 3 prints a request's body on the request's own line, and a proxied request's
         // after `with body:`.
@@ -1204,7 +1216,8 @@ pub fn redact_appium_log(text: &str) -> String {
             out.push_str("[HTTP] [request body hidden: it may hold typed text]");
         } else {
             hiding_body = false;
-            if let Some(masked) = hiding_reply.then(|| mask_proxied_reply(line)).flatten() {
+            let reply = (hiding_reply || scripts > 0).then(|| mask_proxied_reply(line));
+            if let Some(masked) = reply.flatten() {
                 hiding_reply = false;
                 out.push_str(&masked);
             } else {
@@ -1228,6 +1241,14 @@ const REPLY_HIDDEN_ENDS: [&str; 8] = [
     "/get_clipboard",
     "/getPasteboard",
 ];
+
+/// The HTTP response of a script that failed, which has no result line to end it.
+fn is_failed_script_response(line: &str) -> bool {
+    line.contains("[HTTP] <--")
+        && line.contains("/execute/")
+        && !line.contains("/execute/sync 200 ")
+        && !line.contains("/execute/async 200 ")
+}
 
 /// For a `Proxying [GET /path] to ...` line: whether the reply that follows must be masked. `None`
 /// for any other line. UiAutomator2 logs the on-device server's reply itself, apart from the
@@ -1275,6 +1296,10 @@ fn strip_ansi(text: &str) -> String {
 
 /// A request line, or a proxied request, whose body may hold typed text: the body is cut off.
 fn mask_inline_body(line: &str) -> Option<String> {
+    // A result can hold anything, a request's path and `-->` included: `mask_command` reads it.
+    if line.contains("Responding to client with driver.") {
+        return None;
+    }
     let at = BODY_HIDDEN_PATHS
         .iter()
         .filter_map(|p| line.find(p))
@@ -1306,13 +1331,28 @@ fn mask_command(line: &str) -> String {
     if let Some(at) = line.find("Responding to client with driver.") {
         let rest = &line[at + "Responding to client with driver.".len()..];
         let name = rest.split('(').next().unwrap_or("");
-        if RESULT_HIDDEN.contains(&name) {
-            if let Some(result) = line.find("result:") {
+        if let Some(result) = line.find("result:") {
+            // A script can return anything the screen or the device holds. Only an answer that
+            // cannot carry text is kept.
+            let script = name.starts_with("execute")
+                && !is_simple_value(line[result + "result:".len()..].trim());
+            if script || RESULT_HIDDEN.contains(&name) {
                 return format!("{}result: [hidden]", &line[..result]);
             }
         }
     }
     line.to_string()
+}
+
+/// `true`, `false`, `null` or a plain number (`-3`, `2.5`), and nothing else.
+fn is_simple_value(value: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let number = value.strip_prefix('-').unwrap_or(value);
+    matches!(value, "true" | "false" | "null")
+        || match number.split_once('.') {
+            Some((whole, part)) => digits(whole) && digits(part),
+            None => digits(number),
+        }
 }
 
 fn is_token_char(c: char) -> bool {
@@ -2059,6 +2099,92 @@ mod tests {
             assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
         }
         assert_eq!(out.lines().count(), log.lines().count());
+    }
+
+    #[test]
+    fn keeps_a_scripts_simple_result_and_hides_every_other_one() {
+        let line = |name: &str, result: &str| {
+            format!("[x][D@1] Responding to client with driver.{name}() result: {result}")
+        };
+        for kept in ["true", "false", "null", "0", "4", "-3", "2.5"] {
+            let log = line("execute", kept);
+            assert_eq!(redact_appium_log(&log).trim_end(), log);
+        }
+        for hidden in [
+            // A web view's markup, which looks like a request line with a body.
+            "\"secret <!-- /value --> [x]\"",
+            "\"script-sentinel\"",
+            "\"123\"",
+            "\"true\"",
+            "\"\"",
+            "{}",
+            "[]",
+            "{\"value\":1}",
+            "[1,2]",
+            "1,2",
+            "-",
+            "1.",
+            "2.5.1",
+            "undefined",
+        ] {
+            for name in ["execute", "executeMobile", "executeAsync"] {
+                assert_eq!(
+                    redact_appium_log(&line(name, hidden)).trim_end(),
+                    line(name, "[hidden]"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn masks_the_replies_a_driver_logs_while_it_runs_a_script() {
+        // The shape of real UiAutomator2 and XCUITest lines around `mobile:` scripts.
+        let log = "\
+[x][HTTP] --> POST /session/a/execute/sync {\"script\":\"mobile: deviceInfo\"}
+[x][D@1] Calling AppiumDriver.execute() with args: [\"mobile: deviceInfo\",[]]
+[x][D@1] Proxying [GET /appium/device/info] to [GET http://h/session/s/appium/device/info] with no body
+[x][D@1] Got response with status 200: {\"value\":\"android-sentinel\"}
+[x][HTTP] --> GET /session/a/orientation
+[x][D@1] Proxying [GET /wda/activeAppInfo] to [GET http://h/session/s/wda/activeAppInfo] with no body
+[x][D@1] Got response with status 200: {\"value\":\"ios-sentinel\"}
+[x][D@1] Responding to client with driver.execute() result: true
+[x][D@1] Proxying [GET /status] to [GET http://h/status] with no body
+[x][D@1] Got response with status 200: {\"value\":\"after-the-result\"}
+[x][D@1] Calling AppiumDriver.execute() with args: [\"mobile: nope\",[]]
+[x][D@1] Encountered internal error running command: Error: nope
+[x][HTTP] <-- POST /session/a/execute/sync 500 25 ms - 66
+[x][D@1] Proxying [GET /status] to [GET http://h/status] with no body
+[x][D@1] Got response with status 200: {\"value\":\"after-a-failure\"}
+";
+        let out = redact_appium_log(log);
+        for leaked in ["android-sentinel", "ios-sentinel"] {
+            assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
+        }
+        // The script's end, answered or failed, ends the masking.
+        for kept in ["after-the-result", "after-a-failure", "result: true"] {
+            assert!(out.contains(kept), "{kept} hidden:\n{out}");
+        }
+        assert_eq!(out.lines().count(), log.lines().count());
+    }
+
+    #[test]
+    fn a_script_that_ends_does_not_unmask_another_still_running() {
+        // A client may send a second script before the first has answered.
+        let log = "\
+[x][D@1] Calling AppiumDriver.execute() with args: [\"mobile: a\",[]]
+[x][D@1] Calling AppiumDriver.execute() with args: [\"mobile: b\",[]]
+[x][D@1] Responding to client with driver.execute() result: true
+[x][HTTP] <-- POST /session/a/execute/sync 200 5 ms - 14
+[x][D@1] Proxying [GET /wda/activeAppInfo] to [GET http://h/session/s/wda/activeAppInfo] with no body
+[x][D@1] Got response with status 200: {\"value\":\"second-sentinel\"}
+[x][D@1] Responding to client with driver.execute() result: true
+[x][HTTP] <-- POST /session/a/execute/sync 200 9 ms - 14
+[x][D@1] Proxying [GET /status] to [GET http://h/status] with no body
+[x][D@1] Got response with status 200: {\"value\":\"after-both\"}
+";
+        let out = redact_appium_log(log);
+        assert!(!out.contains("second-sentinel"), "{out}");
+        assert!(out.contains("after-both"), "{out}");
     }
 
     #[test]

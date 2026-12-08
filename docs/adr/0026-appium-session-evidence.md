@@ -330,8 +330,18 @@ path is matched. Logs stored before are unchanged.
 The same review found two older gaps, closed with it: the reply to a proxied script
 (`/execute/sync`) was never hidden, because its request line carries a body, and the drivers' own
 clipboard calls (`get_clipboard`, `getPasteboard` and the two that set it) were not matched. Found
-in the code and the drivers' sources, not seen in a stored log. Still not hidden: the result of a
-`mobile:` script on the `driver.execute()` line.
+in the code and the drivers' sources, not seen in a stored log.
+
+A script's result (2026-12-08): the `driver.execute*()` line keeps it only when it is `true`,
+`false`, `null` or a plain number, and shows `result: [hidden]` for anything else, since text, a
+list or an object can hold what is on the screen, the clipboard or a command's output. Every
+on-device server reply logged while a script runs is hidden too: a `mobile:` script is proxied to
+paths of its own (`/appium/device/info`, `/wda/activeAppInfo`), which no path list names. The
+simple values are kept because they say whether a step worked, so **a script that returns a
+sensitive number (a balance read in a web view) still logs it**. Real log lines of UiAutomator2
+and XCUITest scripts, captured on a real phone of each, were run through the new mask. Not
+checked: a script in a web view context, and what a failed script's error message or a driver's
+own other lines (such as shell output) can hold; those are not masked beyond the credential rules.
 
 ## Not in this change
 
