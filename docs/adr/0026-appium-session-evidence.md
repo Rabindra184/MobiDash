@@ -322,6 +322,11 @@ on-device server's reply itself (`Got response with status 200: {...}`), which h
 read-back text. The mask now hides that reply after a proxied read of the screen (ADR-0062).
 Not verified: an iPhone's log, and any Appium version other than the one on that Node.
 
+Found on real iPhones (2026-12-08): WebDriverAgent's page source is asked for with a query
+(`/source?format=xml&scope=AppiumAUT`), which that mask did not match, so the start of the screen's
+source (Appium cuts a logged reply at about 1 KB) was uploaded. The query is now ignored when the
+path is matched. Logs stored before are unchanged.
+
 ## Not in this change
 
 - Native-runtime executions (XEN-122) and their timeline.

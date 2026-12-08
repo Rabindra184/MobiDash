@@ -1229,7 +1229,8 @@ const REPLY_HIDDEN_ENDS: [&str; 6] = [
 fn proxied_read_hides_reply(line: &str) -> Option<bool> {
     let at = line.find("Proxying [")? + "Proxying [".len();
     let call = line[at..].split(']').next()?;
-    let path = call.split_once(' ')?.1;
+    // WebDriverAgent's page source carries a query (`/source?format=xml&...`).
+    let path = call.split_once(' ')?.1.split('?').next()?;
     Some(
         REPLY_HIDDEN_ENDS.iter().any(|end| path.ends_with(end))
             || path.contains("/attribute/")
@@ -2011,6 +2012,21 @@ mod tests {
         // The read that failed logged no reply, so the next command's reply stays readable.
         assert!(out.contains("\"ELEMENT\":\"e3\""));
         assert_eq!(out.lines().count(), log.lines().count());
+    }
+
+    #[test]
+    fn masks_a_screen_read_whose_path_has_a_query_string() {
+        // A real XCUITest line: WebDriverAgent's page source is asked for with a query, and the
+        // reply is the whole screen.
+        let log = "\
+[x][XCUITestDriver@1] Proxying [GET /source?format=xml&scope=AppiumAUT] to [GET http://127.0.0.1:8100/session/s/source?format=xml&scope=AppiumAUT] with no body
+[x][XCUITestDriver@1] Got response with status 200: {\"value\":\"<XCUIElementTypeTextField value='Card 4111'/>\"}
+";
+        let out = redact_appium_log(log);
+        assert!(!out.contains("Card 4111"), "leaked:\n{out}");
+        assert!(out.contains("Got response with status 200: [reply hidden"));
+        // The request itself, query and all, stays for debugging.
+        assert!(out.contains("Proxying [GET /source?format=xml&scope=AppiumAUT]"));
     }
 
     #[test]
