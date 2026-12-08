@@ -688,7 +688,7 @@ async fn spool<T: LogTee>(
     let joined = path.with_extension("joined");
     let mut out = tokio::fs::File::create(&joined).await?;
     let note = format!(
-        "[xenon: the first {dropped} bytes of this log were dropped to stay within {max_bytes} bytes; it starts mid-line]\n"
+        "{TRUNCATION_NOTE} {dropped} bytes of this log were dropped to stay within {max_bytes} bytes; it starts mid-line]\n"
     );
     out.write_all(note.as_bytes()).await?;
     for part in [&previous, &path] {
@@ -740,8 +740,9 @@ impl LogCapture {
         let log = self.stop().await;
         // Still under the session's end span (docs/adr/0040). Two tasks: the crash reports never
         // wait behind a log upload that is retrying.
+        // Masked on the upload's own task, so a cleanup never waits for it.
         if let Some(spec) = log {
-            tokio::spawn(upload_patiently(uploads.clone(), spec).in_current_span());
+            tokio::spawn(upload_masked(uploads.clone(), spec).in_current_span());
         }
         if let Some((from, dir, udid, session_id, sink)) = crashes {
             // Counted before `finish` returns, so a cleanup that follows the session finds it.
@@ -792,6 +793,118 @@ impl LogCapture {
             media_started_at: None,
         })
     }
+}
+
+/// Mask a device log, then upload it. A log that cannot be masked is not uploaded at all.
+async fn upload_masked(uploads: Arc<Uploads>, spec: UploadSpec) {
+    let ios = spec.name.as_deref() == Some("ios-syslog.txt");
+    if let Err(e) = mask_device_log_file(&spec.path, ios).await {
+        warn!(device = spec.device_udid, error = %e, "device log not masked; not uploaded");
+        let _ = tokio::fs::remove_file(&spec.path).await;
+        let _ = tokio::fs::remove_file(spec.path.with_extension("masked")).await;
+        return;
+    }
+    upload_patiently(uploads, spec).await;
+}
+
+/// How the note a cut log starts with begins (`spool`); the line after it is a fragment.
+const TRUNCATION_NOTE: &str = "[xenon: the first";
+
+/// How many following lines a typed string that did not close on its own line may span.
+const TYPED_CONTINUATION_LINES: usize = 50;
+
+/// Cuts out of a phone's system log what the automation itself writes there: on iOS,
+/// `testmanagerd` logs every string it types, secure fields included; on Android, the on-device
+/// Appium server logs its replies, so a field's text read back is in logcat. Only these known
+/// lines are touched: what an app logs itself stays, as evidence of the app.
+struct DeviceLogMask {
+    ios: bool,
+    /// Lines left of a typed string that has not closed yet.
+    open: usize,
+    /// The next line is what is left of one the size limit cut in two.
+    fragment: bool,
+}
+
+impl DeviceLogMask {
+    /// The line to write instead, or `None` to keep it as it is.
+    fn line(&mut self, line: &str) -> Option<String> {
+        // A cut line has lost the words that say what it holds, so none of it is kept.
+        if std::mem::take(&mut self.fragment) {
+            return Some("[hidden: a line the size limit cut]".into());
+        }
+        if line.starts_with(TRUNCATION_NOTE) {
+            self.fragment = true;
+            return None;
+        }
+        if !self.ios {
+            if !(line.contains("appium") && line.contains("AppiumResponse: {")) {
+                return None;
+            }
+            let value = "\"value\":\"";
+            let at = line.find(value)? + value.len();
+            return Some(format!("{}[hidden]\"}}", &line[..at]));
+        }
+        if self.open > 0 {
+            // Only the quote that ends the string: typed text may hold apostrophes of its own.
+            let closes = ["'", "'.", "'>"].iter().any(|end| line.ends_with(end));
+            self.open = if closes { 0 } else { self.open - 1 };
+            return Some("[hidden]".into());
+        }
+        let end_of = |marker: &str| line.find(marker).map(|i| i + marker.len());
+        let at = end_of("type text event for '")
+            .or_else(|| end_of("XCSynthesizedEventRecord 'Type '"))
+            .or_else(|| end_of("Typing '").filter(|_| line.contains("testmanagerd")))
+            .or_else(|| {
+                end_of("Type string '").filter(|_| line.trim_start().starts_with("Type string '"))
+            })?;
+        if !line[at..].contains('\'') {
+            self.open = TYPED_CONTINUATION_LINES;
+        }
+        Some(format!("{}[hidden]'", &line[..at]))
+    }
+}
+
+/// Mask the log at `path` in place, line by line. Bytes of untouched lines are kept as they are.
+async fn mask_device_log_file(path: &Path, ios: bool) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let masked = path.with_extension("masked");
+    let mut from = tokio::io::BufReader::new(tokio::fs::File::open(path).await?);
+    let mut to = tokio::io::BufWriter::new(tokio::fs::File::create(&masked).await?);
+    let mut mask = DeviceLogMask {
+        ios,
+        open: 0,
+        fragment: false,
+    };
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        if from.read_until(b'\n', &mut raw).await? == 0 {
+            break;
+        }
+        let text = String::from_utf8_lossy(&raw);
+        match mask.line(text.trim_end_matches(['\r', '\n'])) {
+            Some(line) => {
+                to.write_all(line.as_bytes()).await?;
+                to.write_all(b"\n").await?;
+            }
+            None => to.write_all(&raw).await?,
+        }
+    }
+    to.flush().await?;
+    tokio::fs::rename(&masked, path).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+fn redact_device_log(text: &str, ios: bool) -> String {
+    let mut mask = DeviceLogMask {
+        ios,
+        open: 0,
+        fragment: false,
+    };
+    text.lines()
+        .map(|l| mask.line(l).unwrap_or_else(|| l.to_string()) + "\n")
+        .collect()
 }
 
 /// Upload, retrying while the Hub is away, until it is stored, refused for good, or too old;
@@ -1898,6 +2011,76 @@ mod tests {
         // The read that failed logged no reply, so the next command's reply stays readable.
         assert!(out.contains("\"ELEMENT\":\"e3\""));
         assert_eq!(out.lines().count(), log.lines().count());
+    }
+
+    #[test]
+    fn masks_what_ios_automation_writes_into_the_system_log() {
+        // Real lines from an iPhone's syslog after typing into a secure field.
+        let log = "\
+<XCSynthesizedEventRecord 'Type 'hunter2-a' display 0'>
+ Type string 'hunter2-b'
+Dec 8 00:03:35 testmanagerd[938] <Notice>: Typing 'hunter2-c'
+Dec 8 00:03:36 testmanagerd[938] <Notice>: Waiting up to 75.0s for completion of Synthesize type text event for 'hunter2-d'.
+Dec 8 00:03:37 testmanagerd[938] <Notice>: Typing 'hunter2-first
+hunter2-second line
+hunter2-last'
+Dec 8 00:03:38 SpringBoard[1] <Notice>: Typing 'indicator shown'
+Dec 8 00:03:39 app[2] <Notice>: it's a normal line
+";
+        let out = redact_device_log(log, true);
+        assert!(!out.contains("hunter2"), "leaked:\n{out}");
+        assert!(out.contains("testmanagerd[938] <Notice>: Typing '[hidden]'"));
+        // Another process's own words stay, and so does every line.
+        assert!(out.contains("indicator shown"));
+        assert!(out.contains("it's a normal line"));
+        assert_eq!(out.lines().count(), log.lines().count());
+    }
+
+    #[test]
+    fn masks_the_cut_first_line_and_text_with_apostrophes_over_lines() {
+        let cut = format!(
+            "{TRUNCATION_NOTE} 9 bytes of this log were dropped; it starts mid-line]\n\
+             ing 'hunter2-cut'\nDec 8 app[2] <Notice>: kept\n"
+        );
+        for ios in [true, false] {
+            let out = redact_device_log(&cut, ios);
+            assert!(!out.contains("hunter2"), "leaked:\n{out}");
+            assert!(out.contains("kept"));
+            assert_eq!(out.lines().count(), 3);
+        }
+        let typed = "Dec 8 testmanagerd[1] <Notice>: Typing 'hunter2-a\n\
+                     O'Brien hunter2-b\nhunter2-c'\nafter\n";
+        let out = redact_device_log(typed, true);
+        assert!(!out.contains("hunter2"), "leaked:\n{out}");
+        assert!(out.ends_with("after\n"));
+    }
+
+    #[test]
+    fn masks_a_screen_read_the_android_server_writes_into_logcat() {
+        let log = "\
+2026-12-07 18:32:35.731 +0000 1 2 I appium : AppiumResponse: {\"sessionId\":\"s\",\"value\":\"hunter2-field\"}
+2026-12-07 18:32:36.000 +0000 1 2 I appium : AppiumResponse: {\"sessionId\":\"s\",\"value\":{\"ELEMENT\":\"e7\"}}
+2026-12-07 18:32:37.000 +0000 1 2 I MyApp : {\"value\":\"an app's own line\"}
+";
+        let out = redact_device_log(log, false);
+        assert!(!out.contains("hunter2"), "leaked:\n{out}");
+        assert!(out.contains("\"value\":\"[hidden]\"}"));
+        assert!(out.contains("\"ELEMENT\":\"e7\""));
+        assert!(out.contains("an app's own line"));
+        assert_eq!(out.lines().count(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_device_log_is_masked_in_place_and_keeps_bytes_that_are_not_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.txt");
+        let mut raw = b"I other : \xff\xfe kept\n".to_vec();
+        raw.extend_from_slice(b"I appium : AppiumResponse: {\"value\":\"hunter2\"}\n");
+        std::fs::write(&path, &raw).unwrap();
+        mask_device_log_file(&path, false).await.unwrap();
+        let masked = std::fs::read(&path).unwrap();
+        assert!(!String::from_utf8_lossy(&masked).contains("hunter2"));
+        assert!(masked.starts_with(b"I other : \xff\xfe kept\n"));
     }
 
     #[test]
