@@ -12,6 +12,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
   server logged a field's text read back. Those lines now read `[hidden]` in `ios-syslog.txt` and
   `logcat.txt`; a log that cannot be masked is not uploaded. Logs stored before are unchanged,
   and the live log view is not masked. Only a Node built after this change masks them.
+- **The uploaded Appium log hides what a script returned** (`xenon:debugLog`, ADR-0026): the
+  `driver.execute()` line now shows `result: [hidden]` unless the result is `true`, `false`,
+  `null` or a number, and the on-device server's replies logged while a script runs are hidden.
+  A sensitive number is still logged. Logs stored before are unchanged. Only a Node built after
+  this change masks them.
 - **An iPhone's uploaded Appium log no longer holds the page source** (`xenon:debugLog`,
   ADR-0026): the driver's proxied reply was not hidden when the path had a query, as
   WebDriverAgent's `/source?format=xml&...` does, so about the first 1 KB of the screen's source
