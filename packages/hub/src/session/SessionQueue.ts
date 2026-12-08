@@ -358,11 +358,23 @@ export class SessionQueue {
   }
 
   /**
-   * Claim the next queued request: highest priority first, then its place in the fair line
-   * (ADR-0056, arrival order within a team). `skip` lists requests already tried in this pass.
-   * Returns null when the queue has nothing else to offer.
+   * The database's time now, as `claimNext` takes it: as text, which keeps its precision, and a
+   * millisecond late, since `queued_at` is stored rounded to one.
    */
-  async claimNext(skip: string[]): Promise<ClaimedRequest | null> {
+  async passStart(): Promise<string> {
+    const [row] = await this.db.$queryRawUnsafe<{ at: string }[]>(
+      `SELECT (${NOW} + interval '1 millisecond')::text AS at`,
+    );
+    return row.at;
+  }
+
+  /**
+   * Claim the next queued request: highest priority first, then its place in the fair line
+   * (ADR-0056, arrival order within a team). `skip` lists requests already tried in this pass,
+   * and `until` (`passStart`) leaves out those that arrived after it began. Returns null when the
+   * queue has nothing else to offer.
+   */
+  async claimNext(skip: string[], until: string | null = null): Promise<ClaimedRequest | null> {
     // Only a lead is picked, so two processes never lock two members of one group crosswise.
     const rows = await this.db.$queryRawUnsafe<SessionRequest[]>(
       `WITH next AS (
@@ -370,6 +382,7 @@ export class SessionQueue {
           WHERE state = 'QUEUED' AND deadline_at > ${NOW}
             AND (group_id IS NULL OR group_index = 0)
             AND id <> ALL($1::text[])
+            AND ($2::text IS NULL OR queued_at <= $2::timestamp)
           ORDER BY priority DESC, fair_at ASC, queued_at ASC, ${ORDER_KEY} ASC
           LIMIT 1
             FOR UPDATE SKIP LOCKED)
@@ -380,6 +393,7 @@ export class SessionQueue {
           AND (s.id = next.next_id OR s.group_id = next.next_group)
         RETURNING ${COLUMNS}`,
       skip,
+      until,
     );
     if (!rows.length) return null;
     const members = rows.sort((a, b) => (a.groupIndex ?? 0) - (b.groupIndex ?? 0));

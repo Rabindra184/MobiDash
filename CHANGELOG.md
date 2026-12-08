@@ -157,6 +157,12 @@ xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the call
 
 ### Fixed
 
+- **Starting and ending sessions could stop answering under a long queue**: `POST` and `DELETE`
+  on `/xenon/api/v1/sessions` (and session groups) waited for the queue to go quiet, which it
+  never did once serving it once took longer than the 2 s timer that serves it again. A call now
+  waits only for the next pass over the queue, a pass takes only what was queued when it began
+  (a request arriving during one, of any priority, is served by the next), and ending a session
+  waits at most half a second for the queue.
 - **Cancelling a waiting session while the queue was serving it**: `DELETE
   /xenon/api/v1/sessions/:id` (or `/session-groups/:id`) answered `404` and left the request
   queued, or, once its device was leased, answered `204` and then recorded the session as

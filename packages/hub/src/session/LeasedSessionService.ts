@@ -201,6 +201,9 @@ export interface CreateSessionOptions {
   manual?: boolean;
 }
 
+/** How long `end` waits for the pass that offers the freed device before answering anyway. */
+const END_DISPATCH_WAIT_MS = 500;
+
 /** The stored form of a request's trace context, or undefined when the queue does not trace it. */
 function traceOf(options: CreateSessionOptions): { traceParent: string | null } | undefined {
   if (!options.trace) return undefined;
@@ -271,8 +274,9 @@ export class LeasedSessionService {
   private readonly maxGrantAttempts: number;
   private readonly abandonedClaimMs: number;
   private readonly settled = new EventEmitter();
-  private dispatching: Promise<void> | null = null;
-  private dispatchAgain = false;
+  private dispatching = false;
+  /** The pass not yet begun, shared by everyone who has asked since the last one began. */
+  private nextPass: Pass | null = null;
   private timer: NodeJS.Timeout | null = null;
 
   constructor(options: LeasedSessionOptions) {
@@ -932,8 +936,12 @@ export class LeasedSessionService {
       await audit('failure', { reason: 'already ended' });
     }
     this.cleanup?.kick();
-    // A device just came free (or will once cleaned): someone may be waiting for it.
-    await this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`));
+    // A device just came free (or will once cleaned): someone may be waiting for it. The caller
+    // needs nothing from that, so it waits only briefly, never for a long queue to be served.
+    await atMost(
+      END_DISPATCH_WAIT_MS,
+      this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`)),
+    );
     return finished || released;
   }
 
@@ -956,25 +964,26 @@ export class LeasedSessionService {
 
   /**
    * Serve the queue once: time out overdue requests, then offer each waiting request a device
-   * in order. Safe to call from anywhere and from several Hub processes; calls made while a
-   * pass is running are folded into one follow-up pass.
+   * in order. Safe to call from anywhere and from several Hub processes. Resolves when a pass
+   * that began after this call has finished; calls made while a pass runs share the next one.
+   * A caller never waits for later passes: under load there may always be another.
    */
   dispatch(): Promise<void> {
-    if (this.dispatching) {
-      this.dispatchAgain = true;
-      return this.dispatching;
+    const pass = (this.nextPass ??= newPass());
+    if (!this.dispatching) void this.runPasses();
+    return pass.done;
+  }
+
+  /** One pass at a time, for as long as someone has asked for another. */
+  private async runPasses(): Promise<void> {
+    this.dispatching = true;
+    while (this.nextPass) {
+      const pass = this.nextPass;
+      this.nextPass = null;
+      // A failed pass fails its own callers; the next one still runs for theirs.
+      await this.dispatchPass().then(pass.resolve, pass.reject);
     }
-    this.dispatching = (async () => {
-      try {
-        do {
-          this.dispatchAgain = false;
-          await this.dispatchPass();
-        } while (this.dispatchAgain);
-      } finally {
-        this.dispatching = null;
-      }
-    })();
-    return this.dispatching;
+    this.dispatching = false;
   }
 
   /** Re-run dispatch on a timer and whenever the gateway reports new capacity. */
@@ -1015,8 +1024,11 @@ export class LeasedSessionService {
     }
 
     const tried: string[] = [];
+    // Only what is queued by now: a pass that also took later arrivals might never end. They are
+    // the next pass's, whatever their priority.
+    const until = await this.queue.passStart();
     for (;;) {
-      const request = await this.queue.claimNext(tried);
+      const request = await this.queue.claimNext(tried, until);
       if (!request) return;
       tried.push(request.id);
       await this.serve(request);
@@ -1392,6 +1404,30 @@ export class LeasedSessionService {
       });
     }
   }
+}
+
+/** Resolves when `work` does, or after `ms`, with `work` carrying on. */
+async function atMost(ms: number, work: Promise<unknown>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([work, new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
+}
+
+/** One dispatch pass, as the callers waiting for it see it. */
+interface Pass {
+  done: Promise<void>;
+  resolve: () => void;
+  reject: (err: unknown) => void;
+}
+
+function newPass(): Pass {
+  let resolve!: Pass['resolve'];
+  let reject!: Pass['reject'];
+  const done = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { done, resolve, reject };
 }
 
 /**
