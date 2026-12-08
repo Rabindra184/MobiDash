@@ -14,6 +14,7 @@ import type {
   LeasedSessionOptions,
   QueuedSession,
 } from '../../src/session/LeasedSessionService';
+import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
@@ -299,5 +300,143 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       await sleep(50);
     }
     expect(await statusOf(waiting.sessionId)).to.equal('ALLOCATED');
+  });
+
+  // A request the queue has claimed is still waiting as far as its client can tell.
+  describe('cancelled while the queue is serving it', () => {
+    /** A Node that runs cleanup, so a lease released with one leaves its device in CLEANUP. */
+    beforeEach(async () => {
+      await node.crash();
+      await node.reconnect('mac-1', ['lease.grant', 'lease.end', 'device.cleanup']);
+    });
+
+    /** A Hub that runs `cancel` once the Node has accepted a grant, before it records it. */
+    function cancellingAtGrant(
+      cancel: (sessionId: string) => Promise<unknown>,
+      nth = 1,
+    ): LeasedSessionService {
+      let grants = 0;
+      return newService({
+        history: new SessionHistory(db),
+        gateway: {
+          sendCommand: async (nodeId, command) => {
+            const result = await gateway.sendCommand(nodeId, command);
+            if (command.commandType === 'lease.grant' && ++grants === nth) {
+              await cancel(command.params!.owner_id as string);
+            }
+            return result;
+          },
+        },
+      });
+    }
+
+    /** A Hub that runs `cancel` after claiming a request, before it asks for a device. */
+    function cancellingAtClaim(
+      cancel: (sessionId: string) => Promise<unknown>,
+    ): LeasedSessionService {
+      const queue = new SessionQueue(db);
+      const heldAhead = queue.heldAhead.bind(queue);
+      queue.heldAhead = async (id) => {
+        await cancel(id);
+        return heldAhead(id);
+      };
+      return newService({ queue, history: new SessionHistory(db) });
+    }
+
+    /** No lease held, no history row, and every device free without a cleanup. */
+    async function expectNothingLeft(sessionIds: string[]): Promise<void> {
+      expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(0);
+      expect(await db.session.count({ where: { id: { in: sessionIds } } })).to.equal(0);
+      const devices = await db.device.findMany();
+      expect(devices.map((d: any) => d.lifecycleState)).to.deep.equal(
+        devices.map(() => 'AVAILABLE'),
+      );
+    }
+
+    const commands = () => node.executed.map((c) => c.command_type);
+
+    it('is cancelled before it has a device, and the device it then gets is given back', async () => {
+      await report(['a']);
+      let answered: boolean | undefined;
+      let id = '';
+      const hub = cancellingAtClaim(async (sessionId) => {
+        id = sessionId;
+        answered = await sessions.end(sessionId, ORG);
+      });
+      const outcome = await hub.create(ME, ANDROID, { waitMs: 5_000 });
+
+      expect(answered).to.equal(true);
+      expect(outcome.status).to.equal('CANCELLED');
+      await expectNothingLeft([id]);
+      expect((await sessions.create(ME, ANDROID)).status).to.equal('ALLOCATED');
+    });
+
+    it('is cancelled while its Node is being told, and the Node is told it ended', async () => {
+      await report(['a']);
+      let answered: boolean | undefined;
+      const hub = cancellingAtGrant(async (sessionId) => {
+        answered = await sessions.end(sessionId, ORG);
+      });
+      const outcome = await hub.create(ME, ANDROID);
+
+      expect(answered).to.equal(true);
+      expect(outcome.status).to.equal('CANCELLED');
+      await expectNothingLeft([outcome.sessionId]);
+      expect(commands()).to.deep.equal(['lease.grant', 'lease.end']);
+    });
+
+    it('gives back every device of a group cancelled while its Nodes are being told', async () => {
+      await report(['a', 'b']);
+      let answered: boolean | undefined;
+      const hub = cancellingAtGrant(async (sessionId) => {
+        answered = await sessions.end(sessionId, ORG);
+      }, 2);
+      const group = await hub.createGroup(ME, [
+        { role: 'caller', capabilities: ANDROID },
+        { role: 'callee', capabilities: ANDROID },
+      ]);
+
+      expect(answered).to.equal(true);
+      expect(group.status).to.equal('CANCELLED');
+      await expectNothingLeft(group.members.map((m) => m.sessionId));
+      expect(commands()).to.deep.equal(['lease.grant', 'lease.grant', 'lease.end', 'lease.end']);
+    });
+
+    it('frees at once the device a Hub leased for it and then died holding', async () => {
+      await report(['a']);
+      const queue = new SessionQueue(db);
+      await queue.enqueue({
+        organizationId: ORG,
+        id: 'orphan-cancelled',
+        capabilities: ANDROID,
+        leaseTtlMs: 60_000,
+        queueTimeoutMs: 60_000,
+      });
+      // Claimed and leased by a Hub that never records it or comes back.
+      await queue.claimNext([]);
+      await new LeaseService(db).acquire({
+        organizationId: ORG,
+        owner: { type: 'session', id: 'orphan-cancelled' },
+        ttlMs: 60_000,
+      });
+
+      expect(await sessions.end('orphan-cancelled', ORG)).to.equal(true);
+      expect(await statusOf('orphan-cancelled')).to.equal('CANCELLED');
+      await expectNothingLeft(['orphan-cancelled']);
+    });
+
+    it('gives back the device of a grant whose claim another Hub returned to the queue', async () => {
+      await report(['a']);
+      const hub = cancellingAtGrant((sessionId) =>
+        db.sessionRequest.updateMany({
+          where: { id: sessionId, state: 'DISPATCHING' },
+          data: { state: 'QUEUED', claimedAt: null },
+        }),
+      );
+      const outcome = await hub.create(ME, ANDROID);
+
+      expect(outcome.status).to.equal('QUEUED');
+      await expectNothingLeft([outcome.sessionId]);
+    });
   });
 });
