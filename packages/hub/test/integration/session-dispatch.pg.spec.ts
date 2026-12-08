@@ -24,8 +24,9 @@ const within = (ms: number, answer: Promise<unknown>) =>
   let db: any;
   let queue: SessionQueue;
   let sessions: LeasedSessionService;
-  /** Passes begun; each takes at least PASS_MS. */
+  /** Passes begun; each takes at least `passMs`. */
   let passes: number;
+  let passMs: number;
   const PASS_MS = 100;
 
   before(() => {
@@ -39,15 +40,18 @@ const within = (ms: number, answer: Promise<unknown>) =>
 
   beforeEach(async () => {
     await db.sessionRequest.deleteMany();
+    await db.deviceLease.deleteMany();
+    await db.device.deleteMany();
     passes = 0;
+    passMs = PASS_MS;
     queue = new SessionQueue(db);
     const claim = queue.claimNext.bind(queue);
-    queue.claimNext = async (skip) => {
-      if (!skip.length) {
+    queue.claimNext = async (...args) => {
+      if (!args[0].length) {
         passes++;
-        await sleep(PASS_MS);
+        await sleep(passMs);
       }
-      return claim(skip);
+      return claim(...args);
     };
     sessions = new LeasedSessionService({
       leases: new LeaseService(db),
@@ -91,8 +95,8 @@ const within = (ms: number, answer: Promise<unknown>) =>
 
   it('runs the next pass for its callers when the one before it fails', async () => {
     const claim = queue.claimNext;
-    queue.claimNext = async (skip) => {
-      const result = await claim(skip);
+    queue.claimNext = async (...args) => {
+      const result = await claim(...args);
       if (passes === 1) throw new Error('database went away');
       return result;
     };
@@ -105,5 +109,56 @@ const within = (ms: number, answer: Promise<unknown>) =>
     expect(await first).to.equal('database went away');
     await second;
     expect(passes).to.equal(2);
+  });
+
+  it('leaves what arrives during a pass to the next one, so a pass always ends', async () => {
+    const enqueue = (id: string) =>
+      queue.enqueue({
+        organizationId: ME.orgId,
+        id,
+        capabilities: ANDROID,
+        leaseTtlMs: 60_000,
+        queueTimeoutMs: 60_000,
+      });
+    await enqueue('first');
+    const claim = queue.claimNext;
+    const claimed: string[] = [];
+    // Another request arrives every time one is taken up.
+    queue.claimNext = async (...args) => {
+      const request = await claim(...args);
+      if (request) {
+        claimed.push(request.id);
+        if (claimed.length < 10) {
+          await sleep(5);
+          await enqueue(`arrival-${claimed.length}`);
+        }
+      }
+      return request;
+    };
+    await sessions.dispatch();
+    expect(claimed).to.deep.equal(['first']);
+    await sessions.dispatch();
+    expect(claimed).to.deep.equal(['first', 'first', 'arrival-1']);
+  });
+
+  it('ends a session without waiting for a long pass over the queue', async () => {
+    await db.device.create({
+      data: {
+        udid: 'a',
+        host: 'mac-1',
+        nodeId: 'node-1',
+        name: 'a',
+        platform: 'android',
+        sdk: '17',
+        lifecycleState: 'AVAILABLE',
+        connectionState: 'CONNECTED',
+      },
+    });
+    const held = await sessions.create(ME, ANDROID);
+    expect(held.status).to.equal('ALLOCATED');
+    passMs = 3_000;
+    const started = Date.now();
+    expect(await sessions.end(held.sessionId, ME.orgId)).to.equal(true);
+    expect(Date.now() - started).to.be.below(2_000);
   });
 });
