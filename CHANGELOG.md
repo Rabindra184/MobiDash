@@ -13,6 +13,21 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Behaviour changes
 
+- **Uploaded device logs hide what the automation typed or read** (ADR-0026): iOS's `testmanagerd`
+  logged every typed string, passwords in secure fields included, and Android's on-device Appium
+  server logged a field's text read back. Those lines now read `[hidden]` in `ios-syslog.txt` and
+  `logcat.txt`; a log that cannot be masked is not uploaded. Logs stored before are unchanged,
+  and the live log view is not masked. Only a Node built after this change masks them.
+- **The uploaded Appium log hides what a script returned** (`xenon:debugLog`, ADR-0026): the
+  `driver.execute()` line now shows `result: [hidden]` unless the result is `true`, `false`,
+  `null` or a number, and the on-device server's replies logged while a script runs are hidden.
+  A sensitive number is still logged. Logs stored before are unchanged. Only a Node built after
+  this change masks them.
+- **An iPhone's uploaded Appium log no longer holds the page source** (`xenon:debugLog`,
+  ADR-0026): the driver's proxied reply was not hidden when the path had a query, as
+  WebDriverAgent's `/source?format=xml&...` does, so about the first 1 KB of the screen's source
+  was stored. The reply to a proxied script and the drivers' own clipboard calls are hidden now
+  too. Logs stored before are unchanged. Only a Node built after this change masks them.
 - **The Appium log a session uploads (`xenon:debugLog`) hides more** (ADR-0026, ADR-0062): the
   UiAutomator2 driver's own `Got response with status ...` line after a proxied read of the
   screen (page source, text, attributes, properties, screenshot, clipboard, a script's result) is
@@ -73,6 +88,9 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Load and soak test tool** (`pnpm --filter @xenon/hub load`, `docs/load-testing.md`): starts
+  its own Hub on a throwaway schema with fake Nodes, runs sessions against it and fails on an
+  error, a device two clients were told they hold, or anything still held afterwards.
 - **`orientation` device setting** (`portrait` or `landscape`, CFG-004, CTRL-007): in
   `POST /xenon/api/v1/sessions/:id/device-config` and `device.configure`, with the Node capability
   `device.orientation` (Android through adb, a real iPhone through the stream's input runner) and
@@ -153,6 +171,22 @@ xenon://<app id>`, or the bare id, on `/wd/hub`. The Hub refuses an app the call
 
 ### Fixed
 
+- **Starting and ending sessions could stop answering under a long queue**: `POST` and `DELETE`
+  on `/xenon/api/v1/sessions` (and session groups) waited for the queue to go quiet, which it
+  never did once serving it once took longer than the 2 s timer that serves it again. A call now
+  waits only for the next pass over the queue, a pass takes only what was queued when it began
+  (a request arriving during one, of any priority, is served by the next), and ending a session
+  waits at most half a second for the queue.
+- **Cancelling a waiting session while the queue was serving it**: `DELETE
+  /xenon/api/v1/sessions/:id` (or `/session-groups/:id`) answered `404` and left the request
+  queued, or, once its device was leased, answered `204` and then recorded the session as
+  allocated and later `lease expired`. The request is now cancelled either way, and a lease
+  taken for it is given back with no cleanup, as no client ever held it. `/wd/hub` giving up on a
+  request (`no_device`) goes the same way. A request cancelled before its Node was told is now
+  never sent to it.
+- **A session ended just as it was granted stayed `running` in history** until the Hub restarted.
+  It is now closed with the result the end gave (migration
+  `20261208110000_session_request_end_result`).
 - **An iPhone session could run on another WebDriverAgent** (`crates/xenon-node/src/wda.rs`): the
   Node took the first ready `/status` on the phone's port as its own runner, so one left running
   there carried the session even while the phone refused the Node's. A WebDriverAgent or input

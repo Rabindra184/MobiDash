@@ -420,6 +420,9 @@ model SessionRequest {
   /// Grants a Node refused or did not answer.
   attempts       Int          @default(0)
   failureReason  String?      @map("failure_reason")
+  /// `success` or `failed` as the end of an ENDED request said; the path that granted it reads it
+  /// when that end arrived before it had written the session's history. Null otherwise.
+  endResult      String?      @map("end_result")
   leaseId        String?      @map("lease_id")
   /// Set at allocation when the request asked for a recording (`xenon:record`), or to `on` by a
   /// recording started mid-session (ADR-0048): `on`, or

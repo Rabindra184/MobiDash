@@ -113,6 +113,17 @@ false` or `xenon:deviceLogs: false`. An older Node ignores both fields; an older
 - The file is uploaded as a `device_log` artifact (`logcat.txt`, `ios-syslog.txt`) on its own
   task, outside the device stop and the cleanup. It is retried for 10 minutes while the Hub is
   unreachable, and dropped at once when the Hub refuses it.
+- **Typed text is cut out before the upload.** The phone's own automation writes it into the
+  system log, whatever the test asks for: on iOS, `testmanagerd` logs every string it types,
+  secure fields included (`Typing '...'` and three related lines); on Android, the on-device
+  Appium server logs its replies, so a field's text read back sits in logcat
+  (`AppiumResponse: {..."value":"..."}`). The Node replaces the text on those lines with
+  `[hidden]` and keeps every line; a log it cannot mask is not uploaded. Only these known lines
+  are touched: what an app logs itself stays, as does any line a later iOS or Appium version
+  words differently, so a device log is still sensitive. Seen on real phones on 2026-12-07 (an
+  iPhone password field in the syslog; an Android password field was not logged, a plain field's
+  read-back was). The live log view (ADR-0029) is not masked, and logs already stored are not
+  rewritten. `xenon:deviceLogs: false` keeps none at all.
 - The log child dies with the Node: `kill_on_drop`, and a dead Node closes its pipe.
 - **An iPhone's crash reports (DBG-006).** After the log upload, on the same task, the Node reads
   the crash reports the phone wrote between the capture's start and the session's end
@@ -310,6 +321,27 @@ Checked on a real Android phone (2026-12-07, UiAutomator2): the UiAutomator2 dri
 on-device server's reply itself (`Got response with status 200: {...}`), which held a field's
 read-back text. The mask now hides that reply after a proxied read of the screen (ADR-0062).
 Not verified: an iPhone's log, and any Appium version other than the one on that Node.
+
+Found on real iPhones (2026-12-08): WebDriverAgent's page source is asked for with a query
+(`/source?format=xml&scope=AppiumAUT`), which that mask did not match, so the start of the screen's
+source (Appium cuts a logged reply at about 1 KB) was uploaded. The query is now ignored when the
+path is matched. Logs stored before are unchanged.
+
+The same review found two older gaps, closed with it: the reply to a proxied script
+(`/execute/sync`) was never hidden, because its request line carries a body, and the drivers' own
+clipboard calls (`get_clipboard`, `getPasteboard` and the two that set it) were not matched. Found
+in the code and the drivers' sources, not seen in a stored log.
+
+A script's result (2026-12-08): the `driver.execute*()` line keeps it only when it is `true`,
+`false`, `null` or a plain number, and shows `result: [hidden]` for anything else, since text, a
+list or an object can hold what is on the screen, the clipboard or a command's output. Every
+on-device server reply logged while a script runs is hidden too: a `mobile:` script is proxied to
+paths of its own (`/appium/device/info`, `/wda/activeAppInfo`), which no path list names. The
+simple values are kept because they say whether a step worked, so **a script that returns a
+sensitive number (a balance read in a web view) still logs it**. Real log lines of UiAutomator2
+and XCUITest scripts, captured on a real phone of each, were run through the new mask. Not
+checked: a script in a web view context, and what a failed script's error message or a driver's
+own other lines (such as shell output) can hold; those are not masked beyond the credential rules.
 
 ## Not in this change
 

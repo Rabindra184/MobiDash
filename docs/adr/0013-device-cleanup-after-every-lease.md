@@ -27,8 +27,9 @@ Nodes in the field do not know a new command. The Rust Node fails to parse an un
   Node that advertised `device.cleanup`: it stamps `Device.cleanup_id` with a new id and leaves the
   device in `CLEANUP`. `cleanup_id` being set means "this device holds data from a session that has
   not been wiped yet", whatever its lifecycle state.
-- A release that follows a failed or abandoned grant (`release(..., { cleanup: false })`) skips
-  cleanup: the client never received the lease, so no session touched the device.
+- A release that follows a failed, abandoned or withdrawn grant (`release(..., { cleanup: false })`)
+  skips cleanup: the client never received the lease, so no session touched the device. A grant is
+  withdrawn when its request is cancelled, or its claim returned to the queue, while it was served.
 - A device whose Node did not advertise `device.cleanup` keeps today's instant
   `CLEANUP → AVAILABLE`, with a warning in the log. Old Nodes keep working and never wedge a device;
   they also do not get secure reset, which the warning says.
