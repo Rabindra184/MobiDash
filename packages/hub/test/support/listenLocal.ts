@@ -1,11 +1,9 @@
 import http from 'http';
 
 /**
- * Serves `app` on 127.0.0.1 and returns the listening server, for `request(server)`. supertest's
- * own `request(app)` listens on `::`, which on macOS can share a port number with another
- * process's 127.0.0.1 listener; supertest then sends the request to 127.0.0.1 and may reach that
- * other process. Binding to 127.0.0.1 explicitly cannot. One server per app (cached); all are
- * closed after the run.
+ * Serves `app` on 127.0.0.1 and returns the listening server, for `request(server)`: one server
+ * per app (cached), all closed after the run. `request(app)` listens on 127.0.0.1 too, through
+ * supertestLoopback.ts (which says why), but with a server for each request.
  */
 const servers = new WeakMap<object, Promise<http.Server>>();
 const open = new Set<http.Server>();
