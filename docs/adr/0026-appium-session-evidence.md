@@ -327,6 +327,12 @@ Found on real iPhones (2026-12-08): WebDriverAgent's page source is asked for wi
 source (Appium cuts a logged reply at about 1 KB) was uploaded. The query is now ignored when the
 path is matched. Logs stored before are unchanged.
 
+The same review found two older gaps, closed with it: the reply to a proxied script
+(`/execute/sync`) was never hidden, because its request line carries a body, and the drivers' own
+clipboard calls (`get_clipboard`, `getPasteboard` and the two that set it) were not matched. Found
+in the code and the drivers' sources, not seen in a stored log. Still not hidden: the result of a
+`mobile:` script on the `driver.execute()` line.
+
 ## Not in this change
 
 - Native-runtime executions (XEN-122) and their timeline.

@@ -1129,7 +1129,7 @@ const SECRET_WORDS: [&str; 9] = [
 ];
 
 /// Requests whose body can hold what a person typed or a script's arguments.
-const BODY_HIDDEN_PATHS: [&str; 8] = [
+const BODY_HIDDEN_PATHS: [&str; 10] = [
     "/value",
     "/keys",
     "/replace_value",
@@ -1138,6 +1138,9 @@ const BODY_HIDDEN_PATHS: [&str; 8] = [
     "/alert/text",
     "/clipboard",
     "/set_value",
+    // The drivers' own clipboard calls, which `/clipboard` does not match.
+    "/set_clipboard",
+    "/setPasteboard",
 ];
 
 /// Appium driver commands whose arguments are typed text or a script.
@@ -1177,6 +1180,10 @@ pub fn redact_appium_log(text: &str) -> String {
         // Appium colours its lines; the colour codes would split every pattern below.
         let plain = strip_ansi(raw);
         let line = plain.as_str();
+        // Noted before the body mask below: a proxied script or clipboard read has a body too.
+        if let Some(hide) = proxied_read_hides_reply(line) {
+            hiding_reply = hide;
+        }
         // Appium 3 prints a request's body on the request's own line, and a proxied request's
         // after `with body:`.
         if let Some(masked) = mask_inline_body(line) {
@@ -1197,10 +1204,7 @@ pub fn redact_appium_log(text: &str) -> String {
             out.push_str("[HTTP] [request body hidden: it may hold typed text]");
         } else {
             hiding_body = false;
-            if let Some(hide) = proxied_read_hides_reply(line) {
-                hiding_reply = hide;
-                out.push_str(&mask_secrets(&mask_command(line)));
-            } else if let Some(masked) = hiding_reply.then(|| mask_proxied_reply(line)).flatten() {
+            if let Some(masked) = hiding_reply.then(|| mask_proxied_reply(line)).flatten() {
                 hiding_reply = false;
                 out.push_str(&masked);
             } else {
@@ -1214,13 +1218,15 @@ pub fn redact_appium_log(text: &str) -> String {
 
 /// Paths of a driver's own on-device server whose reply is what is on the screen: its page, a
 /// field's text or attribute, a screenshot, the clipboard, an alert's text, a script's result.
-const REPLY_HIDDEN_ENDS: [&str; 6] = [
+const REPLY_HIDDEN_ENDS: [&str; 8] = [
     "/source",
     "/text",
     "/screenshot",
     "/clipboard",
     "/alert/text",
     "/execute/sync",
+    "/get_clipboard",
+    "/getPasteboard",
 ];
 
 /// For a `Proxying [GET /path] to ...` line: whether the reply that follows must be masked. `None`
@@ -2017,7 +2023,7 @@ mod tests {
     #[test]
     fn masks_a_screen_read_whose_path_has_a_query_string() {
         // A real XCUITest line: WebDriverAgent's page source is asked for with a query, and the
-        // reply is the whole screen.
+        // reply holds the screen's source.
         let log = "\
 [x][XCUITestDriver@1] Proxying [GET /source?format=xml&scope=AppiumAUT] to [GET http://127.0.0.1:8100/session/s/source?format=xml&scope=AppiumAUT] with no body
 [x][XCUITestDriver@1] Got response with status 200: {\"value\":\"<XCUIElementTypeTextField value='Card 4111'/>\"}
@@ -2027,6 +2033,32 @@ mod tests {
         assert!(out.contains("Got response with status 200: [reply hidden"));
         // The request itself, query and all, stays for debugging.
         assert!(out.contains("Proxying [GET /source?format=xml&scope=AppiumAUT]"));
+    }
+
+    #[test]
+    fn masks_the_reply_of_a_proxied_script_and_the_drivers_clipboard_calls() {
+        // The proxied paths of XCUITest and UiAutomator2, several of them with a body.
+        let log = "\
+[x][D@1] Proxying [POST /execute/sync] to [POST http://h/session/s/execute/sync] with body: {\"script\":\"return 1\"}
+[x][D@1] Got response with status 200: {\"value\":\"script-sentinel\"}
+[x][D@1] Proxying [POST /wda/getPasteboard] to [POST http://h/session/s/wda/getPasteboard] with body: {\"contentType\":\"plaintext\"}
+[x][D@1] Got response with status 200: {\"value\":\"ios-clip-sentinel\"}
+[x][D@1] Proxying [POST /appium/device/get_clipboard] to [POST http://h/session/s/appium/device/get_clipboard] with body: {}
+[x][D@1] Got response with status 200: {\"value\":\"android-clip-sentinel\"}
+[x][D@1] Proxying [POST /wda/setPasteboard] to [POST http://h/session/s/wda/setPasteboard] with body: {\"content\":\"ios-set-sentinel\"}
+[x][HTTP] --> POST /session/a/appium/device/set_clipboard {\"content\":\"android-set-sentinel\"}
+";
+        let out = redact_appium_log(log);
+        for leaked in [
+            "script-sentinel",
+            "ios-clip-sentinel",
+            "android-clip-sentinel",
+            "ios-set-sentinel",
+            "android-set-sentinel",
+        ] {
+            assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
+        }
+        assert_eq!(out.lines().count(), log.lines().count());
     }
 
     #[test]

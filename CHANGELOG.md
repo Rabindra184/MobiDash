@@ -15,7 +15,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - **An iPhone's uploaded Appium log no longer holds the page source** (`xenon:debugLog`,
   ADR-0026): the driver's proxied reply was not hidden when the path had a query, as
   WebDriverAgent's `/source?format=xml&...` does, so about the first 1 KB of the screen's source
-  was stored. Logs stored before are unchanged. Only a Node built after this change masks it.
+  was stored. The reply to a proxied script and the drivers' own clipboard calls are hidden now
+  too. Logs stored before are unchanged. Only a Node built after this change masks them.
 - **The Appium log a session uploads (`xenon:debugLog`) hides more** (ADR-0026, ADR-0062): the
   UiAutomator2 driver's own `Got response with status ...` line after a proxied read of the
   screen (page source, text, attributes, properties, screenshot, clipboard, a script's result) is
