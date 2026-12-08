@@ -14,6 +14,7 @@
     "dev:web": "vite --config web/vite.config.ts",
     "test": "mocha",
     "test:integration": "mocha --config .mocharc.integration.json",
+    "load": "pnpm run build:server && node -r ts-node/register/transpile-only test/load/main.ts",
     "lint": "eslint src --ext .ts",
     "clean": "rm -rf dist web/dist"
   },

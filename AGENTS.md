@@ -678,6 +678,10 @@ XENON_TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres \
   XENON_TEST_NODE_UPLOAD_BIN=$PWD/target/debug/examples/upload_artifact pnpm --filter @xenon/hub test
 ```
 
+Load and soak runs (`packages/hub/test/load`, `docs/load-testing.md`) start their own Hub on a
+throwaway schema of `XENON_TEST_DATABASE_URL`: `pnpm --filter @xenon/hub load -- --minutes 15 --churn 30`.
+Run one for a change to how the queue or leases are served, and compare with the doc's numbers.
+
 Hub admin CLI (needs `DATABASE_URL`; prints the secret or link once):
 
 ```bash
