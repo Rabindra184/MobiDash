@@ -22,7 +22,7 @@ pnpm test                       # unit + contract (TS); Postgres suites are skip
 cargo test && cargo clippy --all-targets
 
 docker run -d --rm --name xenon-test-pg -e POSTGRES_PASSWORD=test -p 54329:5432 postgres:16-alpine
-XENON_TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres pnpm --filter @xenon/hub test
+XENON_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres pnpm --filter @xenon/hub test
 ```
 
 Each Postgres suite migrates a throwaway schema (`test/support/testDb.ts`) and drops it.

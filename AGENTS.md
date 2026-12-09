@@ -673,7 +673,7 @@ docker run -d --rm --name xenon-test-minio -p 59000:9000 -e MINIO_ROOT_USER=xeno
   -e MINIO_ROOT_PASSWORD=xenontest-secret -e MINIO_KMS_SECRET_KEY="xenon-key:$(head -c32 /dev/urandom | base64)" \
   cgr.dev/chainguard/minio server /data
 cargo build -p xenon-node --example upload_artifact   # the real Node, for the end-to-end upload case
-XENON_TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres \
+XENON_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres \
   XENON_TEST_S3_ENDPOINT=http://127.0.0.1:59000 \
   XENON_TEST_NODE_UPLOAD_BIN=$PWD/target/debug/examples/upload_artifact pnpm --filter @xenon/hub test
 ```

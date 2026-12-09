@@ -243,6 +243,11 @@ async function refusal<T extends Error>(
       const refused = results.filter(
         (r) => r.status === 'rejected' && r.reason instanceof TeamQuotaError,
       );
+      // Anything else an attempt ended in is named, so a failure here explains itself.
+      const unexpected = results.flatMap((r) =>
+        r.status === 'rejected' && !(r.reason instanceof TeamQuotaError) ? [String(r.reason)] : [],
+      );
+      expect(unexpected, unexpected.join('\n')).to.deep.equal([]);
       expect(granted).to.have.length(2);
       expect(granted.length + refused.length).to.equal(8);
       const [{ n }] = await db.$queryRawUnsafe(
