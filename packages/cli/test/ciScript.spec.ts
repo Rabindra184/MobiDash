@@ -262,20 +262,16 @@ describe('the CI step (ci/xenon-run.sh)', function () {
     expect(named).to.deep.equal([...CI_MARKERS]);
   });
 
-  it('hands the test command an absolute key file, the key itself never', async () => {
+  it('hands the test command the key file as an absolute path', async () => {
     writeFileSync(join(work, 'key'), KEY);
     chmodSync(join(work, 'key'), 0o600);
-    const r = await step(
-      'printf %s "$XENON_API_KEY_FILE" > seen; printf %s "${XENON_API_KEY:-}" > key-seen',
-      {
-        XENON_API_KEY: '',
-        XENON_API_KEY_FILE: 'key',
-      },
-    );
+    const r = await step('printf %s "$XENON_API_KEY_FILE" > seen', {
+      XENON_API_KEY: '',
+      XENON_API_KEY_FILE: 'key',
+    });
 
     expect(r.code, r.out).to.equal(0);
     expect(readFileSync(join(work, 'seen'), 'utf8')).to.equal(join(realpathSync(work), 'key'));
-    expect(readFileSync(join(work, 'key-seen'), 'utf8')).to.equal('');
   });
 
   it('refuses to start without a command', async () => {

@@ -35,7 +35,8 @@ class XenonConfig(val webDriverUrl: URI, val apiKey: String, val build: String) 
             fun optional(name: String): String? = env[name]?.trim()?.takeIf { it.isNotEmpty() }
             fun required(name: String): String = optional(name) ?: error("Set $name")
             val url = webDriverUrl(required("XENON_HUB_URL"))
-            val keyFile = optional("XENON_API_KEY_FILE")
+            // As the client: an empty value is unset, a blank one a path (and refused).
+            val keyFile = env["XENON_API_KEY_FILE"]?.takeIf { it.isNotEmpty() }
             val (key, source) = if (keyFile != null) {
                 readKeyFile(keyFile) to "XENON_API_KEY_FILE"
             } else {
@@ -59,7 +60,8 @@ class XenonConfig(val webDriverUrl: URI, val apiKey: String, val build: String) 
          * which under Gradle is the project's: `xenon-run.sh` passes an absolute one.
          */
         private fun readKeyFile(name: String): String {
-            val path = Path.of(name)
+            val path = runCatching { Path.of(name) }.getOrNull()
+            check(path != null && Files.exists(path)) { "cannot read XENON_API_KEY_FILE $name" }
             check(Files.isRegularFile(path)) { "XENON_API_KEY_FILE $name is not a file" }
             val shared = try {
                 Files.getPosixFilePermissions(path).any { it in GROUP_OR_OTHERS }

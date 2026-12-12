@@ -64,14 +64,16 @@ class XenonSessionTest : FunSpec({
             "xk_from_file"
         XenonConfig.fromEnv(env + ("XENON_API_KEY_FILE" to file.toString())).apiKey shouldBe
             "xk_from_file"
-        XenonConfig.fromEnv(env + ("XENON_API_KEY_FILE" to " ")).apiKey shouldBe "key-123"
+        XenonConfig.fromEnv(env + ("XENON_API_KEY_FILE" to "")).apiKey shouldBe "key-123"
     }
 
     test("a key file that is missing, shared, empty or not one line is refused by name only") {
         val noKey = env - "XENON_API_KEY"
         val missing = Path.of(System.getProperty("java.io.tmpdir"), "xenon-no-such-key-file")
         val cases = listOf(
-            missing to "not a file",
+            missing to "cannot read",
+            Path.of(System.getProperty("java.io.tmpdir")) to "not a file",
+            Path.of(" ") to "cannot read",
             keyFile("xk_secret_shared", "rw-r--r--") to "chmod 600",
             keyFile(" \n") to "is empty",
             keyFile("xk_secret_one\nxk_secret_two") to "line break",

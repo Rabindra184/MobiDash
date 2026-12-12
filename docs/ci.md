@@ -61,8 +61,8 @@ XENON_HUB_URL=https://hub.example.com XENON_REPORTS='build/test-results/test/*.x
 ```
 
 The key comes from `XENON_API_KEY` or a `XENON_API_KEY_FILE`, as for the client (`docs/cli.md`).
-With a key file the test command gets the file's path, made absolute, and never the key itself:
-your tests read the file (the Kotest example does). Outside a CI the script recognises (GitHub,
+With a key file the test command gets the file's path, made absolute, and the key only if you also
+set `XENON_API_KEY`: your tests read the file (the Kotest example does). Outside a CI the script recognises (GitHub,
 GitLab, Jenkins, Azure DevOps), it sends no build information and says nothing about it.
 `XENON_APP_FILE`, `XENON_REPORTS`, `XENON_VARIANT` and `XENON_BUILD` are the inputs above. Without
 `XENON_BUILD` the name comes from the GitLab pipeline or the Jenkins build tag. The script needs
