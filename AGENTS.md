@@ -469,7 +469,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   the Hub. `packages/hub/test/openapi/openapi-routes.spec.ts` walks a real Hub's routes (no
   database) and fails on a route without an operation or the reverse. The CLI calls only
   operations listed in `OPERATIONS` (`src/client.ts`), each checked against the document
-  (`xenon builds info|report|tests` send build information and reports, ADR-0061). Its key
+  (`xenon builds info|report|tests` send build information and reports, ADR-0061). CI runs it
+  through `ci/xenon-run.sh`, wrapped by `.github/actions/xenon-test` (`docs/ci.md`; inputs reach
+  the shell only through the environment; `ci-step.yml` runs the action against a Hub). Its key
   comes from `XENON_API_KEY` or a 0600 key file, never the command line or the Hub address, goes
   only to the Hub's origin (no redirects, never to object storage), and neither it nor a signed
   URL is printed. The Hub's `admin` command stays separate: it works on the database, before any
@@ -648,7 +650,7 @@ pnpm build                      # turbo build, all packages
 pnpm test                       # turbo test (never cached)
 pnpm lint                       # ESLint 9 flat config (src only; test files are not linted)
 pnpm --filter @xenon/hub test   # one package
-pnpm --filter @xenon/hub exec mocha --no-config -r ts-node/register --exit test/config.spec.ts   # one file (--no-config: the mocharc globs every spec)
+pnpm --filter @xenon/hub exec mocha --no-config -r ts-node/register -r ./test/support/supertestLoopback.ts --exit test/config.spec.ts   # one file (--no-config: the mocharc globs every spec)
 
 pnpm --filter @xenon/core exec prisma migrate dev
 pnpm --filter @xenon/core exec prisma generate

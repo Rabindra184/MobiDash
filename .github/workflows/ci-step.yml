@@ -1,0 +1,106 @@
+name: CI step
+
+# Runs the xenon-test action (docs/ci.md) against a real Hub, so it is known to work on GitHub.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/actions/xenon-test/**'
+      - '.github/workflows/ci-step.yml'
+      - 'packages/cli/**'
+
+permissions:
+  contents: read
+
+jobs:
+  action:
+    name: The xenon-test action against a Hub
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:test@localhost:54329/postgres
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Install and build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Start a Hub
+        run: |
+          # A key for this job's throwaway Hub only.
+          key="job-$(openssl rand -hex 24)"
+          echo "::add-mask::$key"
+          echo "HUB_KEY=$key" >> "$GITHUB_ENV"
+          pnpm --filter @xenon/core exec prisma migrate deploy
+          XENON_API_KEY="$key" nohup node packages/hub/dist/index.js > hub.log 2>&1 &
+          for _ in $(seq 60); do
+            curl -fsS http://localhost:4723/xenon/health >/dev/null 2>&1 && exit 0
+            sleep 1
+          done
+          cat hub.log
+          exit 1
+
+      - name: Run a passing suite with the action
+        id: passing
+        uses: ./.github/actions/xenon-test
+        with:
+          hub-url: http://localhost:4723
+          api-key: ${{ env.HUB_KEY }}
+          command: |
+            mkdir -p out
+            echo '<testsuite name="s"><testcase classname="s" name="signs in"/></testsuite>' > out/junit.xml
+          reports: out/*.xml
+          variant: android
+
+      - name: The Hub has the test
+        env:
+          XENON_HUB_URL: http://localhost:4723
+          XENON_API_KEY: ${{ env.HUB_KEY }}
+          BUILD: ${{ steps.passing.outputs.build }}
+        run: |
+          test -n "$BUILD"
+          node packages/cli/dist/cli.js builds tests --build "$BUILD" --all | tee tests.txt
+          grep -q 'signs in' tests.txt
+
+      - name: Run a failing suite with the action
+        id: failing
+        continue-on-error: true
+        uses: ./.github/actions/xenon-test
+        with:
+          hub-url: http://localhost:4723
+          api-key: ${{ env.HUB_KEY }}
+          command: exit 7
+          build: failing-run
+
+      - name: The failure was passed on
+        env:
+          OUTCOME: ${{ steps.failing.outcome }}
+        run: test "$OUTCOME" = failure
+
+      - name: Hub log
+        if: failure()
+        run: cat hub.log
