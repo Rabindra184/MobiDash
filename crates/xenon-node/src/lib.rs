@@ -53,3 +53,11 @@ pub(crate) mod test_support;
 pub mod tls;
 pub mod vpn_shaping;
 pub mod wda;
+
+/// The version the Node reports to the Hub, in its logs and in its spans: the release it was
+/// packaged as, which `scripts/package-node.sh` and the Node image pass in `XENON_NODE_VERSION`
+/// (releases do not bump the crate's version), else the crate's own for a plain `cargo build`.
+pub const VERSION: &str = match option_env!("XENON_NODE_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};

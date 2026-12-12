@@ -1,11 +1,13 @@
 import { initTelemetry, shutdownTelemetry } from '@xenon-device-management/core';
+import { HUB_VERSION } from './version';
 
 export { shutdownTelemetry };
 
 export function startHubTelemetry(): void {
   initTelemetry({
     serviceName: 'xenon-hub',
-    serviceVersion: process.env.npm_package_version ?? '0.0.0',
+    // The image starts node, not npm, so npm_package_version was never set there (0.0.0).
+    serviceVersion: HUB_VERSION,
   });
 }
 

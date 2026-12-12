@@ -329,7 +329,7 @@ impl Agent {
             } else {
                 self.config.enrollment_token.clone()
             },
-            agent_version: env!("CARGO_PKG_VERSION").to_string(),
+            agent_version: crate::VERSION.to_string(),
             host_platform: HostPlatform::current(),
             supported_commands: Some(
                 CommandType::ALL

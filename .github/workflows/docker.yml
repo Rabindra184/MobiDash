@@ -58,9 +58,18 @@ jobs:
           push: false
           load: true
           tags: ${{ matrix.tag }}
-          build-args: APT_REFRESH=${{ steps.day.outputs.day }}
+          build-args: |
+            APT_REFRESH=${{ steps.day.outputs.day }}
+            XENON_VERSION=v0.0.0-ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # v0.4.1's image said 0.2.0: the Hub reports its package.json, which releases do not bump.
+      - name: The Hub reports the version it was built as
+        if: matrix.dockerfile == 'docker/hub.Dockerfile'
+        run: |
+          v=$(docker run --rm --entrypoint node xenon-hub:pr -p 'require("/app/packages/hub/package.json").version')
+          [ "$v" = 0.0.0-ci ] || { echo "the Hub image reports $v, not 0.0.0-ci" >&2; exit 1; }
 
       # The image's own ffmpeg, fonts and user burn marks into a clip with the Hub's compiled code
       # (ADR-0048); otherwise a Hub image that cannot burn answers 501 and nothing else notices.
@@ -97,7 +106,7 @@ jobs:
       id-token: write
       attestations: write
     outputs:
-      tag:     ${{ steps.meta.outputs.tag }}
+      tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
     strategy:
       # One image's failure must not cancel the other's push.
@@ -167,7 +176,9 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           push: true
-          build-args: APT_REFRESH=${{ steps.day.outputs.day }}
+          build-args: |
+            APT_REFRESH=${{ steps.day.outputs.day }}
+            XENON_VERSION=${{ steps.meta.outputs.tag }}
           tags: ${{ steps.image.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

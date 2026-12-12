@@ -633,7 +633,7 @@ pub fn har_of(entries: &[Entry], session: &str) -> Value {
     json!({
         "log": {
             "version": "1.2",
-            "creator": { "name": "Xenon", "version": env!("CARGO_PKG_VERSION"), "comment": format!("session={session}") },
+            "creator": { "name": "Xenon", "version": crate::VERSION, "comment": format!("session={session}") },
             "entries": entries.iter().filter(|e| kept_in_har(e)).map(Entry::har).collect::<Vec<_>>(),
         }
     })
@@ -1737,7 +1737,7 @@ pub fn run_action(capture: &Capture, params: &Map<String, Value>, budget: usize)
                 "more": page.more,
                 "log": {
                     "version": "1.2",
-                    "creator": { "name": "Xenon", "version": env!("CARGO_PKG_VERSION") },
+                    "creator": { "name": "Xenon", "version": crate::VERSION },
                     "entries": page.entries,
                 },
             })

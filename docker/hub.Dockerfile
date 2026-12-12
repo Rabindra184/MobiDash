@@ -69,6 +69,16 @@ RUN chmod +x /usr/local/bin/hub-entrypoint.sh
 ENV DATABASE_URL="postgresql://placeholder:placeholder@localhost/placeholder"
 RUN cd packages/core && ./node_modules/.bin/prisma generate --schema=./prisma/schema.prisma
 
+# The release this image is: docker.yml passes the tag, and the Hub reports the version in its
+# package.json (src/version.ts), which releases do not bump. Late, so it never busts the install
+# layer above; while npm is still here.
+ARG XENON_VERSION=
+RUN case "$XENON_VERSION" in \
+      '') ;; \
+      v[0-9]*) cd packages/hub && npm pkg set "version=${XENON_VERSION#v}" ;; \
+      *) echo "XENON_VERSION must be a release tag such as v0.4.1" >&2; exit 1 ;; \
+    esac
+
 # The Hub never runs npm: the entrypoint calls Prisma's own binary. The base image's npm carries
 # its own dependency tree (a vulnerable cross-spawn among them) that no lockfile here can patch,
 # so it is not shipped.

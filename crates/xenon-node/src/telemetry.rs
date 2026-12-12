@@ -134,7 +134,7 @@ pub fn resource() -> Resource {
         std::env::var("OTEL_RESOURCE_ATTRIBUTES").ok().as_deref(),
     );
     let mut defaults = vec![
-        KeyValue::new("service.version", env!("CARGO_PKG_VERSION")),
+        KeyValue::new("service.version", crate::VERSION),
         KeyValue::new("process.pid", i64::from(std::process::id())),
         KeyValue::new("os.type", std::env::consts::OS),
     ];
@@ -818,7 +818,7 @@ mod tests {
         let get = |k: &'static str| resource.get(&opentelemetry::Key::new(k));
         assert_eq!(
             get("service.version").map(|v| v.to_string()).as_deref(),
-            Some(env!("CARGO_PKG_VERSION"))
+            Some(crate::VERSION)
         );
         assert!(get("service.name").is_some());
         assert!(get("process.pid").is_some());

@@ -59,8 +59,17 @@ else
   chmod 644 "$dir/android-agent/"*.apk
 fi
 
+# The version the Node reports (crates/xenon-node/src/lib.rs VERSION): v0.4.1 reports 0.4.1. Only
+# a release tag: a checkout between tags (v0.4.1-3-gabc1234), dirty or untagged keeps the crate's.
+node_version=""
+case "$version" in
+  *-dirty | *-[0-9]*-g[0-9a-f]*) ;;
+  v[0-9]*.[0-9]*.[0-9]*) node_version="${version#v}" ;;
+esac
+
 build() {
-  cargo build --release --locked -p xenon-node --target "$1" --manifest-path "$root/Cargo.toml" >&2
+  XENON_NODE_VERSION="$node_version" \
+    cargo build --release --locked -p xenon-node --target "$1" --manifest-path "$root/Cargo.toml" >&2
   printf '%s' "$target_dir/$1/release/xenon-node"
 }
 

@@ -5,6 +5,30 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Fixed
+
+- **The Hub and the Node report their release.** v0.4.1's Node said `0.1.0` and its Hub image
+  `0.2.0`, on the Nodes page, in `node.hello`, in logs and in spans: neither the crate nor the
+  Hub's `package.json` is bumped by a release. The Node now takes the version it was packaged as
+  (`XENON_NODE_VERSION`, set by `scripts/package-node.sh` and the Node image), and both images take
+  the tag as `XENON_VERSION`; the Hub's OpenTelemetry resource, which said `0.0.0` in the image,
+  reports the same version. A plain `cargo build`, a package built between tags or a local image
+  still says the crate's or `package.json`'s number.
+- **`install-node.sh --uninstall --purge` deletes everything the Node kept.** It left the capture
+  CA's private key, cleanup records, spooled recordings and device logs beside the deleted
+  credential on macOS. It now deletes every `node-<name>.*` file and folder, never another Node's
+  (one named `mac.local` beside `mac` is kept).
+- **`install-node.sh --prefix` on macOS keeps the credential under the prefix**, not in `~/.xenon`,
+  so a second install stays apart from the first. An existing install keeps the path in its config;
+  without `--prefix` nothing changes. Such an install no longer takes over a Node run by hand from
+  `~/.xenon`.
+- **The Node installer keeps the identity of a Node that already ran.** It counted the Node's own
+  `node-<name>.cleanup.json` and siblings as other credentials, so "exactly one credential" never
+  held and an install without `--name` fell back to the host name.
+- **The Node installer warns about a missing Appium driver.** On macOS it lists the installing
+  user's Appium drivers and names `appium driver install uiautomator2` or `xcuitest` when one is
+  missing; before, it checked only that `appium` was on `PATH`.
+
 ## 0.4.1 (2026-12-12)
 
 ### Fixed
