@@ -42,6 +42,24 @@ fn at_least(got: Duration, want: Duration, slack: Duration) -> bool {
     got + slack >= want && got <= want + STALL
 }
 
+/// Every sample carries the whole added delay: the shaper's side, never less. A stall only
+/// lengthens a sample, so how much the shaper added is judged on the median: one stalled
+/// sample (seen on CI: 411 ms among 208-246 ms) does not decide.
+fn latency_added(what: &str, samples: &[Duration], want: Duration, slack: Duration) {
+    for r in samples {
+        assert!(
+            *r + slack >= want,
+            "{what}: less than the latency: {samples:?}"
+        );
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort();
+    assert!(
+        at_least(sorted[sorted.len() / 2], want, slack),
+        "{what}: median: {samples:?}"
+    );
+}
+
 /// A rate in bytes a second, measured by `attempt` up to three times, each on a fresh engine.
 /// Every attempt must stay within `over` of `want`: the shaper's side, since load never makes a
 /// transfer faster. One attempt must come within 15% below it: the shaper forgives only 5 ms of
@@ -58,6 +76,9 @@ fn rate_holds(what: &str, want: f64, over: f64, mut attempt: impl FnMut() -> (f6
         if got >= want * 0.85 {
             return;
         }
+        // Kept in the test's output (`--show-output`), so a shaper that is slow one time in
+        // three leaves a trace even when a later attempt passes.
+        eprintln!("{what}: slow attempt, retrying: {seen}");
         slow.push(seen);
     }
     panic!("{what}: slower than {want} B/s every time: {slow:?}");
@@ -81,16 +102,12 @@ fn latency_is_added_round_trip_half_each_way() {
         }
         rtts.push(t0.elapsed());
     }
-    let (want, slack) = (Duration::from_millis(200), Duration::from_millis(30));
-    // Every round trip carries the whole added delay: the shaper's side, never less. A stall
-    // only lengthens a round trip, so how much the shaper added is judged on the median: one
-    // stalled sample (seen on CI: 411 ms among 208-246 ms) does not decide.
-    for r in &rtts {
-        assert!(*r + slack >= want, "less than the latency: {rtts:?}");
-    }
-    let mut sorted = rtts.clone();
-    sorted.sort();
-    assert!(at_least(sorted[2], want, slack), "median: {rtts:?}");
+    latency_added(
+        "round trip",
+        &rtts,
+        Duration::from_millis(200),
+        Duration::from_millis(30),
+    );
 }
 
 #[test]
@@ -99,26 +116,27 @@ fn tcp_connect_and_each_round_trip_grow_by_the_latency() {
     let port = tcp_server(echo);
     let rig = Rig::start(shape(0, 0, 200), Limits::default());
     let mut app = App::new(&rig);
-    let t0 = Instant::now();
-    let h = app.connect(far(port, false), 8192);
-    assert!(app.until(W, |a| a.state(h) == State::Established));
-    let connect = t0.elapsed();
-    assert!(
-        at_least(
-            connect,
-            Duration::from_millis(200),
-            Duration::from_millis(40)
-        ),
-        "{connect:?}"
-    );
-    let t1 = Instant::now();
-    app.sock(h).send_slice(b"ping").unwrap();
-    assert!(app.until(W, |a| a.sock(h).recv_queue() == 4));
-    let rtt = t1.elapsed();
-    assert!(
-        at_least(rtt, Duration::from_millis(200), Duration::from_millis(40)),
-        "{rtt:?}"
-    );
+    let (want, slack) = (Duration::from_millis(200), Duration::from_millis(40));
+    let mut connects = Vec::new();
+    let mut h = None;
+    for _ in 0..3 {
+        let t0 = Instant::now();
+        let c = app.connect(far(port, false), 8192);
+        assert!(app.until(W, |a| a.state(c) == State::Established));
+        connects.push(t0.elapsed());
+        h = Some(c);
+    }
+    latency_added("connect", &connects, want, slack);
+    let h = h.unwrap();
+    let mut rtts = Vec::new();
+    for _ in 0..5 {
+        let t1 = Instant::now();
+        app.sock(h).send_slice(b"ping").unwrap();
+        assert!(app.until(W, |a| a.sock(h).recv_queue() == 4));
+        rtts.push(t1.elapsed());
+        app.sock(h).recv_slice(&mut [0u8; 4]).unwrap();
+    }
+    latency_added("round trip", &rtts, want, slack);
 }
 
 /// Bytes per second over the transfer, from its first byte to its last.
@@ -135,11 +153,12 @@ fn download_rate(rig: &Rig, n: usize) -> f64 {
     assert!(app.until(Duration::from_secs(60), |a| {
         let s = a.sock(h);
         while s.can_recv() {
-            let k = s.recv_slice(&mut buf).unwrap();
-            got += k;
-            if first.is_none() {
-                first = Some((Instant::now(), got));
-            }
+            got += s.recv_slice(&mut buf).unwrap();
+        }
+        // The clock starts after everything the first poll found: had the test stalled before
+        // it, those bytes came in over time the clock never saw, and the rate would read high.
+        if first.is_none() && got > 0 {
+            first = Some((Instant::now(), got));
         }
         got == n
     }));
@@ -158,7 +177,16 @@ fn upload_rate(rig: &Rig, n: usize) -> f64 {
                 Ok(0) | Err(_) => break,
                 Ok(k) => {
                     got += k;
-                    first.get_or_insert((Instant::now(), got));
+                    if first.is_none() {
+                        // As for downloads: what already waits in the socket came in over time
+                        // the clock would not see, so it is read before the clock starts.
+                        let _ = s.set_nonblocking(true);
+                        while let Ok(k @ 1..) = s.read(&mut buf) {
+                            got += k;
+                        }
+                        let _ = s.set_nonblocking(false);
+                        first = Some((Instant::now(), got));
+                    }
                 }
             }
         }
