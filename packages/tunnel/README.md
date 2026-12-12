@@ -5,7 +5,7 @@ staging backend behind your VPN or a server on `localhost` of your CI runner.
 Design: `docs/adr/0025-private-network-tunnels.md`.
 
 ```bash
-pnpm --filter @xenon/tunnel build
+pnpm --filter @xenon-device-management/tunnel build
 XENON_API_KEY=xk_... node packages/tunnel/dist/cli.js --hub https://hub.example.com \
   --allow staging.corp.example:443 --allow localhost:3000
 ```

@@ -16,7 +16,7 @@ import {
   genericExchangeCode,
   verifyGenericIdToken,
 } from './genericOidc';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { decodeJwt } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
 import type { AuditEventInput, AuditSink } from '../audit/AuditService';

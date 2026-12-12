@@ -5,7 +5,7 @@
  * XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { BookedError, LeaseService } from '../../src/lease/LeaseService';
 import { SdkLeaseError, SdkLeaseService } from '../../src/lease/SdkLeaseService';

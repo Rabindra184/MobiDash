@@ -7,7 +7,7 @@
  * The stored video is never changed: the player and the proof bundle carry marks as data, and
  * `BurnIn.ts` draws them on a copy when asked (ADR-0048).
  */
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { AuditSink } from '../audit/AuditService';
 import type { Principal } from '../auth/principal';
 import {

@@ -11,7 +11,7 @@ import {
   TooManyRequestsError,
   UnsupportedGrantTypeError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { SlidingWindowLimiter } from '../auth/SlidingWindowLimiter';
 import { clientIp } from './auth.router';
 import { ConsentError, type OAuthClient, type OAuthService } from '../oauth/OAuthService';

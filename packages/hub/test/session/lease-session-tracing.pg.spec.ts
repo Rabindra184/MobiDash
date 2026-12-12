@@ -13,7 +13,7 @@ import {
   SimpleSpanProcessor,
   type ReadableSpan,
 } from '@opentelemetry/sdk-trace-base';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import express from 'express';
 import request from 'supertest';
 import { listenLocal } from '../support/listenLocal';

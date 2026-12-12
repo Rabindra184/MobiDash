@@ -14,7 +14,7 @@
  * named with where the window is in it, as before cutting existed, and never fails the report.
  */
 import { Readable, type Writable } from 'stream';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { writeZip, ZipSlots, type ZipEntry } from '../artifacts/zipStream';
 import type { AuditSink } from '../audit/AuditService';
 import type { ArtifactService, ArtifactView } from '../artifacts/ArtifactService';

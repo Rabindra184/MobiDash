@@ -21,11 +21,11 @@ COPY packages/core/  ./packages/core/
 COPY packages/hub/   ./packages/hub/
 
 # Generate Prisma client now that schema is available
-RUN pnpm --filter @xenon/core exec prisma generate --schema=./prisma/schema.prisma
+RUN pnpm --filter @xenon-device-management/core exec prisma generate --schema=./prisma/schema.prisma
 
 # Build core first, then hub
-RUN pnpm --filter @xenon/core run build
-RUN pnpm --filter @xenon/hub  run build
+RUN pnpm --filter @xenon-device-management/core run build
+RUN pnpm --filter @xenon-device-management/hub  run build
 
 # ── Runtime stage ─────────────────────────────────────────────
 FROM node:22-slim AS runtime

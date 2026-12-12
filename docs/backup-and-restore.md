@@ -65,10 +65,10 @@ On a Mac, a launchd agent for the user that runs Docker or Colima,
   <key>Label</key><string>dev.xenon.backup</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/xenon/xenon-orchestrator/scripts/backup/xenon-backup.sh</string>
+    <string>/Users/xenon/xenon-lab/scripts/backup/xenon-backup.sh</string>
     <string>--dir</string><string>/Users/xenon/backups/xenon</string>
-    <string>--compose</string><string>/Users/xenon/xenon-orchestrator/docker/docker-compose.yml</string>
-    <string>--env-file</string><string>/Users/xenon/xenon-orchestrator/docker/.env</string>
+    <string>--compose</string><string>/Users/xenon/xenon-lab/docker/docker-compose.yml</string>
+    <string>--env-file</string><string>/Users/xenon/xenon-lab/docker/.env</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
@@ -220,7 +220,7 @@ sequence and pruning, then starts a production Hub on the restored database and 
 API key minted before the backup. To run it yourself (needs Docker):
 
 ```bash
-pnpm install && pnpm --filter @xenon/core build && pnpm --filter @xenon/hub build:server
+pnpm install && pnpm --filter @xenon-device-management/core build && pnpm --filter @xenon-device-management/hub build:server
 scripts/backup/restore-drill.sh
 ```
 

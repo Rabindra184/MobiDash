@@ -1,5 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { requirePermission } from '../auth/middleware';
 import {
   MAX_TUNNEL_TTL_MS,

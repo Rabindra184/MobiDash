@@ -55,7 +55,7 @@ jobs:
           key="job-$(openssl rand -hex 24)"
           echo "::add-mask::$key"
           echo "HUB_KEY=$key" >> "$GITHUB_ENV"
-          pnpm --filter @xenon/core exec prisma migrate deploy
+          pnpm --filter @xenon-device-management/core exec prisma migrate deploy
           XENON_API_KEY="$key" nohup node packages/hub/dist/index.js > hub.log 2>&1 &
           for _ in $(seq 60); do
             curl -fsS http://localhost:4723/xenon/health >/dev/null 2>&1 && exit 0

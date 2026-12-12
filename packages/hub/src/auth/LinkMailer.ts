@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { LinkResult } from './UserTokenService';
 
 const log = createLogger('LinkMailer');

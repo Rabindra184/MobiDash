@@ -9,7 +9,7 @@ import type { AddressInfo } from 'net';
 import path from 'path';
 import { expect } from 'chai';
 import request from 'supertest';
-import { disconnectDb } from '@xenon/core';
+import { disconnectDb } from '@xenon-device-management/core';
 
 /**
  * There is no database in the unit-test job. A background sweep may be mid-connection when a

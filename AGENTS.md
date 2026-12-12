@@ -616,9 +616,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 
 - **Route changes:** a `/xenon/api/v1` route added, renamed or removed changes
   `packages/cli/openapi/xenon-v1.yaml` in the same change, written from the router and the types
-  it answers with (`pnpm --filter @xenon/hub exec mocha --no-config -r ts-node/register test/openapi/openapi-routes.spec.ts`).
+  it answers with (`pnpm --filter @xenon-device-management/hub exec mocha --no-config -r ts-node/register test/openapi/openapi-routes.spec.ts`).
 - **Protocol changes:** edit `proto/node-v1/protocol.schema.json`, run
-  `pnpm --filter @xenon/core proto:gen`, update the Rust types in `crates/xenon-proto`, add a
+  `pnpm --filter @xenon-device-management/core proto:gen`, update the Rust types in `crates/xenon-proto`, add a
   fixture to `proto/node-v1/fixtures/`. Never edit `v1.generated.ts` by hand (a core test fails if
   it is stale). New message types and fields must be optional or versioned
   (`docs/spec/node-protocol.md`).
@@ -655,12 +655,12 @@ pnpm install
 pnpm build                      # turbo build, all packages
 pnpm test                       # turbo test (never cached)
 pnpm lint                       # ESLint 9 flat config (src only; test files are not linted)
-pnpm --filter @xenon/hub test   # one package
-pnpm --filter @xenon/hub exec mocha --no-config -r ts-node/register -r ./test/support/supertestLoopback.ts --exit test/config.spec.ts   # one file (--no-config: the mocharc globs every spec)
+pnpm --filter @xenon-device-management/hub test   # one package
+pnpm --filter @xenon-device-management/hub exec mocha --no-config -r ts-node/register -r ./test/support/supertestLoopback.ts --exit test/config.spec.ts   # one file (--no-config: the mocharc globs every spec)
 
-pnpm --filter @xenon/core exec prisma migrate dev
-pnpm --filter @xenon/core exec prisma generate
-SHADOW_DATABASE_URL=postgresql://... pnpm --filter @xenon/core run prisma:drift-check
+pnpm --filter @xenon-device-management/core exec prisma migrate dev
+pnpm --filter @xenon-device-management/core exec prisma generate
+SHADOW_DATABASE_URL=postgresql://... pnpm --filter @xenon-device-management/core run prisma:drift-check
 
 cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all --check
 cargo build --release -p xenon-node
@@ -683,11 +683,11 @@ docker run -d --rm --name xenon-test-minio -p 59000:9000 -e MINIO_ROOT_USER=xeno
 cargo build -p xenon-node --example upload_artifact   # the real Node, for the end-to-end upload case
 XENON_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres \
   XENON_TEST_S3_ENDPOINT=http://127.0.0.1:59000 \
-  XENON_TEST_NODE_UPLOAD_BIN=$PWD/target/debug/examples/upload_artifact pnpm --filter @xenon/hub test
+  XENON_TEST_NODE_UPLOAD_BIN=$PWD/target/debug/examples/upload_artifact pnpm --filter @xenon-device-management/hub test
 ```
 
 Load and soak runs (`packages/hub/test/load`, `docs/load-testing.md`) start their own Hub on a
-throwaway schema of `XENON_TEST_DATABASE_URL`: `pnpm --filter @xenon/hub load -- --minutes 15 --churn 30`.
+throwaway schema of `XENON_TEST_DATABASE_URL`: `pnpm --filter @xenon-device-management/hub load -- --minutes 15 --churn 30`.
 Run one for a change to how the queue or leases are served, and compare with the doc's numbers.
 
 Hub admin CLI (needs `DATABASE_URL`; prints the secret or link once):
@@ -806,7 +806,7 @@ Running things locally:
   with `scripts/test-install-node-dry-run.sh` (anywhere), `scripts/test-install-node-macos.sh`
   (sandboxed `HOME`, registers nothing) and `scripts/test-install-node.sh <linux archive>`, which
   needs Docker.
-- Dashboard dev loop: `pnpm --filter @xenon/hub dev:web` (Vite on 5173, proxying `/xenon/api`
+- Dashboard dev loop: `pnpm --filter @xenon-device-management/hub dev:web` (Vite on 5173, proxying `/xenon/api`
   and `/wd/hub` to 4723, or to the Hub named by `XENON_DEV_HUB`).
 - Docker: `docker/docker-compose.yml` (single machine), `docker/docker-compose.multi.yml` (Hub plus
   Nodes), `bash docker/smoke-test.sh`. `docker/hub-entrypoint.sh` runs `prisma migrate deploy` first.

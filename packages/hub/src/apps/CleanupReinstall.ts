@@ -5,7 +5,7 @@
  * has exactly the installed version and build number, and can be installed on that device now:
  * the Node removes the app before it installs.
  */
-import { DeviceState, createLogger, nodeProtocol } from '@xenon/core';
+import { DeviceState, createLogger, nodeProtocol } from '@xenon-device-management/core';
 import { ArtifactStorageUnavailable } from '../artifacts/ArtifactService';
 import type { ArtifactService } from '../artifacts/ArtifactService';
 import { installRefusal } from './appSigning';

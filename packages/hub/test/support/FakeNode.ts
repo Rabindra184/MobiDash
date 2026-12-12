@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws';
-import { nodeProtocol } from '@xenon/core';
+import { nodeProtocol } from '@xenon-device-management/core';
 
 /**
  * A scriptable Node speaking protocol v1, for developing and testing the Hub without a real

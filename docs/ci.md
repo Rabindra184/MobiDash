@@ -10,7 +10,7 @@ The runner must reach the Hub. A Hub on a private network needs a self-hosted ru
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: Rabindra184/MobiDash/.github/actions/xenon-test@main # pin a commit SHA
+- uses: Rabindra184/xenon-lab/.github/actions/xenon-test@main # pin a commit SHA
   with:
     hub-url: https://hub.example.com
     api-key: ${{ secrets.XENON_API_KEY }}
@@ -41,11 +41,11 @@ the runner needs Node.js 20 or newer, `npx` and access to the npm registry.
 Check out this repository, build the client once, then run the script:
 
 ```bash
-pnpm install --frozen-lockfile --filter @xenon/cli
+pnpm install --frozen-lockfile --filter @xenon-device-management/cli
 ```
 
 ```bash
-pnpm --filter @xenon/cli build
+pnpm --filter @xenon-device-management/cli build
 ```
 
 ```bash

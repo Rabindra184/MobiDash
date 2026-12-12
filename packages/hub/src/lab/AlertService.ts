@@ -5,7 +5,7 @@
  * sweeping at once raise an incident once.
  */
 import { randomUUID } from 'crypto';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { audited, type AuditSink } from '../audit/AuditService';
 import { actorOf } from '../audit/context';
 import type { Principal } from '../auth/principal';

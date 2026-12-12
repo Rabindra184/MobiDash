@@ -1,7 +1,7 @@
 import type { TeamVisibility } from '../teams/TeamVisibility';
 import { randomUUID } from 'crypto';
 import { capabilitiesReader, deviceSupports } from '../device/capabilities';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { ArtifactStorageUnavailable, type ArtifactService } from '../artifacts/ArtifactService';
 import type { UploadTarget } from '../artifacts/ArtifactStore';
 import { NO_AUDIT, type AuditAction, type AuditSink } from '../audit/AuditService';

@@ -9,7 +9,7 @@ import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { createHubServer } from '../../src/server';

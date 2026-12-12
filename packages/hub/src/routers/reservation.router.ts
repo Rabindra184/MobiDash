@@ -5,7 +5,7 @@ import {
   ReservationManager,
   ReservationOwnerError,
 } from '../reservation/ReservationManager';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { requirePermission } from '../auth/middleware';
 import { can } from '../auth/principal';
 import type { TeamVisibility } from '../teams/TeamVisibility';

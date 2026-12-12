@@ -1,5 +1,5 @@
 import type { AuditSink } from '../audit/AuditService';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { CsrfTokenSource } from './middleware';
 import type { ResolveOptions, SessionVerifier } from './PrincipalResolver';
 import type { Principal, Role } from './principal';

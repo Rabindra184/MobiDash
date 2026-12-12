@@ -10,7 +10,7 @@
  *     -e MINIO_ROOT_USER=xenontest -e MINIO_ROOT_PASSWORD=xenontest-secret \
  *     -e MINIO_KMS_SECRET_KEY="xenon-key:$(head -c32 /dev/urandom | base64)" \
  *     cgr.dev/chainguard/minio server /data
- *   XENON_TEST_S3_ENDPOINT=http://127.0.0.1:59000 XENON_TEST_DATABASE_URL=... pnpm --filter @xenon/hub test
+ *   XENON_TEST_S3_ENDPOINT=http://127.0.0.1:59000 XENON_TEST_DATABASE_URL=... pnpm --filter @xenon-device-management/hub test
  *
  * MinIO needs a KMS key (MINIO_KMS_SECRET_KEY) for SSE-S3, which every artifact is written with.
  */

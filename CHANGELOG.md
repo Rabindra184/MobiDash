@@ -1,9 +1,16 @@
 # Changelog
 
-All published packages (`@xenon/core`, `@xenon/hub`, `@xenon/cli`, `@xenon/tunnel`) share one
+All published packages (`@xenon-device-management/core`, `/hub`, `/cli`, `/tunnel`) share one
 version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
+
+### Breaking changes
+
+- **Renamed to Xenon Lab.** The repository is now `Rabindra184/xenon-lab` (GitHub redirects the old
+  `MobiDash` URLs) and the packages are `@xenon-device-management/core`, `hub`, `cli` and `tunnel`
+  (were `@xenon/*`, never published). Update `pnpm --filter` commands and imports. The `xenon`
+  command keeps its name. Docker images move with the repository, to `ghcr.io/<owner>/xenon-lab/`.
 
 ### Added
 

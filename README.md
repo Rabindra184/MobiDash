@@ -1,33 +1,34 @@
 <div align="center">
 
-# Xenon
+# Xenon Lab
 
 **A mobile device farm you run yourself.**
 Plug phones into any Mac or Linux machine, and give every person and every test the right device, on demand.
 
-[![CI](https://github.com/Rabindra184/MobiDash/actions/workflows/ci.yml/badge.svg)](https://github.com/Rabindra184/MobiDash/actions/workflows/ci.yml)
-[![Integration](https://github.com/Rabindra184/MobiDash/actions/workflows/integration.yml/badge.svg)](https://github.com/Rabindra184/MobiDash/actions/workflows/integration.yml)
-[![Docker](https://github.com/Rabindra184/MobiDash/actions/workflows/docker.yml/badge.svg)](https://github.com/Rabindra184/MobiDash/actions/workflows/docker.yml)
+[![CI](https://github.com/Rabindra184/xenon-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/Rabindra184/xenon-lab/actions/workflows/ci.yml)
+[![Integration](https://github.com/Rabindra184/xenon-lab/actions/workflows/integration.yml/badge.svg)](https://github.com/Rabindra184/xenon-lab/actions/workflows/integration.yml)
+[![Docker](https://github.com/Rabindra184/xenon-lab/actions/workflows/docker.yml/badge.svg)](https://github.com/Rabindra184/xenon-lab/actions/workflows/docker.yml)
 ![TypeScript](https://img.shields.io/badge/Hub-TypeScript-3178c6)
 ![Rust](https://img.shields.io/badge/Node-Rust-dea584)
 ![PostgreSQL](https://img.shields.io/badge/database-PostgreSQL-336791)
 
 <br />
 
-<img src="docs/screenshots/readme/sessions-light.png" alt="The Xenon dashboard: sessions with pass rate, failure reasons and recordings" width="900" />
+<img src="docs/screenshots/readme/sessions-light.png" alt="The Xenon Lab dashboard: sessions with pass rate, failure reasons and recordings" width="900" />
 
 </div>
 
 <br />
 
-Xenon is a **Hub** (the control plane) and a fleet of **Nodes** (small Rust agents on the machines
+Xenon Lab is a **Hub** (the control plane) and a fleet of **Nodes** (small Rust agents on the machines
 your phones are plugged into). The Hub decides which device a person or a test gets, keeps that
 decision safe with leases and fencing tokens, streams the screen, runs Appium sessions through a
 tunnel, and records what happened. Nodes only ever connect **out** to the Hub, so a lab behind a
 firewall needs no inbound ports.
 
 It speaks the **Appium / WebDriver** protocol on `/wd/hub`, so existing tests run unchanged, and it
-is compatible with the Xenon Appium plugin's `xe:` capabilities.
+is compatible with the [Xenon Appium plugin](https://github.com/Rabindra184/xenon)'s `xe:`
+capabilities: the plugin is Xenon for one engineer's machine, Xenon Lab is for a team's phones.
 
 - [What you get](#what-you-get)
 - [Quick start](#quick-start)
@@ -140,7 +141,7 @@ XENON_API_KEY=... \
 ```
 
 The Hub listens on port 4723. Run the dashboard with hot reload using
-`pnpm --filter @xenon/hub dev:web` (Vite on 5173).
+`pnpm --filter @xenon-device-management/hub dev:web` (Vite on 5173).
 
 ## Connect a Node
 
@@ -197,7 +198,7 @@ If no device is free the request waits in the queue; pass `waitMs` on the REST A
 ### The `xenon` CLI
 
 ```bash
-pnpm --filter @xenon/cli build
+pnpm --filter @xenon-device-management/cli build
 export XENON_HUB_URL=https://hub.example.com
 export XENON_API_KEY=xk_...
 node packages/cli/dist/cli.js devices list --available

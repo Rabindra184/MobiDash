@@ -1,7 +1,7 @@
 import type { TeamVisibility } from '../teams/TeamVisibility';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { requirePermission } from '../auth/middleware';
 import { can } from '../auth/principal';
 import type { LabService } from '../lab/LabService';

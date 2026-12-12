@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { AuditSink } from '../../audit/AuditService';
 import { bodyOf } from './events';
 import { postOnce, signatureOf, type OutboundOptions, type OutboundResult } from './outbound';

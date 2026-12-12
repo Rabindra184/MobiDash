@@ -13,7 +13,7 @@ import { once } from 'events';
 import express from 'express';
 import http from 'http';
 import type { AddressInfo } from 'net';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import {
   APP_START_ALLOWANCE_MS,
   AUTOMATION_APP,

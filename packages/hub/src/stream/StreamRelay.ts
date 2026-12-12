@@ -2,7 +2,7 @@ import type { TeamVisibility } from '../teams/TeamVisibility';
 import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createLogger, nodeProtocol } from '@xenon/core';
+import { createLogger, nodeProtocol } from '@xenon-device-management/core';
 import type { LeaseService } from '../lease/LeaseService';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import { safeEqual } from '../auth/secrets';

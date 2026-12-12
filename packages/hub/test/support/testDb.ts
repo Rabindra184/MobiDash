@@ -1,6 +1,6 @@
 import { execFileSync } from 'child_process';
 import * as path from 'path';
-import { disconnectDb, getDbClient } from '@xenon/core';
+import { disconnectDb, getDbClient } from '@xenon-device-management/core';
 
 /**
  * `url` with a `localhost` host written as `127.0.0.1`. macOS now and then takes about 5 s to

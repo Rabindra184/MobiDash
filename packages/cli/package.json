@@ -1,5 +1,5 @@
 {
-  "name": "@xenon/cli",
+  "name": "@xenon-device-management/cli",
   "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "xenon: command-line client for a Xenon Hub, and the OpenAPI description of its v1 API",

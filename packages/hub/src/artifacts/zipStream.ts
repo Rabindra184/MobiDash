@@ -12,7 +12,7 @@ import archiver from 'archiver';
 import { once } from 'events';
 import type { Writable } from 'stream';
 import type { Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 
 const log = createLogger('ZipStream');
 

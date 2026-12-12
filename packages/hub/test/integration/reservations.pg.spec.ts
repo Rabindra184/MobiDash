@@ -7,7 +7,7 @@ import { expect } from 'chai';
 import express from 'express';
 import request from 'supertest';
 import { listenLocal } from '../support/listenLocal';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { DeviceRegistry } from '../../src/node-gateway/DeviceRegistry';
 import { ReservationManager } from '../../src/reservation/ReservationManager';

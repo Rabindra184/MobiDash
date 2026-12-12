@@ -8,7 +8,7 @@
  * thing to prevent, so changing the provider or the address drops the stored key unless a new one
  * comes with the change.
  */
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { audited, type AuditSink } from '../audit/AuditService';
 import { actorOf } from '../audit/context';
 import type { Principal } from '../auth/principal';

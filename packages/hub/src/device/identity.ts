@@ -1,4 +1,4 @@
-import { ConnectionState } from '@xenon/core';
+import { ConnectionState } from '@xenon-device-management/core';
 
 /**
  * Duplicate identity (DEV-013, XEN-104). `Device` rows are keyed by `(udid, host)`, so a phone

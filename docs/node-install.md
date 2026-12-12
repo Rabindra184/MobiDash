@@ -65,13 +65,13 @@ yourself and pass `--archive`.
 **Linux** (systemd; run as root):
 
 ```bash
-gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/MobiDash/contents/scripts/install-node.sh | sudo bash -s -- --hub-url http://hub.lab:4723
+gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/xenon-lab/contents/scripts/install-node.sh | sudo bash -s -- --hub-url http://hub.lab:4723
 ```
 
 **macOS** (as the user who will be logged in at the Mac, **not** with sudo):
 
 ```bash
-gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/MobiDash/contents/scripts/install-node.sh | bash -s -- --hub-url http://hub.lab:4723
+gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/xenon-lab/contents/scripts/install-node.sh | bash -s -- --hub-url http://hub.lab:4723
 ```
 
 Both commands prompt for the token, with input hidden. To install without a terminal, run the
@@ -211,7 +211,7 @@ one-liner with `--upgrade`, or use the copy of `install-node.sh` that comes in e
 archive:
 
 ```bash
-gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/MobiDash/contents/scripts/install-node.sh | sudo bash -s -- --upgrade
+gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/xenon-lab/contents/scripts/install-node.sh | sudo bash -s -- --upgrade
 sudo bash install-node.sh --upgrade --version v0.3.0   # from a copy; drop sudo on macOS
 ```
 
@@ -221,7 +221,7 @@ An upgrade replaces the binary and helpers and restarts the service. It keeps th
 ## Uninstall
 
 ```bash
-gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/MobiDash/contents/scripts/install-node.sh | sudo bash -s -- --uninstall
+gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/xenon-lab/contents/scripts/install-node.sh | sudo bash -s -- --uninstall
 ```
 
 On macOS, drop `sudo`.

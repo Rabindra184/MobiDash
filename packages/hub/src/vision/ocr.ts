@@ -8,7 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import sharp from 'sharp';
 import Tesseract from 'tesseract.js';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { OcrWordBox } from './ocrTextMatch';
 
 const log = createLogger('Ocr');

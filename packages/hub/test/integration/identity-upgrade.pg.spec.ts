@@ -17,7 +17,7 @@ import type { AddressInfo } from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import request from 'supertest';
-import { disconnectDb, getDbClient } from '@xenon/core';
+import { disconnectDb, getDbClient } from '@xenon-device-management/core';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { createHubServer } from '../../src/server';
 import { FakeNode } from '../support/FakeNode';

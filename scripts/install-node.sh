@@ -21,7 +21,7 @@
 set -euo pipefail
 umask 077
 
-REPO="Rabindra184/MobiDash"
+REPO="Rabindra184/xenon-lab"
 DEFAULT_RELEASE_BASE="https://github.com/${REPO}/releases"
 
 log() { printf 'xenon-node install: %s\n' "$*" >&2; }

@@ -8,7 +8,7 @@
  * the timeline holds them (name, locator, status, W3C error and message; never a body, typed text,
  * a screenshot, a log or capabilities), after redaction. Every send is audited.
  */
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { AuditSink } from '../audit/AuditService';
 import type { AiResolver } from '../ai/AiSettingsService';
 import { AiProviderError, complete } from '../ai/providers';

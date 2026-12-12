@@ -56,7 +56,7 @@ import {
 import type { TestCaseReads } from '../testcases/TestCaseReads';
 import type { TestCaseService } from '../testcases/TestCaseService';
 import { endVerdictFromArgs, testRefFromArgs } from '../testcases/identity';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 
 const log = createLogger('V1SessionRouter');
 

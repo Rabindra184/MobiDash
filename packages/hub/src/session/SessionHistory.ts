@@ -1,4 +1,4 @@
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { DEFAULT_ORG_ID } from '../auth/principal';
 import { liveOwnershipLeaseSql } from '../lease/LeaseService';
 import type { AcquireResult } from '../lease/LeaseService';

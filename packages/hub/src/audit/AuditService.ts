@@ -1,4 +1,4 @@
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { currentAuditContext, SYSTEM_ACTOR, type AuditActor } from './context';
 
 const log = createLogger('Audit');

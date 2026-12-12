@@ -1,5 +1,5 @@
 // GENERATED from proto/node-v1/protocol.schema.json by scripts/generate-protocol.js.
-// Do not edit. Run `pnpm --filter @xenon/core proto:gen` after changing the schema.
+// Do not edit. Run `pnpm --filter @xenon-device-management/core proto:gen` after changing the schema.
 
 /**
  * Every message exchanged between a Xenon Hub and a Node agent on /ws/nodes. Source of truth for the TypeScript and Rust types (docs/adr/0003-node-protocol-v1.md). Unknown properties must be ignored by receivers.

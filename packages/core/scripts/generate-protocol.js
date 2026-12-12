@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Generates packages/core/src/protocol/v1.generated.ts from proto/node-v1/protocol.schema.json.
-// Run: pnpm --filter @xenon/core proto:gen   (add --check to fail when the file is stale)
+// Run: pnpm --filter @xenon-device-management/core proto:gen   (add --check to fail when the file is stale)
 const fs = require('fs');
 const path = require('path');
 const { compile } = require('json-schema-to-typescript');
@@ -51,7 +51,7 @@ async function main() {
   }
   const output =
     '// GENERATED from proto/node-v1/protocol.schema.json by scripts/generate-protocol.js.\n' +
-    '// Do not edit. Run `pnpm --filter @xenon/core proto:gen` after changing the schema.\n\n' +
+    '// Do not edit. Run `pnpm --filter @xenon-device-management/core proto:gen` after changing the schema.\n\n' +
     types +
     media +
     '\nexport const NODE_PROTOCOL_V1_SCHEMA = ' +
@@ -60,7 +60,7 @@ async function main() {
   if (process.argv.includes('--check')) {
     const current = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : '';
     if (current !== output) {
-      console.error('v1.generated.ts is stale; run `pnpm --filter @xenon/core proto:gen`.');
+      console.error('v1.generated.ts is stale; run `pnpm --filter @xenon-device-management/core proto:gen`.');
       process.exit(1);
     }
     return;

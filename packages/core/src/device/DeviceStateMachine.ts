@@ -1,6 +1,6 @@
 /**
  * Device state machines. Pure: no I/O, no clock. Callers persist the returned state in the same
- * transaction as whatever caused the event (see LeaseService in @xenon/hub).
+ * transaction as whatever caused the event (see LeaseService in @xenon-device-management/hub).
  *
  * A device has two independent states (docs/spec/device-lifecycle.md):
  * - its operational (lifecycle) state, `DeviceState`: what it is doing and who it is set aside for;

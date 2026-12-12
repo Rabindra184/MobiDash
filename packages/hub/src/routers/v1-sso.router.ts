@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { LoginRateLimiter } from '../auth/LoginRateLimiter';
 import { SlidingWindowLimiter } from '../auth/SlidingWindowLimiter';
 import { requirePermission } from '../auth/middleware';

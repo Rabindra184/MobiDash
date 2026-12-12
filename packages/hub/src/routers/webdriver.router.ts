@@ -1,4 +1,4 @@
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import express, { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import type { PrincipalResolver, ResolveOutcome } from '../auth/PrincipalResolver';

@@ -9,7 +9,7 @@ import express from 'express';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { AutomationService } from '../../src/automation/AutomationService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';

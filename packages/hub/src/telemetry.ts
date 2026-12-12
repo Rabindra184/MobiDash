@@ -1,4 +1,4 @@
-import { initTelemetry, shutdownTelemetry } from '@xenon/core';
+import { initTelemetry, shutdownTelemetry } from '@xenon-device-management/core';
 
 export { shutdownTelemetry };
 

@@ -7,7 +7,7 @@ import { targetOf } from '../support/deviceTarget';
 import { once } from 'events';
 import http from 'http';
 import type { AddressInfo } from 'net';
-import { ConnectionState, DeviceState } from '@xenon/core';
+import { ConnectionState, DeviceState } from '@xenon-device-management/core';
 import express from 'express';
 import request from 'supertest';
 import { listenLocal } from '../support/listenLocal';

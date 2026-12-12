@@ -1,4 +1,4 @@
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { AuditSink } from '../audit/AuditService';
 import type { AuditActor } from '../audit/context';
 import { DEFAULT_ORG_ID } from '../auth/principal';

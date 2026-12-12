@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { SessionCreator } from '../auth/sessionOwnership';
 import type { AcquireResult, LeaseService, LeasedDevice } from '../lease/LeaseService';
 import { LeaseNotHeldError, MAX_GROUP_SIZE, TeamQuotaError } from '../lease/LeaseService';

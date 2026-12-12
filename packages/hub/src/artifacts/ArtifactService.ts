@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { createLogger, type nodeProtocol } from '@xenon/core';
+import { createLogger, type nodeProtocol } from '@xenon-device-management/core';
 import type { ArtifactStore, UploadTarget } from './ArtifactStore';
 import { hexToBase64 } from './checksum';
 import { recordRecordingPart } from '../telemetry/tracing';

@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { nodeProtocol } from '@xenon/core';
+import { nodeProtocol } from '@xenon-device-management/core';
 import { cacheFrame, gopHasKeyframe } from '../../src/stream/gopCache';
 
 const frame = (flags: number, n: number) => Buffer.from([flags, 0, 0, 0, 0, 0, 0, 0, n, n]);

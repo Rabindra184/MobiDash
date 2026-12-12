@@ -16,7 +16,7 @@ import path from 'path';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import type { Request, Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { AuditSink } from '../audit/AuditService';
 import type { ArtifactService } from '../artifacts/ArtifactService';
 import { hiddenKindsFor } from '../artifacts/ArtifactService';

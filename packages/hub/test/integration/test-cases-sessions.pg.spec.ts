@@ -11,7 +11,7 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import * as sinon from 'sinon';
 import request from 'supertest';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { DEFAULT_ORG_ID, BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
 import { AutomationService } from '../../src/automation/AutomationService';

@@ -5,7 +5,7 @@
  */
 import { expect } from 'chai';
 import { randomUUID } from 'crypto';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { ArtifactService } from '../../src/artifacts/ArtifactService';
 import { capabilitiesReader } from '../../src/device/capabilities';
 import type { Principal } from '../../src/auth/principal';

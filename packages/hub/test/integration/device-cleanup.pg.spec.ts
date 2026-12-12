@@ -9,7 +9,7 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import type { AddressInfo } from 'net';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { DeviceAdminService } from '../../src/device/DeviceAdminService';
 import { DeviceCleanupService } from '../../src/device/DeviceCleanupService';
 import type { DeviceCleanupOptions } from '../../src/device/DeviceCleanupService';

@@ -15,7 +15,7 @@ fi
 TEST_COMMAND=$1
 CLI=${XENON_CLI:-"$(cd "$(dirname "$0")" && pwd)/../dist/cli.js"}
 if [ ! -f "$CLI" ]; then
-  echo "xenon-run: no CLI at $CLI: build it with 'pnpm --filter @xenon/cli build'" >&2
+  echo "xenon-run: no CLI at $CLI: build it with 'pnpm --filter @xenon-device-management/cli build'" >&2
   exit 2
 fi
 xenon() { node "$CLI" "$@"; }

@@ -8,7 +8,7 @@
  * it with no heal since the fix; the finds are recorded only for selectors being verified, so a
  * find costs a database write only then.
  */
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { audited, type AuditAction, type AuditSink } from '../audit/AuditService';
 import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { Principal } from '../auth/principal';

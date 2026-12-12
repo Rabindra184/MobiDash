@@ -9,8 +9,8 @@ import {
   createLogger,
   reportedConnectionEvent,
   transition,
-} from '@xenon/core';
-import type { nodeProtocol } from '@xenon/core';
+} from '@xenon-device-management/core';
+import type { nodeProtocol } from '@xenon-device-management/core';
 import { DEFAULT_ORG_ID } from '../auth/principal';
 import { deviceCauseTx } from '../device/deviceHistory';
 import { LeaseService } from '../lease/LeaseService';

@@ -202,10 +202,10 @@ model Device {
   ip                     String?  @default("")
 
   // Standalone device farm (docs/adr/0004). `id` is the stable handle leases point at;
-  // `lifecycleState` holds a DeviceState from @xenon/core.
+  // `lifecycleState` holds a DeviceState from @xenon-device-management/core.
   id                   String             @unique @default(uuid())
   lifecycleState       String             @default("DISCOVERED") @map("lifecycle_state")
-  /// A ConnectionState from @xenon/core: whether the Node can reach and use the device now.
+  /// A ConnectionState from @xenon-device-management/core: whether the Node can reach and use the device now.
   /// Independent of lifecycleState (docs/spec/device-lifecycle.md).
   connectionState      String             @default("DISCONNECTED") @map("connection_state")
   connectionChangedAt  DateTime?          @map("connection_changed_at")

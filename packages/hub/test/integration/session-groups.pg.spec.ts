@@ -7,7 +7,7 @@ import { expect } from 'chai';
 import { once } from 'events';
 import http from 'http';
 import type { AddressInfo } from 'net';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import {
   LeaseNotHeldError,
   LeaseService,

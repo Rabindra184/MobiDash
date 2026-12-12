@@ -1,4 +1,4 @@
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { ENDED_ACCESS_CHANGED, ENDED_NOT_ALLOWED } from '../events/LiveEvents';
 import type { Principal } from './principal';
 import type { RevokeReason } from './UserService';

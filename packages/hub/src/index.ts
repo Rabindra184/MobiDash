@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 
 const log = createLogger('Hub');
 
@@ -18,12 +18,12 @@ async function main(): Promise<void> {
     config,
     // Only consulted in production with no XENON_API_KEY; opens the database lazily.
     async () => {
-      const { getDbClient } = await import('@xenon/core');
+      const { getDbClient } = await import('@xenon-device-management/core');
       const { ApiKeyService } = await import('./auth/ApiKeyService');
       return new ApiKeyService(getDbClient()).hasUsableAdminKey();
     },
     async () => {
-      const { getDbClient } = await import('@xenon/core');
+      const { getDbClient } = await import('@xenon-device-management/core');
       const { UserService } = await import('./auth/UserService');
       return new UserService(getDbClient()).hasUsableAdminUser();
     },

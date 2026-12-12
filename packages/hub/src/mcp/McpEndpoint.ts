@@ -3,7 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { IncomingMessage } from 'http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { extractCredential } from '../auth/credentials';
 import type { PrincipalResolver, ResolveOutcome } from '../auth/PrincipalResolver';
 import { recordAddressDenied } from '../auth/middleware';

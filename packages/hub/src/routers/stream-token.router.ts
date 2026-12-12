@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { AuditSink } from '../audit/AuditService';
 import type { TeamVisibility } from '../teams/TeamVisibility';
 import { describeFailedRequest, requirePermission } from '../auth/middleware';
