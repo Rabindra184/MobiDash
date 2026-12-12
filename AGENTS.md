@@ -810,6 +810,10 @@ Running things locally:
   and `/wd/hub` to 4723, or to the Hub named by `XENON_DEV_HUB`).
 - Docker: `docker/docker-compose.yml` (single machine), `docker/docker-compose.multi.yml` (Hub plus
   Nodes), `bash docker/smoke-test.sh`. `docker/hub-entrypoint.sh` runs `prisma migrate deploy` first.
+  Both files run the images `docker.yml` pushes to GHCR on a release tag (`XENON_HUB_IMAGE` /
+  `XENON_NODE_IMAGE` override them). `scripts/install-hub.sh` installs a release's single-machine
+  file with generated secrets; test it with `scripts/test-install-hub.sh`, and keep every variable
+  that file reads in the script's `compose()` unset list.
 
 ## Checks before you say a change is done
 

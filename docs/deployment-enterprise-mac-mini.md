@@ -133,6 +133,7 @@ Build and pin your own images rather than pulling `latest`:
 git clone <your internal mirror of the repository>
 cd xenon-lab
 git checkout <release tag or reviewed commit>
+# Needs BuildKit (the buildx plugin); Docker's legacy builder refuses this Dockerfile.
 docker build -f docker/hub.Dockerfile -t registry.corp.example/xenon/hub:<tag> .
 docker push registry.corp.example/xenon/hub:<tag>
 ```

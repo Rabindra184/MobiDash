@@ -37,7 +37,8 @@ The Node must run natively (a container cannot see USB phones). Everything else 
 5. Install the tools (as `xenon`): Homebrew, then
 
    ```bash
-   brew install colima docker docker-compose git rust
+   brew install colima docker docker-compose docker-buildx git rust
+   # brew prints how to make docker find the compose and buildx plugins; do that once.
    xcode-select --install      # Xcode command line tools; full Xcode is needed for iOS phones
    brew services start colima
    ```
@@ -66,6 +67,7 @@ NODE_ENV=production
 XENON_SECRETS_KEY=$(openssl rand -hex 32)
 XENON_STREAM_TOKEN_SECRET=$(openssl rand -hex 32)
 XENON_PUBLIC_URL=http://<the Mac mini's address>:4723
+XENON_HUB_IMAGE=xenon/hub:latest
 EOF
 docker compose -f docker/docker-compose.yml --env-file docker/.env build \
   --build-arg APT_REFRESH="$(date -u +%F)"
@@ -75,6 +77,9 @@ docker compose -f docker/docker-compose.yml logs -f xenon     # wait until it is
 
 Notes:
 
+- `XENON_HUB_IMAGE` names the image built here. Without it the compose file runs the published
+  one, not your checkout. (To run a published release instead of building, use
+  `scripts/install-hub.sh`; see the README.)
 - There is no Node token to set: the Hub always accepts Nodes, and each Node enrolls with a
   single-use token you create in the dashboard (step 5).
 - `XENON_S3_PUBLIC_ENDPOINT` is where phones' recordings, logs and app builds are uploaded and

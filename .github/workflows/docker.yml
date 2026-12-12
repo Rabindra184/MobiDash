@@ -10,6 +10,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/docker.yml'
+      - 'scripts/install-hub.sh'
   push:
     tags:
       - 'v*'
@@ -70,6 +71,20 @@ jobs:
             -v "$PWD/docker/check-hub-burn-in.cjs:/check/check.cjs:ro" \
             "${{ matrix.tag }}" /check/check.cjs
 
+      # The installer, for real, against the image just built. Twice: a re-run must keep the
+      # secrets and leave a working stack.
+      - name: Install with scripts/install-hub.sh
+        if: matrix.dockerfile == 'docker/hub.Dockerfile'
+        run: |
+          install() {
+            scripts/install-hub.sh --dir "$RUNNER_TEMP/xenon-lab" \
+              --compose-file docker/docker-compose.yml --image "${{ matrix.tag }}"
+          }
+          install
+          cp "$RUNNER_TEMP/xenon-lab/.env" "$RUNNER_TEMP/env.first"
+          install
+          cmp "$RUNNER_TEMP/env.first" "$RUNNER_TEMP/xenon-lab/.env"
+
   build-and-push:
     name: Build & Push Docker Images
     if: startsWith(github.ref, 'refs/tags/v')
@@ -85,13 +100,13 @@ jobs:
       tag:     ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
     strategy:
+      # One image's failure must not cancel the other's push.
+      fail-fast: false
       matrix:
         include:
           - dockerfile: docker/hub.Dockerfile
-            image: ghcr.io/${{ github.repository }}/hub
             name: hub
           - dockerfile: docker/node-rust.Dockerfile
-            image: ghcr.io/${{ github.repository }}/node
             name: node
 
     steps:
@@ -107,12 +122,34 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
+      # A registry path must be lowercase and the owner's name is not. A pre-release tag
+      # (v1.2.0-rc.1) never moves latest, which installs and the compose files pull.
+      - name: Image name and tags
+        id: image
+        env:
+          NAME: ${{ matrix.name }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          image="$REGISTRY/${GITHUB_REPOSITORY,,}/$NAME"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          {
+            echo 'tags<<EOF'
+            echo "$image:$TAG"
+            case "$TAG" in *-*) ;; *) echo "$image:latest" ;; esac
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The arm64 half of each image runs its package installs (and the Node's Rust build) under
+      # emulation.
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -131,9 +168,7 @@ jobs:
           file: ${{ matrix.dockerfile }}
           push: true
           build-args: APT_REFRESH=${{ steps.day.outputs.day }}
-          tags: |
-            ${{ matrix.image }}:${{ steps.meta.outputs.tag }}
-            ${{ matrix.image }}:latest
+          tags: ${{ steps.image.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           platforms: linux/amd64,linux/arm64
@@ -142,7 +177,7 @@ jobs:
       - name: Build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ${{ matrix.image }}
+          subject-name: ${{ steps.image.outputs.image }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
@@ -153,7 +188,7 @@ jobs:
       # by digest so it describes exactly the image the tag points at.
       - name: SBOMs
         env:
-          IMAGE: ${{ matrix.image }}@${{ steps.build.outputs.digest }}
+          IMAGE: ${{ steps.image.outputs.image }}@${{ steps.build.outputs.digest }}
           NAME: ${{ matrix.name }}
         run: |
           mkdir -p sbom
@@ -178,7 +213,7 @@ jobs:
           gh release upload "$TAG" sbom/*.cdx.json --repo "$GITHUB_REPOSITORY" --clobber
 
   smoke-test:
-    name: Smoke Test (docker compose up)
+    name: Smoke Test (install the published Hub image)
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build-and-push
     runs-on: ubuntu-latest
@@ -189,42 +224,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Pull just-published hub image and alias as xenon/hub:latest
-        env:
-          GHCR_IMAGE: ghcr.io/${{ github.repository }}/hub
+      # No registry login, as for anyone installing: this fails while the package is private. The
+      # installer waits for /xenon/health and fails if it never answers.
+      - name: Install the just-published Hub image
         run: |
-          docker pull "${GHCR_IMAGE}:${IMAGE_TAG}"
-          docker tag  "${GHCR_IMAGE}:${IMAGE_TAG}" xenon/hub:latest
+          scripts/install-hub.sh --dir "$RUNNER_TEMP/xenon-lab" \
+            --compose-file docker/docker-compose.yml \
+            --image "$REGISTRY/${GITHUB_REPOSITORY,,}/hub:$IMAGE_TAG"
 
-      - name: Start services (postgres + hub) without rebuilding
-        env:
-          XENON_API_KEY: smoke-test-key
-        run: docker compose -f docker/docker-compose.yml up -d --no-build
-
-      - name: Wait for /xenon/health
-        run: |
-          for i in $(seq 1 30); do
-            if curl -sf http://localhost:4723/xenon/health; then
-              echo "Hub healthy on attempt $i"
-              exit 0
-            fi
-            echo "Attempt $i/30 not ready yet"
-            sleep 2
-          done
-          echo "Hub did not become healthy in 60s"
-          docker compose -f docker/docker-compose.yml logs
-          exit 1
+      - name: Logs
+        if: failure()
+        run: cd "$RUNNER_TEMP/xenon-lab" && docker compose logs
 
       - name: Tear down
         if: always()
-        run: docker compose -f docker/docker-compose.yml down -v
+        run: cd "$RUNNER_TEMP/xenon-lab" && docker compose down -v
 
   validate-compose:
     name: Validate Docker Compose Files

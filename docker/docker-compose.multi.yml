@@ -2,6 +2,10 @@
 # Usage:
 #   DB_PASSWORD=secret NODE_TOKEN=nodetoken API_KEY=apikey \
 #   docker compose -f docker/docker-compose.multi.yml up
+#
+# The Hub and Node images are the published ones; to build from this checkout instead:
+#   XENON_HUB_IMAGE=xenon/hub:latest XENON_NODE_IMAGE=xenon/node:latest \
+#   ... docker compose -f docker/docker-compose.multi.yml up --build
 
 services:
   postgres:
@@ -19,7 +23,7 @@ services:
       retries:  5
 
   hub:
-    image: xenon/hub:latest
+    image: ${XENON_HUB_IMAGE:-ghcr.io/rabindra184/xenon-lab/hub:latest}
     build:
       context: ..
       dockerfile: docker/hub.Dockerfile
@@ -48,7 +52,7 @@ services:
   # The Rust Node (crates/xenon-node). It enrolls once with the Hub's shared XENON_NODE_TOKEN into
   # org_default, or with an organisation's xne_… token, and keeps its credential in node-1-state.
   node-1:
-    image: xenon/node:latest
+    image: ${XENON_NODE_IMAGE:-ghcr.io/rabindra184/xenon-lab/node:latest}
     build:
       context: ..
       dockerfile: docker/node-rust.Dockerfile
