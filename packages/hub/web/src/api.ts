@@ -780,6 +780,10 @@ interface RawV1Node {
   enrolledAt?: string | null;
   deviceCount?: number;
   devicesBusy?: number;
+  drainedAt?: string | null;
+  drainReason?: string | null;
+  drained?: boolean;
+  revokedAt?: string | null;
   /** The Hub's verdict (docs/adr/0023); absent from an older Hub. */
   status?: 'online' | 'degraded' | 'offline';
   degradedReasons?: string[];
@@ -823,6 +827,10 @@ function adaptV1Node(raw: RawV1Node): DashboardNode {
     status,
     connected_at: null,
     platform: raw.hostPlatform ?? null,
+    drained_at: raw.drainedAt ?? null,
+    drain_reason: raw.drainReason ?? null,
+    drained: raw.drained ?? false,
+    revoked_at: raw.revokedAt ?? null,
     protocol_version: raw.protocolVersion ?? null,
     enrolled_at: raw.enrolledAt ? new Date(raw.enrolledAt).getTime() : null,
     degraded_reasons: raw.degradedReasons ?? [],
@@ -997,6 +1005,13 @@ function adaptApp(raw: RawAppRecord): AppRecord {
 // ───────── Fetchers ─────────
 export const fetchNodes = (): Promise<DashboardNode[]> =>
   apiFetch<RawV1Node[]>('/v1/nodes').then((r) => r.map(adaptV1Node));
+export type NodeChange = 'drain' | 'undrain' | 'revoke' | 'restore';
+/** Drain, undrain, revoke or restore one Node (docs/adr/0063). */
+export const changeNode = (id: string, change: NodeChange, reason?: string): Promise<unknown> => {
+  const path = `/v1/nodes/${encodeURIComponent(id)}`;
+  if (change === 'undrain') return apiFetch(`${path}/drain`, { method: 'DELETE' });
+  return apiFetch(`${path}/${change}`, jsonBody('POST', change === 'drain' ? { reason } : {}));
+};
 export const fetchDevices = (): Promise<DashboardDevice[]> =>
   apiFetch<RawV1Device[]>('/v1/devices').then((r) => r.map(adaptV1Device));
 

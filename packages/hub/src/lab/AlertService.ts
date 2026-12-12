@@ -158,11 +158,21 @@ export class AlertService {
     const out: Condition[] = [];
     const nodes = await this.db.node.findMany({
       where: { organizationId: orgId },
-      select: { id: true, name: true, status: true, lastHeartbeatAt: true, createdAt: true },
+      select: {
+        id: true,
+        name: true,
+        status: true,
+        lastHeartbeatAt: true,
+        createdAt: true,
+        drainedAt: true,
+        revokedAt: true,
+      },
     });
     const up = new Map<string, boolean>(nodes.map((n: any) => [n.id, nodeIsUp(n, now)]));
     if (settings.nodeOfflineMinutes > 0) {
       for (const n of nodes) {
+        // Taken out of service on purpose (ADR-0063): being offline is expected.
+        if (n.drainedAt || n.revokedAt) continue;
         const since = (n.lastHeartbeatAt ?? n.createdAt).getTime();
         if (!up.get(n.id) && now - since > settings.nodeOfflineMinutes * 60_000) {
           out.push({

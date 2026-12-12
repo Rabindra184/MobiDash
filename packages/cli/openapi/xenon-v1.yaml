@@ -452,6 +452,100 @@ paths:
                 items: { $ref: '#/components/schemas/Node' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /xenon/api/v1/nodes/{nodeId}/drain:
+    post:
+      operationId: drainNode
+      tags: [Nodes]
+      summary: Stop granting new work on a Node's devices
+      description: What is already held goes on. `drained` in the Node list says when it is safe to take down.
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      x-xenon-permissions: ['nodes:enroll']
+      parameters:
+        - { name: nodeId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, description: Kept with the Node, cut to 200 characters }
+      responses:
+        '200':
+          description: The Node's state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NodeState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: undrainNode
+      tags: [Nodes]
+      summary: Take a Node out of draining
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      x-xenon-permissions: ['nodes:enroll']
+      parameters:
+        - { name: nodeId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The Node's state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NodeState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /xenon/api/v1/nodes/{nodeId}/revoke:
+    post:
+      operationId: revokeNode
+      tags: [Nodes]
+      summary: Revoke a Node
+      description: Removes its credential, ends every lease on its devices and drops its connection.
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      x-xenon-permissions: ['nodes:enroll']
+      parameters:
+        - { name: nodeId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The Node's state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NodeState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /xenon/api/v1/nodes/{nodeId}/restore:
+    post:
+      operationId: restoreNode
+      tags: [Nodes]
+      summary: Let a revoked Node's name enroll again
+      description: It still needs a new enrollment token.
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      x-xenon-permissions: ['nodes:enroll']
+      parameters:
+        - { name: nodeId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The Node's state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NodeState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /xenon/api/v1/sessions/{sessionId}:
     get:
       operationId: getSession
@@ -7587,7 +7681,7 @@ components:
         state: { type: string, enum: [scheduled, delayed, active, ended, missed, cancelled] }
         delayReason:
           type: [string, 'null']
-          enum: [in_use, offline, maintenance, quarantined, team_limit, not_allowed, null]
+          enum: [in_use, offline, draining, maintenance, quarantined, team_limit, not_allowed, null]
         note: { type: [string, 'null'] }
         leaseId: { type: [string, 'null'], description: The reservation lease while active }
     BookingCreate:
@@ -7654,6 +7748,19 @@ components:
         enrolledAt: { type: string, format: date-time }
         deviceCount: { type: integer }
         devicesBusy: { type: integer }
+        drainedAt: { type: [string, 'null'], format: date-time }
+        drainReason: { type: [string, 'null'] }
+        drained: { type: boolean, description: Draining and holding nothing }
+        revokedAt: { type: [string, 'null'], format: date-time }
+    NodeState:
+      type: object
+      required: [id, name, drainedAt, drainReason, revokedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        drainedAt: { type: [string, 'null'], format: date-time }
+        drainReason: { type: [string, 'null'] }
+        revokedAt: { type: [string, 'null'], format: date-time }
     SessionCreate:
       type: object
       properties:

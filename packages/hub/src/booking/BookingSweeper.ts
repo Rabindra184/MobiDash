@@ -44,6 +44,7 @@ const END_SLACK_MS = 1_000;
 export type DelayReason =
   | 'in_use'
   | 'offline'
+  | 'draining'
   | 'maintenance'
   | 'quarantined'
   | 'team_limit'
@@ -369,7 +370,9 @@ export class BookingSweeper {
       `SELECT d.connection_state AS "connectionState", d.lifecycle_state AS "lifecycleState",
               EXISTS (SELECT 1 FROM device_pool_devices pd
                        WHERE pd.organization_id = d.organization_id AND pd.udid = d.udid
-                         AND NOT ${poolAllows('pd.pool_id', '$2', '$3', '$4')}) AS refused
+                         AND NOT ${poolAllows('pd.pool_id', '$2', '$3', '$4')}) AS refused,
+              EXISTS (SELECT 1 FROM nodes n WHERE n.id = d.node_id
+                       AND n.drained_at IS NOT NULL AND n.revoked_at IS NULL) AS draining
          FROM "Device" d WHERE d.id = $1`,
       b.deviceId,
       b.ownerType,
@@ -378,6 +381,7 @@ export class BookingSweeper {
     );
     if (!d) return 'in_use';
     if (d.refused) return 'not_allowed';
+    if (d.draining) return 'draining';
     if (d.connectionState !== 'CONNECTED') return 'offline';
     if (d.lifecycleState === 'MAINTENANCE') return 'maintenance';
     if (d.lifecycleState === 'QUARANTINED') return 'quarantined';

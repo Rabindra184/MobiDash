@@ -103,7 +103,8 @@ export class LabService {
 
   private async nodes(orgId: string) {
     const rows = await this.db.node.findMany({
-      where: { organizationId: orgId },
+      // A revoked Node is no longer part of the lab (ADR-0063).
+      where: { organizationId: orgId, revokedAt: null },
       orderBy: { name: 'asc' },
       select: {
         id: true,

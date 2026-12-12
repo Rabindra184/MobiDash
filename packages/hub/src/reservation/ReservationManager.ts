@@ -187,6 +187,14 @@ export class ReservationManager {
     await this.assertOnPool(orgId, udid, owner, ownerType, team);
     const [winner] = await this.leases.listActive(orgId, 'RESERVATION', udid, 'reservation');
     if (winner) throw alreadyReserved(udid, winner);
+    const held = device.nodeId
+      ? await this.prisma.node.findUnique({
+          where: { id: device.nodeId },
+          select: { drainedAt: true, revokedAt: true },
+        })
+      : null;
+    if (held?.revokedAt) throw new Error(`Device ${udid}'s Node was revoked. Cannot reserve.`);
+    if (held?.drainedAt) throw new Error(`Device ${udid}'s Node is draining. Cannot reserve.`);
     if (device.connectionState && device.connectionState !== 'CONNECTED') {
       const word = device.connectionState === 'NOT_READY' ? 'not ready' : 'disconnected';
       throw new Error(`Device ${udid} is ${word}. Cannot reserve.`);

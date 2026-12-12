@@ -53,7 +53,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | NOD-007 | Resource monitoring                             | P1  | 🟡     | CPU load, memory, disk; macOS + Linux only                             |
 | NOD-008 | Reconnection                                    | P0  | ✅     | jittered backoff                                                       |
 | NOD-009 | Restart and device reconciliation               | P0  | ✅     | leases survive Node restarts                                           |
-| NOD-010 | Draining before maintenance                     | P1  | ⬜     |                                                                        |
+| NOD-010 | Draining before maintenance                     | P1  | ✅     | drain and revoke, ADR-0063                                             |
 | NOD-011 | Remote configuration                            | P1  | ⬜     |                                                                        |
 | NOD-012 | Upgrades and version management                 | P1  | ⬜     |                                                                        |
 | NOD-013 | Capability registration                         | P0  | ✅     | commands per Node, capabilities per device                             |

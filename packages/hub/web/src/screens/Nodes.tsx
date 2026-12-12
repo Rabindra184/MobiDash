@@ -26,9 +26,11 @@ import { fetchDevices, fetchNodes, useResource } from '../api';
 import { useMe } from '../LoginGate';
 import type { DashboardDevice, DashboardNode } from '../types';
 import { degradedLabel } from '../health';
+import { needsAttention } from '../nodeModel';
 import { formatBytes } from '../format';
 import { Page, sectionStyle } from './Account';
 import { EnrollmentTokens } from './NodeEnrollment';
+import { NodeMaintenance, maintenanceLabel } from './NodeMaintenance';
 import { primaryStatus } from './Devices';
 
 type NodeStatus = DashboardNode['status'];
@@ -141,7 +143,7 @@ export const NodesScreen = () => {
   );
   const onNewest = newest ? versions.filter((v) => v === newest).length : 0;
   const attention = nodes
-    .filter((n) => n.status !== 'healthy')
+    .filter(needsAttention)
     .sort((a, b) => Number(a.status === 'offline') - Number(b.status === 'offline'));
 
   const platformOptions = useMemo(() => {
@@ -282,9 +284,7 @@ export const NodesScreen = () => {
           </div>
           {attention.length === 0 ? (
             <p className="m-0 px-5 pb-5 text-sm text-text-muted">
-              {loading && nodes.length === 0
-                ? 'Reading Nodes…'
-                : 'Every Node is reachable and healthy.'}
+              {loading && nodes.length === 0 ? 'Reading Nodes…' : 'No Node needs attention.'}
             </p>
           ) : (
             <ul className="m-0 max-h-[220px] list-none overflow-y-auto p-0 px-2 pb-3">
@@ -485,6 +485,11 @@ export const NodesScreen = () => {
                         <Status tone={TONE[n.status].tone} size="sm">
                           {TONE[n.status].label}
                         </Status>
+                        {maintenanceLabel(n) && (
+                          <div className="text-xs font-medium leading-4 text-text-secondary">
+                            {maintenanceLabel(n)}
+                          </div>
+                        )}
                         <div
                           className="text-xs leading-4"
                           style={{
@@ -588,6 +593,7 @@ export const NodesScreen = () => {
           node={open}
           devices={devices.filter((d) => d.node_id === open.id)}
           onClose={() => setOpenId(null)}
+          onChanged={can('nodes:enroll') ? refetch : null}
         />
       )}
     </Page>
@@ -634,10 +640,13 @@ function NodeDrawer({
   node,
   devices,
   onClose,
+  onChanged,
 }: {
   node: DashboardNode;
   devices: DashboardDevice[];
   onClose: () => void;
+  /** Null for a viewer who may not drain or revoke. */
+  onChanged: (() => void) | null;
 }) {
   useEscapeToClose(onClose);
   const h = node.host_health;
@@ -785,6 +794,7 @@ function NodeDrawer({
             ))}
           </dl>
         </section>
+        {onChanged && <NodeMaintenance key={node.id} node={node} onChanged={onChanged} />}
       </div>
     </aside>
   );

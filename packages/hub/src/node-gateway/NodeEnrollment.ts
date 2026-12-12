@@ -280,7 +280,15 @@ export class NodeEnrollmentService {
   }
 
   /** Enrolling an existing name replaces its credential and pin: the old holder is locked out. */
-  private writeNode(tx: any, request: EnrollmentRequest, orgId: string) {
+  private async writeNode(tx: any, request: EnrollmentRequest, orgId: string) {
+    // Locked, so a revocation committing meanwhile cannot be overwritten (ADR-0063).
+    const [held] = await tx.$queryRawUnsafe(
+      `SELECT revoked_at AS "revokedAt" FROM nodes WHERE name = $1 FOR UPDATE`,
+      request.name,
+    );
+    if (held?.revokedAt) {
+      throw new Refusal('this Node was revoked; restore it before enrolling it again');
+    }
     const identity = {
       credentialHash: request.credentialHash,
       certificateSha256: request.certificateSha256,
