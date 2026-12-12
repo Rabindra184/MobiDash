@@ -648,7 +648,7 @@ pnpm build                      # turbo build, all packages
 pnpm test                       # turbo test (never cached)
 pnpm lint                       # ESLint 9 flat config (src only; test files are not linted)
 pnpm --filter @xenon/hub test   # one package
-pnpm --filter @xenon/hub exec mocha --no-config -r ts-node/register --exit test/config.spec.ts   # one file (--no-config: the mocharc globs every spec)
+pnpm --filter @xenon/hub exec mocha --no-config -r ts-node/register -r ./test/support/supertestLoopback.ts --exit test/config.spec.ts   # one file (--no-config: the mocharc globs every spec)
 
 pnpm --filter @xenon/core exec prisma migrate dev
 pnpm --filter @xenon/core exec prisma generate
