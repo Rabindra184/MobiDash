@@ -310,4 +310,4 @@ X yet?". A few limits to know up front:
 
 ## License
 
-Proprietary. © XAenon. All rights reserved.
+[Apache License 2.0](LICENSE). Copyright 2026 Rabindra Biswal and Xenon contributors; see [NOTICE](NOTICE).

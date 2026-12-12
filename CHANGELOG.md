@@ -14,6 +14,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Licence**: Xenon is now under the Apache License 2.0 (`LICENSE`, `NOTICE`). Before this the
+  README said proprietary.
 - **Drain and revoke a Node** (ADR-0063) from the Nodes page or
   `/xenon/api/v1/nodes/:nodeId/drain|revoke|restore`, with `nodes:enroll`. Needs the migration
   `20261208100000_node_drain_revoke`. A revoked Node's name cannot enroll until it is restored.

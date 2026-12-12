@@ -1,6 +1,7 @@
 {
   "name": "@xenon-device-management/core",
   "version": "0.2.0",
+  "license": "Apache-2.0",
   "description": "Shared Hub code for Xenon Lab: device state machine, Hub-Node protocol v1, Prisma schema, logger and telemetry",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
