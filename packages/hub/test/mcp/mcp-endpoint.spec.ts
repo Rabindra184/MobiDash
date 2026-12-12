@@ -27,7 +27,9 @@ function agent(role: Principal['role'], scopes: Principal['scopes']): Principal 
   };
 }
 
-function hub(opts: { publicUrl?: string; principal?: Principal; reports?: object } = {}) {
+function hub(
+  opts: { publicUrl?: string; principal?: Principal; reports?: object; apps?: object } = {},
+) {
   const resolver = new PrincipalResolver({
     bootstrapKey: 'boot',
     devMode: false,
@@ -51,6 +53,7 @@ function hub(opts: { publicUrl?: string; principal?: Principal; reports?: object
         automation: { command: async () => ({ status: 200, body: '{}' }) } as any,
         // Listing never calls a reader, so an empty stand-in is enough.
         reports: opts.reports as any,
+        apps: opts.apps as any,
         bootstrapKeySet: true,
         hubVersion: 'test',
       }),
@@ -150,5 +153,22 @@ describe('/xenon/mcp sign-in', () => {
       'xenon_build_report',
       'xenon_session_report',
     ]);
+  });
+
+  it('lists the app library only to a grant holding artifacts:read', async () => {
+    const list = async (scopes: Principal['scopes']) =>
+      toolNames(
+        await request(hub({ principal: agent('engineer', scopes), apps: { list: async () => [] } }))
+          .post('/xenon/mcp')
+          .set(RPC)
+          .set('Authorization', `Bearer ${ACCESS}`)
+          .send(LIST)
+          .expect(200),
+      );
+
+    expect(await list(['devices:read', 'sessions:create'])).to.not.include('xenon_list_apps');
+    expect(await list(['devices:read', 'sessions:create', 'artifacts:read'])).to.include(
+      'xenon_list_apps',
+    );
   });
 });

@@ -5,6 +5,19 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+### Added
+
+- **AI agents can test the team's own app** (`xenon_list_apps`, INT-018, ADR-0030 amended). An
+  agent could lease a phone and start a session over `/xenon/mcp`, but no tool named a build in
+  the app library, so it could only drive apps already on the phone. The new tool lists the
+  library as the caller (a team's builds only to its members), newest first, each with the
+  `xenon://<id>` to pass as `appium:app` (ADR-0060), its build target and, for an iPhone build,
+  whether its provisioning profile has expired or lists only some phones. It needs `artifacts:read` and is served only where
+  artifact storage is configured; `xenon_session_capabilities` and the server's instructions now
+  say how to name a build. Uploading stays with `xenon apps upload`.
+  An agent's WebDriver token (`xwd1.`) now carries its minter's `artifacts:read`, without which
+  every session naming a library build through MCP was refused 403.
+
 ### Fixed
 
 - **The Hub and the Node report their release.** v0.4.1's Node said `0.1.0` and its Hub image

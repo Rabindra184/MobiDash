@@ -217,9 +217,11 @@ export class PrincipalResolver {
     if (!minter || minter.orgId !== claims.org) return null;
     if (minter.actor.type !== claims.act.t || minter.actor.id !== claims.act.id) return null;
     if (!can(minter, 'sessions:create')) return null;
-    const scopes = (['sessions:create', 'devices:control'] as Permission[]).filter((perm) =>
-      can(minter, perm),
-    );
+    // artifacts:read: a session may name a library build as `xenon://<id>` (ADR-0060), which the
+    // library reads as the caller; every route that serves artifacts is outside /wd/hub.
+    const scopes = (
+      ['sessions:create', 'devices:control', 'artifacts:read'] as Permission[]
+    ).filter((perm) => can(minter, perm));
     return {
       orgId: minter.orgId,
       actor: minter.actor,

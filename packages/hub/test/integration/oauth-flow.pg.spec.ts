@@ -31,8 +31,13 @@ const READ_ONLY_TOOLS = [
   'xenon_list_devices',
   'xenon_selector_health',
 ];
-/** A viewer who also consented to `artifacts:read` reads the run reports as well. */
-const VIEWER_TOOLS = [...READ_ONLY_TOOLS, 'xenon_build_report', 'xenon_session_report'].sort();
+/** A viewer who also consented to `artifacts:read` reads the run reports and the app library. */
+const VIEWER_TOOLS = [
+  ...READ_ONLY_TOOLS,
+  'xenon_build_report',
+  'xenon_list_apps',
+  'xenon_session_report',
+].sort();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Browser {

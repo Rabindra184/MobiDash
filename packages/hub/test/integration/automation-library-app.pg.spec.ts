@@ -27,6 +27,8 @@ import type { ArtifactStorageConfig } from '../../src/artifacts/config';
 import { AuditService } from '../../src/audit/AuditService';
 import { categorizeFailure } from '../../src/failures/failureCategories';
 import type { Principal } from '../../src/auth/principal';
+import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
+import { StreamTokens } from '../../src/auth/StreamTokens';
 import { DeviceAdminService } from '../../src/device/DeviceAdminService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
@@ -357,6 +359,38 @@ const engineer = (extra: Partial<Principal> = {}): Principal => ({
 
       await automation.command(engineer(), 'DELETE', appiumId, '');
       expect(commandsOf('automation.stop')).to.have.length(1);
+    });
+
+    it("installs it for an agent's WebDriver token, as xenon_list_apps tells it to (ADR-0030)", async () => {
+      await start();
+      const app = await seedApp();
+      // The credential in xenon_session_capabilities' remoteServerUrl, resolved as /wd/hub does.
+      const tokens = new StreamTokens(['t'.repeat(32)]);
+      const { token } = tokens.mintWebDriver(
+        engineer({ keyId: 'key-agent' }),
+        { kind: 'key', keyId: 'key-agent' },
+        60_000,
+      );
+      const resolver = new PrincipalResolver({
+        bootstrapKey: null,
+        devMode: false,
+        streamTokens: tokens,
+        minters: {
+          keyById: async (id) => (id === 'key-agent' ? engineer({ keyId: 'key-agent' }) : null),
+          sessionById: async () => null,
+          user: async () => null,
+        },
+      });
+      const agent = (await resolver.resolve({ kind: 'webdriver_token', token }))!;
+      expect(agent.via).to.equal('webdriver_token');
+
+      const reply = await create(
+        { platformName: 'Android', 'appium:app': `xenon://${app.id}` },
+        agent,
+      );
+      expect(reply.status, reply.body).to.equal(200);
+      expect(forwarded()['appium:app']).to.equal(`${FAKE_PATHS}/${app.id}.apk`);
+      await automation.command(agent, 'DELETE', body(reply).value.sessionId, '');
     });
 
     it('reads the reference from inside appium:options, with an upper-case bare id', async () => {

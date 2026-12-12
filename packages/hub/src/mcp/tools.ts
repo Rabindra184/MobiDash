@@ -22,6 +22,8 @@ import {
   TEXT_MAX,
 } from './runReports';
 import { RecordingControlError, type RecordingControl } from '../recordings/RecordingControl';
+// Types only: the library's module loads the artifact store, which this one must not need.
+import type { AppLibraryError, AppLibraryService, AppView } from '../apps/AppLibraryService';
 
 /**
  * The tools `/xenon/mcp` serves (docs/adr/0030), ported from the Xenon plugin with its names,
@@ -30,7 +32,8 @@ import { RecordingControlError, type RecordingControl } from '../recordings/Reco
  * permissions and the audit trail are the caller's, exactly as on REST.
  *
  * `xenon_start_recording` and `xenon_stop_recording` record the caller's own session on a phone
- * mid-session (docs/adr/0048). The two run reports (`runReports.ts`) are Xenon's own.
+ * mid-session (docs/adr/0048). The two run reports (`runReports.ts`) and `xenon_list_apps` (the
+ * builds a session names as `xenon://<id>`, docs/adr/0060) are Xenon's own.
  */
 
 /** Who calls, and where they reached this Hub. */
@@ -66,6 +69,11 @@ export interface McpToolDeps {
   reports?: ReportReaders | null;
   /** On-demand recording (docs/adr/0048); without it the recording tools answer unsupported. */
   recording?: Pick<RecordingControl, 'start' | 'stop'> | null;
+  /**
+   * The app library (XEN-111); without it (no artifact storage) `xenon_list_apps` is not served,
+   * since a `xenon://` build could not be installed either (ADR-0060).
+   */
+  apps?: Pick<AppLibraryService, 'list'> | null;
   /** Signs the WebDriver token `xenon_session_capabilities` hands out. */
   tokens: StreamTokens;
   /** True when `XENON_API_KEY` is set: a bootstrap caller is then the key, else open dev mode. */
@@ -404,7 +412,13 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
       'leaseToken: the capabilities then name that device and its lease. remoteServerUrl carries ' +
       'a credential that works only for WebDriver on this lab; expiresAt (epoch ms) is when it ' +
       'ends: a day at most, never later than the credential you connected with. Ask again for ' +
-      'each new session.',
+      'each new session.' +
+      // Named only where the library is served: a reference would be refused without it.
+      (deps.apps
+        ? ' To test a build from the lab\'s app library, pass "appium:app": "xenon://<appId>" ' +
+          '(from xenon_list_apps) with its platformName: the lab installs it before the session ' +
+          'starts.'
+        : ''),
     params: z.object({
       authToken: AUTH_TOKEN,
       lockId: z
@@ -505,6 +519,7 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     sessionCapabilities,
     ...(deps.automation ? [executeScriptTool(db, deps.automation)] : []),
     ...recordingTools(db, deps.recording),
+    ...(deps.apps ? [listAppsTool(deps.apps)] : []),
     // Before the healing check below: a report only lists fewer heals without healing.
     ...(deps.reports ? reportTools(deps.reports) : []),
   ];
@@ -579,6 +594,115 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
   };
 
   return [...tools, healingEvents, selectorHealth];
+}
+
+const APPS_DEFAULT = 20;
+const APPS_MAX = 50;
+
+const isLibraryError = (err: unknown): err is AppLibraryError =>
+  err instanceof Error && err.name === 'AppLibraryError' && typeof (err as any).code === 'string';
+
+/**
+ * One library build as an agent needs it: what it is, and the reference that installs it in a
+ * session. Checksums, the stored file and the uploader are the dashboard's, not an agent's.
+ */
+function agentAppView(app: AppView, now: number) {
+  const profile =
+    app.signing && app.signing.platform === 'ios' && 'profile' in app.signing
+      ? app.signing.profile
+      : null;
+  const ends = profile ? Date.parse(profile.expiresAt) : NaN;
+  return {
+    appId: app.id,
+    app: `xenon://${app.id}`,
+    name: app.name,
+    platform: app.platform,
+    packageId: app.packageId,
+    version: app.version,
+    buildNumber: app.buildNumber,
+    buildTarget: app.buildTarget,
+    uploadedAt: app.createdAt,
+    teamId: app.teamId,
+    // A session with an expired profile's build is refused before any phone is leased, and one
+    // limited to listed phones goes only to those. The phones themselves are not named: the list
+    // may hold phones a team pool hides from the caller.
+    ...(profile && {
+      profile: {
+        kind: profile.kind,
+        expiresAt: profile.expiresAt,
+        // null: an expiry that does not read as a time, which the lab cannot judge either.
+        expired: Number.isNaN(ends) ? null : ends <= now,
+        anyDevice: profile.devices === 'all',
+      },
+    }),
+  };
+}
+
+/**
+ * `xenon_list_apps`: the organisation's library builds the caller may see (a team's only to its
+ * members, ADR-0038), newest first, so an agent can test its own app by naming it in
+ * `appium:app` (ADR-0060). Reading only; uploads stay with the CLI and the dashboard.
+ */
+function listAppsTool(apps: NonNullable<McpToolDeps['apps']>): McpTool {
+  return {
+    name: 'xenon_list_apps',
+    // What the library's own list and a session that installs a build both ask.
+    permission: 'artifacts:read',
+    description:
+      "The builds in this lab's app library, newest first: the apps you can test. Returns " +
+      '{apps, truncated}; each app is {appId, app, name, platform, packageId, version, ' +
+      'buildNumber, buildTarget, uploadedAt, teamId, profile?}. To test one, put its app value ' +
+      '(xenon://<appId>) as "appium:app" in the capabilities you give xenon_session_capabilities, ' +
+      'with its platformName: the lab installs that build on the phone before the session starts. ' +
+      'buildTarget simulator installs only on an iOS simulator, device only on a real phone. ' +
+      'profile (iPhone builds) says when its provisioning profile ends (an expired one is ' +
+      'refused) and anyDevice: when false, it installs only on the phones its profile lists, so ' +
+      'lease none and let the lab pick one, or expect a leased phone outside the list to be refused. ' +
+      `At most ${APPS_MAX} (${APPS_DEFAULT} when limit is left out); truncated when there are ` +
+      'more: narrow by platform or packageId. Builds are uploaded with `xenon apps upload` or on ' +
+      'the dashboard, not here.',
+    params: z.object({
+      authToken: AUTH_TOKEN,
+      platform: z.enum(['android', 'ios']).optional().describe('Only builds for this platform.'),
+      packageId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Only builds of this app: its Android package or iOS bundle id, exactly.'),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(APPS_MAX)
+        .optional()
+        .describe(`At most this many, newest first; ${APPS_DEFAULT} when left out.`),
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    async run(args, { principal }) {
+      const limit: number = args.limit ?? APPS_DEFAULT;
+      let rows: AppView[];
+      try {
+        // One more than shown, to know whether there are more.
+        rows = await apps.list(
+          principal.orgId,
+          {
+            ...(args.platform !== undefined && { platform: args.platform }),
+            ...(args.packageId !== undefined && { packageId: args.packageId }),
+            limit: limit + 1,
+          },
+          principal,
+        );
+      } catch (err) {
+        if (isLibraryError(err)) throw new ToolRefusal(err.code, err.message);
+        throw err;
+      }
+      const now = Date.now();
+      return {
+        apps: rows.slice(0, limit).map((row) => agentAppView(row, now)),
+        truncated: rows.length > limit,
+      };
+    },
+  };
 }
 
 /** How a run went, for an agent that ran a suite itself: one build, then each failed session. */
@@ -1016,6 +1140,11 @@ export function instructionsFor(tools: readonly McpTool[]): string {
   if (has('xenon_acquire_device')) {
     steps.push(
       'xenon_acquire_device: lease the phone when a specific one matters. Keep its udid, lockId and leaseToken. Without a lease the lab picks any free phone that matches the capabilities.',
+    );
+  }
+  if (has('xenon_list_apps')) {
+    steps.push(
+      'xenon_list_apps: find the build of the app to test. Name it to xenon_session_capabilities as "appium:app": "xenon://<appId>" with its platformName, and the lab installs it on the phone. Skip this for an app already on the phone (name its package or bundle id instead).',
     );
   }
   if (has('xenon_session_capabilities')) {
