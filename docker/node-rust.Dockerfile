@@ -18,9 +18,13 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
 
 # Cache mounts keep the registry and build tree between local builds; the binary is copied out
-# because the target directory is not part of the image.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+# because the target directory is not part of the image. A multi-arch build runs this once per
+# platform at the same time: each gets caches of its own (a shared registry cache failed v0.4.0's
+# image with "File exists" while two builds unpacked one crate, and a shared target directory
+# would mix two architectures' objects).
+ARG TARGETPLATFORM
+RUN --mount=type=cache,id=xenon-node-cargo-registry-${TARGETPLATFORM},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=xenon-node-target-${TARGETPLATFORM},target=/src/target,sharing=locked \
     cargo build --release --locked -p xenon-node \
  && cp target/release/xenon-node /usr/local/bin/xenon-node
 
