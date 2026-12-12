@@ -1,7 +1,7 @@
 # Xenon Node (the Rust agent, crates/xenon-node) for a Linux host with Android devices on USB.
 # iOS devices need a macOS Node (ADR-0006, ADR-0021) and are not served from this image.
 #
-#   docker build -f docker/node-rust.Dockerfile -t xenon/node .
+#   docker build -f docker/node-rust.Dockerfile -t xenon/node .     # BuildKit (buildx) only
 #   docker run --privileged -v /dev/bus/usb:/dev/bus/usb -v xenon-node:/var/lib/xenon \
 #     -e XENON_HUB_URL=http://hub:4723 -e XENON_ENROLLMENT_TOKEN=... xenon/node
 #
@@ -11,18 +11,48 @@
 
 # ── Build stage ───────────────────────────────────────────────
 # No rust-toolchain file pins a version; this is the toolchain the workspace is tested with.
-FROM rust:1.100-slim-bookworm AS builder
+# The builder runs on the build machine's own architecture and cross-compiles for the target one:
+# under emulation the compile is slow, and its C compiler (ring) crashed with SIGSEGV.
+FROM --platform=$BUILDPLATFORM rust:1.100-slim-bookworm AS builder
+
+ARG BUILDARCH
+ARG TARGETARCH
+# The Rust target and C compiler for TARGETARCH, kept in /build-target for the build step. The
+# image's own gcc serves a native build; otherwise Debian's cross gcc and target libc.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) triple=x86_64-unknown-linux-gnu; gnu=x86-64-linux-gnu; cc=x86_64-linux-gnu-gcc ;; \
+      arm64) triple=aarch64-unknown-linux-gnu; gnu=aarch64-linux-gnu; cc=aarch64-linux-gnu-gcc ;; \
+      *) echo "no Node image for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    if [ "$TARGETARCH" = "$BUILDARCH" ]; then \
+      cc=gcc; \
+    else \
+      apt-get update; \
+      apt-get install -y --no-install-recommends "gcc-$gnu" "libc6-dev-$TARGETARCH-cross"; \
+      rm -rf /var/lib/apt/lists/*; \
+      rustup target add "$triple"; \
+    fi; \
+    printf '%s %s\n' "$triple" "$cc" > /build-target
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
 
 # Cache mounts keep the registry and build tree between local builds; the binary is copied out
-# because the target directory is not part of the image.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p xenon-node \
- && cp target/release/xenon-node /usr/local/bin/xenon-node
+# because the target directory is not part of the image. A multi-arch build runs this once per
+# platform at the same time: each gets caches of its own (a shared registry cache failed v0.4.0's
+# image with "File exists" while two builds unpacked one crate).
+ARG TARGETPLATFORM
+RUN --mount=type=cache,id=xenon-node-cargo-registry-${TARGETPLATFORM},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=xenon-node-target-${TARGETPLATFORM},target=/src/target,sharing=locked \
+    set -eu; \
+    read -r triple cc < /build-target; \
+    upper=$(printf '%s' "$triple" | tr 'a-z-' 'A-Z_'); \
+    lower=$(printf '%s' "$triple" | tr '-' '_'); \
+    env "CARGO_TARGET_${upper}_LINKER=$cc" "CC_${lower}=$cc" \
+      cargo build --release --locked -p xenon-node --target "$triple"; \
+    cp "target/$triple/release/xenon-node" /usr/local/bin/xenon-node
 
 # ── Runtime stage ─────────────────────────────────────────────
 FROM debian:bookworm-slim AS runtime
