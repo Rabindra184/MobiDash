@@ -1,6 +1,11 @@
 <div align="center">
 
-# Xenon Lab
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="Xenon Lab" width="300">
+  </picture>
+</h1>
 
 **A mobile device farm you run yourself.**
 Plug phones into any Mac or Linux machine, and give every person and every test the right device, on demand.
@@ -40,7 +45,7 @@ capabilities: the plugin is Xenon for one engineer's machine, Xenon Lab is for a
 - [Documentation](#documentation)
 - [Development](#development)
 - [Status](#status)
-- [License](#license)
+- [Contributing](#contributing) · [License](#license)
 
 ## What you get
 
@@ -327,6 +332,11 @@ X yet?". A few limits to know up front:
 - Sign-in rate limiting and the closing of live connections on revocation are in-process, so run **one Hub** per database.
 - iOS needs a macOS host, and a free Apple developer team's profiles expire after 7 days.
 - Cloud device providers are out of scope: Xenon is the device cloud.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Report
+security problems privately, as [SECURITY.md](SECURITY.md) explains.
 
 ## License
 

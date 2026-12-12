@@ -78,6 +78,7 @@ import {
 import { rememberLinkedPage } from './routing';
 import { tabStore } from './consentReturn';
 import { SecondStepForm } from './MfaStep';
+import { PRODUCT_NAME } from './brand';
 
 // ───────── Who is signed in ─────────
 export interface MeContextValue {
@@ -423,7 +424,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
 
   return (
     <form onSubmit={submit} className="space-y-6">
-      <Head title="Sign in to Xenon" />
+      <Head title={`Sign in to ${PRODUCT_NAME}`} />
       {(restartNotice ?? notice) && <GateNotice>{restartNotice ?? notice}</GateNotice>}
       {sso && (
         <>

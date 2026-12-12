@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { screenSocketUrl } from '../api';
+import { PRODUCT_NAME } from '../brand';
 import { Btn, FieldError, IconAlert, Status } from '../primitives';
 import {
   decodeScreen,
@@ -164,7 +165,9 @@ export function WatchScreen({ token }: { token: string }) {
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-          <span style={{ fontSize: 16, fontWeight: 600, letterSpacing: '-0.32px' }}>Xenon</span>
+          <span style={{ fontSize: 16, fontWeight: 600, letterSpacing: '-0.32px' }}>
+            {PRODUCT_NAME}
+          </span>
           {claims && (
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
               <span className="mono">{claims.udid}</span> · view only · until {until}
