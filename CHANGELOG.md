@@ -5,6 +5,16 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+## 0.4.1 (2026-12-12)
+
+### Fixed
+
+- **The Node image is published** at `ghcr.io/rabindra184/xenon-lab/node` for `linux/amd64` and
+  `linux/arm64`. v0.4.0 published only the Hub image: the Node image's two architectures shared one
+  cargo cache and the build failed. Its build stage now cross-compiles for each architecture
+  instead of running under emulation, so building `docker/node-rust.Dockerfile` needs BuildKit
+  (buildx), like the Hub's.
+
 ## 0.4.0 (2026-12-12)
 
 ### Breaking changes
