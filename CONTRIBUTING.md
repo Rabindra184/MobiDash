@@ -23,8 +23,9 @@ pnpm build
 cargo build -p xenon-node
 ```
 
-Run a Hub locally with `docker/docker-compose.yml`, or `node packages/hub/dist/index.js` with
-`DATABASE_URL` set. The dashboard's dev server is `pnpm --filter @xenon-device-management/hub dev:web`.
+Run a Hub locally with `docker/docker-compose.yml` (set `XENON_HUB_IMAGE=xenon/hub:local` and add
+`--build`, or it runs the published image rather than your code), or
+`node packages/hub/dist/index.js` with `DATABASE_URL` set. The dashboard's dev server is `pnpm --filter @xenon-device-management/hub dev:web`.
 
 ## Test
 
