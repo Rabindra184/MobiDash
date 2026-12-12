@@ -165,6 +165,8 @@ Results go to standard output, everything else (errors, warnings) to standard er
 
 ## A CI job
 
+For one step that does the usual of this, see [Running tests from CI](ci.md). By hand:
+
 ```bash
 set -uo pipefail
 APP=$(xenon apps upload build/app-debug.apk --json | jq -r .app.id) || exit $?

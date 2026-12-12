@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { once } from 'events';
 import express from 'express';
 import net from 'net';
 import request from 'supertest';
@@ -194,7 +195,8 @@ describe('enforceHttps', () => {
     ];
     for (const t of targets) {
       // supertest normalises targets, so send them raw.
-      const server = app.listen(0);
+      const server = app.listen(0, '127.0.0.1');
+      await once(server, 'listening');
       try {
         const port = (server.address() as any).port;
         const raw = await new Promise<string>((resolve, reject) => {

@@ -1,0 +1,56 @@
+name: Xenon test run
+description: Run a test command against a Xenon Hub and send it the results (docs/ci.md).
+
+inputs:
+  hub-url:
+    description: The Hub's address, scheme and host only
+    required: true
+  api-key:
+    description: An engineer's API key; pass it from a secret
+    required: true
+  command:
+    description: The test command, run with bash in the job's working directory
+    required: true
+  app:
+    description: An app file to upload first; tests get it as XENON_APP
+    required: false
+  reports:
+    description: JUnit XML or JSON report files, as patterns separated by spaces or lines
+    required: false
+  variant:
+    description: The variant these reports belong to, such as android or ios
+    required: false
+  build:
+    description: The build's name; by default one name per workflow run
+    required: false
+
+outputs:
+  build:
+    description: The build's name
+    value: ${{ steps.run.outputs.build }}
+
+runs:
+  using: composite
+  steps:
+    # From the action's own checkout: the client is not published to a registry.
+    - name: Build the xenon client
+      shell: bash
+      working-directory: ${{ github.action_path }}/../../..
+      run: |
+        npx --yes pnpm@9.0.0 install --frozen-lockfile --ignore-scripts --filter @xenon/cli
+        npx --yes pnpm@9.0.0 --filter @xenon/cli build
+
+    # Inputs reach the shell through the environment, never by substitution into the script.
+    - name: Run the tests
+      id: run
+      shell: bash
+      env:
+        XENON_HUB_URL: ${{ inputs.hub-url }}
+        XENON_API_KEY: ${{ inputs.api-key }}
+        XENON_COMMAND: ${{ inputs.command }}
+        XENON_APP_FILE: ${{ inputs.app }}
+        XENON_REPORTS: ${{ inputs.reports }}
+        XENON_VARIANT: ${{ inputs.variant }}
+        XENON_BUILD: ${{ inputs.build }}
+        XENON_ACTION_PATH: ${{ github.action_path }}
+      run: bash "$XENON_ACTION_PATH/../../../packages/cli/ci/xenon-run.sh" "$XENON_COMMAND"
