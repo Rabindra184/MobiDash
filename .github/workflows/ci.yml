@@ -248,6 +248,9 @@ jobs:
       - name: Installer dry run (both platforms' files, no root)
         run: scripts/test-install-node-dry-run.sh
 
+      - name: Hub installer (dry run, secrets and re-run, with a stand-in docker)
+        run: scripts/test-install-hub.sh
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:

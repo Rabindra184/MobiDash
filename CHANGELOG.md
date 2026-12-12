@@ -14,6 +14,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **One-command install**: `scripts/install-hub.sh` sets up the Hub, PostgreSQL and MinIO from
+  published images with generated secrets (see the README).
+- **Published images** at `ghcr.io/rabindra184/xenon-lab/hub` and `/node` for `linux/amd64` and
+  `linux/arm64`, tagged with the release and `latest` (not for pre-releases). The workflow that
+  should have pushed them failed on every earlier release.
 - **Licence**: Xenon is now under the Apache License 2.0 (`LICENSE`, `NOTICE`). Before this the
   README said proprietary.
 - **Drain and revoke a Node** (ADR-0063) from the Nodes page or
@@ -24,6 +29,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Behaviour changes
 
+- **The compose files run the published images** instead of building `xenon/hub:latest` and
+  `xenon/node:latest`. An install that builds its own must add `XENON_HUB_IMAGE=xenon/hub:latest`
+  (and `XENON_NODE_IMAGE` with the multi-node file) to its env file before its next `up`.
+  `docker-compose.yml` also takes `XENON_HUB_PORT` and `MINIO_PORT`, and its PostgreSQL now
+  restarts with the machine.
 - **Uploaded device logs hide what the automation typed or read** (ADR-0026): iOS's `testmanagerd`
   logged every typed string, passwords in secure fields included, and Android's on-device Appium
   server logged a field's text read back. Those lines now read `[hidden]` in `ios-syslog.txt` and

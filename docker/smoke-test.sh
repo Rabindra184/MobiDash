@@ -24,6 +24,9 @@ export DB_PASSWORD=testpass
 export NODE_TOKEN=testtoken
 export API_KEY=testkey
 export HUB_PORT=${HUB_PORT:-4723}
+# Build this checkout under local names, never over a pulled published image.
+export XENON_HUB_IMAGE=xenon-smoke/hub:local
+export XENON_NODE_IMAGE=xenon-smoke/node:local
 
 # A project name of its own, so `down -v` never touches the volumes of another stack started
 # from this directory (compose would otherwise name the project after it, "docker").

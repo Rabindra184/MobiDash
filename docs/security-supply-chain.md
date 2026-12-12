@@ -90,7 +90,8 @@ here, `cargo-cyclonedx` and Trivy. SPDX is the stronger choice for licence-compl
 exchange, which Xenon does not need today; Trivy can produce SPDX from the same input if a
 customer asks.
 
-Every release (`v*` tag) has these assets on its GitHub release:
+Every release (`v*` tag) has these assets on its GitHub release (the two image SBOMs only from
+the first release after v0.3.0: until then the image push failed, so there are no images):
 
 | Asset                                    | What it describes                                                                                                                        | Made by                                                 |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
@@ -119,6 +120,16 @@ repository is public, so this costs nothing. To verify:
 gh attestation verify xenon-node-linux-x86_64.tar.gz --repo <owner>/<repo>
 gh attestation verify oci://ghcr.io/<owner>/<repo>/hub:<tag> --repo <owner>/<repo>
 ```
+
+In the `oci://` address the owner and repository are lowercase, as the registry requires
+(`ghcr.io/rabindra184/xenon-lab/hub`). The images are tagged with the release and `latest`; a
+pre-release tag does not move `latest`.
+
+`scripts/install-hub.sh` runs the Hub image of one release tag with that release's
+`docker-compose.yml`. It trusts HTTPS to GitHub and the registry and verifies no checksum or
+attestation itself, so verify the image as above first if that matters. PostgreSQL and MinIO are
+third-party images named by the compose file (`postgres:16-alpine`, Chainguard's `minio:latest`);
+they are not scanned or pinned here.
 
 ## Findings when this was introduced (2026-12-01)
 

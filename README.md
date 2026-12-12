@@ -111,24 +111,43 @@ The dashboard follows your system theme, or Light and Dark if you choose.
 
 ## Quick start
 
-You need Docker. This starts the Hub, PostgreSQL and MinIO (artifact storage) on one machine.
+You need Docker with the Compose plugin. This installs the Hub, PostgreSQL and MinIO (artifact
+storage) on one machine, from published images:
 
 ```bash
-XENON_API_KEY="$(openssl rand -hex 24)" \
-  docker compose -f docker/docker-compose.yml up
+curl -fsSL https://raw.githubusercontent.com/Rabindra184/xenon-lab/main/scripts/install-hub.sh | bash
 ```
 
-Open <http://localhost:4723/xenon/> and sign in with that key under **Use an API key instead**.
-Keep the key: it is the bootstrap credential. Once you have created your own admin user and keys on
-the dashboard you can unset it (set `NODE_ENV=production` first).
+It generates every password and key into `~/xenon-lab/.env` (readable only by you), starts the
+stack and prints the URL. Open it and sign in under **Use an API key instead** with `XENON_API_KEY`
+from that file, then create your own admin user with the command the installer prints. Back the
+file up: without it the stored data cannot be read.
 
-> The compose file's other defaults (database and MinIO passwords) are for local use only. Change
-> `DB_PASSWORD`, `MINIO_ROOT_PASSWORD` and `MINIO_KMS_SECRET_KEY` for anything shared. The file's
-> header lists each one.
+When phones or colleagues are on other machines, give the name or address they reach this one by,
+on the first install:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Rabindra184/xenon-lab/main/scripts/install-hub.sh | bash -s -- --host lab.example
+```
+
+Live screens in the browser need HTTPS or `localhost`. Run the command again to upgrade to the
+latest release: your `.env` is kept, and `docker-compose.yml` is replaced. `--help` lists the
+options, and `--dry-run` shows what it would do.
+
+> Published images start with the first release after v0.3.0. Until then, or to run your own
+> changes, build from a clone:
+>
+> ```bash
+> XENON_API_KEY="$(openssl rand -hex 24)" XENON_HUB_IMAGE=xenon/hub:local \
+>   docker compose -f docker/docker-compose.yml up --build
+> ```
+>
+> That uses the compose file's development passwords. For anything shared, set the ones its header
+> lists.
 
 For a Hub plus several Nodes, use `docker/docker-compose.multi.yml`.
 
-### Build from source
+### Run without Docker
 
 Requires Node.js 20.9 or newer, pnpm 9 and PostgreSQL 16 (the only supported database).
 

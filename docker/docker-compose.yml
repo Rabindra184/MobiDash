@@ -1,4 +1,10 @@
-# Single-machine deployment — Hub + embedded PostgreSQL.
+# Single-machine deployment — Hub + PostgreSQL + MinIO.
+#
+# scripts/install-hub.sh installs this file with generated secrets (see the README). The Hub image
+# is the published one; to build from this checkout instead, give it a name of its own:
+#   XENON_HUB_IMAGE=xenon/hub:latest docker compose -f docker/docker-compose.yml up --build
+# An existing install that built its own image needs that XENON_HUB_IMAGE line in its env file,
+# or the next `up` starts the published image.
 #
 # WARNING: Defaults here are DEV-ONLY. For any non-local deployment set:
 #   DB_PASSWORD        — Postgres superuser password (default: xenon_dev)
@@ -8,6 +14,7 @@
 #                        generate a key with: echo "xenon-key:$(head -c32 /dev/urandom | base64)")
 #   XENON_SECRETS_KEY, XENON_STREAM_TOKEN_SECRET — `openssl rand -hex 32` each (see the guide)
 #   XENON_S3_PUBLIC_ENDPOINT — the MinIO address Nodes and browsers reach (default localhost:9000)
+#   XENON_HUB_PORT, MINIO_PORT — the host ports (default 4723 and 9000)
 #
 # Prisma 5 does not support env-var datasource provider, so PostgreSQL is used
 # for all deployments.
@@ -29,6 +36,7 @@ services:
       interval: 5s
       timeout:  5s
       retries:  5
+    restart: unless-stopped
 
   # Artifact storage (docs/adr/0012-artifact-storage.md). Every object is written with SSE-S3,
   # which MinIO serves only with a KMS key. The upstream minio/minio image is no longer published.
@@ -42,11 +50,11 @@ services:
     volumes:
       - xenon-minio-data:/data
     ports:
-      - "9000:9000"
+      - "${MINIO_PORT:-9000}:9000"
     restart: unless-stopped
 
   xenon:
-    image: xenon/hub:latest
+    image: ${XENON_HUB_IMAGE:-ghcr.io/rabindra184/xenon-lab/hub:latest}
     build:
       context: ..
       dockerfile: docker/hub.Dockerfile
@@ -68,7 +76,7 @@ services:
       XENON_PUBLIC_URL: ${XENON_PUBLIC_URL:-}
       XENON_S3_BUCKET:            xenon-artifacts
       XENON_S3_ENDPOINT:          http://minio:9000
-      XENON_S3_PUBLIC_ENDPOINT:   ${XENON_S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+      XENON_S3_PUBLIC_ENDPOINT:   ${XENON_S3_PUBLIC_ENDPOINT:-http://localhost:${MINIO_PORT:-9000}}
       XENON_S3_ACCESS_KEY_ID:     ${MINIO_ROOT_USER:-xenon}
       XENON_S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-xenon_dev_minio}
       XENON_S3_CREATE_BUCKET:     "true"
@@ -83,7 +91,7 @@ services:
       # Granting container-wide USB bus access is a privilege escalation path.
       # - /dev/bus/usb:/dev/bus/usb
     ports:
-      - "4723:4723"
+      - "${XENON_HUB_PORT:-4723}:4723"
     restart: unless-stopped
 
 volumes:
