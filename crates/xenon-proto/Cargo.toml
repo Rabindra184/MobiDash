@@ -4,6 +4,7 @@ description = "Hub <-> Node protocol v1 messages (source of truth: proto/node-v1
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 serde.workspace = true

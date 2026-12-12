@@ -4,6 +4,7 @@ description = "Xenon Node agent: discovers devices and serves the Hub over proto
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 anyhow.workspace = true

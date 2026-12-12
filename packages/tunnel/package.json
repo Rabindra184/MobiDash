@@ -1,6 +1,7 @@
 {
   "name": "@xenon/tunnel",
   "version": "0.2.0",
+  "license": "Apache-2.0",
   "description": "xenon-tunnel: serve hosts on your own network to the phones of your Xenon Appium sessions (ADR-0025)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -4,6 +4,7 @@ description = "On-phone network shaping for the Android agent's VPN (ADR-0049): 
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # rlib for the host tests; cdylib is the agent's libxenon_shaper.so, built by `cargo ndk` with the
 # root's `android-shaper` profile. The Node never depends on this crate.
