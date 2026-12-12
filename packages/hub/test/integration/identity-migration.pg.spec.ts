@@ -8,7 +8,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { disconnectDb, getDbClient } from '@xenon/core';
+import { disconnectDb, getDbClient } from '@xenon-device-management/core';
 import { TEST_DATABASE_URL } from '../support/testDb';
 
 const PREVIOUS = '20261121030000_device_admin_state';

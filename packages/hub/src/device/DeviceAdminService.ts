@@ -5,7 +5,7 @@ import {
   canTransition,
   createLogger,
   transition,
-} from '@xenon/core';
+} from '@xenon-device-management/core';
 
 import { audited, type AuditAction, type AuditSink } from '../audit/AuditService';
 import { SYSTEM_ACTOR } from '../audit/context';

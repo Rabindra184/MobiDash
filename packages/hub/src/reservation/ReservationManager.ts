@@ -1,5 +1,5 @@
 // packages/hub/src/reservation/ReservationManager.ts
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { poolAllows, poolHasTeam } from '../teams/access';
 import { BookedError, type AcquireResult, type LeaseService } from '../lease/LeaseService';
 import { DeviceSetService } from '../device/DeviceSetService';

@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { PrincipalResolver } from './PrincipalResolver';
 import { can, type Permission, type Principal } from './principal';
 import { safeEqual } from './secrets';

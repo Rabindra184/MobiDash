@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { ApiKeyExpiryError } from '../auth/ApiKeyService';
 import type { ApiKeyService, Owner } from '../auth/ApiKeyService';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
@@ -220,8 +220,7 @@ export function makeIdentityRouter({
       }
       // Every later request would be refused, the switch back included (ADR-0053). Asked only for
       // an organisation the caller may enter, so a refusal says nothing about anyone else's.
-      const mayEnter =
-        p.platformAdmin || (await memberRole(orgId, p.actor.id)) !== null;
+      const mayEnter = p.platformAdmin || (await memberRole(orgId, p.actor.id)) !== null;
       if (mayEnter && ipPolicy && !(await ipPolicy.allows(orgId, clientAddressOf(req)))) {
         res.status(403).json({
           error: 'ip_not_allowed',

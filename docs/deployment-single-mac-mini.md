@@ -45,7 +45,7 @@ The Node must run natively (a container cannot see USB phones). Everything else 
 ## 2. Get the code
 
 ```bash
-git clone <your repository URL> ~/xenon-orchestrator && cd ~/xenon-orchestrator
+git clone <your repository URL> ~/xenon-lab && cd ~/xenon-lab
 git checkout <the release tag or commit you were told to deploy>
 ```
 

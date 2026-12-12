@@ -6,7 +6,7 @@
  * unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import type { Principal } from '../../src/auth/principal';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { DeviceSetService } from '../../src/device/DeviceSetService';

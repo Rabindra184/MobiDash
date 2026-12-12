@@ -1,6 +1,6 @@
 import { pipeline } from 'node:stream';
 import { Router } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { requirePermission } from '../auth/middleware';
 import type { TeamVisibility } from '../teams/TeamVisibility';
 import {

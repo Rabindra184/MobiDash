@@ -1,5 +1,5 @@
 /**
- * `pnpm --filter @xenon/hub load -- --minutes 5 --churn 30` (docs/load-testing.md). Exits 1 when
+ * `pnpm --filter @xenon-device-management/hub load -- --minutes 5 --churn 30` (docs/load-testing.md). Exits 1 when
  * the run found a problem, 2 for bad arguments.
  */
 import path from 'path';

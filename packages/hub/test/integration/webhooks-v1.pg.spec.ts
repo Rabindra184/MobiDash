@@ -7,7 +7,7 @@ import { expect } from 'chai';
 import { createHmac } from 'crypto';
 import http from 'http';
 import type { AddressInfo } from 'net';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';

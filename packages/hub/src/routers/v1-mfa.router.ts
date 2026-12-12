@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { SecretsError } from '../ai/secrets';
 import type { LoginRateLimiter } from '../auth/LoginRateLimiter';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.

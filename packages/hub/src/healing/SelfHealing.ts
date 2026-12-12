@@ -21,7 +21,7 @@
  * takes `HEAL_BUDGET_MS` at most.
  */
 import { createHash } from 'crypto';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import {
   candidateXpaths,
   fingerprintOf,

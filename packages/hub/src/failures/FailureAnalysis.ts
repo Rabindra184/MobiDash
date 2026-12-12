@@ -8,7 +8,7 @@
  * APP_NOT_RESPONDING instead, unless the Hub ended it itself; one arriving after the failure was
  * filed re-files it (`refile`), without asking for a new likely cause.
  */
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import {
   categorizeFailure,
   categorizeWithCrashes,

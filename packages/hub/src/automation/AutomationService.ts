@@ -20,7 +20,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createLogger, nodeProtocol } from '@xenon/core';
+import { createLogger, nodeProtocol } from '@xenon-device-management/core';
 import { endVerdictFromArgs, ignoredCapabilities, testRefFromArgs } from '../testcases/identity';
 import { cut } from '../testcases/text';
 import {

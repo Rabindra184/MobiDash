@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { PUBLIC_HTTPS_SETTING } from '../http/enforceHttps';
 import type { CookieOptions, NextFunction, Request, RequestHandler, Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { SESSION_COOKIE } from '../auth/credentials';
 import { LoginRateLimiter } from '../auth/LoginRateLimiter';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
@@ -350,7 +350,14 @@ export function makeLoginRouter({
       }
       const reachable = await reachableFrom(ipPolicy, req, orgs!);
       if (reachable.refused) return refuseAddress(res);
-      await completeFirstFactor({ db, sessions, users, mfa }, req, res, user, reachable, 'password');
+      await completeFirstFactor(
+        { db, sessions, users, mfa },
+        req,
+        res,
+        user,
+        reachable,
+        'password',
+      );
     }),
   );
 

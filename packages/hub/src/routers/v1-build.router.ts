@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import express, { Router, type Request, type Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { requirePermission } from '../auth/middleware';
 import type { Principal } from '../auth/principal';
 export { parsesOwnBody } from '../http/ownBody';

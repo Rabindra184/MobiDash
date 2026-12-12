@@ -1,4 +1,4 @@
-import type { ConnectionEvent, DeviceEvent } from '@xenon/core';
+import type { ConnectionEvent, DeviceEvent } from '@xenon-device-management/core';
 import { currentAuditContext, SYSTEM_ACTOR } from '../audit/context';
 
 /**

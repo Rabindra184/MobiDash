@@ -1,10 +1,10 @@
-# @xenon/cli
+# @xenon-device-management/cli
 
 `xenon`, the command-line client for a Xenon Hub, and `openapi/xenon-v1.yaml`, the OpenAPI 3.1
 description of the Hub's `/xenon/api/v1` surface. Usage: [`docs/cli.md`](../../docs/cli.md).
 
 ```bash
-pnpm --filter @xenon/cli build
+pnpm --filter @xenon-device-management/cli build
 XENON_HUB_URL=https://hub.example.com XENON_API_KEY=xk_... node packages/cli/dist/cli.js devices list
 ```
 

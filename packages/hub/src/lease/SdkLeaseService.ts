@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { createLogger, DeviceState } from '@xenon/core';
+import { createLogger, DeviceState } from '@xenon-device-management/core';
 import type { Principal } from '../auth/principal';
 import { TeamVisibility } from '../teams/TeamVisibility';
 import { randomToken, safeEqual, sha256Hex } from '../auth/secrets';

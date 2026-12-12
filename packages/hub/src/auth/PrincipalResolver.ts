@@ -1,5 +1,5 @@
 import type * as http from 'http';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { extractCredential, isOAuthToken, type Credential } from './credentials';
 import { BOOTSTRAP_PRINCIPAL, can, type Permission, type Principal } from './principal';
 import { safeEqual } from './secrets';

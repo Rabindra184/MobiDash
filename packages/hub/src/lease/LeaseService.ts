@@ -16,7 +16,7 @@ import {
   canTransition,
   createLogger,
   transition,
-} from '@xenon/core';
+} from '@xenon-device-management/core';
 import { deviceCauseTx, type DeviceCause } from '../device/deviceHistory';
 import {
   bookedAheadSql,

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { requirePermission } from '../auth/middleware';
 import { SdkLeaseError, type SdkLeaseService } from '../lease/SdkLeaseService';
 import { manualRefusal } from '../session/LeasedSessionService';

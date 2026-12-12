@@ -4,7 +4,7 @@
  */
 import { expect } from 'chai';
 import { randomUUID } from 'crypto';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { AuditService } from '../../src/audit/AuditService';
 import type { AuditEventInput, AuditSink } from '../../src/audit/AuditService';
 import { SYSTEM_ACTOR } from '../../src/audit/context';

@@ -77,7 +77,7 @@ jobs:
       - name: Drift check (migrations vs schema.prisma)
         env:
           SHADOW_DATABASE_URL: postgresql://xenon:xenon@localhost:5433/xenon_shadow
-        run: pnpm --filter @xenon/core run prisma:drift-check
+        run: pnpm --filter @xenon-device-management/core run prisma:drift-check
 
   postgres-suites:
     name: Hub tests against PostgreSQL
@@ -112,7 +112,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build core
-        run: pnpm --filter @xenon/core build
+        run: pnpm --filter @xenon-device-management/core build
 
       # The real Rust Node, for the artifact suite's end-to-end upload case.
       - name: Setup Rust
@@ -148,13 +148,13 @@ jobs:
           XENON_TEST_DATABASE_URL: postgresql://postgres:test@localhost:54329/postgres
           XENON_TEST_S3_ENDPOINT: http://127.0.0.1:59000
           XENON_TEST_NODE_UPLOAD_BIN: ${{ github.workspace }}/target/debug/examples/upload_artifact
-        run: pnpm --filter @xenon/hub test
+        run: pnpm --filter @xenon-device-management/hub test
 
       # ADR-0050: back up a seeded Hub database, restore it into a fresh Postgres and start the
       # Hub on it. Uses its own throwaway Postgres containers, not the service above.
       - name: Restore drill
         run: |
-          pnpm --filter @xenon/hub build:server
+          pnpm --filter @xenon-device-management/hub build:server
           scripts/backup/restore-drill.sh
 
   rust:

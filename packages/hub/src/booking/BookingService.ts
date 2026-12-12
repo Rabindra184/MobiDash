@@ -1,4 +1,4 @@
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { audited, type AuditSink } from '../audit/AuditService';
 import { can, type Principal } from '../auth/principal';
 import { DeviceSetService } from '../device/DeviceSetService';

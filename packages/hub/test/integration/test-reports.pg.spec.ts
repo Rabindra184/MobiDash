@@ -10,7 +10,7 @@ import express from 'express';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { AuditService } from '../../src/audit/AuditService';
 import { bindAuditPrincipal, openAuditContext } from '../../src/audit/context';
 import { DEFAULT_ORG_ID, type Principal } from '../../src/auth/principal';

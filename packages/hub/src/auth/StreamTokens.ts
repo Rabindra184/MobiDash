@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'crypto';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { Principal, StreamGrant } from './principal';
 import { safeEqual, sha256Hex } from './secrets';
 

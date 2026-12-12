@@ -49,7 +49,7 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          for pkg in @xenon/core @xenon/hub; do
+          for pkg in @xenon-device-management/core @xenon-device-management/hub; do
             if npm view "$pkg@$VERSION" version 2>/dev/null | grep -q "$VERSION"; then
               echo "$pkg@$VERSION already published — refusing to re-run"
               exit 1
@@ -60,8 +60,8 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          pnpm --filter @xenon/core exec npm version "$VERSION" --no-git-tag-version --allow-same-version
-          pnpm --filter @xenon/hub  exec npm version "$VERSION" --no-git-tag-version --allow-same-version
+          pnpm --filter @xenon-device-management/core exec npm version "$VERSION" --no-git-tag-version --allow-same-version
+          pnpm --filter @xenon-device-management/hub  exec npm version "$VERSION" --no-git-tag-version --allow-same-version
 
       - name: Build all packages
         run: pnpm turbo run build
@@ -69,15 +69,15 @@ jobs:
       - name: Run tests
         run: pnpm turbo run test
 
-      - name: Publish @xenon/core to NPM
+      - name: Publish @xenon-device-management/core to NPM
         if: env.HAS_NPM_TOKEN == 'true'
-        run: pnpm --filter @xenon/core publish --access public --no-git-checks
+        run: pnpm --filter @xenon-device-management/core publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Publish @xenon/hub to NPM
+      - name: Publish @xenon-device-management/hub to NPM
         if: env.HAS_NPM_TOKEN == 'true'
-        run: pnpm --filter @xenon/hub publish --access public --no-git-checks
+        run: pnpm --filter @xenon-device-management/hub publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 

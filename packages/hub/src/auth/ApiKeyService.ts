@@ -1,5 +1,5 @@
 import type { AuditSink } from '../audit/AuditService';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { KeyVerifier } from './PrincipalResolver';
 import type { Permission, Principal, Role } from './principal';
 import { randomToken, safeEqual, sha256Hex } from './secrets';

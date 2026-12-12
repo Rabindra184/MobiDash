@@ -1,4 +1,4 @@
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { Principal } from '../auth/principal';
 import { NODE_STALE_MS, nodeIsUp } from '../node-gateway/health';
 import { BOOKING_SELECT } from '../booking/BookingService';

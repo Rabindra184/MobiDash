@@ -13,7 +13,7 @@ docker run -d --rm --name xenon-test-pg -e POSTGRES_PASSWORD=test -p 54329:5432 
 ```
 
 ```bash
-XENON_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres pnpm --filter @xenon/hub load
+XENON_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres pnpm --filter @xenon-device-management/hub load
 ```
 
 | Flag                       | Default | Meaning                                                            |
@@ -27,7 +27,7 @@ XENON_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres pnpm
 Flags go after `--`, for a soak:
 
 ```bash
-XENON_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres pnpm --filter @xenon/hub load -- --minutes 15 --churn 30
+XENON_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres pnpm --filter @xenon-device-management/hub load -- --minutes 15 --churn 30
 ```
 
 Each client asks for a device (waiting up to 10 s), holds it 50 to 400 ms, sometimes renews, and

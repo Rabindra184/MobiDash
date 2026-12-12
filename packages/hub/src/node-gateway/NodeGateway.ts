@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createLogger, nodeProtocol } from '@xenon/core';
+import { createLogger, nodeProtocol } from '@xenon-device-management/core';
 import { DeviceRegistry } from './DeviceRegistry';
 import { NodeEnrollmentService, nodeActor } from './NodeEnrollment';
 import { NODE_STALE_MS, sanitizeDevice, sanitizeHost } from './health';

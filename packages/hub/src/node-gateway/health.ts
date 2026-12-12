@@ -3,7 +3,7 @@
  * the rules that turn them into a Node's `degraded` state and a device's warnings. Pure, so the
  * thresholds are tested without a database; the gateway stores, the routers read.
  */
-import type { nodeProtocol } from '@xenon/core';
+import type { nodeProtocol } from '@xenon-device-management/core';
 
 /** A Node is offline when its row says so, or when it has not heartbeated for this long. */
 export const NODE_STALE_MS = 2 * 60_000;

@@ -10,7 +10,7 @@
  * booking are then harmless: the loser's grant is rolled back from inside it (`LostRace`), and its
  * other changes match no row.
  */
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { AuditSink } from '../audit/AuditService';
 import { SYSTEM_ACTOR } from '../audit/context';
 import { TeamRequiredError } from '../device/selection';

@@ -12,7 +12,7 @@ import path from 'path';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import { createLogger, getDbClient } from '@xenon/core';
+import { createLogger, getDbClient } from '@xenon-device-management/core';
 import type { HubConfig } from './config';
 import { healthRouter } from './routers/health.router';
 import { parsesOwnBody } from './http/ownBody';
@@ -596,7 +596,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   // single-use token; XENON_NODE_TOKEN only adds the shared one into the default organisation.
   {
     try {
-      const { getDbClient } = await import('@xenon/core');
+      const { getDbClient } = await import('@xenon-device-management/core');
       const { LeaseService } = await import('./lease/LeaseService');
       const { NodeGateway } = await import('./node-gateway/NodeGateway');
       const { LeasedSessionService } = await import('./session/LeasedSessionService');

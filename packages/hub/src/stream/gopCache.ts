@@ -1,4 +1,4 @@
-import { nodeProtocol } from '@xenon/core';
+import { nodeProtocol } from '@xenon-device-management/core';
 
 /** Frames kept since the last keyframe, so a late viewer can start decoding at once. */
 export const MAX_GOP_FRAMES = 900;

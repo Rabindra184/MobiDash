@@ -8,7 +8,7 @@ import { expect } from 'chai';
 import { once } from 'events';
 import http from 'http';
 import type { AddressInfo } from 'net';
-import { ConnectionState } from '@xenon/core';
+import { ConnectionState } from '@xenon-device-management/core';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { DeviceRegistry } from '../../src/node-gateway/DeviceRegistry';

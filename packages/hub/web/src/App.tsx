@@ -170,7 +170,7 @@ export function App() {
   const buildName = route === 'builds' ? item : null;
   useEffect(() => {
     const page = wall ? 'Wall view' : (buildName ?? BREADCRUMBS[route][1]);
-    document.title = `${page} · Xenon Orchestrator`;
+    document.title = `${page} · Xenon Lab`;
   }, [route, wall, buildName]);
   // The page goes into the address bar: each move is a history entry, and opening the dashboard
   // replaces the entry it opened on. A hash route that is not a page (the wall view) is left alone.

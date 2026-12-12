@@ -7,7 +7,7 @@
  * Read once per session start, so it is cached per organisation for 30 s. A change made through
  * this Hub is felt at once; other Hubs pick it up within the 30 s.
  */
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { audited, type AuditSink } from '../audit/AuditService';
 import { actorOf } from '../audit/context';
 import type { Principal } from '../auth/principal';

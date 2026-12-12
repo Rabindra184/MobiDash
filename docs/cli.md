@@ -14,7 +14,7 @@ The package is not published yet; build it from this repository:
 
 ```bash
 pnpm install
-pnpm --filter @xenon/cli build
+pnpm --filter @xenon-device-management/cli build
 node packages/cli/dist/cli.js --help
 ```
 

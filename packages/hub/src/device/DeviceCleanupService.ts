@@ -6,7 +6,7 @@ import {
   canTransition,
   createLogger,
   transition,
-} from '@xenon/core';
+} from '@xenon-device-management/core';
 import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import { CLEANUP_COMMAND, stateAfterCleanupTx } from '../lease/LeaseService';

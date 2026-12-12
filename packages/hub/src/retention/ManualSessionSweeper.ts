@@ -14,7 +14,7 @@
  * (`PURGED_MANUAL_SQL`). One `session.manual_purge` audit record per organisation per run, with
  * counts only.
  */
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { AuditSink } from '../audit/AuditService';
 import { SYSTEM_ACTOR } from '../audit/context';
 import { UNKEPT_MANUAL_SQL } from '../session/manualSessions';

@@ -7,7 +7,7 @@ import { targetOf } from '../support/deviceTarget';
 import express from 'express';
 import request from 'supertest';
 import { listenLocal } from '../support/listenLocal';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import {
   DeviceAdminService,
   DeviceNotFoundError,

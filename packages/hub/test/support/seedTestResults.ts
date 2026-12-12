@@ -19,15 +19,15 @@
  *   until docker exec xenon-testdash-pg pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do :; done
  *   export DATABASE_URL=postgresql://postgres:test@localhost:54331/postgres
  *   export XENON_API_KEY=xk_$(openssl rand -hex 16) XENON_NODE_TOKEN=$(openssl rand -hex 16)
- *   pnpm --filter @xenon/core exec prisma migrate deploy && pnpm build
+ *   pnpm --filter @xenon-device-management/core exec prisma migrate deploy && pnpm build
  *   XENON_PORT=4793 node packages/hub/dist/index.js > "${TMPDIR:-/tmp}/xenon-testdash-hub.log" 2>&1 &
  *   curl -s --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://localhost:4793/xenon/health
- *   XENON_HUB=http://localhost:4793 pnpm --filter @xenon/hub exec ts-node test/support/seedTestResults.ts
+ *   XENON_HUB=http://localhost:4793 pnpm --filter @xenon-device-management/hub exec ts-node test/support/seedTestResults.ts
  *
  * Sign in to the dashboard with "Use an API key instead" and $XENON_API_KEY. Afterwards: stop the
  * Hub, then `docker rm -f -v xenon-testdash-pg`.
  */
-import { disconnectDb, getDbClient } from '@xenon/core';
+import { disconnectDb, getDbClient } from '@xenon-device-management/core';
 import { CommandTimeline, type TimelineCursor } from '../../src/automation/CommandTimeline';
 import { ALL_COMMANDS, FakeNode } from './FakeNode';
 

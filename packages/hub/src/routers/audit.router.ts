@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { requirePermission } from '../auth/middleware';
 import {
   AUDIT_ACTIONS,

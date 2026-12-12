@@ -11,7 +11,7 @@
  * session has ended and its result, failure filing and webhooks are committed. A test that must
  * fail on a limit asks `xenon: assertPerformance` while it runs.
  */
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { Where, type RunFilter } from './RunHistory';
 import { sessionApp } from './sessionApp';
 

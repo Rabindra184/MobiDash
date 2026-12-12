@@ -6,7 +6,7 @@
  */
 import { randomUUID } from 'crypto';
 import { expect } from 'chai';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import type { Principal } from '../../src/auth/principal';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { AppLibraryError, AppLibraryService } from '../../src/apps/AppLibraryService';

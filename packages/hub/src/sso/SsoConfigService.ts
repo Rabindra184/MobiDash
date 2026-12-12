@@ -9,7 +9,7 @@
  */
 import { discover, type Discovered } from './genericOidc';
 import { idpUrlProblem } from './guardedHttp';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { actorOf } from '../audit/context';
 import { audited, type AuditSink } from '../audit/AuditService';
 import type { Principal } from '../auth/principal';

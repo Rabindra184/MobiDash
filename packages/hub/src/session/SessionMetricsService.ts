@@ -6,7 +6,7 @@
  * comes from the Node's row, never from the message, and the session through its ownership lease.
  * The last batch arrives just after the lease ends, so an ended lease is accepted for a short while.
  */
-import { createLogger, type nodeProtocol } from '@xenon/core';
+import { createLogger, type nodeProtocol } from '@xenon-device-management/core';
 import type { SessionPerformance } from './SessionPerformance';
 import { sessionApp } from './sessionApp';
 

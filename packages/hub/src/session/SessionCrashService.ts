@@ -7,7 +7,7 @@
  * accepted for 15 minutes). The organisation comes from the Node's row, never from the message.
  * At most 50 per session. Nothing a crash says (its summary, its process) is ever logged.
  */
-import { createLogger, type nodeProtocol } from '@xenon/core';
+import { createLogger, type nodeProtocol } from '@xenon-device-management/core';
 import { sessionAppPackage } from './SessionMetricsService';
 
 const log = createLogger('session-crashes');

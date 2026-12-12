@@ -12,7 +12,7 @@ import type http from 'http';
 import path from 'path';
 import { expect } from 'chai';
 import { parse } from 'yaml';
-import { disconnectDb } from '@xenon/core';
+import { disconnectDb } from '@xenon-device-management/core';
 import type { HubConfig } from '../../src/config';
 import { ALL_PERMISSIONS } from '../../src/auth/principal';
 import { bootHub, walkRoutes } from '../support/routeWalk';

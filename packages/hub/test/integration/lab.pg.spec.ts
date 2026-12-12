@@ -7,7 +7,7 @@ import { expect } from 'chai';
 import express from 'express';
 import request from 'supertest';
 import { randomUUID } from 'crypto';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { LabService } from '../../src/lab/LabService';
 import { AlertService } from '../../src/lab/AlertService';
 import { RunHistory } from '../../src/session/RunHistory';

@@ -3,12 +3,12 @@
  *
  *   docker run -d --rm --name xenon-test-pg -e POSTGRES_PASSWORD=test -p 54329:5432 postgres:16-alpine
  *   XENON_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres \
- *     pnpm --filter @xenon/hub exec mocha --no-config -r ts-node/register --exit test/integration/lease-service.pg.spec.ts
+ *     pnpm --filter @xenon-device-management/hub exec mocha --no-config -r ts-node/register --exit test/integration/lease-service.pg.spec.ts
  *
  * Each run migrates a throwaway schema and drops it afterwards.
  */
 import { expect } from 'chai';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { LeaseNotHeldError, LeaseService } from '../../src/lease/LeaseService';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';

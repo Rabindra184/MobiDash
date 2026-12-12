@@ -8,7 +8,7 @@ import express from 'express';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { trace } from '@opentelemetry/api';
 import {
   BasicTracerProvider,

@@ -5,7 +5,7 @@
  * (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
-import { DeviceState } from '@xenon/core';
+import { DeviceState } from '@xenon-device-management/core';
 import { AuditService } from '../../src/audit/AuditService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { BookingSweeper } from '../../src/booking/BookingSweeper';

@@ -12,7 +12,7 @@
  * statement could deadlock against `openWindow`'s sorted keys.
  */
 import { randomUUID } from 'crypto';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { AuditSink } from '../audit/AuditService';
 import { DEFAULT_ORG_ID, type Principal } from '../auth/principal';
 import { STATUS_BUCKETS } from '../session/RunHistory';

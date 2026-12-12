@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createLogger, nodeProtocol } from '@xenon/core';
+import { createLogger, nodeProtocol } from '@xenon-device-management/core';
 import type { AuditSink } from '../audit/AuditService';
 import { actorOf, upgradeIp } from '../audit/context';
 import { extractCredential, type Credential } from '../auth/credentials';

@@ -417,7 +417,7 @@ async function runAdminCommand(argv: string[], db: any, io: RunAdminIo): Promise
 /** Entry point for `xenon-hub admin ...`: one line on stdout, errors on stderr, exit code. */
 export async function runAdminCli(argv: string[]): Promise<number> {
   try {
-    const { getDbClient, disconnectDb } = await import('@xenon/core');
+    const { getDbClient, disconnectDb } = await import('@xenon-device-management/core');
     // Validate before touching the database so a typo never needs DATABASE_URL.
     const isUser = argv[0] === 'create-user';
     const isLink = argv[0] === 'reset-link';

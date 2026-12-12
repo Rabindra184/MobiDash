@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { EffectOutcome, EffectReason, EffectResult, TypedCheck } from './actionEffect';
 
 const log = createLogger('CommandTimeline');

@@ -131,7 +131,7 @@ Build and pin your own images rather than pulling `latest`:
 
 ```bash
 git clone <your internal mirror of the repository>
-cd xenon-orchestrator
+cd xenon-lab
 git checkout <release tag or reviewed commit>
 docker build -f docker/hub.Dockerfile -t registry.corp.example/xenon/hub:<tag> .
 docker push registry.corp.example/xenon/hub:<tag>

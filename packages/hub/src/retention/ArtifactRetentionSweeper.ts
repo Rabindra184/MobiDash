@@ -9,7 +9,7 @@
  *    references is never taken.
  * 3. One `artifact.retention_purge` audit record per organisation per run, with counts only.
  */
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import type { AuditSink } from '../audit/AuditService';
 import { SYSTEM_ACTOR } from '../audit/context';
 import { FAILED_KEEP_DAYS, PENDING_GRACE_MS } from './policy';

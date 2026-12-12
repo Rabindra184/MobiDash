@@ -51,7 +51,7 @@ jobs:
         run: pnpm turbo run build
 
       - name: Run Prisma migrations
-        run: pnpm --filter @xenon/core exec prisma migrate deploy
+        run: pnpm --filter @xenon-device-management/core exec prisma migrate deploy
 
       - name: Run unit tests
         run: pnpm turbo run test

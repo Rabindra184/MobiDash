@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import type http from 'http';
 import https from 'https';
 import type { TLSSocket } from 'tls';
-import { createLogger } from '@xenon/core';
+import { createLogger } from '@xenon-device-management/core';
 import { safeEqual } from '../auth/secrets';
 
 const log = createLogger('NodeTls');
