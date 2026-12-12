@@ -37,7 +37,8 @@ The Node must run natively (a container cannot see USB phones). Everything else 
 5. Install the tools (as `xenon`): Homebrew, then
 
    ```bash
-   brew install colima docker docker-compose git rust
+   brew install colima docker docker-compose docker-buildx git rust
+   # brew prints how to make docker find the compose and buildx plugins; do that once.
    xcode-select --install      # Xcode command line tools; full Xcode is needed for iOS phones
    brew services start colima
    ```

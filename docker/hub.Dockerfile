@@ -3,6 +3,7 @@
 # image scan (docs/security-supply-chain.md) gates on fixable OS findings.
 # --platform=$BUILDPLATFORM: the build output is JavaScript, the same for every architecture, so a
 # multi-arch build compiles it once, natively, and emulates only the runtime stage's installs.
+# BUILDPLATFORM is BuildKit's (buildx); Docker's legacy builder leaves it empty and stops here.
 FROM --platform=$BUILDPLATFORM node:22-slim AS builder
 
 RUN npm install -g pnpm@9

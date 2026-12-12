@@ -33,6 +33,10 @@ Usage: install-hub.sh [options]
   --project NAME       Docker Compose project name (default: xenon-lab)
   --image REF          Hub image to run instead of the release's published one
   --compose-file FILE  use this compose file instead of downloading the release's
+
+Your own settings go in docker-compose.override.yml beside the installed compose file: it is
+applied on every run. docker-compose.yml itself is replaced (the old one is kept as
+docker-compose.yml.previous).
   --dry-run            print what would be done; writes, downloads and starts nothing
   -h, --help
 
@@ -50,14 +54,22 @@ env_value() {
 
 # Compose lets the caller's environment override the .env: a DB_PASSWORD left in a shell would
 # silently replace the stored one, so none of the file's variables are passed through.
+# $1 is the base compose file; naming one turns off Compose's own search for an override file.
 compose() {
+  local files
+  files=(-f "$1")
+  shift
+  [ ! -f "$DIR/docker-compose.override.yml" ] || files+=(-f "$DIR/docker-compose.override.yml")
   env -u COMPOSE_PROJECT_NAME -u COMPOSE_FILE -u XENON_HUB_IMAGE -u XENON_HUB_PORT -u MINIO_PORT \
     -u DB_PASSWORD -u XENON_API_KEY -u XENON_NODE_TOKEN -u NODE_ENV -u MINIO_ROOT_USER \
     -u MINIO_ROOT_PASSWORD -u MINIO_KMS_SECRET_KEY -u XENON_SECRETS_KEY \
     -u XENON_STREAM_TOKEN_SECRET -u XENON_PUBLIC_URL -u XENON_S3_PUBLIC_ENDPOINT \
     -u XENON_WEBHOOK_ALLOW_PRIVATE \
-    docker compose --project-directory "$DIR" -f "$DIR/docker-compose.yml" --env-file "$ENV_FILE" "$@"
+    docker compose --project-directory "$DIR" "${files[@]}" --env-file "$ENV_FILE" "$@"
 }
+
+# Something already answers on this port of this machine.
+port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
 check_port() {
   case "$2" in
@@ -74,11 +86,6 @@ check_word() {
 
 write_env() {
   local host="$HOST" tmp="$DIR/.env.new"
-  # A bare IPv6 address needs brackets inside a URL.
-  case "$host" in
-    \[*) ;;
-    *:*) host="[$host]" ;;
-  esac
   # Hex only for the passwords: DB_PASSWORD is placed inside a connection URL.
   local api_key db_password minio_password kms_key secrets_key stream_secret
   api_key="$(random_hex 32)"
@@ -166,6 +173,17 @@ main() {
   case "$HOST" in
     '' | *[!a-zA-Z0-9.:_\[\]-]*) die "--host is a host name or address, without http:// or a path" ;;
   esac
+  # A bare IPv6 address needs brackets inside a URL; any other colon is a port, which would be
+  # written into the URLs for good.
+  case "$HOST" in
+    \[*:*\]) ;;
+    *\[* | *\]*) die "--host: brackets only go around an IPv6 address" ;;
+    *:*:*)
+      case "$HOST" in *[!0-9a-fA-F:.]*) die "--host is not an IPv6 address" ;; esac
+      HOST="[$HOST]"
+      ;;
+    *:*) die "--host takes no port; use --port" ;;
+  esac
   case "$PROJECT" in
     '' | [!a-z0-9]* | *[!a-z0-9_-]*) die "--project: lowercase letters, digits, - and _" ;;
   esac
@@ -230,6 +248,12 @@ main() {
 Put that install's .env back (or pass its --dir). To start a separate install, pass --project."
   fi
 
+  # Checked now because these go into the .env, which is never rewritten.
+  if [ ! -f "$ENV_FILE" ]; then
+    ! port_in_use "$PORT" || die "port $PORT is in use; pass --port with a free one"
+    ! port_in_use "$MINIO_PORT_N" || die "port $MINIO_PORT_N is in use; pass --minio-port"
+  fi
+
   # Fetch and check the compose file before anything is written beside it.
   local next="$DIR/docker-compose.yml.new"
   if [ -n "$compose_source" ]; then
@@ -249,7 +273,6 @@ or build from source (see the README)"
   # directory run the same one.
   sed "s|\${XENON_HUB_IMAGE:-[^}]*}|\${XENON_HUB_IMAGE:-$image}|" "$next" >"$next.pinned"
   mv "$next.pinned" "$next"
-  mv "$next" "$DIR/docker-compose.yml"
 
   if [ -f "$ENV_FILE" ]; then
     chmod 600 "$ENV_FILE"
@@ -263,19 +286,28 @@ or build from source (see the README)"
   fi
 
   log "fetching images"
-  if docker image inspect "$image" >/dev/null 2>&1; then
-    compose pull postgres minio || die "could not fetch the database and storage images"
-  else
-    compose pull || die "could not fetch the images. Is $image published and public?"
+  local services=""
+  # An image already here (--image with a local build) has nowhere to be pulled from.
+  ! docker image inspect "$image" >/dev/null 2>&1 || services="postgres minio"
+  # shellcheck disable=SC2086 # two service names, or none for all of them
+  compose "$next" pull $services || {
+    rm -f "$next"
+    die "could not fetch the images. Is $image published and public? Nothing was upgraded."
+  }
+  local current="$DIR/docker-compose.yml"
+  if [ -f "$current" ] && ! cmp -s "$current" "$next"; then
+    cp "$current" "$current.previous"
   fi
+  mv "$next" "$current"
   log "starting"
-  compose up -d --no-build || die "the stack did not start; see: cd $DIR && docker compose logs"
+  compose "$current" up -d --no-build ||
+    die "the stack did not start; see: cd \"$DIR\" && docker compose logs"
 
   log "waiting for the Hub"
   local tries=0
   until curl -fsS -o /dev/null --max-time 5 "http://localhost:$PORT/xenon/health" 2>/dev/null; do
     tries=$((tries + 1))
-    [ "$tries" -lt 90 ] || die "the Hub did not answer within 3 minutes; see: cd $DIR && docker compose logs xenon"
+    [ "$tries" -lt 90 ] || die "the Hub did not answer within 3 minutes; see: cd \"$DIR\" && docker compose logs xenon"
     sleep 2
   done
 
@@ -289,10 +321,10 @@ Xenon Lab is running: ${url%/}/xenon/
   Sign in under "Use an API key instead" with XENON_API_KEY from
     $ENV_FILE
   Then create your own administrator:
-    cd $DIR && docker compose exec xenon node packages/hub/dist/index.js admin create-user \\
+    cd "$DIR" && docker compose exec xenon node packages/hub/dist/index.js admin create-user \\
       --email you@example.com --org org_default --role org_admin --platform-admin
 
-  Logs: cd $DIR && docker compose logs -f xenon      Stop: docker compose stop
+  Logs: cd "$DIR" && docker compose logs -f xenon      Stop: docker compose stop
   Back up $ENV_FILE with your data.
 EOF
 }

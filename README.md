@@ -131,8 +131,9 @@ curl -fsSL https://raw.githubusercontent.com/Rabindra184/xenon-lab/main/scripts/
 ```
 
 Live screens in the browser need HTTPS or `localhost`. Run the command again to upgrade to the
-latest release: your `.env` is kept, and `docker-compose.yml` is replaced. `--help` lists the
-options, and `--dry-run` shows what it would do.
+latest release: your `.env` is kept, and `docker-compose.yml` is replaced, so put your own settings
+in a `docker-compose.override.yml` beside it. `--help` lists the options, and `--dry-run` shows what
+it would do.
 
 > Published images start with the first release after v0.3.0. Until then, or to run your own
 > changes, build from a clone:
