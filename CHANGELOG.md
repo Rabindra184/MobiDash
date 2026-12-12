@@ -5,6 +5,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ## Unreleased
 
+## 0.4.0 (2026-12-12)
+
 ### Breaking changes
 
 - **Renamed to Xenon Lab.** The repository is now `Rabindra184/xenon-lab` (GitHub redirects the old
