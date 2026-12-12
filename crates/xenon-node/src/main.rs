@@ -127,7 +127,7 @@ async fn run_agent() -> Result<()> {
     info!(
         name = config.name,
         hub = config.hub_url,
-        version = env!("CARGO_PKG_VERSION"),
+        version = xenon_node::VERSION,
         "starting Xenon Node"
     );
 

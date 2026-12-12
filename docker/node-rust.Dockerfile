@@ -44,13 +44,15 @@ COPY crates/ ./crates/
 # platform at the same time: each gets caches of its own (a shared registry cache failed v0.4.0's
 # image with "File exists" while two builds unpacked one crate).
 ARG TARGETPLATFORM
+# The release this image is (docker.yml passes the tag), reported by the Node (src/lib.rs VERSION).
+ARG XENON_VERSION=
 RUN --mount=type=cache,id=xenon-node-cargo-registry-${TARGETPLATFORM},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=xenon-node-target-${TARGETPLATFORM},target=/src/target,sharing=locked \
     set -eu; \
     read -r triple cc < /build-target; \
     upper=$(printf '%s' "$triple" | tr 'a-z-' 'A-Z_'); \
     lower=$(printf '%s' "$triple" | tr '-' '_'); \
-    env "CARGO_TARGET_${upper}_LINKER=$cc" "CC_${lower}=$cc" \
+    env "CARGO_TARGET_${upper}_LINKER=$cc" "CC_${lower}=$cc" "XENON_NODE_VERSION=${XENON_VERSION#v}" \
       cargo build --release --locked -p xenon-node --target "$triple"; \
     cp "target/$triple/release/xenon-node" /usr/local/bin/xenon-node
 

@@ -106,8 +106,10 @@ Node README.
 ### The Node's identity
 
 The name defaults to the host name (the stable `LocalHostName` on macOS). If the machine already
-has exactly one credential file, `~/.xenon/node-<name>.json`, the installer reuses that name
-instead, so a Node first run by hand keeps its identity. `--name` overrides both. The name and
+has exactly one credential file, `~/.xenon/node-<name>.json` (under `--prefix` when given; the
+Node's other `node-<name>.*.json` files do not count), the installer reuses that name instead, so a
+Node first run by hand keeps its identity. A macOS install with `--prefix` looks only under the
+prefix, so it does not take over a Node run by hand from `~/.xenon`. `--name` overrides both. The name and
 the credential path (`XENON_NODE_STATE`) go in the config, so a later host-name change does not
 create a new Node.
 
@@ -119,7 +121,7 @@ create a new Node.
 | Runs as       | system user `xenon` (`--user NAME` for another)                                    | the user who ran the installer, in their login session     |
 | Binary        | `/usr/local/bin/xenon-node`                                                        | `~/.xenon/bin/xenon-node`, started by `xenon-node-service` |
 | Settings      | `/etc/xenon/xenon-node.env` (0600 root)                                            | `~/.xenon/node.env` (0600)                                 |
-| Credential    | `/var/lib/xenon-node/node-<name>.json` (directory 0700)                            | `~/.xenon/node-<name>.json`                                |
+| Credential    | `/var/lib/xenon-node/node-<name>.json` (directory 0700)                            | `~/.xenon/node-<name>.json` (under `--prefix` when given)  |
 | Logs          | `journalctl -u xenon-node -f`                                                      | `~/.xenon/logs/node.log` (rotated at 50 MB, one kept)      |
 | USB access    | `/etc/udev/rules.d/51-xenon-adb.rules` (adb interfaces → the service user's group) | n/a                                                        |
 | iOS helpers   | n/a                                                                                | `~/.xenon/XenonCapture.app`                                |
@@ -229,8 +231,11 @@ On macOS, drop `sudo`.
 This removes the service, the binary, the helpers and the settings file, which holds the token.
 It keeps the credential and the Node's certificate and key, so installing again later reconnects as
 the same Node without a token.
-On Linux it also keeps the `xenon` user. `--uninstall --purge` also deletes the credential, the
-certificate and key, and the logs. The Node then needs a new enrollment token, and its old record stays on the Hub.
+On Linux it also keeps the `xenon` user. `--uninstall --purge` also deletes the credential and
+everything the Node kept beside it under the same name (`node-<name>.*`: its certificate and key,
+the capture CA's key, cleanup records, and recordings and device logs not yet uploaded), and the
+logs. Another Node's files in the same folder are left alone, even one whose name starts the
+same way (`mac` beside `mac.local`). The Node then needs a new enrollment token, and its old record stays on the Hub.
 
 ## Release archives
 
@@ -290,10 +295,16 @@ USB seen by the Node started from launchd. The Hub's API, read as an organisatio
 the Node online and the Android phone `CONNECTED` and `AVAILABLE`; the dashboard page itself was not
 viewed. After `brew reinstall node@24`, Appium 3.1.1 ran with the service-style `PATH`.
 
+The 2026-12-12 run installed v0.4.1 from the published release, as a stranger would (the README's
+`curl … | bash` for the Hub and the Node, nothing signed in), beside an existing install with its
+own `--prefix`, `--label` and `--name`. The Node started from launchd enrolled, Appium started
+from the service, and a `/wd/hub` session on a Galaxy S9+ (Android 10) found, tapped and
+screenshotted, with its timeline, video and logcat stored and cleanup returning the phone. That
+Mac already had adb, the Android SDK, a JDK and Appium with its drivers, so what a bare machine
+needs is not settled by it; the installer now warns about a missing UiAutomator2 or XCUITest driver.
+
 Not yet verified (not settled by the 2026-12 run unless the reason says otherwise):
 
-- Appium starting from the service in a real session: not settled yet, it waits for the Android
-  device run of the same acceptance work;
 - that the Node comes back after a real reboot: not settled by the 2026-12 run, the Mac was not
   restarted (on Linux the container test restarts systemd, which is the closest stand-in; on macOS
   it also depends on automatic login);

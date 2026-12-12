@@ -51,6 +51,9 @@ mkdir -p "$home/.xenon"
 echo '{"credential":"pre-seeded"}' >"$home/.xenon/node-lab-01.json"
 echo cert >"$home/.xenon/node-lab-01.cert.pem"
 echo key >"$home/.xenon/node-lab-01.key.pem"
+# A Node that ran also keeps other JSON under its name; they are not credentials of other Nodes.
+echo '{}' >"$home/.xenon/node-lab-01.cleanup.json"
+echo '{}' >"$home/.xenon/node-lab-01.cleanup.settings.json"
 state_sum="$(shasum -a 256 "$home/.xenon/node-lab-01.json")"
 
 x="$home/.xenon"
@@ -194,14 +197,54 @@ grep -q '^XENON_IOS_CAPTURE_APP=' "$config" && fail "capture app configured with
 grep -q '^XENON_ANDROID_AGENT=' "$config" && fail "android agent configured without one"
 pass "reinstall reuses the kept credential without a token"
 
+# What a Node that ran keeps beside its credential, named from it (v0.4.1's purge left these),
+# and two other Nodes' credentials in the same folder, one whose name starts with this one's.
+echo ca >"$x/node-lab-01.capture-ca.key"
+echo '{}' >"$x/node-lab-01.cleanup.json"
+echo '{}' >"$x/node-lab-01.cleanup.settings.json"
+mkdir -p "$x/node-lab-01.recordings" "$x/node-lab-01.device-logs"
+echo part >"$x/node-lab-01.recordings/a.mp4"
+: >"$x/node-lab-01.scrcpy-forwards"
+echo '{"node_id":"n2","credential":"c2","newest_tokens":{}}' >"$x/node-lab-01.local.json"
+echo cert >"$x/node-lab-01.local.cert.pem"
+echo ca >"$x/node-lab-01.local.capture-ca.key"
+echo '{"node_id":"n3","credential":"c3","newest_tokens":{}}' >"$x/node-lab-02.json"
+out="$(run --uninstall --purge --dry-run)" || fail "purge dry run"
+case "$out" in *node-lab-01.capture-ca.key*) ;; *) fail "purge dry run does not list the capture CA key" ;; esac
+case "$out" in *node-lab-01.recordings*) ;; *) fail "purge dry run does not list the recordings" ;; esac
+case "$out" in *node-lab-01.local*) fail "purge dry run lists another Node's files" ;; esac
+[ -f "$x/node-lab-01.capture-ca.key" ] || fail "purge dry run deleted something"
 run --uninstall --purge >/dev/null || fail "purge"
-for f in node-lab-01.json node-lab-01.cert.pem node-lab-01.key.pem logs; do
+for f in node-lab-01.json node-lab-01.cert.pem node-lab-01.key.pem node-lab-01.capture-ca.key \
+  node-lab-01.cleanup.json node-lab-01.cleanup.settings.json node-lab-01.recordings \
+  node-lab-01.device-logs node-lab-01.scrcpy-forwards logs; do
   [ ! -e "$x/$f" ] || fail "purge left $f"
 done
+for f in node-lab-01.local.json node-lab-01.local.cert.pem node-lab-01.local.capture-ca.key node-lab-02.json; do
+  [ -e "$x/$f" ] || fail "purge deleted another Node's $f"
+done
+rm -f "$x/node-lab-01.local."* "$x/node-lab-02.json"
 if run --binary "$work/build/xenon-node" --hub-url http://127.0.0.1:9 >/dev/null; then
   fail "installed with neither credential nor token"
 fi
-pass "purge deletes credential, certificate, key and logs; a fresh install then needs a token"
+pass "purge deletes everything the Node kept beside its credential, never another Node's; a fresh install then needs a token"
+
+# --prefix keeps a new install apart from the default one: its credential goes under the prefix.
+p="$home/elsewhere"
+out="$(run --binary "$work/build/xenon-node" --hub-url http://127.0.0.1:9 --enrollment-token-file "$work/token" \
+  --prefix "$p" --name lab-09)" || {
+  printf '%s\n' "$out"
+  fail "install under --prefix"
+}
+grep -qx "XENON_NODE_STATE='$p/node-lab-09.json'" "$p/node.env" || fail "--prefix credential not under the prefix"
+echo '{}' >"$p/node-lab-09.json"
+echo ca >"$p/node-lab-09.capture-ca.key"
+run --uninstall --purge --prefix "$p" >/dev/null || fail "purge under --prefix"
+for f in node-lab-09.json node-lab-09.capture-ca.key node.env bin logs; do
+  [ ! -e "$p/$f" ] || fail "purge under --prefix left $f"
+done
+for f in "$x"/node-lab-09*; do [ ! -e "$f" ] || fail "--prefix install wrote $f outside the prefix"; done
+pass "--prefix keeps the credential and its files under the prefix"
 
 if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then fail "a launchd job $label exists"; fi
 pass "nothing registered with launchd"

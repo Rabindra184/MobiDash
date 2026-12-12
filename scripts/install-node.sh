@@ -70,8 +70,10 @@ Install or upgrade:
 Remove:
   --uninstall                   remove the service, binary, helpers and config (which holds the
                                 token); keep the Node's credential and logs
-  --purge                       with --uninstall: also delete the credential (the Node then
-                                needs a new enrollment token)
+  --purge                       with --uninstall: also delete the credential and everything the
+                                Node kept beside it (capture CA key, cleanup records, recordings
+                                and logs not yet uploaded); the Node then needs a new enrollment
+                                token
 
 Testing and layout:
   --prefix DIR                  install directory (macOS default ~/.xenon; Linux default /usr/local)
@@ -253,9 +255,11 @@ set_layout() {
     WRAPPER="$BIN_DIR/xenon-node-service"
     CONFIG_DIR="$PREFIX"
     CONFIG="$PREFIX/node.env"
-    # Where the Node keeps its credential when XENON_NODE_STATE is unset; kept here so a Node
-    # that was first run by hand keeps its identity.
-    STATE_DIR="$HOME/.xenon"
+    # Where a new install keeps the Node's credential and the files beside it. The default
+    # prefix is where the Node keeps them when XENON_NODE_STATE is unset, so a Node first run by
+    # hand keeps its identity; with --prefix they stay under it, apart from any other install.
+    # An existing install keeps the path in its config.
+    STATE_DIR="$PREFIX"
     LOG_DIR="$PREFIX/logs"
     CAPTURE_DEST="$PREFIX/XenonCapture.app"
     AGENT_DEST="$PREFIX/android-agent"
@@ -462,13 +466,19 @@ prompt_token() {
 }
 
 # Picks the Node name: flag, existing config, the only existing credential file, host name.
+# A Node's credential (crates/xenon-node/src/state.rs), as opposed to the other JSON files a Node
+# that ran keeps under the same name (node-<name>.cleanup.json, .net.json, ...).
+is_node_credential() {
+  [ -f "$1" ] && grep -q '"credential"' "$1"
+}
+
 choose_name() {
   if [ -n "$NAME" ]; then return; fi
   NAME="$(config_get XENON_NODE_NAME "$CONFIG" || true)"
   if [ -n "$NAME" ]; then return; fi
   local found=() f
   for f in "$STATE_DIR"/node-*.json; do
-    [ -f "$f" ] && found+=("$f")
+    if is_node_credential "$f"; then found+=("$f"); fi
   done
   if [ ${#found[@]} -eq 1 ]; then
     NAME="$(basename "${found[0]}" .json)"
@@ -857,13 +867,36 @@ macos_install() {
   write_config
   macos_write_service
   macos_start
-  have appium || warn "appium is not on PATH; WebDriver sessions (/wd/hub) need it (npm i -g appium)"
+  check_appium
   if [ -z "$(config_get XENON_IOS_INPUT_XCTESTRUN "$CONFIG" || true)" ]; then
     log "iOS input: build native/ios-input-runner and re-run with --ios-input-xctestrun <file>; until then iOS streams are view-only"
   fi
   if ! is_auto_login; then
     log "note: after a reboot the Node starts only once $(id -un) logs in; turn on automatic login for this user so it survives a reboot unattended"
   fi
+}
+
+# WebDriver sessions (/wd/hub) need Appium and its driver for each platform. A macOS service runs
+# as the installing user, so the drivers listed here are the ones it will find (Appium keeps them
+# in that user's ~/.appium); a machine that already had Appium proved nothing about its drivers.
+check_appium() {
+  local installed=""
+  if ! have appium; then
+    warn "appium is not on PATH; WebDriver sessions (/wd/hub) need it: npm i -g appium, then appium driver install uiautomator2 (Android) and appium driver install xcuitest (iOS)"
+    return 0
+  fi
+  if ! installed="$(NO_COLOR=1 appium driver list --installed 2>&1)"; then
+    warn "appium could not list its drivers, so WebDriver sessions (/wd/hub) will fail too: $(printf '%s' "$installed" | grep -v '^[[:space:]]*$' | tail -n 1)"
+    return 0
+  fi
+  case "$installed" in
+    *uiautomator2*) ;;
+    *) warn "Appium's UiAutomator2 driver is not installed; WebDriver sessions on Android phones need it: appium driver install uiautomator2" ;;
+  esac
+  case "$installed" in
+    *xcuitest*) ;;
+    *) warn "Appium's XCUITest driver is not installed; WebDriver sessions on iPhones need it: appium driver install xcuitest" ;;
+  esac
 }
 
 is_auto_login() {
@@ -1020,7 +1053,7 @@ linux_install() {
   linux_write_udev
   linux_write_service
   linux_start
-  have appium || warn "appium is not on PATH; WebDriver sessions (/wd/hub) need it (npm i -g appium)"
+  have appium || warn "appium is not on PATH; WebDriver sessions (/wd/hub) need it and its UiAutomator2 driver: npm i -g appium && appium driver install uiautomator2"
 }
 
 linux_uninstall() {
@@ -1040,13 +1073,50 @@ linux_uninstall() {
   log "removed $LABEL${user:+ (the $user user is left in place)}"
 }
 
+# Prints the Node's state file and every file and folder it keeps beside it, one per line, those
+# that exist. The Node names them by replacing the state file's extension (Rust's
+# `with_extension`: `<stem>.cert.pem`, `.key.pem` (docs/adr/0016), `.capture-ca.key`,
+# `.cleanup.json`, `.recordings`, `.device-logs`, ...), so they share its stem and new ones need
+# no list here. Another Node's credential in the same folder whose stem extends this one (a Node
+# named "mac" beside one named "mac.local") is left out, with everything under its own stem. A
+# state file named by hand (XENON_NODE_STATE=/srv/state.json) may share its folder with anything,
+# so only the files ADR-0016 and ADR-0034 name are taken beside it.
+node_state_files() {
+  local state="$1" dir file stem f o skip
+  local others=()
+  dir="$(dirname "$state")"
+  file="$(basename "$state")"
+  stem="${file%.*}"
+  if [ -z "$stem" ]; then return 0; fi
+  case "$stem" in
+    node-?*) ;;
+    *)
+      for f in "$state" "$dir/$stem.cert.pem" "$dir/$stem.key.pem" "$dir/$stem.capture-ca.key"; do
+        if [ -e "$f" ]; then printf '%s\n' "$f"; fi
+      done
+      return 0
+      ;;
+  esac
+  if [ "$stem" = "$file" ] && [ -e "$state" ]; then printf '%s\n' "$state"; fi
+  for f in "$dir/$stem".*.json; do
+    if [ "$f" != "$state" ] && is_node_credential "$f"; then others+=("${f%.json}."); fi
+  done
+  for f in "$dir/$stem".*; do
+    if [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi
+    skip=0
+    for o in ${others[@]+"${others[@]}"}; do
+      case "$f" in "$o"*) skip=1 ;; esac
+    done
+    if [ "$skip" = 0 ]; then printf '%s\n' "$f"; fi
+  done
+}
+
 purge_or_keep() {
-  local state="$1"
+  local state="$1" f
   if [ -z "$state" ]; then return; fi
   if [ "$PURGE" = 1 ]; then
-    # The client certificate and key the Node made beside its state (docs/adr/0016).
-    rm -f "$state" "${state%.json}.cert.pem" "${state%.json}.key.pem"
-    log "deleted the Node credential $state and its certificate; enrolling again needs a new token"
+    node_state_files "$state" | while IFS= read -r f; do rm -rf -- "$f"; done
+    log "deleted the Node credential $state and everything the Node kept beside it (certificates, capture CA key, cleanup records, spooled logs and recordings); enrolling again needs a new token"
   elif [ -f "$state" ]; then
     log "kept the Node credential $state; reinstalling reuses it"
   fi
@@ -1141,7 +1211,7 @@ dry_run_uninstall() {
   fi
   if [ "$PURGE" = 1 ]; then
     if [ -n "$state" ]; then
-      for f in "$state" "${state%.json}.cert.pem" "${state%.json}.key.pem"; do printf '  %s\n' "$f"; done
+      node_state_files "$state" | while IFS= read -r f; do printf '  %s\n' "$f"; done
     fi
     if [ "$OS" = macos ]; then printf '  %s\n' "$LOG_DIR"; else printf '  %s\n' "$STATE_DIR"; fi
   elif [ -n "$state" ]; then
