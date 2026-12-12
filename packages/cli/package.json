@@ -8,6 +8,7 @@
     "xenon": "dist/cli.js"
   },
   "files": [
+    "ci",
     "dist",
     "openapi"
   ],
