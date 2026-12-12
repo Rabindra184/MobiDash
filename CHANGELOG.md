@@ -7,14 +7,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
-<<<<<<< HEAD
 - **Drain and revoke a Node** (ADR-0063) from the Nodes page or
   `/xenon/api/v1/nodes/:nodeId/drain|revoke|restore`, with `nodes:enroll`. Needs the migration
   `20261208100000_node_drain_revoke`. A revoked Node's name cannot enroll until it is restored.
-=======
 - **A ready-made CI step** (`docs/ci.md`): `packages/cli/ci/xenon-run.sh` and the GitHub action
   `.github/actions/xenon-test` upload an app, run the tests and send the Hub their reports.
->>>>>>> origin/main
 
 ### Behaviour changes
 
