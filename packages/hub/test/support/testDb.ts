@@ -2,8 +2,22 @@ import { execFileSync } from 'child_process';
 import * as path from 'path';
 import { disconnectDb, getDbClient } from '@xenon/core';
 
+/**
+ * `url` with a `localhost` host written as `127.0.0.1`. macOS now and then takes about 5 s to
+ * look the name up, which is Prisma's whole connect timeout: one connection of a burst then fails
+ * with P1001, "Can't reach database server", in whichever test opened it. A database listening on
+ * `::1` only has to be named that way.
+ */
+export function loopbackByAddress(url: string | undefined): string | undefined {
+  if (!url || !URL.canParse(url)) return url;
+  const parsed = new URL(url);
+  if (parsed.hostname.toLowerCase() !== 'localhost') return url;
+  parsed.hostname = '127.0.0.1';
+  return parsed.toString();
+}
+
 /** Set to a Postgres URL to run the real-database suites; they are skipped otherwise. */
-export const TEST_DATABASE_URL = process.env.XENON_TEST_DATABASE_URL;
+export const TEST_DATABASE_URL = loopbackByAddress(process.env.XENON_TEST_DATABASE_URL);
 
 export interface TestDb {
   db: any;

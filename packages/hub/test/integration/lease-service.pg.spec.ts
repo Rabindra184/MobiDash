@@ -2,7 +2,7 @@
  * LeaseService against a real Postgres. Skipped unless XENON_TEST_DATABASE_URL is set:
  *
  *   docker run -d --rm --name xenon-test-pg -e POSTGRES_PASSWORD=test -p 54329:5432 postgres:16-alpine
- *   XENON_TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres \
+ *   XENON_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:54329/postgres \
  *     pnpm --filter @xenon/hub exec mocha test/integration/lease-service.pg.spec.ts
  *
  * Each run migrates a throwaway schema and drops it afterwards.
