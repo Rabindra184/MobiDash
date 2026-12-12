@@ -224,14 +224,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # The installer waits for /xenon/health and fails if it never answers.
+      # No registry login, as for anyone installing: this fails while the package is private. The
+      # installer waits for /xenon/health and fails if it never answers.
       - name: Install the just-published Hub image
         run: |
           scripts/install-hub.sh --dir "$RUNNER_TEMP/xenon-lab" \

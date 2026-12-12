@@ -114,6 +114,10 @@ grep -q 'port 14733 is in use' <<<"$out" || fail "did not say the port is taken:
 grep -q 'http://\[fd00::1\]:4723/' <<<"$(bash "$SCRIPT" --dir "$WORK/v6" --host fd00::1 --dry-run 2>&1)" ||
   fail "IPv6 host"
 
+# As the README runs it: bash reads the script from a pipe.
+bash -s -- --dir "$WORK/piped" "${spare[@]}" <"$SCRIPT" >/dev/null 2>&1 || fail "piped install failed"
+[ -f "$WORK/piped/.env" ] || fail "piped install wrote no .env"
+
 # A second install has secrets of its own.
 bash "$SCRIPT" --dir "$WORK/other" "${spare[@]}" >/dev/null 2>&1 || fail "second install failed"
 [ "$(grep '^DB_PASSWORD=' "$env_file")" != "$(grep '^DB_PASSWORD=' "$WORK/other/.env")" ] ||
