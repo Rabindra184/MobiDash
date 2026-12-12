@@ -625,14 +625,15 @@ stream token or a WebDriver token. `401` without one, with
 (and `error="invalid_token"` when a credential was sent). A request whose `Origin` is another
 site's is `403 { error: "forbidden_origin" }`. A caller sees only the tools it may call:
 
-| Tool                         | Needs              | Answers                                                                     |
-| ---------------------------- | ------------------ | --------------------------------------------------------------------------- |
-| `xenon_lab_info`             | any caller         | `{ version, features, organizationId, userId, actorType, role, scopes }`    |
-| `xenon_list_devices`         | `devices:read`     | `[{ udid, name, platform, os, busy, lockedBy?, host, myLease? }]`           |
-| `xenon_acquire_device`       | `reservations:own` | `{ udid, host, lockId, leaseToken, appiumCapabilities }` (heartbeat-free)   |
-| `xenon_release_device`       | `reservations:own` | `{ released: true }`                                                        |
-| `xenon_extend_device`        | `reservations:own` | `{ lockId, expiresAt }`                                                     |
-| `xenon_session_capabilities` | `sessions:create`  | `{ remoteServerUrl, capabilities: { alwaysMatch, firstMatch }, expiresAt }` |
+| Tool                         | Needs              | Answers                                                                         |
+| ---------------------------- | ------------------ | ------------------------------------------------------------------------------- |
+| `xenon_lab_info`             | any caller         | `{ version, features, organizationId, userId, actorType, role, scopes }`        |
+| `xenon_list_devices`         | `devices:read`     | `[{ udid, name, platform, os, busy, lockedBy?, host, myLease? }]`               |
+| `xenon_acquire_device`       | `reservations:own` | `{ udid, host, lockId, leaseToken, appiumCapabilities }` (heartbeat-free)       |
+| `xenon_release_device`       | `reservations:own` | `{ released: true }`                                                            |
+| `xenon_extend_device`        | `reservations:own` | `{ lockId, expiresAt }`                                                         |
+| `xenon_session_capabilities` | `sessions:create`  | `{ remoteServerUrl, capabilities: { alwaysMatch, firstMatch }, expiresAt }`     |
+| `xenon_list_apps`            | `artifacts:read`   | `{ apps: [{ appId, app, name, platform, packageId, version, ...}], truncated }` |
 
 A refusal is a tool error whose text is `{ error, message }` with the lease routes' codes, plus
 `not_found` and `ambiguous_phone` (two devices share the udid: pass `host`).
@@ -640,6 +641,12 @@ A refusal is a tool error whose text is `{ error, message }` with the lease rout
 `/wd/hub` only, as the caller, for a day at most and never past the caller's key or OAuth grant,
 which it stands on (revoking either refuses it). The lease token is not in the answer's
 capabilities.
+
+`xenon_list_apps` (`{ platform?, packageId?, limit? }`, 1 to 50, default 20) lists the app
+library as the caller, newest first; each build's `app` is `xenon://<appId>`, which a session
+names as `appium:app` (ADR-0060). Every build also has `buildNumber`, `buildTarget` (`device` or
+`simulator`), `uploadedAt`, `teamId` and, for an iPhone build with a provisioning profile,
+`profile { kind, expiresAt, expired, anyDevice }` (`expired` null when unreadable). Served only where the app library is (artifact storage).
 
 ### Agent sign-in (OAuth 2.1, ADR-0045)
 

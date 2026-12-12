@@ -140,10 +140,37 @@ own is refused before the credential is read. Tool calls run in the caller's aud
 - `xenon_extend_device`
 - `xenon_session_capabilities`
 - `xenon_execute_script`
-- `xenon_start_recording` and `xenon_stop_recording`, which always refuse (below)
+- `xenon_start_recording` and `xenon_stop_recording`, which always refuse (below; since built,
+  ADR-0048)
+- `xenon_list_apps` (amended 2026-12-12, below), Xenon's own
 
 They keep the plugin's names, arguments, answers and codes. A caller sees only the tools its
 permissions allow, and `initialize`'s instructions name only those.
+
+**`xenon_list_apps` (amended 2026-12-12).** An agent could lease a phone and start a session, but
+not find the build it was meant to test: a session names a library build as
+`appium:app: xenon://<id>` (ADR-0060), and no tool gave the id, so agents drove apps already on
+the phone. The tool lists the library as the caller (`AppLibraryService.list` with the caller as
+viewer, so a team's builds only to its members, ADR-0038), newest first:
+
+- `{ platform?, packageId?, limit? }` (1 to 50, 20 when left out) → `{ apps, truncated }`, each
+  `{ appId, app: "xenon://<appId>", name, platform, packageId, version, buildNumber, buildTarget,
+uploadedAt, teamId, profile? }`; `profile { kind, expiresAt, expired, anyDevice }` for an iPhone build with
+  a provisioning profile, since a session with an expired one is refused and one whose profile
+  lists phones (`anyDevice: false`) installs only on those. The phones are not named: a team pool
+  may hide some of them from the caller. `expired` is null when the expiry does not read as a
+  time.
+- `artifacts:read`, what the library's list and a session that installs a build both need (an
+  agent's OAuth grant has it only when consented).
+- No checksum, artifact id, uploader or download URL: an agent names the build, the Node fetches
+  it.
+- Served only where the library is (artifact storage configured); only then do
+  `xenon_session_capabilities`' description and the instructions say how to name a build.
+- The WebDriver token now keeps the minter's `artifacts:read`: without it every agent session
+  naming a library build was refused 403 ("Missing permission artifacts:read for a library app"),
+  since the library reads a session's build as its caller.
+- Reading only. Uploading stays with `xenon apps upload` and the dashboard: an agent that built
+  an app has the file and the CLI, and a tool would have to hand it a presigned PUT URL.
 
 **`xenon_execute_script`** (2026-11-27) takes the plugin's `{ script, args?, sessionId }` and
 answers `{ script, value }`. `sessionId` is the Appium session's id, the one appium-mcp holds, not
@@ -201,7 +228,10 @@ password is a WebDriver token, `xwd1.<payload>.<signature>`:
 - signed with the stream-token keys (ADR-0015), under a prefix of its own, so neither token is
   ever taken for the other;
 - good on `/wd/hub` only; anywhere else it is an invalid credential;
-- it resolves to its minter's actor with `sessions:create` and `devices:control` only;
+- it resolves to its minter's actor with `sessions:create`, `devices:control` and `artifacts:read`
+  only, each only when the minter holds it (`artifacts:read` since 2026-12-12: a session naming a
+  library build is resolved as the caller, ADR-0060, and no route that serves artifacts is under
+  `/wd/hub`);
 - it stands on the caller's key, the bootstrap key or open dev mode, resolved again on every use,
   so revoking the key refuses it at once;
 - it lasts a day at most, never past the credential that minted it.

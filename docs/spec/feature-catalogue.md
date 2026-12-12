@@ -290,7 +290,7 @@ and wired headset-jack loopback is untested.
 | EXE-017 | Dependencies                                     | P2  | ⬜     |                                                                                              |
 | EXE-018 | Recovery after Node failure                      | P1  | ⬜     |                                                                                              |
 | EXE-019 | History and comparison                           | P0  | 🟡     | history, totals, CSV/JSON export, build pages (XEN-184); run-to-run comparison ⬜            |
-| EXE-020 | Execution APIs and webhooks                      | P0  | 🟡     | APIs ✅; v1 webhooks ⬜                                                                      |
+| EXE-020 | Execution APIs and webhooks                      | P0  | ✅     | APIs; v1 webhooks, signed and retried (ADR-0028)                                             |
 | EXE-021 | ChromeDriver pre-sync for mobile-browser testing | P2  | ⬜     | never wired; with the mobile-browser expansion (product boundaries)                          |
 
 ## 10. Diagnostics, logs and debugging
@@ -400,27 +400,27 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 
 ## 14. CI/CD and developer integrations
 
-| Id      | Feature                           | Pri | Status | Notes                                                                                             |
-| ------- | --------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------- |
-| INT-001 | REST APIs                         | P0  | ✅     | `api-contracts.md`                                                                                |
-| INT-002 | Webhooks                          | P0  | ✅     | v1: signed, retried, outbox (ADR-0028); dashboard page                                            |
-| INT-003 | CLI                               | P0  | 🟡     | `xenon` over the v1 API (`docs/cli.md`); test submission ⬜ (XEN-121)                             |
-| INT-004 | GitHub Actions                    | P1  | ⬜     |                                                                                                   |
-| INT-005 | Jenkins                           | P1  | ⬜     |                                                                                                   |
-| INT-006 | GitLab CI                         | P1  | ⬜     |                                                                                                   |
-| INT-007 | Azure DevOps                      | P1  | ⬜     |                                                                                                   |
-| INT-008 | Build and release integration     | P1  | ⬜     |                                                                                                   |
-| INT-009 | Jira                              | P1  | ⬜     |                                                                                                   |
-| INT-010 | Slack                             | P1  | ✅     | `format: slack` on v1 webhooks (ADR-0028)                                                         |
-| INT-011 | Microsoft Teams                   | P1  | ⬜     |                                                                                                   |
-| INT-012 | TypeScript SDK                    | P1  | ⬜     |                                                                                                   |
-| INT-013 | Java / Kotlin SDK                 | P1  | ⬜     |                                                                                                   |
-| INT-014 | Python SDK                        | P2  | ⬜     |                                                                                                   |
-| INT-015 | OpenAPI documentation             | P0  | 🟡     | `packages/cli/openapi/xenon-v1.yaml`, checked against the routes; not Hub-served                  |
-| INT-016 | Build-to-execution traceability   | P1  | 🟡     | Hub, REST, CLI, dashboard (ADR-0061); CI wrapper (xenon-acceptance hooks), real-device run ⬜     |
-| INT-017 | Private-network testing tunnel    | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜                                                          |
-| INT-018 | MCP server for AI agents          | P1  | 🟡     | `/xenon/mcp`, API keys (ADR-0030), OAuth 2.1 sign-in (ADR-0045); no on-demand recording (XEN-187) |
-| INT-019 | Xenon plugin suites run unchanged | P1  | 🟡     | capabilities, commands (ADR-0027), `xenon://<id>` apps (ADR-0060); refused ones under Prior art   |
+| Id      | Feature                           | Pri | Status | Notes                                                                                              |
+| ------- | --------------------------------- | --- | ------ | -------------------------------------------------------------------------------------------------- |
+| INT-001 | REST APIs                         | P0  | ✅     | `api-contracts.md`                                                                                 |
+| INT-002 | Webhooks                          | P0  | ✅     | v1: signed, retried, outbox (ADR-0028); dashboard page                                             |
+| INT-003 | CLI                               | P0  | 🟡     | `xenon` over the v1 API (`docs/cli.md`); test submission ⬜ (XEN-121)                              |
+| INT-004 | GitHub Actions                    | P1  | 🟡     | the `xenon-test` action (`docs/ci.md`), run against a Hub in `ci-step.yml`; real-device run ⬜     |
+| INT-005 | Jenkins                           | P1  | ⬜     |                                                                                                    |
+| INT-006 | GitLab CI                         | P1  | ⬜     |                                                                                                    |
+| INT-007 | Azure DevOps                      | P1  | ⬜     |                                                                                                    |
+| INT-008 | Build and release integration     | P1  | ⬜     |                                                                                                    |
+| INT-009 | Jira                              | P1  | ⬜     |                                                                                                    |
+| INT-010 | Slack                             | P1  | ✅     | `format: slack` on v1 webhooks (ADR-0028)                                                          |
+| INT-011 | Microsoft Teams                   | P1  | ⬜     |                                                                                                    |
+| INT-012 | TypeScript SDK                    | P1  | ⬜     |                                                                                                    |
+| INT-013 | Java / Kotlin SDK                 | P1  | ⬜     |                                                                                                    |
+| INT-014 | Python SDK                        | P2  | ⬜     |                                                                                                    |
+| INT-015 | OpenAPI documentation             | P0  | 🟡     | `packages/cli/openapi/xenon-v1.yaml`, checked against the routes; not Hub-served                   |
+| INT-016 | Build-to-execution traceability   | P1  | 🟡     | Hub, REST, CLI, dashboard (ADR-0061); CI wrapper (xenon-acceptance hooks), real-device run ⬜      |
+| INT-017 | Private-network testing tunnel    | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜                                                           |
+| INT-018 | MCP server for AI agents          | P1  | 🟡     | `/xenon/mcp`, keys, OAuth (ADR-0030, ADR-0045), recording (ADR-0048), `xenon_list_apps`; upload ⬜ |
+| INT-019 | Xenon plugin suites run unchanged | P1  | 🟡     | capabilities, commands (ADR-0027), `xenon://<id>` apps (ADR-0060); refused ones under Prior art    |
 
 ## 15. Identity and access management
 
@@ -545,7 +545,7 @@ everything else it removed is listed in `CHANGELOG.md`.
 | STR-014, STR-015          | Single-use, short-lived stream and download tickets                           | `services/token`                                 | built: ADR-0015                                                            |
 | IAM-013                   | Audit records, event and request logs                                         | `app/routers/audit.ts`, `EventLogService`        | built: ADR-0014                                                            |
 | IAM-004                   | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          | built: ADR-0038 (teams on pools); no projects                              |
-| INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          | built: ADR-0030 (keys), ADR-0045 (OAuth); no on-demand recording (XEN-187) |
+| INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          | built: ADR-0030 (keys), ADR-0045 (OAuth), on-demand recording (ADR-0048)   |
 | INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  | built: ADR-0028; healing event and digest                                  |
 | INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027; `xenon://` ids from Xenon's own library (ADR-0060)        |
 | SCH-008, MLT-001          | SDK leases: several phones leased with a heartbeat, sessions run on a lease   | `services/lease`, `app/routers/sdk-leases.ts`    | built: ADR-0030                                                            |
@@ -594,14 +594,14 @@ Counts are maintained by hand; recount when statuses change.
 | 6 Automation engine | 34       | 2       | 20      | 12      |
 | 7 Apps              | 19       | 7       | 2       | 10      |
 | 8 Configuration     | 21       | 3       | 12      | 6       |
-| 9 Execution         | 21       | 4       | 6       | 11      |
+| 9 Execution         | 21       | 5       | 5       | 11      |
 | 10 Diagnostics      | 26       | 7       | 12      | 7       |
 | 11 Multi-device     | 15       | 1       | 9       | 5       |
 | 12 Performance      | 14       | 4       | 0       | 10      |
 | 13 Artifacts        | 13       | 3       | 5       | 5       |
-| 14 Integrations     | 19       | 3       | 5       | 11      |
+| 14 Integrations     | 19       | 3       | 6       | 10      |
 | 15 IAM              | 16       | 8       | 5       | 3       |
 | 16 Security         | 18       | 7       | 6       | 5       |
 | 17 Analytics        | 14       | 4       | 2       | 8       |
 | 18 Operations       | 16       | 1       | 8       | 7       |
-| **Total**           | **338**  | **106** | **110** | **122** |
+| **Total**           | **338**  | **107** | **110** | **121** |

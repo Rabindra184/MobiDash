@@ -628,6 +628,7 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
           'xenon_build_report',
           'xenon_healing_events',
           'xenon_lab_info',
+          'xenon_list_apps',
           'xenon_list_devices',
           'xenon_selector_health',
           'xenon_session_report',

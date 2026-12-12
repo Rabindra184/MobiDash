@@ -973,6 +973,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
               selfHealingDefault: !!healing && config.selfHealing !== false,
               automation,
               recording: recordingControl,
+              // xenon_list_apps: only with artifact storage, as `xenon://` sessions need it.
+              apps: appLibrary ?? null,
               // The build and session reports. Artifacts are the one reader that may be
               // missing here; without healing a report lists no heals.
               reports: artifactService

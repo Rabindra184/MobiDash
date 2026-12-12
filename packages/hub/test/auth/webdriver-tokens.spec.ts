@@ -109,6 +109,19 @@ describe('WebDriver tokens', () => {
     }
   });
 
+  it('reads library builds when its minter may, so a session can name xenon:// (ADR-0060)', async () => {
+    const { token } = mint();
+    const p = (await resolver.resolve({ kind: 'webdriver_token', token }))!;
+    expect(can(p, 'artifacts:read')).to.equal(true);
+
+    // Never more than the minter holds: a key without it mints a token without it.
+    keyHolder = engineer({ scopes: ['sessions:create', 'devices:control'] });
+    const narrow = (await resolver.resolve({ kind: 'webdriver_token', token }))!;
+    expect(can(narrow, 'artifacts:read')).to.equal(false);
+    expect(can(narrow, 'sessions:create')).to.equal(true);
+    keyHolder = engineer();
+  });
+
   it("keeps the minting key's team limit (ADR-0038)", async () => {
     keyHolder = engineer({ teamId: 'team-1' });
     const { token } = mint();

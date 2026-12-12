@@ -141,6 +141,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   named, mid-session, never another person's (ADR-0048: `groupId` is those session ids).
   `xenon_build_report` and `xenon_session_report` (both `artifacts:read`,
   `mcp/runReports.ts`) tell an agent how a suite run went, read as the caller, bounded, no URLs.
+  `xenon_list_apps` (`artifacts:read`, only where the app library is) lists the library as the
+  caller with each build's `xenon://<id>`, so an agent tests its own app (ADR-0060); no checksum,
+  artifact id or URL, and no upload (that stays with `xenon apps upload`).
 - **Self-healing and Selector Health** (ADR-0031, ADR-0047, `packages/hub/src/healing/`): the
   Hub, not the Node, heals a root `find element` that answers `no such element` on `/wd/hub`,
   tier by tier, fetching the page source and screenshot once: Fuzzy XML from a fingerprint the
