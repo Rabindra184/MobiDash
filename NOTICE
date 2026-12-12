@@ -1,0 +1,7 @@
+Xenon
+Copyright 2026 Rabindra Biswal and Xenon contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository also holds files under their own terms:
+  packages/hub/vendor/eng.traineddata.gz  Tesseract English data, see packages/hub/vendor/LICENSE-tessdata.txt
