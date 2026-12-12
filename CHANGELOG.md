@@ -14,6 +14,9 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **A logo and community files**: the Xe tile (`assets/`), drawn in the README, the dashboard's
+  header and sign-in page and the browser tab; `SECURITY.md`, `CONTRIBUTING.md` and a code of
+  conduct. The dashboard now says Xenon Lab.
 - **Licence**: Xenon is now under the Apache License 2.0 (`LICENSE`, `NOTICE`). Before this the
   README said proprietary.
 - **Drain and revoke a Node** (ADR-0063) from the Nodes page or

@@ -1,0 +1,4 @@
+<svg width="64" height="64" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Xenon Lab">
+  <!-- The Xe tile: xenon as an element of the lab; the dot is a device that is online. -->
+  <rect x="5" y="5" width="54" height="54" rx="14" fill="#22c55e"/><g fill="none" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 25 31 47M31 25 15 47"/><path d="M36.5 38H51A7.6 7.6 0 1 0 48.6 43.6"/></g><circle cx="48" cy="17" r="3.2" fill="#ffffff"/>
+</svg>

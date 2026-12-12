@@ -1,0 +1,7 @@
+<svg width="300" height="64" viewBox="0 0 300 64" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Xenon Lab">
+  <!-- Mark: the Xe tile (assets/mark.svg) -->
+  <rect x="5" y="5" width="54" height="54" rx="14" fill="#22c55e"/><g fill="none" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 25 31 47M31 25 15 47"/><path d="M36.5 38H51A7.6 7.6 0 1 0 48.6 43.6"/></g><circle cx="48" cy="17" r="3.2" fill="#ffffff"/>
+  <!-- Wordmark -->
+  <text x="74" y="38" font-family="Inter, Geist, -apple-system, 'Segoe UI', sans-serif" font-weight="700" font-size="30" fill="#e2e8f0" letter-spacing="-0.8">Xenon<tspan font-weight="400" fill="#8a9bb0"> Lab</tspan></text>
+  <text x="75" y="55" font-family="Inter, Geist, -apple-system, 'Segoe UI', sans-serif" font-weight="400" font-size="9.5" fill="#8a9bb0" letter-spacing="0.4">THE DEVICE LAB YOUR TEAM RUNS ITSELF</text>
+</svg>

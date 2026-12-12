@@ -5,6 +5,7 @@ import { motion, useReducedMotion } from 'framer-motion';
 import { AlertCircle, ArrowLeft, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
+import { PRODUCT_NAME, XenonMark } from './brand';
 
 // Sizes follow docs/spec/design-system.md: 36px controls in forms, 6px radius, --line-control.
 export const gateInput =
@@ -21,16 +22,9 @@ export function GateFrame({ children }: { children: ReactNode }) {
         <div className="flex min-w-0 flex-col px-6 py-6 sm:px-10">
           <div className="flex items-center gap-2.5">
             <span className="grid h-8 w-8 place-items-center rounded-control bg-ink text-on-primary">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M2 2L8 8M8 8L14 14M8 8L14 2M8 8L2 14"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-              </svg>
+              <XenonMark size={18} />
             </span>
-            <span className="text-[14px] font-semibold tracking-[-0.02em]">Xenon</span>
+            <span className="text-[14px] font-semibold tracking-[-0.02em]">{PRODUCT_NAME}</span>
           </div>
           <main className="mx-auto flex w-full max-w-[380px] flex-1 flex-col justify-center py-12">
             {children}
