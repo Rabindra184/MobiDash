@@ -1,6 +1,7 @@
 // App shell: sidebar navigation, topbar, routing, tweaks panel.
 // Owns the page-level state and renders the selected screen.
 
+import { PRODUCT_NAME, XenonMark } from './brand';
 import { useEffect, useRef, useState, Fragment } from 'react';
 import type { ComponentType, CSSProperties, ReactNode } from 'react';
 
@@ -95,26 +96,8 @@ export const GROUP_LABEL: Record<string, string> = {
 };
 
 // =============== XENON LOGO ===============
-// Stylized mark: X formed by intersecting lines with central node. Drawn in the text color.
-export interface XenonMarkProps {
-  size?: number;
-}
-
-export const XenonMark = ({ size = 16 }: XenonMarkProps) => (
-  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <path
-      d="M2 2L8 8M8 8L14 14M8 8L14 2M8 8L2 14"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <circle cx="2" cy="2" r="1.5" fill="currentColor" />
-    <circle cx="14" cy="2" r="1.5" fill="currentColor" />
-    <circle cx="2" cy="14" r="1.5" fill="currentColor" />
-    <circle cx="14" cy="14" r="1.5" fill="currentColor" />
-  </svg>
-);
+export { XenonMark } from './brand';
+export type { XenonMarkProps } from './brand';
 
 // =============== Sidebar ===============
 export interface SidebarProps {
@@ -178,7 +161,7 @@ export const Sidebar = ({
             aria-label="Expand sidebar"
           >
             <span className="grid h-7 w-7 place-items-center rounded-control bg-brand text-on-brand">
-              <XenonMark size={14} />
+              <XenonMark size={18} />
             </span>
           </button>
           <nav aria-label="Main" className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto">
@@ -251,9 +234,9 @@ const SidebarBrand = ({ action }: { action: ReactNode }) => (
   <div className="flex items-center justify-between pl-4 pr-3 h-14 flex-none border-b border-nav-line">
     <div className="flex items-center gap-2.5 text-ink">
       <span className="grid h-7 w-7 place-items-center rounded-control bg-brand text-on-brand">
-        <XenonMark size={14} />
+        <XenonMark size={18} />
       </span>
-      <span className="text-[16px] font-semibold tracking-[-0.32px]">Xenon</span>
+      <span className="text-[16px] font-semibold tracking-[-0.32px]">{PRODUCT_NAME}</span>
     </div>
     {action}
   </div>

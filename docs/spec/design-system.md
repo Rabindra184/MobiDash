@@ -125,6 +125,15 @@ Nothing is set below the caption's 12px, and sizes stay on the scale (no 11px or
   (`0 2px 2px rgb(0 0 0 / 4%), 0 8px 16px -4px rgb(0 0 0 / 8%)`; in dark mode, a lighter border
   instead of a shadow). No other shadows.
 
+## The mark
+
+The mark is the Xe tile: xenon as an element of the lab, with a dot for a device that is online.
+In the dashboard `XenonMark` (`web/src/brand.tsx`) draws the letters in ink on the logo tile, like
+the rest of the brand role, and the browser tab icon is the same tile (`web/index.html`). The
+green tile and the `Xenon Lab` wordmark (`assets/mark.svg`, `assets/logo-light.svg`,
+`assets/logo-dark.svg`) are for the README, the docs and anything outside the product; never
+inside the dashboard.
+
 ## Components
 
 - **Buttons.** Primary: ink fill, `--on-primary` text. Secondary: `--surface-raised` with a
